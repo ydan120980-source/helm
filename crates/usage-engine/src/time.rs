@@ -47,15 +47,27 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     parse_iso_in(text, &system_timezone())
 }
 
+pub fn normalize_timezone_name(name: String) -> String {
+    match name.as_str() {
+        "Etc/UTC" | "Etc/GMT" | "Etc/UCT" | "GMT" | "UCT" => "UTC".to_owned(),
+        _ => name,
+    }
+}
+
 pub fn system_timezone() -> String {
     if let Ok(tz) = std::env::var("TZ") {
         let candidate = tz.trim().trim_start_matches(':');
         if !candidate.is_empty() && candidate.parse::<chrono_tz::Tz>().is_ok() {
-            return candidate.to_owned();
+            return normalize_timezone_name(candidate.to_owned());
         }
     }
     static ZONE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ZONE.get_or_init(|| iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())).clone()
+    ZONE.get_or_init(|| {
+        normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()),
+        )
+    })
+    .clone()
 }
 
 pub fn parse_iso_in(text: &str, timezone: &str) -> Option<i64> {
@@ -168,4 +180,20 @@ fn local_wall_to_ms(wall_ms: i64, timezone: &str) -> Option<i64> {
             (naive - before.fix()).and_utc().timestamp_millis()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_timezone_name;
+
+    #[test]
+    fn normalizes_etc_utc_aliases_to_v8_utc() {
+        assert_eq!(normalize_timezone_name("Etc/UTC".to_owned()), "UTC");
+        assert_eq!(normalize_timezone_name("Etc/GMT".to_owned()), "UTC");
+        assert_eq!(normalize_timezone_name("UTC".to_owned()), "UTC");
+        assert_eq!(
+            normalize_timezone_name("Asia/Shanghai".to_owned()),
+            "Asia/Shanghai"
+        );
+    }
 }

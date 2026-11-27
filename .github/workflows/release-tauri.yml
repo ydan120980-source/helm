@@ -62,9 +62,12 @@ jobs:
           $env:TEMP = $canonicalTmp
           $env:TMP = $canonicalTmp
           try {
-            cargo test --workspace --locked -j 2
+            cargo test --workspace --exclude quotadock-desktop --locked -j 2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test -p quotadock-desktop --locked -j 2 -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
+            Remove-Item -LiteralPath target -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $canonicalTmp -Recurse -Force -ErrorAction SilentlyContinue
           }
 

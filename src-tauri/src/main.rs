@@ -23,7 +23,7 @@ mod website_login;
 mod webview_profile;
 mod window_shell;
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

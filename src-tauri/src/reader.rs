@@ -1669,7 +1669,7 @@ fn schedule_quit(app: &AppHandle) {
     });
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn probe_allocator() -> Option<Value> {
     use std::ffi::c_char;
     unsafe extern "C" {
@@ -1693,6 +1693,11 @@ fn probe_allocator() -> Option<Value> {
         "mallocRequested":row["malloc_requested"],
         "threads":row["threads"]
     }))
+}
+
+#[cfg(all(windows, test))]
+fn probe_allocator() -> Option<Value> {
+    None
 }
 
 fn probe_input(app: AppHandle) -> io::Result<()> {

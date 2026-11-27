@@ -691,7 +691,9 @@ impl Store {
 
     pub fn snapshot(&mut self) -> Result<Value, String> {
         let now = now_ms();
-        let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string());
+        let timezone = crate::time::normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()),
+        );
         let today = local_day(&timezone, now);
         let sequence = self.state["sequence"].as_i64().unwrap_or(0);
         if let Some(cache) = &self.snapshot_cache {

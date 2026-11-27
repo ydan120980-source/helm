@@ -115,7 +115,9 @@ fn project<'a>(
     mut pricing: Pricing,
     selection: Selection<'_>,
 ) -> (Value, impl Iterator<Item = Value> + 'a) {
-    let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned());
+    let timezone = crate::time::normalize_timezone_name(
+        iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned()),
+    );
     let today = local_day(&timezone, now_ms());
     let from = start_for(&today, selection.range, None);
     let all = selection.range == "all";
@@ -334,7 +336,9 @@ impl Store {
                 .map(|value| value.as_str().ok_or_else(rejected))
                 .transpose()
         };
-        let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned());
+        let timezone = crate::time::normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned()),
+        );
         let today = local_day(&timezone, now_ms());
         let date = option("date")?.unwrap_or(&today);
         let selected_agent = option("agent")?.unwrap_or("all");
