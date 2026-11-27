@@ -47,8 +47,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.13.1'
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install JS dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test Rust workspace (usage-engine, quota-engine, src-tauri)
         shell: pwsh
