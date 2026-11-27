@@ -1,0 +1,586 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { IconX } from "@tabler/icons-react";
+import { AgentMark, BarChart, Button, Figure, Segmented, StackBar, SummaryReveal, widgetTone, type ChartTone } from "@ui/kit";
+import { getUsageBridge, useBridge, useProjectSelection, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
+import { useCostHost } from "@ui/data/cost-host";
+import { useInsightsHost } from "@ui/data/insights-host";
+import { useUsageHost } from "@ui/data/usage-host";
+import { useSessions, useUsage, useWidgetQuota } from "@ui/data/widget-data";
+import { ago } from "../../app-shell";
+import { appShell, useShell, type StatsTab } from "../../app-store";
+import { agentName, money, short } from "../widgets/shared";
+import { nextReset } from "../widgets/quota";
+
+// The right column: one calm, focused card per page drawn directly from saved facts.
+// On Stats (用量 / 费用 / 请求日志), the summary prioritizes TODAY's live metrics first,
+// keeps clear typographic hierarchy with zero text clipping, and links cleanly across all 3 tabs.
+
+const tone = (agent: string, index: number): ChartTone => widgetTone("agent", index, agent);
+const tokens = (rows: UsageRow[]) => rows.reduce((sum, row) => sum + row.totalTokens, 0);
+const cost = (rows: UsageRow[]) => { const known = rows.filter(row => row.estimatedCostUsd !== null); return known.length ? known.reduce((sum, row) => sum + row.estimatedCostUsd!, 0) : null; };
+const unpriced = (rows: UsageRow[]) => rows.filter(row => row.estimatedCostUsd === null).reduce((sum, row) => sum + row.totalTokens, 0);
+const shift = (day: string, by: number) => { const at = new Date(day + "T12:00:00Z"); at.setUTCDate(at.getUTCDate() + by); return at.toISOString().slice(0, 10); };
+const md = (day: string) => Number(day.slice(5, 7)) + " 月 " + Number(day.slice(8, 10)) + " 日";
+const byAgent = (rows: UsageRow[]) => [...new Set(rows.map(row => row.agent))].map(agent => { const own = rows.filter(row => row.agent === agent); return { agent, tokens: tokens(own), cost: cost(own) }; });
+
+function Frame({ title, sub, action, children }: { title: string; sub?: string; action?: ReactNode; children: ReactNode }) {
+  return <section className="flex flex-col gap-5 rounded-2xl bg-card p-5 shadow-card" data-summary-card>
+    <header className="flex items-center justify-between gap-2">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <h2 className="shrink-0 text-subtitle font-semibold text-foreground">{title}</h2>
+        {sub ? <span className="truncate text-caption text-muted-foreground">{sub}</span> : null}
+      </div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </header>
+    {children}
+  </section>;
+}
+function Lead({ figure, unit, unknown, caption }: { figure: string | null; unit?: string; unknown?: "未定价"; caption?: ReactNode }) {
+  return <div className="flex flex-col gap-1" data-summary-lead><Figure text={figure} size="md" unit={unit} unknown={unknown} />{caption ? <span className="text-caption text-muted-foreground">{caption}</span> : null}</div>;
+}
+function Part({ title, action, grow = false, children }: { title: string; action?: ReactNode; grow?: boolean; children: ReactNode }) {
+  return <div className={grow ? "flex min-h-32 flex-1 flex-col gap-2.5" : "flex flex-col gap-2.5"} data-summary-part={title}>
+    <div className="flex items-center justify-between gap-2"><span className="text-caption font-semibold text-muted-foreground">{title}</span>{action}</div>
+    {children}
+  </div>;
+}
+/** One line: a mark, a name (with an optional second line), a value; optional share bar and click handler. */
+function Line({ agent, name, detail, value, valueTone = "default", share, shareTone, active, onClick }: {
+  agent?: string; name: ReactNode; detail?: ReactNode; value: ReactNode; valueTone?: "default" | "warn" | "muted";
+  share?: number | null; shareTone?: ChartTone; active?: boolean; onClick?: () => void;
+}) {
+  const valueColor = valueTone === "warn" ? "text-warn-text" : valueTone === "muted" ? "text-muted-foreground" : "text-foreground";
+  const inner = <>
+    <div className="flex min-w-0 items-center gap-2.5">
+      {agent ? <AgentMark agent={agent} variant="icon" size={16} /> : null}
+      <span className="flex min-w-0 flex-1 flex-col"><span className="truncate text-body text-foreground">{name}</span>{detail ? <span className="truncate text-micro text-muted-foreground">{detail}</span> : null}</span>
+      <span className={"shrink-0 text-body font-semibold tabular-nums " + valueColor}>{value}</span>
+    </div>
+    {share !== undefined ? <StackBar height={4} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone ?? "accent", label: String(Math.round(share * 100)) + "%" }]} aria-label="占比" /> : null}
+  </>;
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        data-summary-line
+        data-active={active || undefined}
+        className="summary-line-btn flex flex-col gap-1.5 rounded-xl px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {inner}
+      </button>
+    );
+  }
+  return <div className="flex flex-col gap-1.5" data-summary-line>{inner}</div>;
+}
+function WindowGroup({ agent, name, children }: { agent: string; name: string; children: ReactNode }) {
+  return <div className="flex flex-col gap-2" data-summary-group={name}>
+    <div className="flex min-w-0 items-center gap-2"><AgentMark agent={agent} variant="icon" size={16} /><span className="min-w-0 flex-1 break-words text-body font-semibold text-foreground">{name}</span></div>
+    {children}
+  </div>;
+}
+function WindowRow({ label, when, value, share, shareTone }: { label: string; when?: string; value: string; share?: number | null; shareTone: ChartTone }) {
+  return <div className="flex flex-col gap-1" data-summary-window>
+    <div className="flex min-w-0 items-baseline gap-2 text-body"><span className="min-w-0 flex-1 truncate text-foreground">{label}</span>{when ? <span className="shrink-0 text-caption text-muted-foreground">{when}</span> : null}<span className="w-12 shrink-0 text-right font-semibold tabular-nums text-foreground">{value}</span></div>
+    {share !== undefined ? <StackBar height={4} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone, label: value }]} aria-label={label + " " + value} /> : null}
+  </div>;
+}
+function Days({ rows, today, count, pick, label, selectedDay, onSelectDay }: {
+  rows: UsageRow[]; today: string; count: number;
+  pick: (rows: UsageRow[]) => number | null;
+  label: (value: number | null) => string;
+  selectedDay?: string | null;
+  onSelectDay?: (day: string) => void;
+}) {
+  const days = Array.from({ length: count }, (_, index) => shift(today, index - count + 1));
+  const bars = days.map(day => {
+    const own = rows.filter(row => row.date === day), value = own.length ? pick(own) : null;
+    return {
+      key: day, value,
+      state: !own.length ? "unobserved" as const : value === null ? "unpriced" as const : value === 0 ? "zero" as const : "value" as const,
+      tone: (selectedDay === day ? "accent" : "ink:2") as ChartTone,
+      mark: day === today ? "today" as const : undefined,
+      label: md(day) + " " + label(value),
+    };
+  });
+  return <BarChart
+    variant="columns"
+    height="days"
+    bars={bars}
+    selected={selectedDay ?? null}
+    onSelect={onSelectDay}
+    tooltip={key => bars.find(bar => bar.key === key)?.label}
+    dataKey={today + ":" + count}
+    aria-label={"最近 " + count + " 天"}
+  />;
+}
+function Note({ children }: { children: ReactNode }) { return <p className="text-caption text-muted-foreground">{children}</p>; }
+
+const SCOPE_MODE_ITEMS: { value: "today" | "all"; label: string }[] = [
+  { value: "today", label: "今日" },
+  { value: "all", label: "累计" },
+];
+const STATS_TAB_ITEMS: { value: StatsTab; label: string }[] = [
+  { value: "usage", label: "用量" },
+  { value: "cost", label: "费用" },
+  { value: "logs", label: "请求日志" },
+];
+const TREND_METRIC_ITEMS: { value: "tokens" | "cost"; label: string }[] = [
+  { value: "tokens", label: "量" },
+  { value: "cost", label: "费" },
+];
+
+function formatLogCost(row: RequestLogRow): string {
+  if (row.costLower === null || !Number.isFinite(row.costLower)) return "未定价";
+  if (row.costLower === 0) return "$0.00";
+  return row.costLower < 0.01 ? "<$0.01" : "$" + row.costLower.toFixed(2);
+}
+
+/** Unified, Today-first Stats summary rail shared across 用量 / 费用 / 请求日志 with full bidirectional linkage. */
+function StatsSummary() {
+  const shell = useShell();
+  const activeTab = shell.statsTab;
+  const usage = useUsage();
+  const usageHost = useUsageHost();
+  const costHost = useCostHost();
+  const uState = usageHost.get().state;
+  const bridge = window.usageBridge;
+  const { data: active } = useBridge(() => getUsageBridge().pricingCoverage(), { enabled: Boolean(bridge), subscribe: bridge?.onUpdate });
+
+  const [scopeMode, setScopeMode] = useState<"today" | "all">("today");
+  const [trendMetric, setTrendMetric] = useState<"tokens" | "cost">("tokens");
+  const [logPulse, setLogPulse] = useState<RequestLogsPage | null>(null);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const onUpdate = () => setTick(t => t + 1);
+    window.addEventListener("usage-host-change", onUpdate);
+    return () => window.removeEventListener("usage-host-change", onUpdate);
+  }, []);
+
+  const effectiveLogPeriod = uState.selectedDay ? undefined : scopeMode === "today" ? "today" : "all";
+
+  useEffect(() => {
+    const fn = window.usageBridge?.requestLogs;
+    if (!fn) {
+      setLogPulse(null);
+      return;
+    }
+    let cancelled = false;
+    void fn({
+      agent: uState.agent,
+      model: uState.model !== "all" ? uState.model : undefined,
+      period: effectiveLogPeriod,
+      day: uState.selectedDay ?? undefined,
+      page: 1,
+      pageSize: 4,
+    })
+      .then(result => { if (!cancelled) setLogPulse(result); })
+      .catch(() => { if (!cancelled) setLogPulse(null); });
+    return () => { cancelled = true; };
+  }, [uState.agent, uState.model, uState.selectedDay, effectiveLogPeriod, tick]);
+
+  const view = useMemo(() => {
+    if (!usage?.today) return null;
+    const todayKey = usage.today;
+    const yesterdayKey = shift(todayKey, -1);
+    const weekStart = shift(todayKey, -7);
+    const monthPrefix = todayKey.slice(0, 7);
+
+    const baseRows = usage.rows.filter(row => {
+      if (uState.agent !== "all" && row.agent !== uState.agent) return false;
+      if (uState.model !== "all" && row.model !== uState.model) return false;
+      return true;
+    });
+
+    // Prioritize TODAY's live data by default (or the explicitly clicked day); allow switching to 累计 cleanly.
+    const focusDay = uState.selectedDay ?? todayKey;
+    const focusRows = uState.selectedDay
+      ? baseRows.filter(row => row.date === uState.selectedDay)
+      : scopeMode === "today"
+        ? baseRows.filter(row => row.date === todayKey)
+        : baseRows;
+
+    const allAgentsInFocus = usage.rows.filter(row => {
+      if (uState.model !== "all" && row.model !== uState.model) return false;
+      if (uState.selectedDay) return row.date === uState.selectedDay;
+      return scopeMode === "today" ? row.date === todayKey : true;
+    });
+
+    const yesterdayRows = baseRows.filter(row => row.date === yesterdayKey);
+    const monthRows = baseRows.filter(row => row.date.slice(0, 7) === monthPrefix && row.date <= todayKey);
+    const weekRows = baseRows.filter(row => row.date > weekStart && row.date <= todayKey);
+
+    const focusTokens = tokens(focusRows);
+    const focusCost = focusRows.length ? cost(focusRows) : null;
+    const yesterdayTokens = yesterdayRows.length ? tokens(yesterdayRows) : null;
+    const monthCost = cost(monthRows);
+    const dayOfMonth = Math.max(1, Number(todayKey.slice(8, 10)));
+    const dailyAvgCost = monthCost === null ? null : monthCost / dayOfMonth;
+
+    const agents = byAgent(allAgentsInFocus).sort((a, b) =>
+      activeTab === "cost"
+        ? (b.cost ?? -1) - (a.cost ?? -1) || b.tokens - a.tokens
+        : b.tokens - a.tokens,
+    );
+    const allAgentsTokens = tokens(allAgentsInFocus);
+    const allAgentsPriced = agents.reduce((sum, item) => sum + (item.cost ?? 0), 0);
+
+    const both = focusRows.filter(row => row.cacheRead !== null && row.inputUncached !== null);
+    const read = both.reduce((sum, row) => sum + row.cacheRead!, 0);
+    const input = both.reduce((sum, row) => sum + row.inputUncached!, 0);
+    const write = both.reduce((sum, row) => sum + (row.cacheWrite ?? 0), 0);
+    const hitDenom = read + input + write;
+
+    return {
+      todayKey,
+      focusDay,
+      titleLabel: uState.selectedDay ? md(uState.selectedDay) : scopeMode === "today" ? "今日统计" : "累计统计",
+      subLabel: uState.selectedDay ? "单日" : scopeMode === "today" ? md(todayKey) : undefined,
+      focusTokens,
+      focusCost,
+      yesterdayTokens,
+      monthCost,
+      dailyAvgCost,
+      agents,
+      allAgentsTokens,
+      allAgentsPriced,
+      hit: hitDenom > 0 ? read / hitDenom : null,
+      weekTokens: tokens(weekRows),
+      weekCost: cost(weekRows),
+      baseRows,
+      missing: unpriced(focusRows),
+      any: focusRows.length > 0,
+    };
+  }, [usage, uState.agent, uState.model, uState.selectedDay, scopeMode, activeTab]);
+
+  const avgDecodeTps = useMemo(() => {
+    const speeds = (logPulse?.rows ?? []).map(r => r.decodeTps ?? r.e2eTps).filter((v): v is number => v !== null && v > 0);
+    if (!speeds.length) return null;
+    return Math.round(speeds.reduce((s, v) => s + v, 0) / speeds.length);
+  }, [logPulse]);
+
+  if (!view) return <Frame title="今日统计"><Note>还没有记录</Note></Frame>;
+
+  const hasFilter = uState.agent !== "all" || uState.model !== "all" || Boolean(uState.selectedDay);
+  const hitText = view.hit === null
+    ? null
+    : view.hit >= 0.995 && view.hit < 1
+      ? (Math.floor(view.hit * 1000) / 10).toFixed(1) + "%"
+      : view.hit > 0 && view.hit < 0.005
+        ? "<1%"
+        : Math.round(view.hit * 100) + "%";
+
+  const switchTab = (next: StatsTab) => {
+    if (next !== activeTab) appShell.setStatsTab(next);
+  };
+
+  const toggleAgentFilter = (agentId: string) => {
+    const next = uState.agent === agentId ? "all" : agentId;
+    usageHost.set({ agent: next });
+    costHost.set({ agents: next === "all" ? null : new Set([next]), open: null });
+  };
+
+  const toggleDayFilter = (day: string) => {
+    if (uState.selectedDay === day) {
+      usageHost.closeDay();
+    } else {
+      usageHost.selectDay(day);
+    }
+  };
+
+  const clearFilters = () => {
+    usageHost.set({ agent: "all", model: "all", selectedDay: null, trendRange: null });
+    costHost.set({ agents: null, query: "", custom: null, month: null, open: null });
+  };
+
+  const heroCaptionParts: string[] = [];
+  heroCaptionParts.push("估算 " + (view.any ? money(view.focusCost) : "—"));
+  if (!uState.selectedDay && scopeMode === "today" && view.yesterdayTokens !== null) {
+    heroCaptionParts.push("昨日 " + short(view.yesterdayTokens));
+  } else if (hitText !== null) {
+    heroCaptionParts.push("缓存命中 " + hitText);
+  }
+
+  return (
+    <Frame
+      title={view.titleLabel}
+      sub={view.subLabel}
+      action={
+        uState.selectedDay ? (
+          <Button variant="ghost" size="compact" leadingIcon={IconX} onClick={clearFilters}>
+            {"回今日"}
+          </Button>
+        ) : (
+          <Segmented
+            size="compact"
+            value={scopeMode}
+            onChange={setScopeMode}
+            aria-label="概要时间范围"
+            items={SCOPE_MODE_ITEMS}
+          />
+        )
+      }
+    >
+      {/* Clear Hero Focal Point: Today's (or selected day's) headline usage & cost — updates in place so Segmented spring pills, Figure odometer, and charts never remount or twitch. */}
+      <Lead
+        figure={short(view.focusTokens)}
+        unit="Token"
+        caption={heroCaptionParts.join(" · ")}
+      />
+
+      {/* Standard Kit Segmented Tab Switcher (spring sliding thumb) + 2 Roomy Metric Cards */}
+      <div className="flex flex-col gap-2.5" data-stats-summary-tabs>
+        <div className="summary-seg-full">
+          <Segmented
+            size="compact"
+            value={activeTab}
+            onChange={switchTab}
+            aria-label="切换统计视图"
+            items={STATS_TAB_ITEMS}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => switchTab("cost")}
+            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <span className="text-micro text-muted-foreground">{"本月累计"}</span>
+            <span className="text-body font-semibold tabular-nums">{view.monthCost === null ? "未定价" : money(view.monthCost)}</span>
+            <span className="text-micro text-muted-foreground tabular-nums">
+              {view.dailyAvgCost !== null ? "日均 " + money(view.dailyAvgCost) : "估算"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab("logs")}
+            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <span className="text-micro text-muted-foreground">{uState.selectedDay ? "当日请求" : scopeMode === "today" ? "今日请求" : "累计请求"}</span>
+            <span className="text-body font-semibold tabular-nums">
+              {logPulse ? (logPulse.total >= 1e4 ? short(logPulse.total) : logPulse.total.toLocaleString()) + " 条" : "—"}
+            </span>
+            <span className="text-micro text-muted-foreground tabular-nums">
+              {avgDecodeTps ? `≈${avgDecodeTps} tok/s` : hitText ? `缓存 ${hitText}` : "查看明细"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Agent Distribution (Today-first; clicking filters all 3 tabs) */}
+      <Part
+        title={uState.selectedDay ? "当日各 Agent" : scopeMode === "today" ? "今日各 Agent" : "累计各 Agent"}
+        action={hasFilter ? (
+          <Button variant="ghost" size="compact" onClick={clearFilters}>
+            {"重置筛选"}
+          </Button>
+        ) : undefined}
+      >
+        {view.agents.length ? (
+          <div className="flex flex-col gap-0.5">
+            {view.agents.slice(0, 5).map((item, index) => {
+              const isSelected = uState.agent === item.agent;
+              const share = activeTab === "cost"
+                ? (item.cost === null || !view.allAgentsPriced ? null : item.cost / view.allAgentsPriced)
+                : (view.allAgentsTokens ? item.tokens / view.allAgentsTokens : null);
+              return (
+                <Line
+                  key={item.agent}
+                  agent={item.agent}
+                  name={agentName(item.agent)}
+                  detail={activeTab === "cost" ? short(item.tokens) + " Token" : money(item.cost)}
+                  value={activeTab === "cost" ? money(item.cost) : short(item.tokens)}
+                  share={share}
+                  shareTone={tone(item.agent, index)}
+                  active={isSelected}
+                  onClick={() => toggleAgentFilter(item.agent)}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <Note>{scopeMode === "today" && !uState.selectedDay ? "今天还没有用量，可点右上角「累计」查看全部" : "当前范围还没有用量"}</Note>
+        )}
+      </Part>
+
+      {/* Interactive 7-Day Trend (Clicking any day syncs all 3 tabs) */}
+      <Part
+        title={trendMetric === "cost" ? `近 7 天 · ${money(view.weekCost)}` : `近 7 天 · ${short(view.weekTokens)}`}
+        action={
+          <Segmented
+            size="compact"
+            value={trendMetric}
+            onChange={setTrendMetric}
+            aria-label="近 7 天趋势指标"
+            items={TREND_METRIC_ITEMS}
+          />
+        }
+      >
+        <Days
+          rows={view.baseRows}
+          today={view.todayKey}
+          count={7}
+          selectedDay={uState.selectedDay}
+          onSelectDay={toggleDayFilter}
+          pick={trendMetric === "cost" ? cost : tokens}
+          label={value => value === null ? (trendMetric === "cost" ? "未计价" : "没有记录") : trendMetric === "cost" ? money(value) : short(value) + " Token"}
+        />
+      </Part>
+
+      {/* Recent Requests Pulse (Cross-linked directly to Request Logs) */}
+      <Part
+        title="最近请求"
+        action={
+          <Button variant="ghost" size="compact" onClick={() => switchTab("logs")}>
+            {"全部 ›"}
+          </Button>
+        }
+      >
+        {logPulse && logPulse.rows.length > 0 ? (
+          <div className="flex flex-col gap-0.5" data-summary-recent-logs>
+            {logPulse.rows.slice(0, 3).map(row => {
+              const speed = row.decodeTps ?? row.e2eTps;
+              return (
+                <Line
+                  key={row.id}
+                  agent={row.agent}
+                  name={row.model}
+                  detail={[
+                    agentName(row.agent),
+                    speed ? `≈${speed} tok/s` : short(row.totalTokens) + " tok",
+                  ].join(" · ")}
+                  value={formatLogCost(row)}
+                  onClick={() => {
+                    usageHost.set({ agent: row.agent, model: row.model });
+                    costHost.set({ agents: new Set([row.agent]), query: row.model, open: null });
+                    switchTab("logs");
+                  }}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <Note>当前范围暂无请求记录</Note>
+        )}
+      </Part>
+
+      {/* Concise Pricing Notices */}
+      {view.missing ? <Note>{short(view.missing) + " Token 未计价，未计入金额"}</Note> : null}
+      {active?.fallbackTokens ? <Note>{"全部历史中有 " + money(active.fallbackUsd) + " 为保底估算"}</Note> : null}
+      {active?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(active.floorUsd) + " 仅按已报告字段估算"}</p> : null}
+    </Frame>
+  );
+}
+
+function QuotaSummary() {
+  const { host, grid } = useWidgetQuota(), m = host.model, next = nextReset(host, grid, "all");
+  const dials = grid.hero?.now?.dials ?? [], warned = grid.live.filter(entry => entry.warn);
+  const connected = host.get().state.accounts.length || host.get().providerState?.accounts.length;
+  return <Frame title="额度" sub={grid.live.length + " 个连接"}>
+    {next ? <Lead figure={m.clock(next.at).match(/\d{1,2}:\d{2}$/)?.[0] ?? m.clock(next.at)} caption={"下一次恢复 · " + next.who + " " + next.label + " · " + m.span(next.at - Date.now()) + "后"} />
+      : <Note>{connected ? "没有额度窗口" : "还没有连接额度"}</Note>}
+    {dials.length ? <Part title="额度窗口" action={<span className="text-caption text-muted-foreground" data-summary-measure>{host.get().prefs.measure === "used" ? "已用" : "剩余"}</span>}>
+      <div className="flex flex-col gap-4">{dials.map(dial => <WindowGroup key={dial.account + dial.sub} agent={dial.agent} name={dial.name + (dial.sub ? " · " + dial.sub : "")}>
+        {dial.windows.map(window => <WindowRow key={window.label} label={window.label} when={window.at ? m.clock(window.at) : undefined} value={window.state === "stale" ? "待刷新" : window.text}
+          share={window.state === "ok" || window.state === "out" ? (window.value ?? null) === null ? null : Math.max(0, Math.min(1, window.value! / 100)) : undefined} shareTone={tone(dial.agent, 0)} />)}
+      </WindowGroup>)}</div>
+    </Part> : null}
+    <Part title="连接">
+      {warned.length ? warned.slice(0, 4).map(entry => <Line key={entry.key} agent={entry.item.agent} name={m.displayName(entry.key, entry.capability.name)} detail={m.brief(entry.item.status.title || entry.item.status.text)} value="需要处理" />) : null}
+      <Line name="正常" value={grid.live.length - warned.length} />
+      <Line name="未连接" value={grid.idle.length} />
+    </Part>
+  </Frame>;
+}
+
+function SessionsSummary() {
+  const list = useSessions();
+  const counts = window.sessionsHost?.summary() ?? null;
+  const view = useMemo(() => {
+    if (!list) return null;
+    const all = [...list.sessions].sort((a, b) => b.end.localeCompare(a.end));
+    const agents = Object.entries(counts?.agents ?? {}).map(([agent, count]) => ({ agent, count })).sort((a, b) => b.count - a.count);
+    return {
+      count: counts?.count ?? null,
+      agents,
+      recent: all.slice(0, 4).map(session => {
+        const priced = session.days.filter(day => day.estimatedCostUsd !== null);
+        return { session, cost: priced.length ? priced.reduce((sum, day) => sum + day.estimatedCostUsd!, 0) : null, tokens: session.days.reduce((sum, day) => sum + day.totalTokens, 0) };
+      }),
+    };
+  }, [list, counts]);
+  if (!view) return <Frame title="会话"><Note>{window.sessionsHost?.recentFailed() ? "会话读取失败，下次更新时重试" : "正在读取会话"}</Note></Frame>;
+  return <Frame title="会话" sub="今天">
+    <Lead figure={view.count === null ? null : String(view.count)} unit="个会话" />
+    {view.agents.length > 1 ? <Part title="今天各 Agent">{view.agents.map((item, index) => <Line key={item.agent} agent={item.agent} name={agentName(item.agent)} value={item.count} share={view.count ? item.count / view.count : null} shareTone={tone(item.agent, index)} />)}</Part> : null}
+    <Part title="最近会话">{view.recent.length ? view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"} value={money(row.cost)} />) : <Note>还没有会话</Note>}</Part>
+  </Frame>;
+}
+
+const SOURCE_STATE: Record<string, string> = { verified: "已读取", partial: "部分读取", unverified: "已读取", "not-detected": "未发现", error: "读取出错" };
+function SourcesSummary() {
+  const usage = useUsage(), collection = usage?.collection, sources = usage?.sources ?? [];
+  const state = !collection ? "—" : !collection.enabled ? "已暂停" : collection.collecting ? "正在采集" : collection.error ? "上次没有完成" : collection.checkedAt ? ago(collection.checkedAt) : "尚未采集";
+  const recorded = sources.filter(source => source.observedRecords > 0);
+  const isUnreportedOnly = (source: (typeof sources)[number]) =>
+    source.status === "error" && !source.observedRecords && source.errors.length > 0 && source.errors.every(code => code === "USAGE_UNREPORTED");
+  const order = (source: (typeof sources)[number]) =>
+    isUnreportedOnly(source) ? 2 : ["error", "partial", "unverified", "verified", "not-detected"].indexOf(source.status);
+  return <Frame title="用量来源" sub={"采集 · " + state}>
+    <Lead figure={String(recorded.length)} unit={"/ " + sources.length + " 个来源有记录"} />
+    <Part title="来源">{sources.length ? [...sources].sort((a, b) => order(a) - order(b)).slice(0, 8).map(source => {
+      const unreportedOnly = isUnreportedOnly(source);
+      const label = unreportedOnly
+        ? "仅会话记录"
+        : source.status === "unverified" && !source.observedRecords
+          ? "尚未读取"
+          : SOURCE_STATE[source.status] ?? source.status;
+      const valueTone = unreportedOnly ? "muted" : source.status === "error" ? "warn" : "default";
+      return <Line key={source.agent} agent={source.agent} name={agentName(source.agent)} detail={source.observedRecords.toLocaleString("zh-CN") + " 条记录" + (source.lastSuccess ? " · 最近成功 " + ago(source.lastSuccess) : "")} value={label} valueTone={valueTone} />;
+    }) : <Note>还没有来源</Note>}</Part>
+  </Frame>;
+}
+
+function ProjectsSummary() {
+  const insights = useInsightsHost(), snap = insights.get(), view = snap.view, f = insights.format;
+  const projectSel = useProjectSelection();
+  const activeProject = projectSel.projects.find(p => p.id === projectSel.selectedId) ?? projectSel.projects[0] ?? null;
+  const activeGit = projectSel.activeGit;
+  const projectCount = Math.max(view?.projectOptions?.length ?? 0, projectSel.projects.length);
+  const budgets = snap.general?.budgetOverview?.budgets ?? [];
+  const alerted = budgets.filter(b => b.state === "exceeded" || b.state === "possibly-exceeded").length;
+  return <Frame title="项目与工作树" sub={projectCount ? projectCount + " 个项目" : undefined}>
+    <Lead figure={view ? f.cost(view.total) : null} unknown="未定价" caption={view ? f.count(view.total.totalTokens) + " Token · " + (f.periods[snap.period] ?? snap.period) : "打开项目页查看按项目统计"} />
+    {activeProject ? <Part title={"当前 · " + activeProject.name}>
+      <Line name="分支" value={activeProject.branch ?? (activeProject.isGit ? "Git" : "本地目录")} />
+      <Line name="工作树" value={(activeGit?.worktrees.length ?? activeProject.worktreeCount) + " 个"} />
+      <Line name="未提交变更" value={activeProject.dirtyCount + " 个文件"} />
+      <Line name="工作树冲突" value={(activeGit?.conflicts.length ?? activeProject.conflictCount) > 0 ? (activeGit?.conflicts.length ?? activeProject.conflictCount) + " 项需处理" : "无冲突"} />
+    </Part> : null}
+    {budgets.length ? <Part title="预算">
+      <Line name="已设预算" value={budgets.length + " 项"} />
+      <Line name="状态" value={alerted > 0 ? alerted + " 项达到或可能超过" : "均未超预算"} />
+    </Part> : <Note>可在项目页按自然周期设置预算提醒</Note>}
+  </Frame>;
+}
+
+const PAGES: Record<string, () => ReactNode> = {
+  quota: QuotaSummary,
+  stats: StatsSummary,
+  usage: StatsSummary,
+  cost: StatsSummary,
+  logs: StatsSummary,
+  projects: ProjectsSummary,
+  sessions: SessionsSummary,
+  sources: SourcesSummary,
+};
+export function PageSummary({ view }: { view: string }) {
+  const Page = PAGES[view];
+  return Page ? (
+    <SummaryReveal viewKey={view}>
+      <div className="flex flex-col pb-4" data-page-summary={view}><Page /></div>
+    </SummaryReveal>
+  ) : null;
+}

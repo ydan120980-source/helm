@@ -1,0 +1,875 @@
+{
+  "version": "official-review-2026-10-04",
+  "obtainedAt": "2026-10-03T14:11:58.758Z",
+  "source": "https://developers.openai.com/api/docs/pricing",
+  "sourceSha256": "0d9fb6b240209bb7b5a05d1d6ce0b8a796e0924b7e34c5ab183a3f1f890febe6",
+  "basis": "Current Standard API equivalent; no invoice, historical tier, tool fees or subscription cost",
+  "tiers": {
+    "basis": "standard",
+    "available": [
+      "standard",
+      "batch",
+      "flex",
+      "fast",
+      "ultrafast"
+    ],
+    "longContextThreshold": 272000,
+    "currency": "USD",
+    "unit": "per-million-tokens"
+  },
+  "models": {
+    "anthropic/claude-haiku-4-5-20251001": {
+      "inputUncached": 0.000001,
+      "output": 0.000005,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.00000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-haiku-4-5": {
+      "inputUncached": 0.000001,
+      "output": 0.000005,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.00000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-sonnet-4-5": {
+      "inputUncached": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.00000375,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-sonnet-4-5-20250929": {
+      "inputUncached": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.00000375,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-sonnet-5": {
+      "inputUncached": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.0000025,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-sonnet-5-5": {
+      "inputUncached": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.0000025,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-sonnet-4-6": {
+      "inputUncached": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.00000375,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-5-20251101": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-5": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-6": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-6-20260205": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-7": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-7-20260416": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-fable-5": {
+      "inputUncached": 0.00001,
+      "output": 0.00005,
+      "cacheRead": 0.000001,
+      "cacheWrite": 0.0000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-fable-5-1": {
+      "inputUncached": 0.00001,
+      "output": 0.00005,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": 0.0000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-5-5": {
+      "inputUncached": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-5": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-opus-4-8": {
+      "inputUncached": 0.000005,
+      "output": 0.000025,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-chat": {
+      "inputUncached": 2.8e-7,
+      "output": 4.2e-7,
+      "cacheRead": 2.8e-8,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-reasoner": {
+      "inputUncached": 2.8e-7,
+      "output": 4.2e-7,
+      "cacheRead": 2.8e-8,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-coder": {
+      "inputUncached": 1.4e-7,
+      "output": 2.8e-7,
+      "cacheRead": 1.4e-8,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-r1": {
+      "inputUncached": 5.5e-7,
+      "output": 0.00000219,
+      "cacheRead": 1.4e-7,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-v3": {
+      "inputUncached": 2.7e-7,
+      "output": 0.0000011,
+      "cacheRead": 7e-8,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-v3.2": {
+      "inputUncached": 2.8e-7,
+      "output": 4e-7,
+      "cacheRead": 2.8e-8,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5": {
+      "inputUncached": 0.000001,
+      "output": 0.0000032,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5.3": {
+      "inputUncached": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5.3-flash": {
+      "inputUncached": 1.5e-7,
+      "output": 5e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5.1": {
+      "inputUncached": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5-code": {
+      "inputUncached": 0.0000012,
+      "output": 0.000005,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.7": {
+      "inputUncached": 6e-7,
+      "output": 0.0000022,
+      "cacheRead": 1.1e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.7-flash": {
+      "inputUncached": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.6": {
+      "inputUncached": 6e-7,
+      "output": 0.0000022,
+      "cacheRead": 1.1e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5": {
+      "inputUncached": 6e-7,
+      "output": 0.0000022,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5v": {
+      "inputUncached": 6e-7,
+      "output": 0.0000018,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5-x": {
+      "inputUncached": 0.0000022,
+      "output": 0.0000089,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5-air": {
+      "inputUncached": 2e-7,
+      "output": 0.0000011,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5-airx": {
+      "inputUncached": 0.0000011,
+      "output": 0.0000045,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4-32b-0414-128k": {
+      "inputUncached": 1e-7,
+      "output": 1e-7,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-4.5-flash": {
+      "inputUncached": 0,
+      "output": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "deepseek/deepseek-flash": {
+      "inputUncached": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "provenance": "official-current-standard"
+    },
+    "deepseek/deepseek-v4-flash": {
+      "inputUncached": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "provenance": "official-current-standard"
+    },
+    "deepseek/deepseek-v4-flash-vision-exp": {
+      "inputUncached": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "provenance": "official-current-standard"
+    },
+    "deepseek/deepseek-v4-pro": {
+      "inputUncached": 0.00000132,
+      "output": 0.00000396,
+      "cacheRead": 4.4e-8,
+      "cacheWrite": 0,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "provenance": "official-current-standard"
+    },
+    "anthropic/claude-mythos-5": {
+      "inputUncached": 0.00001,
+      "output": 0.00005,
+      "cacheRead": 0.000001,
+      "cacheWrite": 0.0000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-mythos-5-1": {
+      "inputUncached": 0.00001,
+      "output": 0.00005,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": 0.0000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "anthropic/claude-mythos-preview": {
+      "inputUncached": 0.00001,
+      "output": 0.00005,
+      "cacheRead": 0.000001,
+      "cacheWrite": 0.0000125,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "zai/glm-5.2": {
+      "inputUncached": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+      "provenance": "reference-unverified"
+    },
+    "openai/gpt-6-astra": {
+      "inputUncached": 0.00001,
+      "cacheRead": 0.000001,
+      "cacheWrite": 0.0000125,
+      "output": 0.00005,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.00002,
+        "cacheRead": 0.000002,
+        "cacheWrite": 0.000025,
+        "output": 0.000075
+      }
+    },
+    "openai/gpt-6.1-sol": {
+      "inputUncached": 0.000002,
+      "cacheRead": 1.0000000000000001e-7,
+      "cacheWrite": 0.0000025,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.000004,
+        "cacheRead": 2.0000000000000002e-7,
+        "cacheWrite": 0.000005,
+        "output": 0.000015
+      }
+    },
+    "openai/gpt-6-luna": {
+      "inputUncached": 1.0000000000000001e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 1.25e-7,
+      "output": 5e-7,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 2.0000000000000002e-7,
+        "cacheRead": 2e-8,
+        "cacheWrite": 2.5e-7,
+        "output": 7.5e-7
+      }
+    },
+    "openai/gpt-6-sol": {
+      "inputUncached": 0.000002,
+      "cacheRead": 2.0000000000000002e-7,
+      "cacheWrite": 0.0000025,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.000004,
+        "cacheRead": 4.0000000000000003e-7,
+        "cacheWrite": 0.000005,
+        "output": 0.000015
+      }
+    },
+    "openai/gpt-5.6-sol": {
+      "inputUncached": 0.000004,
+      "cacheRead": 4.0000000000000003e-7,
+      "cacheWrite": 0.000005,
+      "output": 0.00002,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.000008,
+        "cacheRead": 8.000000000000001e-7,
+        "cacheWrite": 0.00001,
+        "output": 0.00003
+      }
+    },
+    "openai/gpt-5.6-terra": {
+      "inputUncached": 0.000002,
+      "cacheRead": 2.0000000000000002e-7,
+      "cacheWrite": 0.0000025,
+      "output": 0.000012,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.000004,
+        "cacheRead": 4.0000000000000003e-7,
+        "cacheWrite": 0.000005,
+        "output": 0.000018
+      }
+    },
+    "openai/gpt-5.6-luna": {
+      "inputUncached": 2.0000000000000002e-7,
+      "cacheRead": 2e-8,
+      "cacheWrite": 2.5e-7,
+      "output": 0.0000012,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 4.0000000000000003e-7,
+        "cacheRead": 4e-8,
+        "cacheWrite": 5e-7,
+        "output": 0.0000018000000000000001
+      }
+    },
+    "openai/gpt-5.5": {
+      "inputUncached": 0.000005,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "output": 0.00003,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.00001,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "output": 0.000045
+      }
+    },
+    "openai/gpt-5.5-pro": {
+      "inputUncached": 0.00003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00018,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.00006,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "output": 0.00027
+      }
+    },
+    "openai/gpt-5.4": {
+      "inputUncached": 0.0000025,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": null,
+      "output": 0.000015,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.000005,
+        "cacheRead": 5e-7,
+        "cacheWrite": null,
+        "output": 0.0000225
+      }
+    },
+    "openai/gpt-5.4-mini": {
+      "inputUncached": 7.5e-7,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "output": 0.0000045,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.4-nano": {
+      "inputUncached": 2.0000000000000002e-7,
+      "cacheRead": 2e-8,
+      "cacheWrite": null,
+      "output": 0.00000125,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.4-pro": {
+      "inputUncached": 0.00003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00018,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard",
+      "longContext": {
+        "inputUncached": 0.00006,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "output": 0.00027
+      }
+    },
+    "openai/gpt-5.2": {
+      "inputUncached": 0.00000175,
+      "cacheRead": 1.75e-7,
+      "cacheWrite": null,
+      "output": 0.000014,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.2-pro": {
+      "inputUncached": 0.000021,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.000168,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.1": {
+      "inputUncached": 0.00000125,
+      "cacheRead": 1.25e-7,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5": {
+      "inputUncached": 0.00000125,
+      "cacheRead": 1.25e-7,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5-mini": {
+      "inputUncached": 2.5e-7,
+      "cacheRead": 2.5000000000000002e-8,
+      "cacheWrite": null,
+      "output": 0.000002,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5-nano": {
+      "inputUncached": 5.0000000000000004e-8,
+      "cacheRead": 5e-9,
+      "cacheWrite": null,
+      "output": 4.0000000000000003e-7,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5-pro": {
+      "inputUncached": 0.000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00012,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4.1": {
+      "inputUncached": 0.000002,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "output": 0.000008,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4.1-mini": {
+      "inputUncached": 4.0000000000000003e-7,
+      "cacheRead": 1.0000000000000001e-7,
+      "cacheWrite": null,
+      "output": 0.0000016000000000000001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4.1-nano": {
+      "inputUncached": 1.0000000000000001e-7,
+      "cacheRead": 2.5000000000000002e-8,
+      "cacheWrite": null,
+      "output": 4.0000000000000003e-7,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4o": {
+      "inputUncached": 0.0000025,
+      "cacheRead": 0.00000125,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4o-2024-05-13": {
+      "inputUncached": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.000015,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4o-mini": {
+      "inputUncached": 1.5e-7,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "output": 6e-7,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o1": {
+      "inputUncached": 0.000015,
+      "cacheRead": 0.0000075,
+      "cacheWrite": null,
+      "output": 0.00006,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o1-pro": {
+      "inputUncached": 0.00015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.0006,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o3-pro": {
+      "inputUncached": 0.00002,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00008,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o3": {
+      "inputUncached": 0.000002,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "output": 0.000008,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o4-mini": {
+      "inputUncached": 0.0000011,
+      "cacheRead": 2.75e-7,
+      "cacheWrite": null,
+      "output": 0.0000044,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/o3-mini": {
+      "inputUncached": 0.0000011,
+      "cacheRead": 5.5e-7,
+      "cacheWrite": null,
+      "output": 0.0000044,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4-turbo-2024-04-09": {
+      "inputUncached": 0.00001,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00003,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-4-0613": {
+      "inputUncached": 0.00003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.00006,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-3.5-turbo": {
+      "inputUncached": 5e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.0000015,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-3.5-turbo-0125": {
+      "inputUncached": 5e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.0000015,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-3.5-turbo-1106": {
+      "inputUncached": 0.000001,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.000002,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-3.5-turbo-instruct": {
+      "inputUncached": 0.0000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.000002,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/davinci-002": {
+      "inputUncached": 0.000002,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 0.000002,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/babbage-002": {
+      "inputUncached": 4.0000000000000003e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "output": 4.0000000000000003e-7,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.6-cyber": {
+      "inputUncached": 0.0000125,
+      "cacheRead": 0.00000125,
+      "cacheWrite": 0.000015625,
+      "output": 0.000075,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.5-cyber": {
+      "inputUncached": 0.0000125,
+      "cacheRead": 0.00000125,
+      "cacheWrite": null,
+      "output": 0.000075,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/chat-latest": {
+      "inputUncached": 0.000005,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "output": 0.00003,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.3-codex": {
+      "inputUncached": 0.00000175,
+      "cacheRead": 1.75e-7,
+      "cacheWrite": null,
+      "output": 0.000014,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-rosalind-research": {
+      "inputUncached": 0.000005,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "output": 0.000025,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5-search-api": {
+      "inputUncached": 0.00000125,
+      "cacheRead": 1.25e-7,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "provenance": "official-current-standard"
+    },
+    "openai/gpt-5.1-codex": {
+      "inputUncached": 0.00000125,
+      "cacheRead": 1.25e-7,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.1-codex",
+      "provenance": "official-current-standard",
+      "aliasOf": "gpt-5.1"
+    },
+    "openai/gpt-5.1-codex-max": {
+      "inputUncached": 0.00000125,
+      "cacheRead": 1.25e-7,
+      "cacheWrite": null,
+      "output": 0.00001,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-max",
+      "provenance": "official-current-standard",
+      "aliasOf": "gpt-5.1"
+    },
+    "openai/gpt-5.1-codex-mini": {
+      "inputUncached": 2.5e-7,
+      "cacheRead": 2.5000000000000002e-8,
+      "cacheWrite": null,
+      "output": 0.000002,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini",
+      "provenance": "official-current-standard",
+      "aliasOf": "gpt-5-mini"
+    },
+    "openai/gpt-5.2-codex": {
+      "inputUncached": 0.00000175,
+      "cacheRead": 1.75e-7,
+      "cacheWrite": null,
+      "output": 0.000014,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.2-codex",
+      "provenance": "official-current-standard",
+      "aliasOf": "gpt-5.2"
+    },
+    "deepseek/deepseek-v4.1-flash": {
+      "inputUncached": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "provenance": "official-current-standard"
+    },
+    "mimo/mimo-v2.5-pro": {
+      "inputUncached": 4.35e-7,
+      "output": 8.7e-7,
+      "cacheRead": 3.6e-9,
+      "cacheWrite": 0,
+      "source": "https://mimo.mi.com/models/mimo-v2.5-pro",
+      "provenance": "official-current-standard"
+    },
+    "mimo/mimo-v2.5": {
+      "inputUncached": 1.4e-7,
+      "output": 2.8e-7,
+      "cacheRead": 2.8e-9,
+      "cacheWrite": 0,
+      "source": "https://mimo.mi.com/models/en-US/mimo-v2.5",
+      "provenance": "official-current-standard"
+    }
+  },
+  "sha256": "ab20baad7c408dfdeeb21b3523ea9d0c68abc44c5c3c282ffa051e53f555fa24"
+}

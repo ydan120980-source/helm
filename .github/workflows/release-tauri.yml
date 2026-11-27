@@ -1,0 +1,249 @@
+name: release-tauri
+
+# Draft-only Helm Tauri Windows x64 NSIS release workflow with SignPath Foundation support.
+# Never auto-publishes; owner reviews and publishes the draft on GitHub Releases.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to build, e.g. v0.1.9 or v0.1.9-preview.16'
+        required: true
+      manual_preview:
+        description: 'Build manual preview without Tauri updater manifest (true) or full updater release with latest-tauri.json (false)'
+        type: boolean
+        default: true
+      signing_provider:
+        description: 'Windows Authenticode provider: signpath (SignPath Foundation), custom (WINDOWS_SIGN_COMMAND/THUMBPRINT), or unsigned'
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - signpath
+          - custom
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-tauri-${{ github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  package-tauri:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.1'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install JS dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Verify UI and Rust workspace
+        shell: pwsh
+        run: |
+          npm run typecheck:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/m1/stage-tauri-reader.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace --locked -j 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Confirm tag matches Tauri version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:MANUAL_PREVIEW -ne 'true' -and $tag -ne "v$version") {
+            Write-Error "tag $tag does not match src-tauri/tauri.conf.json version $version"
+            exit 1
+          }
+          Write-Host "Building Helm Tauri for tag $tag (manual_preview=$env:MANUAL_PREVIEW)"
+
+      - name: Build Helm Tauri NSIS installer
+        id: build
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
+          SIGNING_PROVIDER: ${{ inputs.signing_provider }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          QUOTADOCK_UPDATER_PUBLIC_KEY: ${{ vars.QUOTADOCK_UPDATER_PUBLIC_KEY }}
+          WINDOWS_SIGN_COMMAND: ${{ inputs.signing_provider == 'custom' && secrets.WINDOWS_SIGN_COMMAND || '' }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_CERTIFICATE_THUMBPRINT || '' }}
+          WINDOWS_TIMESTAMP_URL: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_TIMESTAMP_URL || '' }}
+        run: |
+          $targetDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'helm-tauri-target') -Force
+          $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
+          $argsList = @('-TargetDir', $targetDir.FullName, '-OutputDirectory', $outDir)
+          if ($env:SIGNING_PROVIDER -eq 'custom') {
+            $argsList += '-RequireAuthenticode'
+          }
+          if ($env:MANUAL_PREVIEW -eq 'true') {
+            $argsList += '-ManualPreview'
+            $tagVer = $env:RELEASE_TAG.TrimStart('v')
+            $baseVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($tagVer -ne $baseVer) {
+              $argsList += @('-PreviewVersion', $tagVer)
+            }
+          }
+          & scripts/m1/package-tauri-release-windows.ps1 @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipt = Get-Content (Join-Path $outDir 'nsis-receipt.json') -Raw | ConvertFrom-Json
+          $installerPath = Join-Path $outDir $receipt.installer
+          "installer_name=$($receipt.installer)" >> $env:GITHUB_OUTPUT
+          "installer_path=$installerPath" >> $env:GITHUB_OUTPUT
+          "release_version=$($receipt.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Upload unsigned installer artifact for SignPath
+        id: upload-unsigned
+        if: ${{ inputs.signing_provider == 'signpath' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-unsigned-installer
+          path: ${{ steps.build.outputs.installer_path }}
+          retention-days: 7
+
+      - name: Sign installer via SignPath Foundation
+        if: ${{ inputs.signing_provider == 'signpath' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'helm' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'nsis-installer' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/helm-tauri-signed
+
+      - name: Verify SignPath signature and refresh receipt
+        if: ${{ inputs.signing_provider == 'signpath' }}
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
+          $signedDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-signed'
+          $receiptPath = Join-Path $outDir 'nsis-receipt.json'
+          $receipt = Get-Content $receiptPath -Raw | ConvertFrom-Json
+          $signedFiles = @(Get-ChildItem -LiteralPath $signedDir -Recurse -Filter '*-setup.exe' -File)
+          if ($signedFiles.Count -ne 1) {
+            Write-Error "Expected exactly 1 signed installer in $signedDir, found $($signedFiles.Count)"
+            exit 1
+          }
+          $destPath = Join-Path $outDir $receipt.installer
+          Copy-Item -LiteralPath $signedFiles[0].FullName -Destination $destPath -Force
+          $authSig = Get-AuthenticodeSignature -LiteralPath $destPath
+          if ([string]$authSig.Status -ne 'Valid') {
+            Write-Error "SignPath Authenticode verification failed: $($authSig.Status)"
+            exit 1
+          }
+          # Remove any pre-SignPath .sig so the final Tauri updater signature is computed strictly over the signed .exe.
+          $staleSig = "$destPath.sig"
+          if (Test-Path -LiteralPath $staleSig) { Remove-Item -LiteralPath $staleSig -Force }
+          $fileInfo = Get-Item -LiteralPath $destPath
+          $receipt.authenticodeMode = 'signpath'
+          $receipt.authenticodeStatus = [string]$authSig.Status
+          $receipt.authenticodeSubject = if ($authSig.SignerCertificate) { $authSig.SignerCertificate.Subject } else { $null }
+          $receipt.authenticodeThumbprint = if ($authSig.SignerCertificate) { $authSig.SignerCertificate.Thumbprint } else { $null }
+          $receipt.authenticodeTimestamped = [bool]($null -ne $authSig.TimeStamperCertificate)
+          $receipt.bytes = $fileInfo.Length
+          $receipt.sha256 = (Get-FileHash -LiteralPath $destPath).Hash.ToLowerInvariant()
+          $receipt.sizeGate = $fileInfo.Length -le 15MB
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8NoBOM
+          if (-not $receipt.sizeGate) {
+            Write-Error "Signed installer exceeded 15 MB size gate: $($fileInfo.Length) bytes"
+            exit 1
+          }
+
+      - name: Sign final installer for Tauri Updater and write latest-tauri.json
+        if: ${{ !inputs.manual_preview }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          SIGNING_PROVIDER: ${{ inputs.signing_provider }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
+          $receipt = Get-Content (Join-Path $outDir 'nsis-receipt.json') -Raw | ConvertFrom-Json
+          $installerPath = Join-Path $outDir $receipt.installer
+          $sigPath = "$installerPath.sig"
+          # After SignPath modifies the .exe bytes, re-sign the finalized binary with Tauri Ed25519 + --app-version.
+          if ($env:SIGNING_PROVIDER -eq 'signpath' -or -not (Test-Path -LiteralPath $sigPath)) {
+            npx.cmd --yes @tauri-apps/cli@2.12.6 signer sign --app-version $receipt.version $installerPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path -LiteralPath $sigPath) -or (Get-Item -LiteralPath $sigPath).Length -eq 0) {
+            Write-Error "Missing or empty updater signature: $sigPath"
+            exit 1
+          }
+          $repoCfg = Get-Content src/m1/release-repo.json -Raw | ConvertFrom-Json
+          $manifest = [ordered]@{
+            version = $receipt.version
+            notes = "Helm $($receipt.version) Windows x64"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = [ordered]@{
+                signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
+                url = "https://github.com/$($repoCfg.owner)/$($repoCfg.repo)/releases/download/$($env:RELEASE_TAG)/$([Uri]::EscapeDataString($receipt.installer))"
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $outDir 'latest-tauri.json') -Encoding utf8NoBOM
+
+      - name: Create or update draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = $tag.TrimStart('v')
+          $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
+          $receipt = Get-Content (Join-Path $outDir 'nsis-receipt.json') -Raw | ConvertFrom-Json
+          $assets = @((Join-Path $outDir $receipt.installer), (Join-Path $outDir 'nsis-receipt.json'))
+          foreach ($extra in @("$($receipt.installer).sig", 'latest-tauri.json')) {
+            $candidate = Join-Path $outDir $extra
+            if (Test-Path -LiteralPath $candidate) { $assets += $candidate }
+          }
+          $state = gh release view $tag --json isDraft --jq '.isDraft' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($state -ne 'true') {
+              Write-Error "$tag is already published; refusing to replace a published release."
+              exit 1
+            }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $authNote = if ($receipt.authenticodeStatus -eq 'Valid') {
+              'Windows Authenticode 已签名并附时间戳（SignPath Foundation / 受信任代码签名证书）。'
+            } else {
+              'Windows Authenticode 尚未签名（SmartScreen 可能提示）。'
+            }
+            $notes = if ($env:MANUAL_PREVIEW -eq 'true') {
+              "Helm Windows x64 预览版（Tauri NSIS）。$authNote 请核对 nsis-receipt.json 中的 SHA-256 后安装。"
+            } else {
+              "Helm Windows x64 Tauri NSIS 正式构建，包含已签名更新清单 latest-tauri.json 与 .sig。$authNote"
+            }
+            $createArgs = @($tag) + $assets + @('--verify-tag', '--draft', '--title', "Helm $version", '--notes', $notes)
+            if ($version -like '*-*') { $createArgs += '--prerelease' }
+            gh release create @createArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

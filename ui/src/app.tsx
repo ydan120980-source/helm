@@ -1,0 +1,299 @@
+import { memo, useDeferredValue, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { IconBrandGithub, IconCloudUpload, IconCommand, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
+import { Segmented } from "@ui/kit";
+import { useShell, viewNames } from "./app-store";
+import { Navigation, QuotaFilters } from "./app-navigation";
+import { ago, useCollection, useShellBehavior } from "./app-shell";
+import { reducedFade, sidebarPopover } from "./design/motion";
+import { useKitMotion } from "./kit/motion-mode";
+import { SettingsPage } from "./pages/settings";
+import { QuotaPage, QuotaAfter } from "./pages/quota";
+import { TitleReadout } from "./pages/widgets";
+import { PageSummary } from "./pages/summary";
+import { ProjectsPage } from "./pages/projects";
+import { StatsPage } from "./pages/stats";
+import { SessionsPage } from "./pages/sessions";
+import { SourcesPage } from "./pages/sources";
+import { QuickSwitch } from "./pages/sessions/quick-switch";
+import { githubActions, useGithub } from "./data/github-host";
+import { projectNavigation } from "./data/project-host";
+import { updateActions, useUpdate } from "./data/update-host";
+
+const Quota = memo(QuotaPage), AfterQuota = memo(QuotaAfter), Stats = memo(StatsPage), Projects = memo(ProjectsPage);
+const Sessions = memo(SessionsPage), Sources = memo(SourcesPage), Settings = memo(SettingsPage);
+const Readout = memo(TitleReadout), Summary = memo(PageSummary);
+function Image({ name }: { name: string }) { return <img src={"assets/ui/" + name + ".svg"} alt="" />; }
+
+type TodayPulse = { tokens: string; cost: string; activeAgents: number };
+function readTodayPulse(): TodayPulse {
+  try {
+    const view = window.usageHost?.get()?.view;
+    if (!view) return { tokens: "—", cost: "—", activeAgents: 0 };
+    return {
+      tokens: view.today.tokens ?? "—",
+      cost: view.today.price?.lower ?? "—",
+      activeAgents: view.today.clients?.length ?? 0,
+    };
+  } catch {
+    return { tokens: "—", cost: "—", activeAgents: 0 };
+  }
+}
+
+function Brand() {
+  return <a href="#" className="brand" aria-label="Helm">
+    <span className="brand-wordmark" aria-hidden="true">
+      <span className="brand-glyph-h">H</span><span className="brand-glyph-rest">elm</span>
+      <span className="brand-rule" />
+    </span>
+  </a>;
+}
+/** One production root. Existing data hosts publish facts; React owns the shell
+ * and directly composes the pages. data-ui-root below is a CSS scope only. */
+export function App() {
+  const state = useShell(), shell = useShellBehavior(state.view, state.ready, state.dark), collection = useCollection(state.ready);
+  const lastSummaryView = useRef(state.view);
+  if (state.view !== "settings" && state.view !== "projects") lastSummaryView.current = state.view;
+  const activeSummaryView = (state.view === "settings" || state.view === "projects") ? lastSummaryView.current : state.view;
+  // The sidebar and page commit immediately. Keep previous summary content visible until the
+  // next view finishes preparing so switching views never flashes an empty panel.
+  const summaryView = useDeferredValue(activeSummaryView);
+  const summaryOpen = shell.dock || shell.float;
+  useEffect(() => {
+    if (shell.float && state.view !== "settings" && state.view !== "projects" && summaryView === state.view) {
+      document.querySelector<HTMLElement>('#summaryPanel button, #summaryPanel [href], #summaryPanel [tabindex]:not([tabindex="-1"])')?.focus();
+    }
+  }, [shell.float, state.view, summaryView]);
+  const [scrolled, setScrolled] = useState(false);
+  const githubState = useGithub().state;
+  const github = githubState.connection, ghSync = githubState.sync;
+  const bound = github.status === "connected" || github.status === "expired";
+  const updateState = useUpdate().state;
+  const hasCustomName = Boolean(state.profile.name && state.profile.name.trim() && state.profile.name.trim() !== "本机用户");
+  const profile = bound
+    ? {
+        ...state.profile,
+        name: hasCustomName ? state.profile.name : (github.name || github.login || state.profile.name),
+        photo: state.profile.photo ?? github.avatar ?? null,
+      }
+    : state.profile;
+  const { full } = useKitMotion();
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [pulse, setPulse] = useState<TodayPulse>(() => readTodayPulse());
+  const [themePref, setThemePref] = useState<string>(() => window.settingsHost?.theme.get() ?? "system");
+  const accountAnchorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const syncPulse = () => setPulse(readTodayPulse());
+    syncPulse();
+    window.addEventListener("usage-host-change", syncPulse);
+    return () => window.removeEventListener("usage-host-change", syncPulse);
+  }, [state.ready]);
+  useEffect(() => {
+    if (accountMenuOpen) {
+      setPulse(readTodayPulse());
+      setThemePref(window.settingsHost?.theme.get() ?? (state.dark ? "dark" : "light"));
+    }
+  }, [accountMenuOpen, state.dark]);
+  useEffect(() => { setAccountMenuOpen(false); }, [state.view]);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!accountAnchorRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); setAccountMenuOpen(false); }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => { document.removeEventListener("pointerdown", onPointerDown); window.removeEventListener("keydown", onKeyDown, true); };
+  }, [accountMenuOpen]);
+  const status = !collection ? null : !collection.enabled ? ["paused", "采集已暂停", "历史统计保留；在 Agent 管理或设置中恢复采集"] : collection.collecting ?
+    ["busy", "正在采集…", "正在读取本机的用量记录"] : collection.checkedAt ?
+      ["ok", "已采集 · " + ago(collection.checkedAt), "最近一次采集完成于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
+      ["idle", "尚未采集", "还没有完成过一次采集"];
+  const editProfile = () => window.settingsUi?.openProfile();
+  const openAccountSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("account"); };
+  const openAboutSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("about"); };
+  const setTheme = (next: "light" | "dark" | "system") => {
+    window.settingsHost?.theme.set(next);
+    setThemePref(next);
+  };
+  const updateHasNotice = updateState.status === "available" || updateState.status === "downloaded";
+  const updateLabel = updateState.status === "downloaded"
+    ? "重启并更新 " + (updateState.latest?.version ?? "")
+    : updateState.status === "available"
+      ? "发现新版本 " + (updateState.latest?.version ?? "")
+      : updateState.status === "checking"
+        ? "正在检查更新…"
+        : updateState.status === "downloading"
+          ? `下载更新 ${Math.round(updateState.progress?.percent ?? 0)}%`
+          : updateState.status === "latest"
+            ? "已是最新版本"
+            : "检查应用更新";
+  const sidebarSub = bound && github.login
+    ? "@" + github.login + (ghSync.enabled ? " · 已开启同步" : "")
+    : pulse.cost !== "—"
+      ? "今日 " + pulse.cost
+      : "快捷中心";
+
+  const theme = <button id="theme" className={shell.integrated ? "icon-button window-icon" : "icon-button"} aria-label={state.dark ? "切换浅色外观" : "切换深色外观"}
+    onClick={() => window.settingsHost?.theme.set(state.dark ? "light" : "dark")}><Image name={state.dark ? "moon" : "sun"} /></button>;
+  const badge = <span id="dataBadge" className="preview-badge" hidden={state.notice.hidden} role={state.notice.role ?? "status"} title={state.notice.title}
+    data-message={state.notice.attention ? state.notice.text : undefined}>{state.notice.attention ? <><span>{state.notice.text}</span><button type="button" className="text-button" data-attention-open="sources" onClick={event => { event.stopPropagation(); window.sourcesUi?.openAttention?.("sources"); }}>查看原因</button></> : state.notice.text}</span>;
+  return <>
+    <a className="skip" href="#main">跳至内容</a>
+    {state.ready ? <QuickSwitch /> : null}
+    <header id="appTitlebar" className="app-titlebar" hidden={!shell.integrated} aria-label="应用工具栏"><div className="app-titlebar-inner">
+      <button id="windowSidebar" className="window-icon" aria-label="显示或隐藏侧栏" aria-expanded={!shell.collapsed}
+        title={shell.collapsed ? "展开侧栏 (Ctrl+B)" : "收起侧栏 (Ctrl+B)"} onClick={shell.toggleSidebar}><Image name="layout-sidebar" /></button>
+      <button id="windowBack" className="window-icon" aria-label="后退" title="后退 (Alt+←)" disabled={shell.historyIndex === 0} onClick={() => shell.travel(-1)}><Image name="arrow-left" /></button>
+      <button id="windowForward" className="window-icon" aria-label="前进" title="前进 (Alt+→)" disabled={shell.historyIndex === shell.historyLength - 1} onClick={() => shell.travel(1)}><Image name="arrow-right" /></button>
+      <span className="window-title shell-crumb"><span className="shell-crumb-app">Helm</span><span aria-hidden="true" className="shell-crumb-sep">/</span><span id="windowPage">{state.view === "stats" ? "统计 · " + (state.statsTab === "cost" ? "费用" : state.statsTab === "logs" ? "请求日志" : "用量") : viewNames[state.view]}</span></span>
+      <span id="titlebarPageStart" className="titlebar-page" data-ui-root="" />
+      <div className="titlebar-tools">
+        <span className="titlebar-readout" data-ui-root="" data-page-root="title-readout">{state.ready ? <Readout /> : null}</span>
+        {shell.integrated ? badge : null}
+        <button id="collectionStatus" className="titlebar-status" hidden={!status || !state.notice.hidden} data-tone={status?.[0]}
+          title={status ? status[2] + " · 打开Agent 管理" : undefined} aria-label={status ? "采集状态：" + status[1] : undefined} onClick={() => shell.navigate("sources")}><i aria-hidden="true" /><span>{status?.[1]}</span></button>
+        {shell.integrated ? theme : null}
+        <button id="windowQuick" className="window-icon" aria-label="快速切换" title="快速切换 (Ctrl+K)" onClick={() => window.dispatchEvent(new Event("quick-switch"))}><Image name="search" /></button>
+        <button id="windowMenu" className="window-icon" aria-label="更多操作" title="更多操作" onClick={() => { void window.windowBridge?.menu("app").catch(() => {}); }}><Image name="dots" /></button>
+        <span id="titlebarPageEnd" className="titlebar-page" data-ui-root="" />
+        <button id="windowSummary" className="window-icon window-summary" aria-label={shell.attention.count ? "概要 · " + shell.attention.label : "概要"} aria-pressed={shell.dock || shell.float} aria-keyshortcuts="Control+Shift+B"
+          aria-controls="summaryPanel" title={(shell.dock || shell.float ? "隐藏概要" : "显示概要") + " (Ctrl+Shift+B)"} hidden={!shell.integrated || !shell.summaryOffered} onClick={shell.toggleSummary}>
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" stroke="currentColor" strokeWidth="1.5" /><path className="window-summary-pane" d="M9.5 3.5h2.25A1.75 1.75 0 0 1 13.5 5.25v5.5a1.75 1.75 0 0 1-1.75 1.75H9.5z" fill="currentColor" /></svg>
+          <span className="window-summary-label">概要</span><span className="window-badge" hidden={!shell.attention.count} /></button>
+      </div>
+    </div></header>
+    <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
+      <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
+      <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={shell.navigate} />
+      <div className="top-actions" ref={accountAnchorRef}>
+        <AnimatePresence>
+          {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
+            initial={full ? { opacity: 0, y: 4 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            exit={full ? { opacity: 0, y: 3 } : undefined}
+            transition={full ? sidebarPopover : reducedFade}>
+            <div className="sidebar-hub-header">
+              <span className="profile-avatar sidebar-avatar" data-tone={profile.tone}>
+                {profile.photo ? <img src={profile.photo} alt="" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
+              </span>
+              <span className="sidebar-account-meta">
+                <strong>{profile.name}</strong>
+                <span title={bound && github.login ? "@" + github.login + " · GitHub" : "本地账户"}>
+                  {bound && github.login ? "@" + github.login + (github.status === "expired" ? " · 需重新授权" : " · GitHub") : "本地账户"}
+                </span>
+              </span>
+              <button type="button" className="sidebar-hub-link" onClick={openAccountSettings}>
+                {bound ? "账号 ›" : "连接 ›"}
+              </button>
+            </div>
+            <button type="button" className="sidebar-hub-summary" onClick={() => { setAccountMenuOpen(false); shell.navigate("stats"); }}>
+              <span className="sidebar-hub-metric">
+                <span>今日 Token</span>
+                <strong>{pulse.tokens}</strong>
+              </span>
+              <span className="sidebar-hub-sep" aria-hidden="true" />
+              <span className="sidebar-hub-metric">
+                <span>今日估算</span>
+                <strong>{pulse.cost}</strong>
+              </span>
+            </button>
+            <div className="sidebar-account-divider" role="separator" />
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">刷新本地采集</span>
+              <span className="sidebar-account-count">{status?.[0] === "busy" ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
+            </button>
+            {bound && ghSync.enabled && ghSync.repository ? (
+              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
+                <span className="sidebar-account-icon" aria-hidden="true"><IconCloudUpload size={15} stroke={1.75} /></span>
+                <span className="sidebar-account-label">{ghSync.status === "syncing" ? "正在同步…" : "同步到私有仓库"}</span>
+                <span className="sidebar-account-count">{ghSync.status === "ok" ? "已同步" : ghSync.status === "error" ? "失败" : ""}</span>
+              </button>
+            ) : null}
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+              setAccountMenuOpen(false);
+              if (bound) {
+                projectNavigation.setTab("github");
+                shell.navigate("projects");
+              } else {
+                openAccountSettings();
+              }
+            }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconBrandGithub size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">{bound ? "GitHub 仓库维护" : "连接 GitHub 账号"}</span>
+              {bound && githubState.repoCatalog ? <span className="sidebar-account-count">{githubState.repoCatalog.length + " 仓库"}</span> : null}
+            </button>
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+              if (updateState.status === "downloaded") { setAccountMenuOpen(false); void updateActions.install(); }
+              else if (updateState.status === "available") { openAboutSettings(); }
+              else { openAboutSettings(); void updateActions.check(); }
+            }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconDownload size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">{updateLabel}</span>
+              {updateHasNotice ? <span className="sidebar-account-count" data-warn="true">新版本</span> : <span className="sidebar-account-shortcut">{updateState.current ?? ""}</span>}
+            </button>
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); window.dispatchEvent(new Event("quick-switch")); }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconCommand size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">快速切换</span>
+              <span className="sidebar-account-shortcut">Ctrl+K</span>
+            </button>
+            <div className="sidebar-account-divider" role="separator" />
+            <div className="sidebar-hub-theme-wrap" data-ui-root="">
+              <Segmented
+                value={themePref}
+                onChange={next => setTheme(next as "light" | "dark" | "system")}
+                aria-label="外观主题"
+                items={[
+                  { value: "light", label: "浅色" },
+                  { value: "dark", label: "深色" },
+                  { value: "system", label: "自动" },
+                ]}
+              />
+            </div>
+            <div className="sidebar-account-divider" role="separator" />
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); editProfile(); }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconPencil size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">自定义资料</span>
+            </button>
+          </motion.div> : null}
+        </AnimatePresence>
+        <div className="sidebar-profile" data-open={accountMenuOpen ? "true" : undefined} onClick={() => setAccountMenuOpen(open => !open)}>
+          <button id="profileAvatar" className="profile-avatar sidebar-avatar" aria-label="账户与快捷中心" aria-expanded={accountMenuOpen} data-tone={profile.tone} onClick={event => { event.stopPropagation(); setAccountMenuOpen(open => !open); }}>
+            {profile.photo ? <img src={profile.photo} alt="个人头像" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
+            {updateHasNotice ? <i className="sidebar-avatar-dot" aria-hidden="true" /> : null}
+          </button>
+          <div className="sidebar-identity">
+            <strong id="profileName">{profile.name}</strong>
+            <span className="sidebar-identity-sub">{sidebarSub}</span>
+            <p id="profileBio" hidden>{profile.bio}</p>
+            <p className="profile-meta" hidden>历史覆盖 <span id="historyStart">{state.historyStart}</span><span>·</span><span id="updated">{state.updated}</span></p>
+          </div>
+          <button id="editProfile" className="icon-button profile-edit" aria-label="编辑资料" title="自定义资料" onClick={event => { event.stopPropagation(); setAccountMenuOpen(false); editProfile(); }}><Image name="pencil" /></button>
+        </div>
+        {!shell.integrated ? <>{badge}{theme}</> : null}
+        <span className="local-badge" hidden><Image name="shield-lock" />仅本地</span>
+      </div>
+    </div></header>
+    <main id="main" tabIndex={-1} data-current-view={state.view}>
+      <section id="quota" hidden={state.view !== "quota"} data-motion-surface="page">
+        <div data-ui-root="" data-page-root="quota">{state.ready ? <Quota /> : null}</div>
+        <div id="quotaCardsBar" className="quota-cards-bar" hidden>{state.ready ? <QuotaFilters /> : null}</div>
+        <div id="quotaCards" className="quota-grid" aria-label="已连接的额度" />
+        <p id="quotaHiddenLine" className="quota-hidden-line" hidden />
+        <div data-ui-root="" data-page-root="quota-after">{state.ready ? <AfterQuota /> : null}</div>
+      </section>
+      <section id="stats" hidden={state.view !== "stats"} data-motion-surface="page"><div data-ui-root="" data-page-root="stats">{state.ready ? <Stats /> : null}</div></section>
+      <section id="projects" hidden={state.view !== "projects"} data-motion-surface="page"><div data-ui-root="" data-page-root="projects">{state.ready ? <Projects /> : null}</div></section>
+      <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready ? <Sessions /> : null}</div></section>
+      <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready ? <Sources /> : null}</div></section>
+      <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready ? <Settings /> : null}</div></section>
+      <footer hidden><span>Helm · 本地 AI Agent 工作台</span><span id="collectionState">{state.collectionState}</span></footer>
+    </main>
+    <div id="panelFrame" className="panel-frame" aria-hidden="true" />
+    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen} onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative" data-ui-root="" data-page-root="widgets">{state.ready ? <Summary view={summaryView} /> : null}</div></aside>
+    <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
+  </>;
+}

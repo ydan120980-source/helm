@@ -1,0 +1,929 @@
+use super::{main_window_app, Reader};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{Manager, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use usage_engine::project_workspace::{
+    self, project_id_for_key, CreatePrRequest, GitInspectOptions, GitState, GithubInspectOptions,
+    WorktreeCreateRequest,
+};
+use usage_engine::store_io::atomic;
+
+#[derive(Clone)]
+struct RegisteredProject {
+    id: String,
+    root: PathBuf,
+    main_worktree_path: PathBuf,
+    worktrees_by_id: HashMap<String, PathBuf>,
+    member_dirs: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+struct CachedGitSummary {
+    state_stamp: u64,
+    cached_at: Instant,
+    main_worktree_path: PathBuf,
+    worktrees_by_id: HashMap<String, PathBuf>,
+    worktree_paths: Vec<String>,
+    worktree_count: usize,
+    dirty_count: usize,
+    conflict_count: usize,
+    branch: Option<String>,
+    ahead: usize,
+    behind: usize,
+    remote_repo: Option<String>,
+}
+
+impl CachedGitSummary {
+    fn from_git_state(g: &GitState, fallback_root: &Path, state_stamp: u64) -> Self {
+        let mut worktrees_by_id = HashMap::new();
+        let mut worktree_paths = Vec::new();
+        let mut dirty_count = 0usize;
+        let main_worktree_path = g
+            .worktrees
+            .first()
+            .map(|w| PathBuf::from(&w.path))
+            .unwrap_or_else(|| fallback_root.to_path_buf());
+        for wt in &g.worktrees {
+            worktrees_by_id.insert(wt.id.clone(), PathBuf::from(&wt.path));
+            worktree_paths.push(wt.path.clone());
+            dirty_count += wt.dirty_files.len();
+        }
+        let active_wt = g
+            .active_worktree_id
+            .as_deref()
+            .and_then(|aid| g.worktrees.iter().find(|w| w.id == aid))
+            .or_else(|| g.worktrees.first());
+        let (branch, ahead, behind) = if let Some(awt) = active_wt {
+            (awt.branch.clone(), awt.ahead, awt.behind)
+        } else {
+            (None, 0, 0)
+        };
+        Self {
+            state_stamp,
+            cached_at: Instant::now(),
+            main_worktree_path,
+            worktrees_by_id,
+            worktree_paths,
+            worktree_count: g.worktrees.len(),
+            dirty_count,
+            conflict_count: g.conflicts.len(),
+            branch,
+            ahead,
+            behind,
+            remote_repo: g.remote_repo.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ProjectHost {
+    registry: Mutex<HashMap<String, RegisteredProject>>,
+    git_cache: Mutex<HashMap<String, CachedGitSummary>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FileDiffOptions {
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub staged: bool,
+    pub commit: Option<String>,
+}
+
+fn read_saved_roots(file: &Path) -> Vec<PathBuf> {
+    let Ok(text) = fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    parsed["projects"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_manual_roots(file: &Path, list: &[PathBuf]) -> Result<(), String> {
+    let values: Vec<String> = list
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    atomic(file, &json!({ "projects": values }), false).map_err(|_| "PROJECT_PATH_REJECTED".to_owned())
+}
+
+struct Candidate {
+    dir: PathBuf,
+    manual: bool,
+    session: bool,
+    latest_session_at: Option<String>,
+}
+
+struct Group {
+    key: String,
+    common_dir: Option<String>,
+    dirs: Vec<Candidate>,
+    manual: bool,
+    session: bool,
+    latest_session_at: Option<String>,
+}
+
+fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
+    let manual_file = reader.usage_dir.join("workspace-projects.json");
+    let inventory_file = reader.usage_dir.join("agent-projects.json");
+    let manual = read_saved_roots(&manual_file);
+    let inventory_roots = read_saved_roots(&inventory_file);
+
+    let session_entries: Vec<(String, String)> = reader
+        .with_store(|store| {
+            let list = store.session_list(&json!({"range": "all"}))?;
+            Ok(list
+                .sessions
+                .into_iter()
+                .filter_map(|row| row.cwd.map(|cwd| (cwd, row.end)))
+                .collect())
+        })
+        .unwrap_or_default();
+
+    let mut candidates: HashMap<String, Candidate> = HashMap::new();
+    let mut register_dir = |dir: PathBuf, is_manual: bool, session_at: Option<String>| {
+        if !dir.is_absolute() || !dir.is_dir() {
+            return;
+        }
+        let norm = project_workspace::normalize_path(&dir);
+        candidates
+            .entry(norm)
+            .and_modify(|c| {
+                if is_manual {
+                    c.manual = true;
+                } else {
+                    c.session = true;
+                }
+                if let Some(ref ts) = session_at {
+                    if c.latest_session_at.as_ref().is_none_or(|prev| ts > prev) {
+                        c.latest_session_at = Some(ts.clone());
+                    }
+                }
+            })
+            .or_insert(Candidate {
+                dir,
+                manual: is_manual,
+                session: !is_manual,
+                latest_session_at: session_at,
+            });
+    };
+
+    for dir in manual {
+        register_dir(dir, true, None);
+    }
+    for dir in inventory_roots {
+        register_dir(dir, true, None);
+    }
+    for (cwd, end) in session_entries {
+        register_dir(PathBuf::from(cwd), false, Some(end));
+    }
+
+    let mut sorted_candidates: Vec<(String, Candidate)> = candidates.into_iter().collect();
+    sorted_candidates.sort_by(|a, b| {
+        b.1.manual
+            .cmp(&a.1.manual)
+            .then_with(|| b.1.latest_session_at.cmp(&a.1.latest_session_at))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut groups: HashMap<String, Group> = HashMap::new();
+    for (norm, item) in sorted_candidates {
+        let common_dir = project_workspace::git_common_dir(&item.dir);
+        let group_key = if let Some(ref cd) = common_dir {
+            format!("git:{cd}")
+        } else {
+            format!("dir:{norm}")
+        };
+        let entry = groups.entry(group_key.clone()).or_insert(Group {
+            key: group_key,
+            common_dir,
+            dirs: Vec::new(),
+            manual: false,
+            session: false,
+            latest_session_at: None,
+        });
+        if item.manual {
+            entry.manual = true;
+        }
+        if item.session {
+            entry.session = true;
+        }
+        if let Some(ref ts) = item.latest_session_at {
+            if entry.latest_session_at.as_ref().is_none_or(|prev| ts > prev) {
+                entry.latest_session_at = Some(ts.clone());
+            }
+        }
+        entry.dirs.push(item);
+    }
+
+    let mut sorted_groups: Vec<Group> = groups.into_values().collect();
+    sorted_groups.sort_by(|a, b| {
+        b.manual
+            .cmp(&a.manual)
+            .then_with(|| b.latest_session_at.cmp(&a.latest_session_at))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    let cached_snapshot: HashMap<String, CachedGitSummary> = reader
+        .projects
+        .git_cache
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let mut next_registry = HashMap::new();
+    let mut next_cache_updates: Vec<(String, CachedGitSummary)> = Vec::new();
+    let mut rows = Vec::new();
+    let mut sort_keys: Vec<(usize, usize, bool, String, String, Value)> = Vec::new();
+    // Only run synchronous git subprocess inspection during list discovery for tiny
+    // synthetic/single-repo workspaces (<= 3 groups). On real multi-project machines,
+    // pure-filesystem fast_git_summary returns the full list in <50ms, and opening a
+    // project immediately populates full Git/conflict state via projects_inspect_git.
+    let eager_git_list = sorted_groups.len() <= 3;
+
+    for mut group in sorted_groups {
+        group.dirs.sort_by(|a, b| {
+            b.manual
+                .cmp(&a.manual)
+                .then_with(|| a.dir.as_os_str().len().cmp(&b.dir.as_os_str().len()))
+                .then_with(|| a.dir.cmp(&b.dir))
+        });
+        let mut root = group.dirs[0].dir.clone();
+        let id = project_id_for_key(&group.key);
+        let fast = group
+            .common_dir
+            .as_deref()
+            .and_then(|cd| project_workspace::fast_git_summary(cd, &root, &id));
+        if let Some(ref f) = fast {
+            if f.root.is_dir() {
+                root = f.root.clone();
+            }
+        }
+
+        let state_stamp = fast.as_ref().map_or(0, |f| f.state_stamp);
+        let fresh_cached = cached_snapshot.get(&id).filter(|c| {
+            c.state_stamp == state_stamp && c.cached_at.elapsed() < Duration::from_secs(30)
+        });
+
+        let should_full_inspect = eager_git_list
+            && group.common_dir.is_some()
+            && fresh_cached.is_none();
+
+        let summary: Option<CachedGitSummary> = if let Some(c) = fresh_cached {
+            Some(c.clone())
+        } else if should_full_inspect {
+            let first = project_workspace::inspect_project_git(
+                &root,
+                &id,
+                &GitInspectOptions {
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            );
+            let final_git = if first.is_git && !first.worktrees.is_empty() {
+                let main_p = PathBuf::from(&first.worktrees[0].path);
+                if main_p.is_dir() {
+                    let changed = project_workspace::normalize_path(&main_p)
+                        != project_workspace::normalize_path(&root);
+                    root = main_p;
+                    if changed {
+                        project_workspace::inspect_project_git(
+                            &root,
+                            &id,
+                            &GitInspectOptions {
+                                limit: Some(1),
+                                ..Default::default()
+                            },
+                        )
+                    } else {
+                        first
+                    }
+                } else {
+                    first
+                }
+            } else {
+                first
+            };
+            if final_git.is_git {
+                let built = CachedGitSummary::from_git_state(&final_git, &root, state_stamp);
+                next_cache_updates.push((id.clone(), built.clone()));
+                Some(built)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut worktrees_by_id = HashMap::new();
+        let mut worktree_paths: Vec<String> = Vec::new();
+        let mut dirty_count = 0usize;
+        let mut conflict_count = 0usize;
+        let mut wt_count = 0usize;
+        let mut branch: Option<String> = None;
+        let mut ahead = 0usize;
+        let mut behind = 0usize;
+        let mut remote_repo: Option<String> = None;
+        let mut is_git = false;
+        let mut main_worktree_path = root.clone();
+
+        if let Some(s) = summary {
+            is_git = true;
+            wt_count = s.worktree_count;
+            dirty_count = s.dirty_count;
+            conflict_count = s.conflict_count;
+            branch = s.branch;
+            ahead = s.ahead;
+            behind = s.behind;
+            remote_repo = s.remote_repo;
+            main_worktree_path = s.main_worktree_path;
+            worktrees_by_id = s.worktrees_by_id;
+            worktree_paths = s.worktree_paths;
+        } else if let Some(f) = fast {
+            is_git = true;
+            wt_count = f.worktree_count;
+            branch = f.branch;
+            remote_repo = f.remote_repo;
+            main_worktree_path = f.root;
+            worktrees_by_id = f.worktrees_by_id;
+            worktree_paths = f.worktree_paths;
+        }
+
+        for d in &group.dirs {
+            let norm = project_workspace::normalize_path(&d.dir);
+            if !worktree_paths
+                .iter()
+                .any(|p| project_workspace::normalize_raw_path(p) == norm)
+            {
+                worktree_paths.push(d.dir.to_string_lossy().to_string());
+            }
+        }
+
+        let member_dirs: Vec<PathBuf> = group.dirs.into_iter().map(|d| d.dir).collect();
+        next_registry.insert(
+            id.clone(),
+            RegisteredProject {
+                id: id.clone(),
+                root: root.clone(),
+                main_worktree_path,
+                worktrees_by_id,
+                member_dirs,
+            },
+        );
+
+        let name = root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("project")
+            .to_owned();
+        let source = match (group.manual, group.session) {
+            (true, true) => "both",
+            (true, false) => "manual",
+            (false, _) => "session",
+        };
+        let row = json!({
+            "id": id,
+            "name": name,
+            "root": root.to_string_lossy(),
+            "commonDir": group.common_dir,
+            "source": source,
+            "isGit": is_git,
+            "branch": branch,
+            "worktreeCount": wt_count,
+            "dirtyCount": dirty_count,
+            "conflictCount": conflict_count,
+            "ahead": ahead,
+            "behind": behind,
+            "remoteRepo": remote_repo,
+            "worktreePaths": worktree_paths,
+            "latestSessionAt": group.latest_session_at,
+        });
+        sort_keys.push((
+            conflict_count,
+            wt_count,
+            group.manual,
+            group.latest_session_at.unwrap_or_default(),
+            name,
+            row,
+        ));
+    }
+
+    sort_keys.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    for item in sort_keys {
+        rows.push(item.5);
+    }
+
+    if let Ok(mut cache_guard) = reader.projects.git_cache.lock() {
+        for (id, built) in next_cache_updates {
+            cache_guard.insert(id, built);
+        }
+    }
+    if let Ok(mut guard) = reader.projects.registry.lock() {
+        *guard = next_registry;
+    }
+    Ok(rows)
+}
+
+fn resolve_project(reader: &Reader, project_id: &str) -> Result<RegisteredProject, String> {
+    if project_id.is_empty() {
+        return Err("PROJECT_NOT_FOUND".to_owned());
+    }
+    let needs_scan = reader
+        .projects
+        .registry
+        .lock()
+        .map_or(true, |guard| !guard.contains_key(project_id));
+    if needs_scan {
+        let _ = discover_projects(reader);
+    }
+    let guard = reader
+        .projects
+        .registry
+        .lock()
+        .map_err(|_| "PROJECT_NOT_FOUND".to_owned())?;
+    let entry = guard
+        .get(project_id)
+        .cloned()
+        .ok_or_else(|| "PROJECT_NOT_FOUND".to_owned())?;
+    if !entry.root.is_dir() {
+        return Err("PROJECT_NOT_FOUND".to_owned());
+    }
+    Ok(entry)
+}
+
+fn resolve_worktree_path(
+    entry: &RegisteredProject,
+    worktree_id: Option<&str>,
+) -> Result<PathBuf, String> {
+    match worktree_id.filter(|s| !s.is_empty()) {
+        None => Ok(entry.root.clone()),
+        Some(wt_id) => entry
+            .worktrees_by_id
+            .get(wt_id)
+            .cloned()
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| "PROJECT_PATH_REJECTED".to_owned()),
+    }
+}
+
+fn ok_or_err<F>(f: F) -> Value
+where
+    F: FnOnce() -> Result<Value, String>,
+{
+    match f() {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.entry("ok").or_insert(json!(true));
+            }
+            v
+        }
+        Err(code) => json!({ "ok": false, "error": code }),
+    }
+}
+
+async fn run_task<F>(window: &WebviewWindow, f: F) -> Value
+where
+    F: FnOnce(&Reader) -> Result<Value, String> + Send + 'static,
+{
+    let app = match main_window_app(window) {
+        Ok(app) => app,
+        Err(_) => return json!({ "ok": false, "error": "IPC_SENDER_REJECTED" }),
+    };
+    match tauri::async_runtime::spawn_blocking(move || ok_or_err(|| f(&app.state::<Reader>())))
+        .await
+    {
+        Ok(value) => value,
+        Err(_) => json!({ "ok": false, "error": "PROJECT_GIT_FAILED" }),
+    }
+}
+
+#[tauri::command]
+pub(super) async fn project_list(window: WebviewWindow) -> Value {
+    run_task(&window, |reader| {
+        let projects = discover_projects(reader)?;
+        Ok(json!({ "ok": true, "projects": projects }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_add(window: WebviewWindow) -> Value {
+    let app = match main_window_app(&window) {
+        Ok(app) => app,
+        Err(_) => return json!({ "ok": false, "error": "IPC_SENDER_REJECTED" }),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        ok_or_err(|| {
+            if !window.is_visible().unwrap_or(false) {
+                return Err("READER_WINDOW_CLOSED".to_owned());
+            }
+            let picked = window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("添加本地项目根目录")
+                .blocking_pick_folder();
+            let reader = app.state::<Reader>();
+            let Some(chosen) = picked else {
+                let projects = discover_projects(&reader)?;
+                return Ok(json!({ "ok": true, "canceled": true, "projects": projects }));
+            };
+            let dir = chosen
+                .into_path()
+                .map_err(|_| "PROJECT_PATH_REJECTED".to_owned())?;
+            if !dir.is_dir() {
+                return Err("PROJECT_PATH_REJECTED".to_owned());
+            }
+            let manual_file = reader.usage_dir.join("workspace-projects.json");
+            let mut list = read_saved_roots(&manual_file);
+            let norm = project_workspace::normalize_path(&dir);
+            if !list
+                .iter()
+                .any(|p| project_workspace::normalize_path(p) == norm)
+            {
+                list.push(dir.clone());
+                save_manual_roots(&manual_file, &list)?;
+            }
+            let key = project_workspace::git_common_dir(&dir)
+                .map(|c| format!("git:{c}"))
+                .unwrap_or_else(|| format!("dir:{norm}"));
+            let project_id = project_id_for_key(&key);
+            let projects = discover_projects(&reader)?;
+            Ok(json!({ "ok": true, "projectId": project_id, "projects": projects }))
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "PROJECT_GIT_FAILED" }))
+}
+
+#[tauri::command]
+pub(super) async fn project_clone_github(
+    window: WebviewWindow,
+    repository: String,
+) -> Value {
+    let app = match main_window_app(&window) {
+        Ok(app) => app,
+        Err(_) => return json!({ "ok": false, "error": "IPC_SENDER_REJECTED" }),
+    };
+    let clean_repo = repository.trim().to_owned();
+    if !quota_engine::github_api::valid_repo_slug(&clean_repo) {
+        return json!({ "ok": false, "error": "PROJECT_PATH_REJECTED" });
+    }
+    let repo_dir_name = clean_repo
+        .split('/')
+        .nth(1)
+        .unwrap_or("repo")
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        ok_or_err(|| {
+            if !window.is_visible().unwrap_or(false) {
+                return Err("READER_WINDOW_CLOSED".to_owned());
+            }
+            let picked = window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title(&format!("选择导入 {clean_repo} 的目标父目录"))
+                .blocking_pick_folder();
+            let reader = app.state::<Reader>();
+            let Some(chosen) = picked else {
+                let projects = discover_projects(&reader)?;
+                return Ok(json!({ "ok": true, "canceled": true, "projects": projects }));
+            };
+            let parent = chosen
+                .into_path()
+                .map_err(|_| "PROJECT_PATH_REJECTED".to_owned())?;
+            if !parent.is_dir() {
+                return Err("PROJECT_PATH_REJECTED".to_owned());
+            }
+            let target = parent.join(&repo_dir_name);
+            let mut already_cloned = false;
+            if target.exists() {
+                if target.join(".git").exists() {
+                    already_cloned = true;
+                } else {
+                    let non_empty = fs::read_dir(&target)
+                        .ok()
+                        .and_then(|mut it| it.next())
+                        .is_some();
+                    if non_empty {
+                        return Err("PROJECT_CLONE_TARGET_EXISTS".to_owned());
+                    }
+                }
+            }
+            if !already_cloned {
+                #[cfg(windows)]
+                use std::os::windows::process::CommandExt;
+                let mut cmd = std::process::Command::new("git");
+                cmd.args([
+                    "clone",
+                    "--progress",
+                    &format!("https://github.com/{clean_repo}.git"),
+                ])
+                .arg(&target)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::null());
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000);
+                let out = cmd
+                    .output()
+                    .map_err(|_| "PROJECT_GIT_FAILED".to_owned())?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let msg = stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("Git 克隆失败，请检查网络或仓库访问权限。")
+                        .trim()
+                        .chars()
+                        .take(160)
+                        .collect::<String>();
+                    return Err(msg);
+                }
+            }
+            let manual_file = reader.usage_dir.join("workspace-projects.json");
+            let mut list = read_saved_roots(&manual_file);
+            let norm = project_workspace::normalize_path(&target);
+            if !list
+                .iter()
+                .any(|p| project_workspace::normalize_path(p) == norm)
+            {
+                list.push(target.clone());
+                save_manual_roots(&manual_file, &list)?;
+            }
+            let key = project_workspace::git_common_dir(&target)
+                .map(|c| format!("git:{c}"))
+                .unwrap_or_else(|| format!("dir:{norm}"));
+            let project_id = project_id_for_key(&key);
+            let projects = discover_projects(&reader)?;
+            Ok(json!({
+                "ok": true,
+                "projectId": project_id,
+                "localPath": target.to_string_lossy(),
+                "alreadyExisted": already_cloned,
+                "projects": projects,
+            }))
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "PROJECT_GIT_FAILED" }))
+}
+
+#[tauri::command]
+pub(super) async fn project_remove(window: WebviewWindow, project_id: String) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let manual_file = reader.usage_dir.join("workspace-projects.json");
+        let mut remove_norms = vec![project_workspace::normalize_path(&entry.root)];
+        for d in &entry.member_dirs {
+            remove_norms.push(project_workspace::normalize_path(d));
+        }
+        let filtered: Vec<PathBuf> = read_saved_roots(&manual_file)
+            .into_iter()
+            .filter(|p| {
+                let n = project_workspace::normalize_path(p);
+                !remove_norms.contains(&n)
+            })
+            .collect();
+        save_manual_roots(&manual_file, &filtered)?;
+        let projects = discover_projects(reader)?;
+        Ok(json!({ "ok": true, "projects": projects }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_overview(window: WebviewWindow, project_id: String) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let overview = project_workspace::inspect_project_overview(&entry.root, &entry.id)?;
+        Ok(json!({ "ok": true, "overview": overview }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_read_doc(
+    window: WebviewWindow,
+    project_id: String,
+    rel_path: String,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let doc = project_workspace::read_project_doc(&entry.root, &rel_path)?;
+        Ok(json!({ "ok": true, "doc": doc }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_state(
+    window: WebviewWindow,
+    project_id: String,
+    options: Option<GitInspectOptions>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let opts = options.unwrap_or_default();
+        let git = project_workspace::inspect_project_git(&entry.root, &entry.id, &opts);
+        if git.is_git {
+            if let Ok(mut guard) = reader.projects.registry.lock() {
+                if let Some(reg) = guard.get_mut(&entry.id) {
+                    if let Some(first) = git.worktrees.first() {
+                        reg.main_worktree_path = PathBuf::from(&first.path);
+                    }
+                    reg.worktrees_by_id = git
+                        .worktrees
+                        .iter()
+                        .map(|w| (w.id.clone(), PathBuf::from(&w.path)))
+                        .collect();
+                }
+            }
+            let stamp = project_workspace::git_common_dir(&entry.root)
+                .and_then(|cd| project_workspace::fast_git_summary(&cd, &entry.root, &entry.id))
+                .map_or(0, |f| f.state_stamp);
+            if let Ok(mut cache_guard) = reader.projects.git_cache.lock() {
+                cache_guard.insert(
+                    entry.id.clone(),
+                    CachedGitSummary::from_git_state(&git, &entry.root, stamp),
+                );
+            }
+        }
+        Ok(json!({ "ok": true, "git": git }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_commit(
+    window: WebviewWindow,
+    project_id: String,
+    hash: String,
+    worktree_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let target = resolve_worktree_path(&entry, worktree_id.as_deref())?;
+        let detail = project_workspace::inspect_git_commit(&target, &hash)?;
+        Ok(json!({ "ok": true, "detail": detail }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_diff(
+    window: WebviewWindow,
+    project_id: String,
+    file_path: String,
+    options: Option<FileDiffOptions>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let opts = options.unwrap_or_default();
+        let target = resolve_worktree_path(&entry, opts.worktree_id.as_deref())?;
+        let diff = project_workspace::inspect_git_file_diff_at(
+            &target,
+            &file_path,
+            opts.staged,
+            opts.commit.as_deref(),
+        )?;
+        Ok(json!({ "ok": true, "diff": diff }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_fetch(window: WebviewWindow, project_id: String) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let msg = project_workspace::git_fetch(&entry.root)?;
+        Ok(json!({ "ok": true, "message": msg }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_worktree_create(
+    window: WebviewWindow,
+    project_id: String,
+    request: WorktreeCreateRequest,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let worktree_path = project_workspace::create_worktree(&entry.root, &request)?;
+        let _ = discover_projects(reader);
+        Ok(json!({ "ok": true, "worktreePath": worktree_path }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_worktree_remove(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: String,
+    force: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let wt_path = resolve_worktree_path(&entry, Some(&worktree_id))?;
+        project_workspace::remove_worktree(
+            &entry.root,
+            &wt_path,
+            &entry.main_worktree_path,
+            force.unwrap_or(false),
+        )?;
+        let _ = discover_projects(reader);
+        Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_github_state(
+    window: WebviewWindow,
+    project_id: String,
+    options: Option<GithubInspectOptions>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let opts = options.unwrap_or_default();
+        let github = project_workspace::inspect_project_github(&entry.root, &opts);
+        Ok(json!({ "ok": true, "github": github }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_github_create_pr(
+    window: WebviewWindow,
+    project_id: String,
+    request: CreatePrRequest,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let (url, number) = project_workspace::create_github_pr(&entry.root, &request)?;
+        Ok(json!({ "ok": true, "url": url, "number": number }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_open_folder(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+) -> Value {
+    let target = match main_window_app(&window) {
+        Ok(app) => {
+            let reader = app.state::<Reader>();
+            resolve_project(&reader, &project_id)
+                .and_then(|entry| resolve_worktree_path(&entry, worktree_id.as_deref()))
+                .ok()
+        }
+        Err(_) => None,
+    };
+    match target {
+        Some(path) => {
+            let ok = tauri_plugin_opener::open_path(path, None::<&str>).is_ok();
+            json!({ "ok": ok })
+        }
+        None => json!({ "ok": false }),
+    }
+}
+
+#[tauri::command]
+pub(super) async fn project_open_url(window: WebviewWindow, url: String) -> Value {
+    if main_window_app(&window).is_err() {
+        return json!({ "ok": false });
+    }
+    let Some(safe) = project_workspace::is_safe_openable_url(&url) else {
+        return json!({ "ok": false });
+    };
+    let ok = tauri_plugin_opener::open_url(&safe, None::<&str>).is_ok();
+    json!({ "ok": ok })
+}

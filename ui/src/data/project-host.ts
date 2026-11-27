@@ -1,0 +1,554 @@
+import { useSyncExternalStore } from "react";
+
+export type ProjectTab = "explore" | "overview" | "git" | "github" | "sessions";
+
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  root: string;
+  commonDir: string | null;
+  source: "manual" | "session" | "both";
+  isGit: boolean;
+  branch: string | null;
+  worktreeCount: number;
+  dirtyCount: number;
+  conflictCount: number;
+  ahead: number;
+  behind: number;
+  remoteRepo: string | null;
+  worktreePaths: string[];
+  latestSessionAt: string | null;
+}
+
+export type ProjectListReply =
+  | { ok: true; projects: ProjectEntry[] }
+  | { ok: false; error: string };
+
+export interface ProjectStackItem {
+  name: string;
+  category: "language" | "framework" | "ui" | "build" | "test" | "runtime";
+  version?: string | null;
+  source: string;
+}
+
+export interface ProjectDirNode {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  fileCount?: number;
+  children?: ProjectDirNode[];
+}
+
+export interface ProjectDocEntry {
+  path: string;
+  name: string;
+  category: "readme" | "plan" | "guide" | "changelog" | "doc";
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+export interface ProjectTestSuite {
+  runner: string;
+  command: string;
+  scriptName: string;
+  testFilesCount: number;
+  detectedResults: { path: string; name: string; mtimeMs: number }[];
+}
+
+export interface ProjectOverview {
+  projectId: string;
+  name: string;
+  root: string;
+  description: string | null;
+  stack: ProjectStackItem[];
+  languages: { name: string; files: number; share: number }[];
+  tree: ProjectDirNode[];
+  docs: ProjectDocEntry[];
+  plans: ProjectDocEntry[];
+  tests: ProjectTestSuite[];
+  totalFiles: number;
+  scannedAt: string;
+}
+
+export interface ProjectDocContent {
+  path: string;
+  name: string;
+  content: string;
+  truncated: boolean;
+  sizeBytes: number;
+}
+
+export interface GitWorktreeInfo {
+  id: string;
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string;
+  detached: boolean;
+  isMain: boolean;
+  locked: boolean;
+  prunable: boolean;
+  dirtyFiles: string[];
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  unmergedFiles: string[];
+  ahead: number;
+  behind: number;
+  baseChangedFiles: string[];
+}
+
+export interface GitWorktreeConflict {
+  kind: "unmerged" | "dirty-overlap" | "branch-overlap" | "detached" | "diverged";
+  severity: "error" | "warning";
+  summary: string;
+  files: string[];
+  worktreeIds: string[];
+  branches: string[];
+}
+
+export interface GitBranchInfo {
+  name: string;
+  shortName: string;
+  remote: boolean;
+  current: boolean;
+  head: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  worktreeId: string | null;
+  lastCommitAt: string | null;
+}
+
+export interface GitTagInfo {
+  name: string;
+  head: string;
+  date: string | null;
+}
+
+export interface GitStashInfo {
+  ref: string;
+  message: string;
+  branch: string | null;
+  date: string | null;
+}
+
+export interface GitCommitRefBadge {
+  kind: "head" | "branch" | "remote" | "tag" | "worktree";
+  label: string;
+}
+
+export interface GitCommitEdge {
+  from: number;
+  to: number;
+  color: number;
+  kind: "straight" | "merge" | "branch";
+}
+
+export interface GitCommitNode {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  email: string;
+  date: string;
+  subject: string;
+  refs: GitCommitRefBadge[];
+  lane: number;
+  lanesBefore: number;
+  lanesAfter: number;
+  edges: GitCommitEdge[];
+  color: number;
+}
+
+export interface GitWorkingFile {
+  path: string;
+  status: "add" | "edit" | "delete" | "rename" | "unmerged" | "untracked";
+  staged: boolean;
+  unstaged: boolean;
+  added: number;
+  removed: number;
+}
+
+export interface GitState {
+  isGit: boolean;
+  projectId: string;
+  activeWorktreeId: string | null;
+  baseBranch: string | null;
+  remoteUrl: string | null;
+  remoteRepo: string | null;
+  worktrees: GitWorktreeInfo[];
+  conflicts: GitWorktreeConflict[];
+  branches: GitBranchInfo[];
+  tags: GitTagInfo[];
+  stashes: GitStashInfo[];
+  commits: GitCommitNode[];
+  changes: GitWorkingFile[];
+  fetchedAt: string;
+}
+
+export interface GitCommitDetail {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  date: string;
+  subject: string;
+  body: string;
+  refs: string[];
+  files: { path: string; status: "add" | "edit" | "delete" | "rename"; added: number; removed: number }[];
+  diff: string;
+  truncated: boolean;
+}
+
+export interface GitFileDiff {
+  path: string;
+  diff: string;
+  truncated: boolean;
+}
+
+export interface GithubCommitItem {
+  sha: string;
+  shortSha: string;
+  message: string;
+  author: string;
+  login: string | null;
+  date: string;
+  url: string;
+}
+
+export interface GithubPrItem {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  author: string;
+  headRef: string;
+  baseRef: string;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  additions: number;
+  deletions: number;
+  reviewDecision: string | null;
+  checksSummary: string | null;
+  body: string;
+}
+
+export interface GithubIssueItem {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED";
+  author: string;
+  labels: string[];
+  commentsCount: number;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  body: string;
+}
+
+export interface GithubRepoInfo {
+  fullName: string;
+  description: string | null;
+  isPrivate: boolean;
+  defaultBranch: string;
+  url: string;
+  stargazerCount: number;
+  forkCount: number;
+  openIssueCount: number;
+  pushedAt: string | null;
+}
+
+export interface GithubProjectState {
+  available: boolean;
+  authSource: "gh-cli" | "github-app" | "none";
+  login: string | null;
+  remoteRepo: string | null;
+  repoInfo: GithubRepoInfo | null;
+  myCommits: GithubCommitItem[];
+  pullRequests: GithubPrItem[];
+  issues: GithubIssueItem[];
+  error: string | null;
+  fetchedAt: string;
+}
+
+export interface ProjectBridge {
+  list(): Promise<ProjectListReply>;
+  add(): Promise<{ ok: true; canceled?: boolean; projectId?: string; projects: ProjectEntry[] } | { ok: false; error: string }>;
+  cloneGithub?(repository: string): Promise<{ ok: true; canceled?: boolean; projectId?: string; localPath?: string; alreadyExisted?: boolean; projects: ProjectEntry[] } | { ok: false; error: string }>;
+  remove(projectId: string): Promise<ProjectListReply>;
+  overview(projectId: string): Promise<{ ok: true; overview: ProjectOverview } | { ok: false; error: string }>;
+  readDoc(projectId: string, relPath: string): Promise<{ ok: true; doc: ProjectDocContent } | { ok: false; error: string }>;
+  gitState(projectId: string, options?: { worktreeId?: string | null; branch?: string | null; query?: string | null; limit?: number }): Promise<{ ok: true; git: GitState } | { ok: false; error: string }>;
+  gitCommit(projectId: string, hash: string, worktreeId?: string | null): Promise<{ ok: true; detail: GitCommitDetail } | { ok: false; error: string }>;
+  gitDiff(projectId: string, filePath: string, options?: { worktreeId?: string | null; staged?: boolean; commit?: string | null }): Promise<{ ok: true; diff: GitFileDiff } | { ok: false; error: string }>;
+  gitFetch(projectId: string): Promise<{ ok: true; message: string } | { ok: false; error: string }>;
+  worktreeCreate(projectId: string, request: { branch: string; baseBranch?: string | null; dirName?: string | null }): Promise<{ ok: true; worktreePath: string } | { ok: false; error: string }>;
+  worktreeRemove(projectId: string, worktreeId: string, force?: boolean): Promise<{ ok: true } | { ok: false; error: string }>;
+  githubState(projectId: string, options?: { branch?: string | null; prState?: "open" | "closed" | "all"; issueState?: "open" | "closed" | "all" }): Promise<{ ok: true; github: GithubProjectState } | { ok: false; error: string }>;
+  githubCreatePr(projectId: string, request: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<{ ok: true; url: string; number: number | null } | { ok: false; error: string }>;
+  openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
+  openUrl(url: string): Promise<{ ok: boolean }>;
+}
+
+declare global {
+  interface Window {
+    projectBridge?: ProjectBridge;
+  }
+}
+
+export const PROJECT_ERRORS: Record<string, string> = {
+  PROJECT_BRIDGE_UNAVAILABLE: "当前环境暂不支持项目工作台桥接（请通过桌面端运行）。",
+  PROJECT_NOT_FOUND: "未找到所选项目或目录已移除。",
+  PROJECT_PATH_REJECTED: "所选路径不在允许的项目范围内。",
+  PROJECT_DOC_UNAVAILABLE: "无法读取该文档或超出文本大小限制。",
+  PROJECT_NOT_GIT: "当前项目目录尚未初始化 Git 仓库。",
+  PROJECT_GIT_FAILED: "Git 命令执行失败，请检查仓库状态后重试。",
+  PROJECT_BRANCH_INVALID: "分支名称不符合 Git 命名规则。",
+  PROJECT_WORKTREE_MAIN: "主工作树不可直接移除。",
+  PROJECT_GITHUB_UNAVAILABLE: "未能读取 GitHub 仓库信息，请检查 gh 登录状态或网络连接。",
+  PROJECT_PR_INVALID: "请填写有效的 PR 标题和分支信息。",
+  PROJECT_CLONE_TARGET_EXISTS: "目标文件夹下已存在同名非空目录，请换一个父目录。",
+};
+
+export function projectErrorMessage(code: string | null | undefined, fallback = "操作没有完成，请重试。"): string {
+  if (!code) return fallback;
+  return PROJECT_ERRORS[code] ?? (code.startsWith("PROJECT_") ? fallback : code);
+}
+
+export function normalizePathKey(value: string | null | undefined): string {
+  if (!value) return "";
+  return value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function matchProjectForCwd(projects: ProjectEntry[], cwd: string | null | undefined): ProjectEntry | null {
+  const key = normalizePathKey(cwd);
+  if (!key) return null;
+  for (const project of projects) {
+    if (normalizePathKey(project.root) === key) return project;
+    if (project.worktreePaths.some(p => normalizePathKey(p) === key)) return project;
+  }
+  for (const project of projects) {
+    const rootKey = normalizePathKey(project.root);
+    if (rootKey && key.startsWith(rootKey + "/")) return project;
+    if (project.worktreePaths.some(p => {
+      const wp = normalizePathKey(p);
+      return Boolean(wp) && key.startsWith(wp + "/");
+    })) return project;
+  }
+  return null;
+}
+
+export interface ProjectSelectionState {
+  projects: ProjectEntry[];
+  loading: boolean;
+  error: string;
+  selectedId: string | null;
+  tab: ProjectTab;
+  focusCwd: string | null;
+  focusName: string | null;
+  focusWorktreeId: string | null;
+  focusCommitHash: string | null;
+  seq: number;
+  activeGit: GitState | null;
+}
+
+let selectionState: ProjectSelectionState = {
+  projects: [],
+  loading: false,
+  error: "",
+  selectedId: null,
+  tab: "overview",
+  focusCwd: null,
+  focusName: null,
+  focusWorktreeId: null,
+  focusCommitHash: null,
+  seq: 0,
+  activeGit: null,
+};
+
+const listeners = new Set<() => void>();
+const notify = () => { for (const listener of listeners) listener(); };
+let inFlightListPromise: Promise<ProjectListReply> | null = null;
+
+export function getProjectBridge(): ProjectBridge | null {
+  return typeof window !== "undefined" ? (window.projectBridge ?? null) : null;
+}
+
+export const projectNavigation = {
+  setTab(tab: ProjectTab) {
+    if (selectionState.tab === tab) return;
+    selectionState = { ...selectionState, tab };
+    notify();
+  },
+  selectProject(projectId: string | null) {
+    if (selectionState.selectedId === projectId) return;
+    selectionState = { ...selectionState, selectedId: projectId, activeGit: null };
+    notify();
+  },
+  focusProject(target: { projectId?: string | null; cwd?: string | null; name?: string | null; tab?: ProjectTab; worktreeId?: string | null; commitHash?: string | null }) {
+    const matched = target.projectId
+      ? selectionState.projects.find(p => p.id === target.projectId) ?? null
+      : matchProjectForCwd(selectionState.projects, target.cwd)
+        ?? (target.name ? selectionState.projects.find(p => p.name.toLowerCase() === target.name!.toLowerCase()) ?? null : null);
+    selectionState = {
+      ...selectionState,
+      selectedId: matched?.id ?? target.projectId ?? selectionState.selectedId,
+      tab: target.tab ?? selectionState.tab,
+      focusCwd: target.cwd ?? null,
+      focusName: target.name ?? null,
+      focusWorktreeId: target.worktreeId ?? null,
+      focusCommitHash: target.commitHash ?? null,
+      seq: selectionState.seq + 1,
+    };
+    notify();
+  },
+  setActiveGit(git: GitState | null) {
+    let projects = selectionState.projects;
+    if (git && git.isGit && git.projectId) {
+      const idx = projects.findIndex(p => p.id === git.projectId);
+      if (idx >= 0) {
+        const prev = projects[idx];
+        const activeWt = git.worktrees.find(w => w.id === git.activeWorktreeId) ?? git.worktrees[0] ?? null;
+        const dirtyCount = git.worktrees.reduce((sum, w) => sum + w.dirtyFiles.length, 0);
+        const nextEntry: ProjectEntry = {
+          ...prev,
+          isGit: true,
+          branch: activeWt?.branch ?? prev.branch,
+          worktreeCount: git.worktrees.length,
+          dirtyCount,
+          conflictCount: git.conflicts.length,
+          ahead: activeWt?.ahead ?? 0,
+          behind: activeWt?.behind ?? 0,
+          remoteRepo: git.remoteRepo ?? prev.remoteRepo,
+        };
+        projects = projects.slice();
+        projects[idx] = nextEntry;
+      }
+    }
+    selectionState = { ...selectionState, activeGit: git, projects };
+    notify();
+  },
+  async refreshList(): Promise<ProjectListReply> {
+    const bridge = getProjectBridge();
+    if (!bridge) {
+      selectionState = { ...selectionState, loading: false, error: PROJECT_ERRORS.PROJECT_BRIDGE_UNAVAILABLE };
+      notify();
+      return { ok: false, error: "PROJECT_BRIDGE_UNAVAILABLE" };
+    }
+    if (inFlightListPromise) return inFlightListPromise;
+    selectionState = { ...selectionState, loading: true, error: "" };
+    notify();
+    inFlightListPromise = (async (): Promise<ProjectListReply> => {
+      try {
+        const reply = await bridge.list();
+        if (!reply.ok) {
+          selectionState = { ...selectionState, loading: false, error: projectErrorMessage(reply.error) };
+          notify();
+          return reply;
+        }
+        const list = reply.projects;
+        const byCwd = selectionState.focusCwd ? matchProjectForCwd(list, selectionState.focusCwd) : null;
+        const byName = !byCwd && selectionState.focusName
+          ? list.find(p => p.name.toLowerCase() === selectionState.focusName!.toLowerCase()) ?? null
+          : null;
+        const keepExisting = selectionState.selectedId && list.some(p => p.id === selectionState.selectedId)
+          ? selectionState.selectedId
+          : null;
+        const nextSelected = byCwd?.id ?? byName?.id ?? keepExisting ?? list[0]?.id ?? null;
+        selectionState = {
+          ...selectionState,
+          projects: list,
+          loading: false,
+          error: "",
+          selectedId: nextSelected,
+          focusCwd: null,
+          focusName: null,
+        };
+        notify();
+        return reply;
+      } catch {
+        selectionState = { ...selectionState, loading: false, error: PROJECT_ERRORS.PROJECT_NOT_FOUND };
+        notify();
+        return { ok: false, error: "PROJECT_NOT_FOUND" };
+      } finally {
+        inFlightListPromise = null;
+      }
+    })();
+    return inFlightListPromise;
+  },
+  async addProject(): Promise<boolean> {
+    const bridge = getProjectBridge();
+    if (!bridge) return false;
+    const reply = await bridge.add();
+    if (!reply.ok) {
+      selectionState = { ...selectionState, error: projectErrorMessage(reply.error) };
+      notify();
+      return false;
+    }
+    if (reply.canceled) return false;
+    selectionState = {
+      ...selectionState,
+      projects: reply.projects,
+      selectedId: reply.projectId ?? selectionState.selectedId ?? reply.projects[0]?.id ?? null,
+      error: "",
+    };
+    notify();
+    return true;
+  },
+  async cloneGithubProject(repository: string): Promise<{ ok: true; canceled?: boolean; projectId?: string; localPath?: string; alreadyExisted?: boolean } | { ok: false; error: string }> {
+    const bridge = getProjectBridge();
+    if (!bridge?.cloneGithub) return { ok: false, error: PROJECT_ERRORS.PROJECT_BRIDGE_UNAVAILABLE };
+    const reply = await bridge.cloneGithub(repository);
+    if (!reply.ok) {
+      return { ok: false, error: projectErrorMessage(reply.error) };
+    }
+    if (reply.canceled) return { ok: true, canceled: true };
+    selectionState = {
+      ...selectionState,
+      projects: reply.projects,
+      selectedId: reply.projectId ?? selectionState.selectedId ?? reply.projects[0]?.id ?? null,
+      tab: "overview",
+      error: "",
+    };
+    notify();
+    return {
+      ok: true,
+      projectId: reply.projectId,
+      localPath: reply.localPath,
+      alreadyExisted: reply.alreadyExisted,
+    };
+  },
+  async removeProject(projectId: string): Promise<boolean> {
+    const bridge = getProjectBridge();
+    if (!bridge) return false;
+    const reply = await bridge.remove(projectId);
+    if (!reply.ok) {
+      selectionState = { ...selectionState, error: projectErrorMessage(reply.error) };
+      notify();
+      return false;
+    }
+    const nextSelected = selectionState.selectedId === projectId
+      ? (reply.projects[0]?.id ?? null)
+      : selectionState.selectedId;
+    selectionState = {
+      ...selectionState,
+      projects: reply.projects,
+      selectedId: nextSelected,
+      activeGit: selectionState.selectedId === projectId ? null : selectionState.activeGit,
+      error: "",
+    };
+    notify();
+    return true;
+  },
+};
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useProjectSelection(): ProjectSelectionState {
+  return useSyncExternalStore(subscribe, () => selectionState);
+}

@@ -1,0 +1,26 @@
+{
+  "productName": "Helm",
+  "version": "0.1.8",
+  "identifier": "dev.quotadock.reader",
+  "build": {
+    "frontendDist": "../artifacts/tauri-reader-ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../assets/icon.ico"]
+  }
+}

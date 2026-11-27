@@ -1,0 +1,7 @@
+{
+  "claudeCliFallbackVersion": "2.1.0",
+  "claudeOAuthBetaHeader": "oauth-2025-04-20",
+  "zcodeFallbackVersion": "3.14.3",
+  "geminiWebQuerySignature": "2/dWbCvkVB0X16r9NPnxifeOAAqdCqMf0xeWvau9yPy7g=",
+  "quotaUserAgent": "AgentUsage-Quota/1"
+}

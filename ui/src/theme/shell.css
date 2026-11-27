@@ -1,0 +1,498 @@
+/* M9 shell (owner 2026-10-29, docs/m2/UI-SHELL-M9-20261029.md): the sidebar redrawn after the owner's
+   references - a quiet ground column with a dot-matrix mark, sectioned navigation whose current page
+   is a lifted white pill, count badges on the right and a profile
+   row at the bottom. Unlayered, so it replaces the legacy layer's shell rules; colours, radii and
+   motion come from tokens.css. The page panel and its cards are unchanged. */
+
+#app { display: contents; }
+
+/* Helm typographic wordmark (Plan A: pure sculptural type, zero icon clutter). */
+.topbar .brand {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 4px 10px 6px;
+  margin-bottom: 18px;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: var(--radius-m);
+}
+.topbar .brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brand-wordmark {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  font-family: Inter, var(--ui-font);
+  font-size: 21px;
+  line-height: 1.05;
+  letter-spacing: -0.055em;
+  font-feature-settings: "ss01" 1, "cv05" 1, "liga" 1;
+  user-select: none;
+  background: linear-gradient(180deg, var(--text) 12%, color-mix(in srgb, var(--text) 68%, var(--muted)) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  transition: opacity var(--motion-feedback) var(--ease-out), letter-spacing 220ms var(--ease-out);
+}
+body.dark .brand-wordmark {
+  background: linear-gradient(180deg, #ffffff 8%, color-mix(in srgb, var(--text) 76%, var(--muted)) 72%, color-mix(in srgb, var(--text) 56%, var(--muted)) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.brand-glyph-h {
+  font-weight: 780;
+  font-variation-settings: "wght" 780, "opsz" 32;
+}
+.brand-glyph-rest {
+  font-weight: 560;
+  font-variation-settings: "wght" 560, "opsz" 32;
+  letter-spacing: -0.04em;
+}
+.brand-rule {
+  position: absolute;
+  left: 0.5px;
+  bottom: -4px;
+  width: 18px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-text) 0%, color-mix(in srgb, var(--text) 28%, transparent) 72%, transparent 100%);
+  opacity: .82;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity var(--motion-feedback) var(--ease-out);
+}
+.topbar .brand:hover .brand-wordmark { opacity: .94; }
+.topbar .brand:hover .brand-rule { width: 100%; opacity: 1; }
+body[data-motion='off'] :is(.brand-wordmark, .brand-rule) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.brand-wordmark, .brand-rule) { transition: none; }
+}
+
+.sidebar-resizer { position: absolute; inset-block: 0; right: -5px; z-index: 6; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+.sidebar-resizer::after { content: ""; position: absolute; inset-block: 12px; left: 4px; width: 2px; border-radius: 1px; background: transparent; transition: background .14s var(--ease-out); }
+.sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizer[data-dragging]::after { background: var(--accent); }
+.sidebar-resizer-tip { position: absolute; left: 14px; top: 50%; z-index: 12; padding: 4px 9px; border-radius: 8px; background: var(--card); color: var(--muted); box-shadow: var(--card-edge); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateY(-50%) translateX(-4px); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); }
+body[data-motion='full'] .sidebar-resizer:hover .sidebar-resizer-tip, body[data-motion='full'] .sidebar-resizer[data-dragging] .sidebar-resizer-tip { opacity: 1; transform: translateY(-50%) translateX(0); }
+.sidebar-collapsed .sidebar-resizer { display: none; }
+@media (max-width: 800px) { .sidebar-resizer, .sidebar-resizer-tip { display: none; } }
+body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar, main, .panel-frame) { transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), margin 320ms cubic-bezier(0.22, 1, 0.36, 1), left 320ms cubic-bezier(0.22, 1, 0.36, 1), right 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color var(--motion-theme) var(--motion-ease); }
+.sidebar-resizing .topbar, .sidebar-resizing main, .sidebar-resizing .panel-frame { transition: none !important; }
+.topbar nav { display: flex; flex-direction: column; gap: 2px; }
+.topbar nav .nav-caption { margin: 16px 10px 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
+.topbar nav .nav-caption:first-child { margin-top: 0; }
+.topbar nav button { position: relative; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px; border: 0; border-radius: var(--radius-m); background: transparent; color: var(--muted); font-size: 14px; text-align: left; cursor: pointer; transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }
+.topbar nav button img { width: 16px; height: 16px; opacity: .7; }
+.topbar nav button:hover:not([aria-current='page']) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.topbar nav button:active:not([aria-current='page']) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.topbar nav button[aria-current='page'] { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--card-edge); }
+.topbar nav button[aria-current='page'] img { opacity: 1; }
+.topbar nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.topbar nav .nav-badge { margin-left: auto; min-width: 20px; height: 18px; padding: 0 6px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; }
+.sidebar-collapsed .topbar nav .nav-badge { position: absolute; top: 3px; right: 3px; min-width: 0; width: 8px; height: 8px; margin: 0; padding: 0; background: var(--warn); font-size: 0; }
+
+
+/* No wrap: a wrapping column grows to its widest child (a long profile name) past the sidebar. The collection card was removed (owner 2026-10-29: nobody turns collection off). */
+.topbar .top-actions { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; padding: 12px 0 0; }
+.topbar .top-actions > * { min-width: 0; }
+.topbar .sidebar-profile { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius-m); transition: background-color var(--motion-feedback) var(--ease-out); }
+.topbar .sidebar-profile:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+
+/* Collapsed: the column narrows to a rail of icons; captions become space. */
+.sidebar-collapsed .topbar nav .nav-caption { height: 0; margin: 8px 0; overflow: hidden; color: transparent; background: none; }
+.sidebar-collapsed .topbar .brand { align-self: center; justify-content: center; padding: 4px 0 6px; }
+.sidebar-collapsed .topbar .brand-glyph-rest { display: none; }
+.sidebar-collapsed .topbar .brand-rule { left: 50%; width: 12px; transform: translateX(-50%); }
+.sidebar-collapsed .topbar .brand:hover .brand-rule { width: 16px; }
+.sidebar-collapsed .topbar nav button { justify-content: center; padding: 6px 0; }
+
+/* React Navigation slides one shared spring indicator under the current page. */
+.topbar nav .motion-indicator { background: var(--card); box-shadow: var(--card-edge); border-radius: var(--radius-m); }
+
+/* The title bar names where you are, as a breadcrumb after the history arrows. */
+.shell-crumb { display: flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; -webkit-app-region: drag; }
+.shell-crumb #windowPage { color: var(--text); font-weight: 600; }
+.shell-crumb-sep { opacity: .5; }
+
+/* Preserve the existing narrow-window strip. Unlayered M9 column rules must
+   yield to the same <=800px layout the shell already offered before M9. */
+@media (max-width: 800px) {
+  .topbar .brand { margin-bottom: 0; }
+  .topbar nav { flex-direction: row; gap: 5px; }
+  .topbar nav .nav-caption { display: none; }
+  .topbar nav button { justify-content: center; padding: 7px 8px; }
+  .topbar .top-actions { flex-direction: row; align-items: center; padding: 0; }
+}
+
+/* Horizontal scroll bars never show (owner 2026-10-29): wide content shrinks or truncates instead, and
+   a region that still overflows scrolls by wheel or trackpad without a bar appearing on approach. */
+::-webkit-scrollbar:horizontal { height: 0; }
+
+/* Hook for filling the docked summary column later (owner 2026-10-29: kept, not used; the card keeps its own
+   height). A summary that sets data-fill on its root gets a full-height column to grow into. */
+.summary-docked .summary-panel:has([data-page-summary][data-fill]) { height: calc(100dvh - 44px - var(--panel-inset)); }
+.summary-docked .summary-panel > [data-ui-root]:has([data-page-summary][data-fill]) { display: flex; flex-direction: column; min-height: 100%; }
+
+/* 概览's Agent cards answer the pointer the Apple way (owner 2026-10-29): the shadow deepens under it,
+   a press gives a little and springs back on release. A drag's own transform wins. */
+#quotaCards .quota-card { transition: box-shadow var(--drag-feedback) var(--drag-ease), border-color var(--drag-feedback) ease; }
+#quotaCards .quota-card:hover:not(.is-dragging):not(.is-flying) { box-shadow: var(--drag-hover); }
+#quotaCards .quota-card:active:not(.is-flying) { transform: none; transition: none; }
+
+/* Vertical fade mask for rolling odometer digits so entering/exiting glyphs soften cleanly. */
+.odometer-digit {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
+
+/* Sidebar scrub drag fade + 0.36s top-down label cascade. */
+.sidebar-resizing .topbar nav .nav-label,
+.sidebar-resizing .topbar .sidebar-identity {
+  opacity: var(--sidebar-label-progress, 1);
+  transform: translateX(calc((1 - var(--sidebar-label-progress, 1)) * -6px));
+}
+body[data-motion='full']:not(.sidebar-collapsed):not(.sidebar-resizing) .topbar nav button .nav-label {
+  animation: sidebar-label-in 200ms var(--ease-out) both;
+}
+body[data-motion='full'] .topbar nav button[data-nav-index='0'] .nav-label { animation-delay: 0ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='1'] .nav-label { animation-delay: 32ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='2'] .nav-label { animation-delay: 64ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='3'] .nav-label { animation-delay: 96ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='4'] .nav-label { animation-delay: 128ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='5'] .nav-label { animation-delay: 160ms; }
+@keyframes sidebar-label-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Bottom-left sidebar account popover (Apple HIG quiet menu surface, matching tokens.css). */
+.topbar .top-actions { position: relative; }
+.topbar .sidebar-profile { cursor: pointer; }
+.topbar .sidebar-profile[data-open='true'] { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.sidebar-account-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  width: 256px;
+  padding: 6px;
+  border-radius: var(--radius-l);
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
+  box-shadow: var(--pop-shadow);
+  font-family: var(--ui-font);
+  transform-origin: bottom left;
+}
+body.dark .sidebar-account-popover {
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+}
+.sidebar-identity-sub {
+  display: block;
+  overflow: hidden;
+  font-size: var(--text-caption2);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-avatar {
+  position: relative;
+}
+.sidebar-avatar-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.sidebar-hub-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 7px;
+}
+.sidebar-hub-link {
+  flex: none;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--accent-text);
+  font-family: var(--ui-font);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out);
+}
+.sidebar-hub-link:hover {
+  background: var(--fill);
+}
+.sidebar-hub-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+  align-items: center;
+  width: calc(100% - 4px);
+  box-sizing: border-box;
+  margin: 0 2px 2px;
+  padding: 7px 0;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--fill);
+  color: var(--text);
+  font-family: var(--ui-font);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out);
+}
+.sidebar-hub-summary:hover {
+  background: var(--fill-strong);
+}
+.sidebar-hub-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 10px;
+  text-align: left;
+  min-width: 0;
+}
+.sidebar-hub-metric span {
+  font-size: var(--text-caption2);
+  color: var(--muted);
+}
+.sidebar-hub-metric strong {
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-hub-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--hairline);
+}
+.sidebar-hub-theme-wrap {
+  padding: 2px;
+}
+.sidebar-hub-theme-wrap [role='radiogroup'] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+.sidebar-hub-theme-wrap [role='radio'] {
+  justify-content: center;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.sidebar-account-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--ui-font);
+  font-size: var(--text-footnote);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out);
+}
+.sidebar-account-item:hover, .sidebar-account-item:focus-visible {
+  outline: none;
+  background: var(--fill);
+}
+.sidebar-account-meta {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+.sidebar-account-meta strong {
+  overflow: hidden;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account-meta span {
+  overflow: hidden;
+  font-size: var(--text-caption2);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account-count, .sidebar-account-shortcut {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption2);
+  font-variant-numeric: tabular-nums;
+}
+.sidebar-account-count[data-warn='true'] { color: var(--warn-text); font-weight: 500; }
+.sidebar-account-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+.sidebar-account-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+.sidebar-account-popover .sidebar-avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border-radius: 50%;
+}
+.sidebar-account-popover .sidebar-avatar span {
+  font-size: var(--text-caption2);
+  letter-spacing: 0;
+}
+
+/* Fixed-area responsive grid for Cost Detail table (zero horizontal scroll, zero sparkline overlap). */
+.cost-detail-grid {
+  display: grid;
+  align-items: center;
+  column-gap: 10px;
+  grid-template-columns: minmax(0, 2.0fr) minmax(72px, 0.8fr) minmax(112px, 1.2fr) minmax(80px, 0.85fr) minmax(52px, 0.65fr) 28px;
+}
+@media (min-width: 1024px) {
+  .cost-detail-grid {
+    grid-template-columns: minmax(0, 1.9fr) minmax(72px, 0.78fr) minmax(124px, 1.25fr) minmax(88px, 0.88fr) minmax(56px, 0.64fr) 108px 28px;
+  }
+}
+.cost-detail-row {
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.cost-detail-row:hover {
+  background: color-mix(in srgb, var(--hover) 70%, transparent);
+}
+
+/* Fixed-area responsive grid for Today / Day Clients table (zero clipping, zero horizontal scroll). */
+.usage-clients-grid {
+  display: grid;
+  align-items: center;
+  column-gap: 8px;
+  grid-template-columns: minmax(112px, 1.8fr) minmax(52px, 0.56fr) minmax(44px, 0.48fr) minmax(96px, 1.05fr) minmax(66px, 0.72fr) minmax(54px, 0.58fr) minmax(68px, 0.75fr);
+}
+.usage-clients-share {
+  display: none;
+}
+.usage-clients-agent-span {
+  grid-column: 1 / -3;
+}
+@media (min-width: 980px) {
+  .usage-clients-grid {
+    column-gap: 10px;
+    grid-template-columns: minmax(120px, 1.7fr) minmax(68px, 0.72fr) minmax(52px, 0.56fr) minmax(44px, 0.48fr) minmax(100px, 1.05fr) minmax(68px, 0.72fr) minmax(56px, 0.58fr) minmax(70px, 0.76fr);
+  }
+  .usage-clients-share {
+    display: flex;
+  }
+}
+.usage-clients-row {
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.usage-clients-row:hover {
+  background: color-mix(in srgb, var(--hover) 70%, transparent);
+}
+
+/* Fixed-area, zero-collision responsive grid for Request Logs (6 clean columns, no harsh rules). */
+.request-logs-grid {
+  display: grid;
+  align-items: center;
+  column-gap: 12px;
+  grid-template-columns: 58px minmax(0, 2.2fr) minmax(76px, 0.95fr) minmax(56px, 0.65fr) minmax(72px, 0.85fr);
+}
+.request-logs-speed {
+  display: none;
+}
+@media (min-width: 900px) {
+  .request-logs-grid {
+    column-gap: 16px;
+    grid-template-columns: 64px minmax(0, 2.3fr) minmax(92px, 1.05fr) minmax(64px, 0.68fr) minmax(136px, 1.25fr) minmax(88px, 0.88fr);
+  }
+  .request-logs-speed {
+    display: flex;
+  }
+}
+.request-logs-row {
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.request-logs-row:hover {
+  background: color-mix(in srgb, var(--hover) 78%, transparent);
+}
+.request-logs-row:active {
+  background: var(--hover);
+}
+.summary-seg-full > *,
+.summary-seg-full [role="tablist"] {
+  display: flex;
+  width: 100%;
+}
+.summary-seg-full [role="tab"] {
+  flex: 1 1 0%;
+  justify-content: center;
+}
+.summary-tile {
+  border: 0;
+  background: var(--surface-1);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.summary-tile:hover {
+  background: var(--hover);
+}
+.summary-tile[data-active="true"] {
+  background: var(--selected);
+}
+.summary-line-btn {
+  margin-inline: -8px;
+  width: calc(100% + 16px);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.summary-line-btn:hover {
+  background: var(--hover);
+}
+.summary-line-btn[data-active="true"] {
+  background: var(--selected);
+}
+.ff-reader-img-thumb {
+  transition: box-shadow var(--motion-feedback) var(--ease-out);
+}
+.ff-reader-img-thumb > img {
+  transition: transform var(--motion-feedback) var(--ease-out);
+}
+.ff-reader-img-thumb:hover > img {
+  transform: scale(1.03);
+}
+.ff-reader-img-full {
+  max-height: 76vh;
+}
+body[data-motion='off'] :is(.cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
+    transition: none;
+  }
+}
