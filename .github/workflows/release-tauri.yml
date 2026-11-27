@@ -58,8 +58,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/m1/stage-tauri-reader.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --workspace --locked -j 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $canonicalTmp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'cargo-tmp') -Force).FullName
+          $env:TEMP = $canonicalTmp
+          $env:TMP = $canonicalTmp
+          try {
+            cargo test --workspace --locked -j 2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $canonicalTmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Confirm tag matches Tauri version
         shell: pwsh
@@ -89,7 +96,13 @@ jobs:
           WINDOWS_CERTIFICATE_THUMBPRINT: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_CERTIFICATE_THUMBPRINT || '' }}
           WINDOWS_TIMESTAMP_URL: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_TIMESTAMP_URL || '' }}
         run: |
-          $targetDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'helm-tauri-target') -Force
+          $runnerDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          $targetRoot = if ($runnerDrive.AvailableFreeSpace -ge 16GB) {
+            Join-Path $env:RUNNER_TEMP 'helm-tauri-target'
+          } else {
+            Join-Path ($env:SystemDrive + '\') 'helm-tauri-target'
+          }
+          $targetDir = New-Item -ItemType Directory -Path $targetRoot -Force
           $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
           $argsList = @('-TargetDir', $targetDir.FullName, '-OutputDirectory', $outDir)
           if ($env:SIGNING_PROVIDER -eq 'custom') {
@@ -233,14 +246,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             $authNote = if ($receipt.authenticodeStatus -eq 'Valid') {
-              'Windows Authenticode 已签名并附时间戳（SignPath Foundation / 受信任代码签名证书）。'
+              'Windows Authenticode signed and timestamped (Free code signing provided by SignPath.io, certificate by SignPath Foundation).'
             } else {
-              'Windows Authenticode 尚未签名（SmartScreen 可能提示）。'
+              'Unsigned preview build (SmartScreen may warn). Official signed releases use free code signing provided by SignPath.io, certificate by SignPath Foundation; see docs/CODE-SIGNING-POLICY.md.'
             }
             $notes = if ($env:MANUAL_PREVIEW -eq 'true') {
-              "Helm Windows x64 预览版（Tauri NSIS）。$authNote 请核对 nsis-receipt.json 中的 SHA-256 后安装。"
+              "Helm Windows x64 preview build (Tauri NSIS). $authNote Verify SHA-256 in nsis-receipt.json before installing."
             } else {
-              "Helm Windows x64 Tauri NSIS 正式构建，包含已签名更新清单 latest-tauri.json 与 .sig。$authNote"
+              "Helm Windows x64 Tauri NSIS release with signed updater manifest latest-tauri.json and .sig. $authNote"
             }
             $createArgs = @($tag) + $assets + @('--verify-tag', '--draft', '--title', "Helm $version", '--notes', $notes)
             if ($version -like '*-*') { $createArgs += '--prerelease' }

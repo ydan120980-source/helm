@@ -49,10 +49,14 @@ jobs:
       - name: Test Rust workspace (usage-engine, quota-engine, src-tauri)
         shell: pwsh
         run: |
+          $canonicalTmp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'cargo-tmp') -Force).FullName
+          $env:TEMP = $canonicalTmp
+          $env:TMP = $canonicalTmp
           New-Item -ItemType Directory -Path artifacts/tauri-reader-ui -Force | Out-Null
           try {
-            cargo test --workspace --locked -j 1
+            cargo test --workspace --locked -j 2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath artifacts/tauri-reader-ui -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $canonicalTmp -Recurse -Force -ErrorAction SilentlyContinue
           }

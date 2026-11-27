@@ -1084,7 +1084,12 @@ mod tests {
     #[test]
     fn production_child_runner_pins_executable_and_uses_private_profile() -> Result<()> {
         let work = tempfile::tempdir().map_err(|_| WRITE)?;
-        let root = work.path().join("agent-tools");
+        let work_dir = {
+            let canonical = fs::canonicalize(work.path()).map_err(|_| WRITE)?;
+            let text = canonical.to_string_lossy();
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+        };
+        let root = work_dir.join("agent-tools");
         let engine = Engine::new(
             root.clone(),
             Environment::default(),
@@ -1101,15 +1106,15 @@ mod tests {
         .map(OsString::from);
         let wrong = "00".repeat(32);
         assert_eq!(
-            engine.execute(&executable, &wrong, &args, work.path(), 3, false),
+            engine.execute(&executable, &wrong, &args, &work_dir, 3, false),
             Err(CHECKSUM)
         );
-        let output = engine.execute(&executable, &hash, &args, work.path(), 5, false)?;
+        let output = engine.execute(&executable, &hash, &args, &work_dir, 5, false)?;
         assert!(output.contains("SYNTHETIC_VERSION_1.2.3"));
         assert!(root.join("runtime-home/AppData/Local").is_dir());
         engine.cancel.stop();
         assert_eq!(
-            engine.execute(&executable, &hash, &args, work.path(), 3, false),
+            engine.execute(&executable, &hash, &args, &work_dir, 3, false),
             Err(CANCELED)
         );
         Ok(())
