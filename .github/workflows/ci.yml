@@ -44,6 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.1'
+
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Test Rust workspace (usage-engine, quota-engine, src-tauri)

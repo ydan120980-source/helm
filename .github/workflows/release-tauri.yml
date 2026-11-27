@@ -107,19 +107,22 @@ jobs:
           }
           $targetDir = New-Item -ItemType Directory -Path $targetRoot -Force
           $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
-          $argsList = @('-TargetDir', $targetDir.FullName, '-OutputDirectory', $outDir)
+          $packageParams = @{
+            TargetDir = $targetDir.FullName
+            OutputDirectory = $outDir
+          }
           if ($env:SIGNING_PROVIDER -eq 'custom') {
-            $argsList += '-RequireAuthenticode'
+            $packageParams.RequireAuthenticode = $true
           }
           if ($env:MANUAL_PREVIEW -eq 'true') {
-            $argsList += '-ManualPreview'
+            $packageParams.ManualPreview = $true
             $tagVer = $env:RELEASE_TAG.TrimStart('v')
             $baseVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
             if ($tagVer -ne $baseVer) {
-              $argsList += @('-PreviewVersion', $tagVer)
+              $packageParams.PreviewVersion = $tagVer
             }
           }
-          & scripts/m1/package-tauri-release-windows.ps1 @argsList
+          & scripts/m1/package-tauri-release-windows.ps1 @packageParams
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $receipt = Get-Content (Join-Path $outDir 'nsis-receipt.json') -Raw | ConvertFrom-Json
           $installerPath = Join-Path $outDir $receipt.installer
