@@ -3,6 +3,10 @@ param(
     [string]$OutputDirectory,
     [string[]]$CargoArguments = @('--locked'),
     [string]$PreviewVersion,
+    [ValidateSet('x86_64-pc-windows-gnu', 'x86_64-pc-windows-msvc')]
+    [string]$Target = 'x86_64-pc-windows-gnu',
+    [ValidateRange(1, 4)]
+    [int]$BuildJobs = 1,
     [switch]$ManualPreview,
     [switch]$RequireAuthenticode,
     [switch]$CheckOnly
@@ -10,7 +14,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$target = 'x86_64-pc-windows-gnu'
+$target = $Target
 $cli = '@tauri-apps/cli@2.12.6'
 $privateKeyConfigured = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
 $publicKeyConfigured = -not [string]::IsNullOrWhiteSpace($env:QUOTADOCK_UPDATER_PUBLIC_KEY)
@@ -110,7 +114,7 @@ try {
     $overlayPath = Join-Path $output ('overlay-' + [Guid]::NewGuid().ToString('N') + '.json')
     $overlay | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $overlayPath -Encoding utf8NoBOM
     $env:CARGO_TARGET_DIR = $targetRoot
-    $env:CARGO_BUILD_JOBS = '1'
+    $env:CARGO_BUILD_JOBS = [string]$BuildJobs
 
     & node scripts/m1/stage-tauri-reader.js
     if ($LASTEXITCODE) { throw 'RELEASE_RENDERER_FAILED' }

@@ -45,8 +45,6 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
 
       - name: Install JS dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -110,6 +108,8 @@ jobs:
           $packageParams = @{
             TargetDir = $targetDir.FullName
             OutputDirectory = $outDir
+            Target = 'x86_64-pc-windows-msvc'
+            BuildJobs = 2
           }
           if ($env:SIGNING_PROVIDER -eq 'custom') {
             $packageParams.RequireAuthenticode = $true
