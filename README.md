@@ -9,6 +9,18 @@ Windows 本地 AI 编码 Agent 桌面工作台：只读解析本机多款 AI 编
 ![Desktop](https://img.shields.io/badge/desktop-Tauri%20v2%20%2B%20Rust-orange)
 ![Node](https://img.shields.io/badge/node-%3E%3D22.15.0-green)
 
+## Download & Verification / 下载与校验
+
+- **Official Downloads**: Download Windows x64 installers exclusively from [GitHub Releases](https://github.com/ydan120980-source/helm/releases) (never redistribute unsigned installers via messaging apps).
+- **Verify SHA-256**: Every release includes 
+sis-receipt.json alongside the installer. Verify integrity before installing:
+
+```powershell
+Get-FileHash .\Helm_0.1.9-preview.1_x64-setup.exe -Algorithm SHA256
+```
+
+- **Preview Signing Notice**: Early preview installers are built reproducibly on GitHub Actions and are currently unsigned while [SignPath Foundation](https://signpath.org/) open-source Authenticode code signing onboarding is in progress. Windows Defender SmartScreen or Windows 11 Smart App Control may warn or block unsigned previews until signed releases ship.
+
 ## Code Signing Policy / 代码签名策略
 
 Official Windows x64 release installers distributed through [GitHub Releases](https://github.com/ydan120980-source/helm/releases) are built exclusively via GitHub Actions (`.github/workflows/release-tauri.yml`) and designed for Authenticode code signing:
@@ -73,7 +85,7 @@ tests/m1/                   Unit and contract tests
 
 ## Development & Verification (Windows 10 / 11 x64)
 
-Prerequisites: **Windows 10/11 x64**, **Node.js >= 22.15.0**, **Rust (stable, `x86_64-pc-windows-gnu`)**, **Git**.
+Prerequisites: **Windows 10/11 x64**, **Node.js >= 22.15.0**, **Rust (stable, `x86_64-pc-windows-msvc` or `x86_64-pc-windows-gnu`)**, **Git**.
 
 ```powershell
 # 1. Install JS dependencies and verify lint, types, unit tests, and runtime audit
