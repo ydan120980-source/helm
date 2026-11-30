@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { WidgetCard } from "@ui/kit";
+import { WidgetCard, compactTokens, formatUsdSummary } from "@ui/kit";
 import { getGlobals } from "@ui/data";
 import type { WidgetConfig } from "@ui/data/widgets";
 
@@ -12,7 +12,7 @@ export function frame(config: WidgetConfig, head: { title: string; sub?: ReactNo
 
 export const agentName = (id: string) => getGlobals().agentCatalog.agents[id]?.name ?? id;
 /** Token counts in the app's short form (1.2M); unknown stays 未知. */
-export const short = (value: number | null | undefined) => value === null || value === undefined ? "未知" : value >= 1e9 ? (value / 1e9).toFixed(1) + "B" : value >= 1e6 ? (value / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M" : value >= 1e3 ? (value / 1e3).toFixed(1).replace(/\.0$/, "") + "K" : String(Math.round(value));
+export const short = (value: number | null | undefined) => compactTokens(value, { trimZeros: true });
 /** A dollar amount; unknown and unpriced never read as $0. */
-export const money = (value: number | null | undefined) => value === null || value === undefined ? "未计价" : value > 0 && value < 0.005 ? "<$0.01" : getGlobals().displayValues.usd(value);
+export const money = (value: number | null | undefined) => formatUsdSummary(value, getGlobals().displayValues.usd);
 export const percent = (part: number, whole: number) => whole > 0 ? Math.round(part / whole * 100) + "%" : "";

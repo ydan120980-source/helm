@@ -472,7 +472,8 @@ function startLoopbackUi(snapshot) {
     assert(railScroll.gitTopAfter < railScroll.gitTopBefore - 80, 'Scrolling pj-rail must glide Worktrees/Branches upward into full rail height: ' + JSON.stringify(railScroll));
 
     // Verify Stash branch pill stays strictly inside card border (zero horizontal overflow)
-    await web.getByRole('tab', { name: /工作区变更/ }).click();
+    await web.locator('[data-projects-rail]').getByRole('tab', { name: /Git 与工作树/ }).click();
+    await web.locator('[data-project-git-nav]').getByRole('tab', { name: /工作区变更/ }).click();
     await web.getByRole('tab', { name: /Stash/ }).click();
     await web.locator('[data-stash-card]').waitFor();
     const stashGeom = await web.evaluate(() => {
@@ -482,7 +483,8 @@ function startLoopbackUi(snapshot) {
     });
     assert(stashGeom.pillRight <= stashGeom.cardRight + 1, 'Stash branch pill must not overflow card: ' + JSON.stringify(stashGeom));
 
-    await web.getByRole('tab', { name: '搜索 GitHub 项目' }).click();
+    await web.locator('[data-projects-rail]').getByRole('tab', { name: /GitHub/ }).click();
+    await web.locator('[data-project-github-nav]').getByRole('tab', { name: '搜索项目' }).click();
     await web.locator('[data-project-github-explore]').waitFor();
     assert.equal(await web.locator('[data-projects-explore-rail]').count(), 0, 'Left rail keeps local Git Worktrees/Branches instead of extra explore topics');
     // Verify language select and sort segmented control never overlap

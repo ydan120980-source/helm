@@ -346,11 +346,12 @@ impl Engine {
             10,
             false,
         )?;
-        let pattern =
+        static VERSION_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
             Regex::new(r"\b\d{1,4}\.\d{1,9}\.\d{1,9}(?:\.\d{1,9})?(?:-[a-zA-Z0-9.-]+)?\b")
-                .map_err(|_| VERSION)?;
+                .expect("static semver pattern")
+        });
         if output.len() > 4096
-            || !pattern.find_iter(&output).any(|candidate| {
+            || !VERSION_RE.find_iter(&output).any(|candidate| {
                 compare(candidate.as_str(), &runtime.version) == Some(Ordering::Equal)
             })
         {

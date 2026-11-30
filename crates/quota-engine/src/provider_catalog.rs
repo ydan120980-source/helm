@@ -60,7 +60,7 @@ fn data() -> Result<&'static Data, InvalidCatalog> {
     static CATALOG: OnceLock<Result<Data, InvalidCatalog>> = OnceLock::new();
     CATALOG
         .get_or_init(|| {
-            serde_json::from_str(include_str!("../data/provider-catalog.json"))
+            serde_json::from_str(include_str!("../../../src/quota/provider-catalog.json"))
                 .map_err(|_| InvalidCatalog)
         })
         .as_ref()
@@ -115,7 +115,8 @@ pub fn capabilities() -> Result<Vec<ProviderCapability>, InvalidCatalog> {
     let data = data()?;
     catalog.as_object().ok_or(InvalidCatalog)?.iter().filter_map(|(id, meta)| {
         let planned = data.planned.contains(id);
-        (meta["usageOnly"] != true || planned).then_some((id, meta, planned))
+        let has_route = data.routes.values().any(|route| route["provider"] == id.as_str());
+        (meta["usageOnly"] != true || has_route || planned).then_some((id, meta, planned))
     }).map(|(id, meta, planned)| {
         let mut adapters = data.routes.iter()
             .filter(|(_, route)| route["provider"] == id.as_str())

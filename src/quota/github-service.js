@@ -25,9 +25,7 @@ class GithubService {
     try { const value = JSON.parse(fs.readFileSync(this.file, 'utf8')); return value && typeof value === 'object' ? value : {}; } catch { return {}; }
   }
   save() {
-    fs.mkdirSync(this.dir, { recursive: true });
-    const temporary = this.file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(temporary, JSON.stringify(this.saved), { mode: 0o600 }); fs.renameSync(temporary, this.file);
+    require('../m1/fs-atomic').writeJsonAtomic(this.file, this.saved);
   }
   transportNow() { return typeof this.transport === 'function' ? this.transport() : this.transport; }
   state() {
@@ -180,10 +178,7 @@ function secretFile(file, safeStorage) {
     get() { try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(file))); } catch { return null; } },
     set(value) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error('GITHUB_SECURE_STORAGE_REQUIRED');
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const temporary = file + '.' + process.pid + '.tmp';
-      fs.writeFileSync(temporary, safeStorage.encryptString(JSON.stringify(value)), { mode: 0o600 });
-      fs.renameSync(temporary, file);
+      require('../m1/fs-atomic').writeBytesAtomic(file, safeStorage.encryptString(JSON.stringify(value)));
     },
     clear() { fs.rmSync(file, { force: true }); },
   };

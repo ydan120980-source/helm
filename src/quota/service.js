@@ -63,14 +63,13 @@ class QuotaService {
   }
   persist(accounts = this.accounts, notify = true) {
     if (this.closing) return;
-    const temporary = this.file + '.tmp';
-    fs.writeFileSync(temporary, JSON.stringify({ schemaVersion: 'QuotaCacheV2', accounts: accounts.map(({ id, provider, alias, plan, quota, resources, lastAttempt, errorCode, nextRefreshAt }) => {
+    require('../m1/fs-atomic').writeJsonAtomic(this.file, { schemaVersion: 'QuotaCacheV2', accounts: accounts.map(({ id, provider, alias, plan, quota, resources, lastAttempt, errorCode, nextRefreshAt }) => {
       const resourceQuota = resources || fromLegacy(quota, plan);
       // A V1 shadow, derived in this same atomic file, keeps older readers from
       // silently losing every window when they encounter the new cache.
       return { id, provider, alias, plan, quota: toLegacy(resourceQuota), resourceQuota, lastAttempt, errorCode, nextRefreshAt };
-    }) }), { mode: 0o600 });
-    fs.renameSync(temporary, this.file); if (notify) this.notify();
+    }) });
+    if (notify) this.notify();
   }
   runtimeBusy() { return Boolean(this.login || this.busy.size); }
   account(id) { const result = this.accounts.find(a => a.id === id); if (!result) throw new Error('ACCOUNT_NOT_FOUND'); return result; }

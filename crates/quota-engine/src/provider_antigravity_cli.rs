@@ -1,11 +1,15 @@
 use crate::{
     account_cache::read_bounded,
-    account_service::{AccountError, ReadResult},
+    account_types::{AccountError, ReadResult},
     agent_install_engine::active_runtime,
     agent_runtime::{discover_antigravity, Environment},
     antigravity_resources::{from_antigravity, is_reviewed_version, CliError},
     provider_adapters::AdapterError,
     provider_cli_login::isolated_home,
+    provider_context::{
+        profile_access_token, AGY_ADAPTER as ADAPTER, AGY_MAX_AUTH_BYTES as MAX_AUTH_BYTES,
+        AGY_PROFILE_CONTEXT as PROFILE_CONTEXT,
+    },
     provider_http::ProviderHttpError,
     provider_observation::{Observation, ObservationError},
     provider_vault::{wipe, Secret},
@@ -22,13 +26,10 @@ use std::{
 use usage_engine::time::{iso_from_ms, now_ms};
 use zeroize::Zeroizing;
 
-pub(crate) const ADAPTER: &str = "antigravity-cli";
-pub(crate) const PROFILE_CONTEXT: &str = "antigravityProfile";
 const CREDENTIAL_FILES: [&str; 2] = [
     ".gemini/antigravity-cli/antigravity-oauth-token",
     ".gemini/antigravity-cli/jetski-standalone-oauth-token",
 ];
-const MAX_AUTH_BYTES: usize = 12 * 1024;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
 struct Invocation {
@@ -171,13 +172,6 @@ fn executable(tools: &Path) -> Result<ExecutablePin, AccountError> {
     }
     let path = candidates.first().ok_or(AccountError::ClientUnavailable)?;
     ExecutablePin::new(path).map_err(|_| AccountError::ClientUnavailable)
-}
-
-pub(crate) fn profile_access_token(profile: &Value) -> Option<&str> {
-    profile["token"]["access_token"].as_str().filter(|token| {
-        (8..=MAX_AUTH_BYTES).contains(&token.len())
-            && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-    })
 }
 
 fn seal_input_with_current(home: &Path, current: Option<&Value>) -> Result<Secret, AccountError> {

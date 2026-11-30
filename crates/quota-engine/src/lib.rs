@@ -1,6 +1,8 @@
 pub mod account_cache;
 #[cfg(windows)]
 pub mod account_service;
+#[cfg(windows)]
+mod account_types;
 pub mod agent_runtime;
 pub mod agent_setup;
 #[cfg(windows)]
@@ -37,6 +39,8 @@ mod provider_context;
 pub mod provider_credentials;
 pub mod provider_device_login;
 pub mod provider_http;
+#[cfg(windows)]
+pub mod provider_local_auth;
 pub mod protocol_defaults;
 pub mod public_catalog;
 pub mod release_repo;

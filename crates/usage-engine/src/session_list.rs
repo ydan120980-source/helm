@@ -153,16 +153,8 @@ pub(crate) fn text(value: &Value, limit: usize) -> Option<&str> {
     .then_some(text)
 }
 
-fn date_shape(date: &str) -> bool {
-    date.len() == 10
-        && date.bytes().enumerate().all(|(index, byte)| match index {
-            4 | 7 => byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-}
-
 fn date(value: &Value) -> Option<&str> {
-    value.as_str().filter(|date| date_shape(date))
+    value.as_str().filter(|date| crate::time::is_iso_date(date))
 }
 
 fn time(value: &Value) -> Option<String> {
@@ -383,7 +375,7 @@ pub(crate) fn select_header(
             let selected = days
                 .iter()
                 .filter(|(key, value)| {
-                    date_shape(key)
+                    crate::time::is_iso_date(key)
                         && value.as_f64().is_some_and(|count| {
                             count > 0.0 && count <= 9_007_199_254_740_991.0 && count.fract() == 0.0
                         })

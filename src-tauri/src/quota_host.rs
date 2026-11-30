@@ -15,8 +15,7 @@ use quota_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{self, File},
-    io::Read,
+    fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -24,15 +23,16 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tokio::sync::{watch, Notify};
 use usage_engine::time::{iso_from_ms, now_ms};
-use crate::quiet_refresh::{Attempt, QuietRefresh};
+use crate::app_bus;
+use crate::quiet_refresh::{has_healthy_quota, Attempt, QuietRefresh};
 
 pub struct QuotaHost {
     pub accounts: AccountService,
-    pub(crate) codex: crate::codex_host::CodexHost,
+    pub(crate) codex: crate::codex_runtime::CodexHost,
     http: OnceLock<Result<ProviderHttp, ProviderHttpError>>,
     pub(crate) probe: bool,
     cadence: watch::Sender<Cadence>,
@@ -65,27 +65,8 @@ impl Cadence {
 
     fn load(root: &Path, now: i64) -> Self {
         let path = root.join(REFRESH_SETTINGS_FILE);
-        let saved = (|| {
-            let metadata = fs::symlink_metadata(&path).ok()?;
-            use std::os::windows::fs::MetadataExt;
-            if !metadata.is_file()
-                || metadata.file_attributes() & 0x400 != 0
-                || metadata.len() > 1024
-            {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            File::open(&path)
-                .ok()?
-                .take(1025)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if bytes.len() > 1024 {
-                return None;
-            }
-            let data: Value = serde_json::from_slice(&bytes).ok()?;
-            Self::parse(data["autoRefresh"].as_str()?, now)
-        })();
+        let saved = usage_engine::fs_safe::read_bounded_json::<Value>(&path, 1024)
+            .and_then(|data| Self::parse(data["autoRefresh"].as_str()?, now));
         saved.unwrap_or(Self::Off)
     }
 }
@@ -98,7 +79,7 @@ impl QuotaHost {
         }
         Ok(Self {
             accounts: AccountService::open(root)?,
-            codex: crate::codex_host::CodexHost::open(root, probe),
+            codex: crate::codex_runtime::CodexHost::open(root, probe),
             http: OnceLock::new(),
             probe,
             cadence: watch::channel(Cadence::load(root, now_ms())).0,
@@ -577,7 +558,7 @@ async fn refresh_codex_batch(
             batch.skipped += 1;
             continue;
         }
-        match crate::codex_host::refresh(host, app, &id, automatic).await {
+        match app_bus::refresh_codex(app.clone(), id.clone(), automatic).await {
             Ok(RefreshOutcome::Published) => batch.success += 1,
             Ok(RefreshOutcome::Skipped) => batch.skipped += 1,
             Err(code)
@@ -642,12 +623,6 @@ async fn refresh_provider(
         return Ok(RefreshOutcome::Skipped);
     }
     Ok(provider_attempt(host, app, id, Attempt::Retry).await?.unwrap_or(RefreshOutcome::Failed))
-}
-
-pub(crate) fn has_healthy_quota(state: &Value, id: &str) -> bool {
-    state["accounts"].as_array().is_some_and(|rows| rows.iter().any(|row|
-        row["id"] == id && row["errorCode"].is_null() && row["quota"]["fetchedAt"].is_string()
-    ))
 }
 
 async fn provider_attempt(
@@ -813,18 +788,11 @@ pub fn start_passive(app: &AppHandle) {
 }
 
 pub(crate) fn guard(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
-        Ok(())
-    } else {
-        Err("IPC_SENDER_REJECTED".to_owned())
-    }
+    app_bus::require_main_window(window).map(|_| ())
 }
 
 pub fn changed(app: &AppHandle) {
-    crate::desktop_shell::changed(app);
-    let _ = app.emit_to("main", "quota:providerUpdate", ());
-    let _ = app.emit_to("main", "quota:update", ());
-    let _ = app.emit_to(crate::tray_card::CARD, "tray:update", ());
+    crate::desktop_shell::notify_quota_changed(app);
 }
 
 fn tauri_capabilities(capabilities: &mut Value) {
@@ -1245,7 +1213,7 @@ async fn client_login(
         };
     }
     if request.adapter == "copilot-api" {
-        let secret = match environment_key("copilot-api") {
+        let secret = match quota_engine::provider_local_auth::discover_environment_key("copilot-api") {
             Ok(secret) => secret,
             Err(AccountError::ClientCredentialMissing) => {
                 let token = tokio::select! {
@@ -1280,167 +1248,11 @@ async fn client_login(
                         tauri_plugin_opener::open_url(url.as_str(), None::<&str>).map_err(|_| AccountError::BrowserFailed)
                     }).await?
                 }
-                _ => environment_key(&request.adapter)?,
+                _ => quota_engine::provider_local_auth::discover_environment_key(&request.adapter)?,
             };
             host.finish_login(request, true, secret).await
         } => result,
     }
-}
-
-fn read_small_key_file(path: &Path) -> Option<zeroize::Zeroizing<String>> {
-    usage_engine::config_health::management_read(path, 4096)
-        .ok()
-        .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(|text| zeroize::Zeroizing::new(text.trim().to_owned()))
-        .filter(|text| !text.is_empty())
-}
-
-fn read_json_auth_file(path: &Path) -> Option<Value> {
-    let bytes = usage_engine::config_health::management_read(path, 1024 * 1024)
-        .ok()
-        .flatten()?;
-    let text = zeroize::Zeroizing::new(String::from_utf8(bytes).ok()?);
-    serde_json::from_str(&text).ok()
-}
-
-fn opencode_auth_key(home: &str, local_app_data: &str) -> Option<zeroize::Zeroizing<String>> {
-    let mut candidates = Vec::new();
-    if !home.trim().is_empty() {
-        candidates.push(Path::new(home).join(".local/share/opencode/auth.json"));
-    }
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.trim().is_empty() {
-            candidates.push(PathBuf::from(xdg).join("opencode/auth.json"));
-        }
-    }
-    if !local_app_data.trim().is_empty() {
-        candidates.push(Path::new(local_app_data).join("opencode/auth.json"));
-    }
-    for path in candidates {
-        let Some(doc) = read_json_auth_file(&path) else {
-            continue;
-        };
-        for pointer in [
-            "/opencode/key",
-            "/opencode/apiKey",
-            "/opencode-go/key",
-            "/opencode-go/apiKey",
-            "/go/key",
-        ] {
-            if let Some(key) = doc.pointer(pointer).and_then(Value::as_str) {
-                let trimmed = key.trim();
-                if !trimmed.is_empty() {
-                    return Some(zeroize::Zeroizing::new(trimmed.to_owned()));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn json_token_file(path: &Path, pointer: &str) -> Option<zeroize::Zeroizing<String>> {
-    let doc = read_json_auth_file(path)?;
-    let tok = doc.pointer(pointer).and_then(Value::as_str)?.trim();
-    if tok.is_empty() {
-        None
-    } else {
-        Some(zeroize::Zeroizing::new(tok.to_owned()))
-    }
-}
-
-fn kilo_auth_key(home: &str, local_app_data: &str) -> Option<zeroize::Zeroizing<String>> {
-    let mut candidates = Vec::new();
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.trim().is_empty() {
-            candidates.push(PathBuf::from(xdg).join("kilo/auth.json"));
-        }
-    }
-    if !home.trim().is_empty() {
-        candidates.push(Path::new(home).join(".local/share/kilo/auth.json"));
-    }
-    if !local_app_data.trim().is_empty() {
-        candidates.push(Path::new(local_app_data).join("kilo/auth.json"));
-    }
-    for path in candidates {
-        let Some(doc) = read_json_auth_file(&path) else {
-            continue;
-        };
-        let entry = &doc["kilo"];
-        let tok = match entry["type"].as_str() {
-            Some("api") => entry["key"].as_str(),
-            Some("oauth") => entry["access"].as_str(),
-            _ => None,
-        }
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-        if let Some(tok) = tok {
-            return Some(zeroize::Zeroizing::new(tok.to_owned()));
-        }
-    }
-    None
-}
-
-fn environment_key(adapter: &str) -> Result<Secret, AccountError> {
-    let keys: &[&str] = match adapter {
-        "deepseek-api" => &["DEEPSEEK_API_KEY", "DEEPSEEK_KEY"],
-        "opencode-go" => &["OPENCODE_API_KEY"],
-        "zai-global" => &["Z_AI_API_KEY"],
-        "zai-cn" => &[
-            "BIGMODEL_API_KEY",
-            "ZHIPU_API_KEY",
-            "ZHIPUAI_API_KEY",
-            "GLM_API_KEY",
-        ],
-        "copilot-api" => &["GITHUB_TOKEN", "GH_TOKEN"],
-        "cline-api" => &["CLINEPASS_API_KEY", "CLINE_API_KEY"],
-        "kimi-cli" => &["KIMI_API_KEY"],
-        "kilo-api" => &["KILO_API_KEY", "KILOCODE_TOKEN", "KILOCODE_API_KEY"],
-        _ => return Err(AccountError::ClientCredentialMissing),
-    };
-    if let Some(secret) = keys
-        .iter()
-        .filter_map(|name| std::env::var(name).ok().map(zeroize::Zeroizing::new))
-        .find_map(|credential| Secret::new(adapter, &credential, Value::Null, None).ok())
-    {
-        return Ok(secret);
-    }
-    let env = quota_engine::agent_runtime::Environment::current();
-    let file_candidate = match adapter {
-        "deepseek-api" if !env.home.trim().is_empty() => {
-            read_small_key_file(&Path::new(&env.home).join(".dsh/api-key"))
-        }
-        "opencode-go" => opencode_auth_key(&env.home, &env.local_app_data),
-        "zai-cn" if !env.home.trim().is_empty() => [
-            ".config/bigmodel/api_key",
-            ".config/zhipu/api_key",
-            ".bigmodel/api-key",
-            ".zhipu/api-key",
-        ]
-        .into_iter()
-        .find_map(|rel| read_small_key_file(&Path::new(&env.home).join(rel))),
-        "kimi-cli" if !env.home.trim().is_empty() => json_token_file(
-            &Path::new(&env.home).join(".kimi-code/credentials/kimi-code.json"),
-            "/access_token",
-        ),
-        "cline-api" if !env.home.trim().is_empty() => {
-            let p = Path::new(&env.home).join(".cline/data/settings/providers.json");
-            json_token_file(&p, "/providers/cline/settings/auth/accessToken")
-                .map(|tok| {
-                    if tok.starts_with("workos:") {
-                        tok
-                    } else {
-                        zeroize::Zeroizing::new(format!("workos:{}", tok.as_str()))
-                    }
-                })
-                .or_else(|| json_token_file(&p, "/providers/cline/settings/apiKey"))
-        }
-        "kilo-api" => kilo_auth_key(&env.home, &env.local_app_data),
-        _ => None,
-    };
-    file_candidate
-        .and_then(|credential| Secret::new(adapter, &credential, Value::Null, None).ok())
-        .ok_or(AccountError::ClientCredentialMissing)
 }
 
 #[tauri::command]
@@ -1680,7 +1492,7 @@ pub fn select_legacy(app: &AppHandle) {
             return;
         };
         let host = app.state::<QuotaHost>();
-        let fixture_source = crate::reader::fixture_legacy_source(&app);
+        let fixture_source = app_bus::fixture_legacy_source(&app);
         if host.probe && fixture_source.is_none() {
             return;
         }
@@ -1718,7 +1530,7 @@ pub fn select_legacy(app: &AppHandle) {
             return;
         }
         let account_result = host.accounts.import(&source, now_ms());
-        let usage_result = crate::reader::import_legacy_usage(&app, &source);
+        let usage_result = app_bus::import_legacy_usage(&app, &source);
         let text = match (account_result, usage_result) {
             (Ok(report), Ok(usage)) => {
                 host.passive_changed.notify_one();

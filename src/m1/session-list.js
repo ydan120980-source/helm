@@ -7,7 +7,7 @@ const ENTRIES = new Set(['desktop', 'cli', 'sdk', 'export', 'harness', 'unknown'
 const COUNTS = ['totalTokens', 'records', 'partialRecords', 'pricedTokens', 'boundedTokens'];
 const NULLABLE = ['inputUncached', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'estimatedCostUsd', 'estimatedCostUpperUsd'];
 const KNOWN = ['inputUncached', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'outputPlain'];
-const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
+const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'decodeOutputTokens', 'e2eOutputTokens'];
 const MAX_MODEL_STATS = 256;
 function plainObject(value) { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
 function text(value, limit) { return typeof value === 'string' && value.length > 0 && value.length <= limit && !/[\0-\x1f\x7f]/.test(value) ? value : null; }

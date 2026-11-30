@@ -29,7 +29,7 @@ class AgentInstallService {
   state() { return structuredClone({ schemaVersion: 'AgentInstallStateV1', revision: this.revision, active: this.active?.agent || null, blocked: this.blocked, persistWarning: this.persistWarning, rows: Object.values(this.rows).map(row => ({ ...row, updateAvailable: !row.localMaintenanceRequired && !row.checkError && newer(row.latest, row.version) === true, route: row.localMaintenanceRequired ? '旧本机维护记录 · 请使用本机工具' : plans[row.agent].kind === 'desktop' ? '官方安装包 · 需完成安装界面' : '应用内管理 · 不覆盖其他安装', canCancel: row.busy, quotaReady: false })) }); }
   publish() {
     this.revision++;
-    try { own(path.dirname(this.root), this.file); const temporary = own(this.root, this.file + '.tmp'); fs.mkdirSync(this.root, { recursive: true }); fs.writeFileSync(temporary, JSON.stringify({ rows: this.rows }), { mode: 0o600 }); fs.renameSync(temporary, this.file); this.persistWarning = false; } catch { this.persistWarning = true; }
+    try { own(path.dirname(this.root), this.file); require('../m1/fs-atomic').writeJsonAtomic(this.file, { rows: this.rows }, { guard: p => own(this.root, p) }); this.persistWarning = false; } catch { this.persistWarning = true; }
     try { this.changed(); } catch { /* A closing renderer does not cancel installation. */ }
   }
   searchDirectories() { return Object.values(this.rows).filter(row => row.managed && row.state === 'installed' && typeof row.searchDirectory === 'string').map(row => row.searchDirectory); }

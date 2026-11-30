@@ -70,6 +70,14 @@ impl QuietRefresh {
     }
 }
 
+pub(crate) fn has_healthy_quota(state: &serde_json::Value, id: &str) -> bool {
+    state["accounts"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["id"] == id && row["errorCode"].is_null() && row["quota"]["fetchedAt"].is_string()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

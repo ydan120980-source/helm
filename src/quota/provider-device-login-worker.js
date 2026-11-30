@@ -3,7 +3,7 @@
 // collector/main process retains disableNetwork; no ambient credentials survive.
 const { loginZcode } = require('./zcode-login');
 const { loginConsole } = require('./opencode-console-login');
-const { loginErrorCode } = require('./provider-device-login');
+const { loginErrorCode } = require('./errors');
 const controller = new AbortController(); let started = false, browser = null;
 const cancel = () => { controller.abort(); browser?.reject(Error('PROVIDER_CANCELED')); browser = null; };
 process.on('disconnect', () => { cancel(); if (!started) process.exit(); });

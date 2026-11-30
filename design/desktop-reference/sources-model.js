@@ -159,26 +159,28 @@
     const order=Object.fromEntries(KINDS.map(([kind],n)=>[kind,n])),live=collectionItem();
     return [...(live?[live]:[]),...general,...budget].sort((a,b)=>order[a.kind]-order[b.kind]);
   }
-  function sentence(i){
-    if(i.scope==='collection'){const s=collectionSentence(i.collection);return [s.what,s.effect,[{action:'retry',label:i.collection.collecting?'正在采集…':'重新检查',disabled:Boolean(i.collection.collecting)}],s.title];}
+  function item(i){
+    const kind=KINDS.find(([k])=>k===i.kind)?.[1]||i.kind,base={id:i.id,kind:i.kind,kindLabel:kind,scope:i.scope,acknowledged:Boolean(i.acknowledged),agent:i.agent||null,fix:'source',tokens:i.evidence?.tokens??null,records:i.evidence?.records??null,modelKey:null};
+    if(i.scope==='collection'){const s=collectionSentence(i.collection);return {...base,what:s.what,effect:s.effect,title:s.title,actions:[{action:'retry',label:i.collection.collecting?'正在采集…':'重新检查',disabled:Boolean(i.collection.collecting)}]};}
     const e=i.evidence,who=i.agent?agent(i.agent):'',records=e.records!==undefined?count(e.records)+' 条记录':'';
-    const source=label=>[{action:'source',value:i.agent,label}];
+    const source=label=>[{action:'source',label,value:i.agent}];
     if(i.code==='USAGE_UNPRICED'){
       const labels=window.pricingLabels,fixable=labels.FIXABLE.includes(e.reason),why=e.cause?labels.CAUSES[e.cause]||labels.REASONS['usage-incomplete']:labels.REASONS[e.reason]||'无法估算';
-      return [(who?who+' · ':'')+(e.model==='unknown'?'未记录模型':e.model)+'：'+why,'有 '+records+'、'+count(e.tokens)+' Token 未计入费用估算',fixable?[{action:'pricing',label:'去定价'}]:source('查看来源')];
+      base.fix=fixable?'price':'accept';base.modelKey=e.provider&&e.model?e.provider+'/'+e.model:null;
+      return {...base,what:(who?who+' · ':'')+(e.model==='unknown'?'未记录模型':e.model)+'：'+why,effect:'有 '+records+'、'+count(e.tokens)+' Token 未计入费用估算',actions:fixable?[{action:'pricing',label:'去定价'}]:source('查看来源')};
     }
-    if(i.code==='USAGE_QUALITY_PARTIAL')return [who+(i.agent==='continue'?'：用量是客户端估算，不是实际计量':'：部分记录缺少用量字段'),count(e.records)+' / '+count(e.totalRecords)+' 条记录的 Token 与费用不完整',source('查看来源')];
-    if(i.code==='PROJECT_UNATTRIBUTED')return ['部分用量缺少项目归属',records+'没有工作目录，在项目费用里归为“未归属”',[{action:'view',value:'sessions',label:'查看会话'}]];
+    if(i.code==='USAGE_QUALITY_PARTIAL')return {...base,fix:'accept',what:who+(i.agent==='continue'?'：用量是客户端估算，不是实际计量':'：部分记录缺少用量字段'),effect:count(e.records)+' / '+count(e.totalRecords)+' 条记录的 Token 与费用不完整',actions:source('查看来源')};
+    if(i.code==='PROJECT_UNATTRIBUTED')return {...base,what:'部分用量缺少项目归属',effect:records+'没有工作目录，在项目费用里归为“未归属”',actions:[{action:'view',label:'查看会话',value:'sessions'}]};
     if(i.kind==='budget'){
       const row=budgetOverview()?.budgets.find(row=>row.scope===e.scope&&row.period===e.period),scope=(PERIODS[e.period]||e.period)+' · '+(row?budgetName(row):'无法关联的项目');
       const label=i.code==='BUDGET_NO_DATA'?'暂无观测记录，无法判断预算':i.code==='BUDGET_SCOPE_MISSING'?'项目已不可关联，无法判断预算':issueNames[i.code]||i.code;
-      return [scope+'：'+label,'预算 '+budgetMoney(e.limitUsd)+(e.lower!==null?'，已估算 '+cost(e):'')+(e.unpricedTokens?'，另有 '+count(e.unpricedTokens)+' Token 未定价':''),[{action:'budget',value:e.scope+':'+e.period,label:'查看预算'}]];
+      return {...base,what:scope+'：'+label,effect:'预算 '+budgetMoney(e.limitUsd)+(e.lower!==null?'，已估算 '+cost(e):'')+(e.unpricedTokens?'，另有 '+count(e.unpricedTokens)+' Token 未定价':''),actions:[{action:'budget',label:'查看预算',value:e.scope+':'+e.period}]};
     }
-    return [(who?who+'：':'')+(issueNames[i.code]||'来源诊断 '+i.code),(records?'影响 '+records:'影响范围未知')+(e.codes?.length>1?' · 依据 '+e.codes.join('、'):''),i.agent?source('查看来源'):[]];
+    return {...base,what:(who?who+'：':'')+(issueNames[i.code]||'来源诊断 '+i.code),effect:(records?'影响 '+records:'影响范围未知')+(e.codes?.length>1?' · 依据 '+e.codes.join('、'):''),actions:i.agent?source('查看来源'):[]};
   }
-
+  function sentence(i){const built=item(i);return built.title!==undefined?[built.what,built.effect,built.actions,built.title]:[built.what,built.effect,built.actions];}
  function capability(id){const s=state.general?.sources.find(row=>row.agent===id);if(!s)return null;return {agent:id,formats:s.formats.join(' / '),note:'全部已保存历史 · 只读采集 · '+(s.realSampleVerified?'本机真实样本已验证':'尚无当前解析规则的真实样本验证标记')+(s.ruleVersion!==null?' · 规则版本 '+s.ruleVersion:'')+(s.mixedRules?' · 部分历史使用旧规则':''),semantics:'输入：'+({inclusive:'含缓存',exclusive:'不含缓存','schema-dependent':'按已验证的来源结构解释'}[s.inputSemantics])+'；原始输出：'+({'includes-reasoning':'含推理','excludes-reasoning':'不含推理，归一化时合并','schema-dependent':'按已验证的来源结构解释'}[s.outputSemantics])+'。'+(s.quota?'账号额度在“额度”页按 Agent 单独连接读取。':'不提供账户额度。'),fields:Object.entries(fieldNames).map(([field,label])=>({label,value:s.known[field].records+' / '+s.records+' 条已报告'})),summary:count(s.totalTokens)+' Token · '+cost(s)+' · '+s.sessions+' 个已识别会话'};}
- return {attentionItems,sentence,capability,PERIODS,budgetStates,budgetLabels,budgetKey,budgetName,cost,budgetMoney};
+ return {attentionItems,item,sentence,capability,PERIODS,budgetStates,budgetLabels,budgetKey,budgetName,count,money,budgetMoney,cost,agent};
 
 }
   return Object.freeze({installerView,installerUpgrades,setupWhen,createInsights,create,count,when,STATUS,STATUS_TIPS,ISSUES,PATH_STATE,STAGE,STATE,label,programStatus,installActions,path,sourceSummary,sourceNotice,attentionGroups,sourceRow,configProjection,errors,managementErrors,editPatch,customConfig,previewRows,labels,failure});

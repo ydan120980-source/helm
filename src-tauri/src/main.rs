@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod app_bus;
 #[cfg(windows)]
 mod codex_host;
+#[cfg(windows)]
+mod codex_runtime;
 mod desktop_io;
 #[cfg(windows)]
 mod desktop_shell;

@@ -4,9 +4,16 @@ use crate::time::parse_iso;
 use crate::usage_math::shift;
 use regex::Regex;
 use serde_json::{json, Map, Value};
+use std::sync::LazyLock;
 
 pub const PERIODS: [&str; 4] = ["daily", "weekly", "monthly", "total"];
 const FIELDS: [&str; 5] = ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"];
+
+static SCOPE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:all|unknown|[a-f0-9]{64})$").unwrap());
+static HEX64_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-f0-9]{64}$").unwrap());
+static DRIVE_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]:").unwrap());
+static UPPER_CODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z_]+$").unwrap());
+static CSV_FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[=+\-@]").unwrap());
 
 pub fn empty_settings() -> Value {
     json!({"version": 1, "budgets": {}, "acknowledged": {}})
@@ -29,17 +36,15 @@ pub fn settings(value: &Value) -> Result<Value, String> {
     if budgets.as_object().unwrap().len() > 1000 || acknowledged.as_object().unwrap().len() > 1000 {
         return Err(invalid());
     }
-    let scope = Regex::new(r"^(?:all|unknown|[a-f0-9]{64})$").unwrap();
     for (key, limit) in budgets.as_object().unwrap() {
         let split: Vec<&str> = key.split(':').collect();
         let limit = limit.as_f64().filter(|v| v.is_finite());
-        if split.len() != 2 || !scope.is_match(split[0]) || !PERIODS.contains(&split[1]) || limit.map(|v| v <= 0.0 || v > 1000000.0).unwrap_or(true) {
+        if split.len() != 2 || !SCOPE_RE.is_match(split[0]) || !PERIODS.contains(&split[1]) || limit.map(|v| v <= 0.0 || v > 1000000.0).unwrap_or(true) {
             return Err(invalid());
         }
     }
-    let hex = Regex::new(r"^[a-f0-9]{64}$").unwrap();
     for (key, fingerprint) in acknowledged.as_object().unwrap() {
-        if !hex.is_match(key) || !hex.is_match(fingerprint.as_str().unwrap_or("")) {
+        if !HEX64_RE.is_match(key) || !HEX64_RE.is_match(fingerprint.as_str().unwrap_or("")) {
             return Err(invalid());
         }
     }
@@ -61,8 +66,7 @@ pub fn request(value: &Value) -> Result<Value, String> {
         Some(Value::String(text)) => text.as_str(),
         _ => return Err(invalid()),
     };
-    let scope = Regex::new(r"^(?:all|unknown|[a-f0-9]{64})$").unwrap();
-    if !PERIODS.contains(&period) || !scope.is_match(project) {
+    if !PERIODS.contains(&period) || !SCOPE_RE.is_match(project) {
         return Err(invalid());
     }
     Ok(json!({"period": period, "project": project}))
@@ -139,10 +143,9 @@ use crate::js_json::stringify;
 use crate::normalize::digest;
 use crate::pathx as path;
 use crate::sessions::{directory, project_name};
-use crate::store::Store;
 use crate::usage_math::local_day;
 use crate::usage_projection::Calendar;
-use crate::valuation::to_full_estimate;
+use crate::valuation::{to_full_estimate, Pricing};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -184,15 +187,14 @@ fn stable_fingerprint_input(code: &str, agent: &Value, evidence: &Value, target:
     evidence.clone()
 }
 
-fn maintenance_issue(store: &Store, config: &Value, selection: &Value, code: &str, agent: Value, evidence: &Value, target: &str, extra: &str) -> Value {
-    let salt = store.state["salt"].as_str().unwrap_or("");
+fn maintenance_issue(salt: &str, config: &Value, selection: &Value, code: &str, agent: Value, evidence: &Value, target: &str, extra: &str) -> Value {
     let id = digest(salt, &stringify(&json!(["maintenance", selection["project"], selection["period"], code, agent, extra])));
     let fingerprint = hash(&stable_fingerprint_input(code, &agent, evidence, target));
     let acknowledged = config.get("acknowledged").and_then(|a| a.get(&id)).and_then(|v| v.as_str()) == Some(fingerprint.as_str());
     json!({"id": id, "code": code, "agent": agent, "target": target, "evidence": evidence, "fingerprint": fingerprint, "acknowledged": acknowledged})
 }
 
-fn budget_issue(store: &Store, config: &Value, row: &Value, overview: bool) -> Option<Value> {
+fn budget_issue(salt: &str, config: &Value, row: &Value, overview: bool) -> Option<Value> {
     let state = row.get("state").and_then(|v| v.as_str()).unwrap_or("");
     let mut allowed = vec!["exceeded", "possibly-exceeded", "incomplete", "unpriced"];
     if overview {
@@ -207,7 +209,7 @@ fn budget_issue(store: &Store, config: &Value, row: &Value, overview: bool) -> O
     let code = format!("BUDGET_{}", state.replace('-', "_").to_uppercase());
     let evidence = json!({"scope": scope, "period": period, "limitUsd": row.get("limitUsd"),
         "lower": total.get("lower"), "upper": total.get("upper"), "unpricedTokens": total.get("unpricedTokens")});
-    Some(maintenance_issue(store, config, &json!({"project": scope, "period": period}), &code, Value::Null, &evidence, "workbench", &format!("{scope}{period}")))
+    Some(maintenance_issue(salt, config, &json!({"project": scope, "period": period}), &code, Value::Null, &evidence, "workbench", &format!("{scope}{period}")))
 }
 
 struct Period {
@@ -215,12 +217,21 @@ struct Period {
     totals: Map<String, Value>,
 }
 
-pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Option<&Calendar>) -> Result<Value, String> {
+pub struct BuildContext<'a> {
+    pub settings: &'a Value,
+    pub catalog: Value,
+    pub estimator: Pricing,
+    pub records: Vec<&'a Value>,
+    pub state: &'a Value,
+    pub disabled_sources: &'a [Value],
+}
+
+pub fn build(ctx: BuildContext<'_>, value: &Value, snapshot: &Value, calendar: Option<&Calendar>) -> Result<Value, String> {
     let selection = request(value)?;
-    let config = store.workbench_settings.clone();
-    let catalog = store.catalog();
-    let mut estimator = store.current_pricing();
-    let records = store.record_refs();
+    let config = ctx.settings;
+    let catalog = ctx.catalog;
+    let mut estimator = ctx.estimator;
+    let records = ctx.records;
     let today = snapshot["today"].as_str().unwrap_or("");
     let timezone = snapshot["timezone"].as_str().unwrap_or("");
     let span = range(today, selection["period"].as_str().unwrap_or("monthly"));
@@ -244,8 +255,8 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
             }
         }
     }
-    let salt = store.state["salt"].as_str().unwrap_or("").to_string();
-    let saved_sessions = store.state.get("sessions").cloned().unwrap_or(json!({}));
+    let salt = ctx.state["salt"].as_str().unwrap_or("").to_string();
+    let saved_sessions = ctx.state.get("sessions").cloned().unwrap_or(json!({}));
     let info = |record: &Value, project_cache: &mut HashMap<String, Value>, session_projects: &mut HashMap<String, Value>| -> Value {
         let session_key = record.get("sessionKey").and_then(|v| v.as_str()).unwrap_or("");
         let saved = saved_sessions.get(session_key);
@@ -263,7 +274,7 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
                 return unknown.clone();
             }
         };
-        let normalized_path = if regex::Regex::new(r"(?i)^[a-z]:").unwrap().is_match(&cwd) { path::normalize(&cwd) } else { path::normalize_posix(&cwd) };
+        let normalized_path = if DRIVE_PREFIX_RE.is_match(&cwd) { path::normalize(&cwd) } else { path::normalize_posix(&cwd) };
         let normalized = normalized_path.replace('\\', "/").trim_end_matches('/').to_lowercase();
         if !project_cache.contains_key(&normalized) {
             project_cache.insert(normalized.clone(), json!({"id": digest(&salt, &format!("project:{normalized}")), "name": project_name(Some(&cwd)).unwrap_or_else(|| "未知项目".to_string())}));
@@ -371,7 +382,7 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
         }
         budgets.push(row);
     }
-    let budget_issues: Vec<Value> = budgets.iter().filter_map(|row| budget_issue(store, &config, row, true)).collect();
+    let budget_issues: Vec<Value> = budgets.iter().filter_map(|row| budget_issue(&salt, config, row, true)).collect();
     let budget_overview = json!({"budgets": budgets, "issues": budget_issues.iter().take(500).cloned().collect::<Vec<_>>(),
         "omittedIssues": budget_issues.len().saturating_sub(500)});
     let mut project_rows: Vec<Value> = projects
@@ -404,7 +415,8 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
     project_rows.sort_by(|a, b| {
         let al = a["lower"].as_f64().unwrap_or(-1.0);
         let bl = b["lower"].as_f64().unwrap_or(-1.0);
-        bl.partial_cmp(&al).unwrap().then_with(|| b["totalTokens"].as_f64().unwrap_or(0.0).partial_cmp(&a["totalTokens"].as_f64().unwrap_or(0.0)).unwrap())
+        bl.total_cmp(&al)
+            .then_with(|| b["totalTokens"].as_f64().unwrap_or(0.0).total_cmp(&a["totalTokens"].as_f64().unwrap_or(0.0)))
             .then_with(|| crate::collate::compare(a["id"].as_str().unwrap_or(""), b["id"].as_str().unwrap_or("")))
     });
     let total = summary(totals.get("all"));
@@ -413,16 +425,16 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
     let budget_view = budget(&total, limit);
     let mut issues: Vec<Value> = Vec::new();
     let mut issue = |code: &str, agent: Value, evidence: &Value, target: &str, extra: &str| {
-        issues.push(maintenance_issue(store, &config, &selection, code, agent, evidence, target, extra));
+        issues.push(maintenance_issue(&salt, config, &selection, code, agent, evidence, target, extra));
     };
     let statuses: HashMap<String, Value> = snapshot["sources"]
         .as_array()
         .map(|l| l.iter().filter_map(|s| Some((s.get("agent")?.as_str()?.to_string(), s.clone()))).collect())
         .unwrap_or_default();
-    let disabled = store.settings["sources"]["disabled"].as_array().cloned().unwrap_or_default();
+    let disabled = ctx.disabled_sources;
     let mut source_rows: Vec<Value> = Vec::new();
     for (agent, meta) in catalog.as_object().unwrap() {
-        let source = store.state.get("customSources").and_then(|s| s.get(agent));
+        let source = ctx.state.get("customSources").and_then(|s| s.get(agent));
         let status = statuses.get(agent).cloned().unwrap_or(json!({}));
         let row = summary(sources.get(agent));
         let records_count = row["records"].as_f64().unwrap_or(0.0);
@@ -461,7 +473,7 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
         };
         let mut errors: Vec<String> = Vec::new();
         for code in status.get("errors").and_then(|v| v.as_array()).cloned().unwrap_or_default().iter().filter_map(|v| v.as_str()) {
-            if regex::Regex::new(r"^[A-Z_]+$").unwrap().is_match(code) && !errors.iter().any(|e| e == code) {
+            if UPPER_CODE_RE.is_match(code) && !errors.iter().any(|e| e == code) {
                 errors.push(code.to_string());
             }
         }
@@ -509,7 +521,7 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
         selected_row[field] = value.clone();
     }
     selected_row["total"] = total.clone();
-    if let Some(selected_issue) = budget_issue(store, &config, &selected_row, false) {
+    if let Some(selected_issue) = budget_issue(&salt, config, &selected_row, false) {
         issues.push(selected_issue);
     }
     Ok(json!({
@@ -522,11 +534,14 @@ pub fn build(store: &mut Store, value: &Value, snapshot: &Value, calendar: Optio
     }))
 }
 
-pub fn change(store: &mut Store, value: &Value) -> Result<Value, String> {
+pub fn change<F>(current: &Value, salt: &str, value: &Value, mut load_view: F) -> Result<Value, String>
+where
+    F: FnMut(&Value) -> Result<Value, String>,
+{
     if !value.is_object() {
         return Err("WORKBENCH_SETTING_INVALID".to_string());
     }
-    let mut next = store.workbench_settings.clone();
+    let mut next = current.clone();
     let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     if kind == "budget" {
         if value.as_object().unwrap().keys().any(|k| !["kind", "project", "period", "limitUsd"].contains(&k.as_str())) {
@@ -534,8 +549,7 @@ pub fn change(store: &mut Store, value: &Value) -> Result<Value, String> {
         }
         let selection = request(&json!({"project": value.get("project"), "period": value.get("period")}))?;
         if value.get("limitUsd") != Some(&Value::Null) {
-            let snapshot = store.snapshot()?;
-            build(store, &selection, &snapshot, None)?;
+            load_view(&selection)?;
         }
         let key = format!("{}:{}", selection["project"].as_str().unwrap(), selection["period"].as_str().unwrap());
         if value.get("limitUsd") == Some(&Value::Null) {
@@ -572,11 +586,11 @@ pub fn change(store: &mut Store, value: &Value) -> Result<Value, String> {
         }
         let has_budgets = next.get("budgets").and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty());
         let budget_candidate = if has_budgets {
-            let overview = store.workbench(&json!({}))?["budgetOverview"].clone();
+            let overview = load_view(&json!({}))?["budgetOverview"].clone();
             let row = overview["budgets"].as_array().and_then(|rows| {
                 rows.iter().find(|row| row["scope"] == selection["project"] && row["period"] == selection["period"])
             });
-            row.and_then(|row| budget_issue(store, &next, row, true))
+            row.and_then(|row| budget_issue(salt, &next, row, true))
         } else {
             None
         };
@@ -590,7 +604,7 @@ pub fn change(store: &mut Store, value: &Value) -> Result<Value, String> {
                 Some(candidate) => Some(candidate),
                 None => {
                     if view_issues.is_none() {
-                        let view = store.workbench(&selection)?;
+                        let view = load_view(&selection)?;
                         view_issues = Some(view["issues"].as_array().cloned().unwrap_or_default());
                     }
                     view_issues.as_ref().and_then(|issues| {
@@ -626,7 +640,7 @@ pub fn csv(view: &Value) -> String {
             Value::String(s) => s.clone(),
             other => stringify(other),
         };
-        if text && regex::Regex::new(r"^\s*[=+\-@]").unwrap().is_match(&s) {
+        if text && CSV_FORMULA_RE.is_match(&s) {
             s = format!("'{s}");
         }
         if s.contains(['"', ',', '\r', '\n']) {

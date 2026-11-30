@@ -1,4 +1,4 @@
-use crate::{desktop_io, reader};
+use crate::{app_bus, desktop_io};
 use quota_engine::{
     dpapi,
     github_api::{
@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     future::Future,
-    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -205,22 +204,7 @@ fn unseal(login: &str, cipher: &[u8]) -> Result<Token> {
 }
 
 fn read_saved(file: &Path) -> Option<Saved> {
-    use std::os::windows::fs::MetadataExt;
-    const LIMIT: u64 = 1024 * 1024;
-    let metadata = fs::symlink_metadata(file).ok()?;
-    if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 || metadata.len() > LIMIT {
-        return None;
-    }
-    let mut buf = Vec::new();
-    fs::File::open(file)
-        .ok()?
-        .take(LIMIT + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() as u64 > LIMIT {
-        return None;
-    }
-    serde_json::from_slice(&buf).ok()
+    usage_engine::fs_safe::read_bounded_json(file, 1024 * 1024)
 }
 
 impl GithubHost {
@@ -396,10 +380,7 @@ impl GithubHost {
 }
 
 fn guard(window: &WebviewWindow) -> std::result::Result<AppHandle, String> {
-    if window.label() != "main" {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
-    Ok(window.app_handle().clone())
+    app_bus::require_main_window(window)
 }
 
 fn reply(result: Result<Value>) -> Value {
@@ -796,7 +777,7 @@ async fn sync(app: &AppHandle) -> Result<Value> {
     let result = cancellable(work.stop.clone(), async {
         let api = host.api()?;
         let (login, token) = host.credential().await?;
-        let (payload, days) = reader::github_sync_body(app.clone(), device.to_string(), at.clone())
+        let (payload, days) = app_bus::github_sync_body(app.clone(), device.to_string(), at.clone())
             .await
             .map_err(|_| FAILED)?;
         api.put(&token.token, &login, &repository, device, &payload)
@@ -974,7 +955,7 @@ pub(crate) async fn github_copy_code(window: WebviewWindow) -> std::result::Resu
 #[tauri::command]
 pub(crate) fn github_open(window: WebviewWindow, url: String) -> std::result::Result<bool, String> {
     let app = guard(&window)?;
-    if reader::is_probe(&app)
+    if app_bus::is_probe(&app)
         || !github_api::openable(&url, app.state::<GithubHost>().0.install_url.as_deref())
     {
         return Ok(false);

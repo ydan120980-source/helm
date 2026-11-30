@@ -2,7 +2,7 @@ use crate::{
     js_json, normalize,
     sessions::js_trim,
     time::{iso_from_ms, parse_iso},
-    transcript::ReaderError,
+    transcript_model::ReaderError,
     transcript_changes::{self, TranscriptChange},
     transcript_marks::{self, one_line, prefix, Citation},
 };

@@ -2,13 +2,12 @@ use crate::{
     js_json,
     normalize::truthy,
     sessions::js_trim,
-    transcript::{ReaderError, TranscriptControl},
     transcript_changes,
     transcript_events::{
         array, deepseek_object_path, line, mark, pieces, render, string, time, RowEvents,
     },
     transcript_lines::{JsonlReader, SourceEpoch},
-    transcript_sources::{Format, MAX_FILE},
+    transcript_model::{Format, ReaderError, TranscriptControl, MAX_FILE},
 };
 use regex::Regex;
 use serde_json::{json, Value};

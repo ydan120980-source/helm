@@ -31,11 +31,14 @@ jobs:
         # resolution needs the binary present even for non-UI lint/test runs.
         run: node node_modules/electron/install.js
 
-      - name: Verify (ESLint + unit tests)
+      - name: Verify (ESLint + UI typecheck + unit & architecture guard tests)
         run: npm run verify
 
       - name: Runtime audit
         run: npm run audit:runtime
+
+      - name: Repository governance check
+        run: npm run governance
 
   rust-verify:
     runs-on: windows-latest
@@ -54,7 +57,7 @@ jobs:
       - name: Install JS dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Test Rust workspace (usage-engine, quota-engine, src-tauri)
+      - name: Test Rust workspace (project-workspace, usage-engine, quota-engine, src-tauri)
         shell: pwsh
         run: |
           $canonicalTmp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'cargo-tmp') -Force).FullName

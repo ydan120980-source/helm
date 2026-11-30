@@ -2,7 +2,7 @@ use crate::pricing::Eval;
 use serde_json::{json, Map, Value};
 
 pub const MAP_FIELDS: [&str; 7] = ["pricingReasons", "unpricedTokens", "incompleteTokens", "knownUsage", "knownRecords", "costParts", "perf"];
-pub const PERF_FIELDS: [&str; 11] = [
+pub const PERF_FIELDS: [&str; 10] = [
     "durationMs",
     "durationRecords",
     "firstTokenMs",
@@ -11,7 +11,6 @@ pub const PERF_FIELDS: [&str; 11] = [
     "decodeRecords",
     "e2eMs",
     "e2eRecords",
-    "outputTokens",
     "decodeOutputTokens",
     "e2eOutputTokens",
 ];
@@ -57,9 +56,10 @@ pub fn add_perf(perf: &mut Map<String, Value>, record: &Value) {
         bump_map(perf, "e2eRecords", 1.0);
         bump_map(perf, "e2eOutputTokens", out);
     }
-    // Streaming: only records that recorded a first token and >= 100ms decode span.
+    // Streaming (secondary): records with first-token timing and >= 1s decode span
+    // (symmetric with e2e to filter sub-second tool-call bursts that skew decode speed).
     let Some(ft) = ft else { return };
-    if dur - ft < 100.0 {
+    if dur - ft < 1000.0 {
         return;
     }
     bump_map(perf, "decodeMs", dur - ft);

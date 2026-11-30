@@ -134,7 +134,7 @@ async fn console(
     let init = response(
         http.client
             .post(format!("{CONSOLE}/auth/device/code"))
-            .header("User-Agent", "AgentUsage-Quota/1")
+            .header("User-Agent", crate::protocol_defaults::defaults().quota_user_agent.as_str())
             .json(&json!({"client_id":CONSOLE_CLIENT,"supports_org_scope":true})),
         false,
     )
@@ -162,7 +162,7 @@ async fn console(
             response(
                 http.client
                     .post(format!("{CONSOLE}/auth/device/token"))
-                    .header("User-Agent", "AgentUsage-Quota/1")
+                    .header("User-Agent", crate::protocol_defaults::defaults().quota_user_agent.as_str())
                     .json(&Poll {
                         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
                         device_code: &code,
@@ -193,7 +193,7 @@ async fn console(
             orgs = response(
                 http.client
                     .get(format!("{CONSOLE}/api/orgs"))
-                    .header("User-Agent", "AgentUsage-Quota/1")
+                    .header("User-Agent", crate::protocol_defaults::defaults().quota_user_agent.as_str())
                     .bearer_auth(access),
                 false,
             )

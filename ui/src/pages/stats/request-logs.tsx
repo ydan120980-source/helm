@@ -5,6 +5,7 @@ import { getGlobals, showView } from "@ui/data";
 import type { RequestLogRow, RequestLogsPage } from "@ui/data/types";
 import { useUsageHost } from "@ui/data/usage-host";
 import { useCostHost } from "@ui/data/cost-host";
+import { formatTps, requestDecodeTileTooltip, requestE2eTileTooltip, requestSpeedTooltip } from "../perf-card";
 
 const PAGE_SIZE = 50;
 
@@ -231,9 +232,9 @@ export function RequestLogsPane({ active }: { active: boolean }) {
               }
               content={
                 <span className="flex max-w-64 flex-col gap-1 text-left">
-                  <strong className="font-semibold text-foreground">Decode 流式速度</strong>
-                  <span>优先显示扣除首字等待后的流式生成速度（输出 ≥ 100 token 且流式 ≥ 100ms）。</span>
-                  <span>点击任意请求可查看完整分项、端到端速度并一键打开原对话。</span>
+                  <strong className="font-semibold text-foreground">端到端输出速度（E2E）</strong>
+                  <span>默认显示端到端输出速度（输出 ≥ 100 token 且耗时 ≥ 1s，含推理 token；有首字记录时计入首字等待，无首字来源如 Claude 仅按总耗时计算）。</span>
+                  <span>点击任意请求可查看完整分项、去首字流式速度（流式 ≥ 1s）并一键打开原对话。</span>
                 </span>
               }
             />
@@ -252,7 +253,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                 <span>应用与模型</span>
                 <span className="text-right">输入 / 缓存</span>
                 <span className="text-right">输出</span>
-                <span className="request-logs-speed text-right">速度 / 耗时</span>
+                <span className="request-logs-speed text-right">端到端 / 耗时</span>
                 <span className="text-right">估算</span>
               </div>
               <div className="flex flex-col gap-0.5">
@@ -260,8 +261,8 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                   const ts = formatTimestamp(row.timestamp, today);
                   const ttft = formatSeconds(row.firstTokenMs);
                   const dur = formatSeconds(row.durationMs);
-                  const primaryTps = row.decodeTps ?? row.e2eTps;
-                  const speedTag = row.decodeTps !== null ? "Decode" : row.e2eTps !== null ? "E2E" : null;
+                  const primaryTps = formatTps(row.e2eTps);
+                  const speedTip = requestSpeedTooltip(row);
                   const subtitle = [
                     costHost.model.agentName(row.agent),
                     formatProvider(row.provider, row.entry),
@@ -306,11 +307,10 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                           <span className="text-micro text-muted-foreground">{"推 " + formatTokenCount(row.reasoning)}</span>
                         ) : null}
                       </span>
-                      <span className="request-logs-speed flex min-w-0 flex-col items-end text-right leading-tight">
+                      <span className="request-logs-speed flex min-w-0 flex-col items-end text-right leading-tight" title={speedTip}>
                         {primaryTps !== null ? (
                           <span className="whitespace-nowrap text-foreground">
-                            {"≈ " + primaryTps + " tok/s"}
-                            {speedTag ? <span className="ml-1 text-micro text-muted-foreground">{speedTag}</span> : null}
+                            {primaryTps}
                           </span>
                         ) : (
                           <span className="text-muted-foreground">{"—"}</span>
@@ -418,16 +418,16 @@ export function RequestLogsPane({ active }: { active: boolean }) {
             </div>
 
             <dl className="grid grid-cols-3 gap-2">
-              <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2">
-                <dt className="text-micro text-muted-foreground">Decode 速度</dt>
-                <dd className="text-caption font-semibold text-foreground tabular-nums">
-                  {inspected.decodeTps !== null ? `≈ ${inspected.decodeTps} tok/s` : "—"}
-                </dd>
-              </div>
-              <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2">
+              <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2" title={requestE2eTileTooltip(inspected)}>
                 <dt className="text-micro text-muted-foreground">端到端速度</dt>
                 <dd className="text-caption font-semibold text-foreground tabular-nums">
-                  {inspected.e2eTps !== null ? `≈ ${inspected.e2eTps} tok/s` : "—"}
+                  {formatTps(inspected.e2eTps) ?? "—"}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2" title={requestDecodeTileTooltip(inspected)}>
+                <dt className="text-micro text-muted-foreground">流式速度</dt>
+                <dd className="text-caption font-semibold text-foreground tabular-nums">
+                  {formatTps(inspected.decodeTps) ?? "—"}
                 </dd>
               </div>
               <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2">

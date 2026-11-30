@@ -1,13 +1,13 @@
-use crate::transcript_sources::placed_directory;
 use crate::{
     policy::Audit,
     sqlite_memory,
-    transcript::{ReaderError, TranscriptControl},
     transcript_events::string,
     transcript_lines::{self, JsonlReader, SourceEpoch},
-    transcript_sources::{
-        list, path_name, placed_subagents, stamp_of, Decode, Format, Source, Sources, MAX_FILE,
+    transcript_model::{
+        list, path_name, placed_directory, placed_subagents, stamp_of, Decode, Format, ReaderError,
+        TranscriptControl, MAX_FILE,
     },
+    transcript_sources::{Source, Sources},
 };
 use rusqlite::{Connection, Row};
 use serde_json::{json, Value};

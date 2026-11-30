@@ -115,11 +115,18 @@ impl Drop for Lease<'_> {
     }
 }
 
+#[derive(Default)]
+struct BeginOptions {
+    checking: bool,
+    visible: bool,
+    needs_root: bool,
+}
+
 impl ConfigHost {
     pub(super) fn inventory_manager(
         &self,
     ) -> Result<(Lease<'_>, std::sync::MutexGuard<'_, ConfigManager>), &'static str> {
-        let (lease, _) = self.begin("inventory", false, false, false)?;
+        let (lease, _) = self.begin("inventory", BeginOptions::default())?;
         let manager = self.manager.lock().map_err(|_| FAILED)?;
         Ok((lease, manager))
     }
@@ -133,13 +140,11 @@ impl ConfigHost {
     fn begin(
         &self,
         key: &str,
-        checking: bool,
-        visible: bool,
-        needs_root: bool,
+        options: BeginOptions,
     ) -> Result<(Lease<'_>, Option<PathBuf>), &'static str> {
         let mut session = self.session.lock().map_err(|_| FAILED)?;
         session.available()?;
-        let root = if needs_root {
+        let root = if options.needs_root {
             Some(session.root(key)?)
         } else {
             None
@@ -148,8 +153,8 @@ impl ConfigHost {
         session.active = Some(Activity {
             key: key.to_owned(),
             flag: Arc::clone(&flag),
-            checking,
-            visible,
+            checking: options.checking,
+            visible: options.visible,
         });
         Ok((
             Lease {
@@ -182,7 +187,13 @@ impl ConfigHost {
         key: &str,
         source_home: Option<&std::path::Path>,
     ) -> Reply {
-        let (lease, _) = self.begin(key, false, true, false)?;
+        let (lease, _) = self.begin(
+            key,
+            BeginOptions {
+                visible: true,
+                ..Default::default()
+            },
+        )?;
         let mut picker = window
             .dialog()
             .file()
@@ -220,7 +231,14 @@ impl ConfigHost {
     }
 
     fn check(&self, key: &str, agent: &str, scope: &str) -> Reply {
-        let (lease, root) = self.begin(key, true, true, true)?;
+        let (lease, root) = self.begin(
+            key,
+            BeginOptions {
+                checking: true,
+                visible: true,
+                needs_root: true,
+            },
+        )?;
         let root = root.ok_or("CONFIG_ROOT_NOT_SELECTED")?;
         if let Some(entry) = self
             .session
@@ -256,7 +274,7 @@ impl ConfigHost {
     }
 
     fn forget(&self, key: &str) -> Reply {
-        let (lease, _) = self.begin(key, false, false, false)?;
+        let (lease, _) = self.begin(key, BeginOptions::default())?;
         self.session.lock().map_err(|_| FAILED)?.forget(key);
         self.manager.lock().map_err(|_| FAILED)?.release();
         drop(lease);
@@ -287,7 +305,14 @@ impl ConfigHost {
             return Err("CONFIG_SELECTION_INVALID");
         }
         let importing = action == "import";
-        let (lease, root) = self.begin(&key, false, importing, true)?;
+        let (lease, root) = self.begin(
+            &key,
+            BeginOptions {
+                checking: false,
+                visible: importing,
+                needs_root: true,
+            },
+        )?;
         let root = root.ok_or("CONFIG_ROOT_NOT_SELECTED")?;
         let selection = Selection {
             root: &root,

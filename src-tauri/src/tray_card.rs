@@ -1,4 +1,7 @@
-use crate::quota_host::QuotaHost;
+use crate::{
+    app_bus::{require_tray_window, schedule_open_command, IPC_SENDER_REJECTED, TRAY_CARD_WINDOW as CARD},
+    quota_host::QuotaHost,
+};
 use quota_engine::quota_watch::window_rows;
 use serde_json::{json, Value};
 use std::{
@@ -15,7 +18,6 @@ use tauri::{
 };
 use usage_engine::time::now_ms;
 
-pub const CARD: &str = "tray-card";
 const PATH: &str = "design/desktop-reference/tray/card.html";
 const WIDTH: f64 = 340.0;
 
@@ -188,11 +190,7 @@ fn place(card: &WebviewWindow, height: f64) -> tauri::Result<()> {
 }
 
 fn guard(card: &WebviewWindow) -> Result<(), String> {
-    if card.label() == CARD {
-        Ok(())
-    } else {
-        Err("IPC_SENDER_REJECTED".to_owned())
-    }
+    require_tray_window(card)
 }
 
 #[tauri::command]
@@ -233,11 +231,11 @@ pub async fn tray_open(window: WebviewWindow, command: Option<String>) -> Result
         .as_deref()
         .is_some_and(|command| !matches!(command, "show-quota" | "show-connect"))
     {
-        return Err("IPC_SENDER_REJECTED".to_owned());
+        return Err(IPC_SENDER_REJECTED.to_owned());
     }
     let app = window.app_handle();
     close(app);
-    crate::reader::schedule_open_command(app, command);
+    schedule_open_command(app, command);
     Ok(true)
 }
 

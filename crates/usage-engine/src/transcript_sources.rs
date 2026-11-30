@@ -1,15 +1,17 @@
 use crate::{
     policy::{self, Audit},
-    transcript::{ReaderError, TranscriptControl},
-    transcript_database, transcript_documents,
+    transcript_documents,
     transcript_events::{self, RowEvents},
     transcript_lines::{self, JsonlReader, SourceEpoch},
     transcript_marks::prefix,
+    transcript_model::{
+        jsonl_file_name, path_name, placed_subagents, stamp_of, ReaderError, TranscriptControl,
+    },
     transcript_more,
     transcript_plan::Plan,
 };
+pub use crate::transcript_model::{valid_id, Decode, Format, MAX_FILE};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -17,164 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MAX_FILE: u64 = 512 * 1024 * 1024;
 const MAX_HEADERS: usize = 5000;
 const HEAD: usize = 64 * 1024;
 const MAX_SUBAGENTS: usize = 4096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Format {
-    Codex,
-    Claude,
-    Copilot,
-    WorkBuddy,
-    Cursor,
-    OpenCode,
-    MiMo,
-    ZCode,
-    Kilo,
-    Cline,
-    Continue,
-    Gemini,
-    Pi,
-    Qwen,
-    DeepSeek,
-    Kimi,
-    Antigravity,
-    Qoder,
-}
-
-impl Format {
-    pub fn parse(agent: &str) -> Result<Self, ReaderError> {
-        match agent {
-            "codex" => Ok(Self::Codex),
-            "claude" => Ok(Self::Claude),
-            "copilot" => Ok(Self::Copilot),
-            "workbuddy" => Ok(Self::WorkBuddy),
-            "cursor" => Ok(Self::Cursor),
-            "opencode" => Ok(Self::OpenCode),
-            "mimo" => Ok(Self::MiMo),
-            "zcode" => Ok(Self::ZCode),
-            "kilo" => Ok(Self::Kilo),
-            "cline" => Ok(Self::Cline),
-            "continue" => Ok(Self::Continue),
-            "gemini" => Ok(Self::Gemini),
-            "pi" => Ok(Self::Pi),
-            "qwen" => Ok(Self::Qwen),
-            "deepseek" => Ok(Self::DeepSeek),
-            "kimi" => Ok(Self::Kimi),
-            "antigravity" => Ok(Self::Antigravity),
-            "qoder" => Ok(Self::Qoder),
-            _ => Err(ReaderError::Unsupported),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Copilot => "copilot",
-            Self::WorkBuddy => "workbuddy",
-            Self::Cursor => "cursor",
-            Self::OpenCode => "opencode",
-            Self::MiMo => "mimo",
-            Self::ZCode => "zcode",
-            Self::Kilo => "kilo",
-            Self::Cline => "cline",
-            Self::Continue => "continue",
-            Self::Gemini => "gemini",
-            Self::Pi => "pi",
-            Self::Qwen => "qwen",
-            Self::DeepSeek => "deepseek",
-            Self::Kimi => "kimi",
-            Self::Antigravity => "antigravity",
-            Self::Qoder => "qoder",
-        }
-    }
-
-    fn listing_rule(self) -> &'static str {
-        match self {
-            Self::Cursor => "transcript:cursor",
-            Self::Cline => "transcript:cline",
-            Self::Kilo => "transcript:kilo",
-            Self::Continue => "transcript:continue",
-            other => other.name(),
-        }
-    }
-
-    fn file_id(self, file: &Path) -> Option<&str> {
-        let stem = path_name(file);
-        match self {
-            Self::Codex => uuid_suffix(stem),
-            Self::Copilot | Self::Cline | Self::Kilo => file.parent()?.file_name()?.to_str(),
-            Self::Claude | Self::Cursor | Self::WorkBuddy | Self::Continue | Self::Qwen | Self::Qoder => {
-                (!stem.is_empty()).then_some(stem)
-            }
-            Self::Pi => stem.rsplit('_').next().filter(|id| !id.is_empty()),
-            Self::DeepSeek => file.parent()?.file_name()?.to_str(),
-            Self::Kimi => {
-                let parent = file.parent()?;
-                if parent.parent()?.file_name()? == "agents" {
-                    parent.parent()?.parent()?.file_name()?.to_str()
-                } else {
-                    parent.file_name()?.to_str()
-                }
-            }
-            Self::Antigravity => file.ancestors().nth(3)?.file_name()?.to_str(),
-            Self::Gemini | Self::OpenCode | Self::MiMo | Self::ZCode => None,
-        }
-    }
-
-    pub fn database(self) -> bool {
-        matches!(self, Self::OpenCode | Self::MiMo | Self::ZCode | Self::Kilo)
-    }
-
-    fn permitted_file(self, file: &Path) -> bool {
-        if matches!(self, Self::Codex | Self::Claude) {
-            return jsonl_file_name(file);
-        }
-        file.extension().is_some_and(|extension| match self {
-            Self::Cline | Self::Kilo | Self::Continue => extension == "json",
-            Self::Gemini => extension == "json" || extension == "jsonl",
-            Self::DeepSeek => extension == "jsonl" || extension == "zstd",
-            Self::OpenCode | Self::MiMo | Self::ZCode => false,
-            _ => extension == "jsonl",
-        })
-    }
-
-    fn list(self, root: &str) -> Vec<PathBuf> {
-        if self == Self::Continue {
-            let path = Path::new(root);
-            let Some(parent) = path.parent().and_then(Path::parent) else {
-                return Vec::new();
-            };
-            return placed_subagents(parent, &["sessions"], self.listing_rule());
-        }
-        list(self.listing_rule(), root)
-            .into_iter()
-            .filter(|file| self.permitted_file(file))
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum Decode {
-    Codex { events: bool },
-    Claude { embedded: bool },
-    Qoder { embedded: bool },
-    Copilot,
-    WorkBuddy,
-    Cursor,
-    OpenFamily(Format),
-    Cline(Format),
-    Continue,
-    Gemini,
-    Pi,
-    Qwen,
-    DeepSeek,
-    Kimi,
-    Antigravity,
-}
 
 pub struct Source {
     pub path: PathBuf,
@@ -225,34 +72,12 @@ impl Source {
     }
 }
 
-fn jsonl_file_name(file: &Path) -> bool {
-    file.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-        name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") || name.ends_with(".jsonl.zstd")
-    })
-}
-
 fn open_jsonl(path: &Path) -> Result<JsonlReader, ReaderError> {
     if path.extension().is_some_and(|suffix| suffix == "zstd" || suffix == "zst") {
         Ok(JsonlReader::open_compressed(path, MAX_FILE)?)
     } else {
         Ok(JsonlReader::open(path, MAX_FILE)?)
     }
-}
-
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-pub(super) fn path_name(file: &Path) -> &str {
-    let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    name.strip_suffix(".jsonl.zstd")
-        .or_else(|| name.strip_suffix(".jsonl.zst"))
-        .or_else(|| name.strip_suffix(".jsonl"))
-        .unwrap_or_else(|| file.file_stem().and_then(|n| n.to_str()).unwrap_or_default())
 }
 
 fn header_matches(file: &Path, format: Format, id: &str) -> bool {
@@ -310,24 +135,7 @@ fn by_name(file: &Path, format: Format, id: &str) -> bool {
                 .is_some_and(|prefix| prefix.ends_with('-') || prefix.ends_with('_'))
 }
 
-pub(super) fn list(agent: &str, root: &str) -> Vec<PathBuf> {
-    policy::files_under(agent, root, &mut Audit::new(), None).map_or_else(
-        |_| Vec::new(),
-        |result| result.files.into_iter().map(PathBuf::from).collect(),
-    )
-}
 
-fn uuid_suffix(name: &str) -> Option<&str> {
-    let suffix = name.get(name.len().checked_sub(36)?..)?;
-    suffix
-        .bytes()
-        .enumerate()
-        .all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
-        .then_some(suffix)
-}
 
 pub fn file_index(
     format: Format,
@@ -509,27 +317,7 @@ fn agent_file(file: &Path) -> bool {
             .is_some_and(|name| !name.is_empty())
 }
 
-pub(super) fn placed_directory(parent: &Path, middle: &[&str]) -> Option<PathBuf> {
-    let directory = middle
-        .iter()
-        .fold(parent.to_owned(), |path, name| path.join(name));
-    let expected = parent
-        .canonicalize()
-        .ok()
-        .map(|root| middle.iter().fold(root, |path, name| path.join(name)));
-    if expected.is_none() || directory.canonicalize().ok() != expected {
-        return None;
-    }
-    Some(directory)
-}
 
-pub(super) fn placed_subagents(parent: &Path, middle: &[&str], rule: &str) -> Vec<PathBuf> {
-    placed_directory(parent, middle)
-        .as_deref()
-        .and_then(Path::to_str)
-        .map(|root| list(rule, root))
-        .unwrap_or_default()
-}
 
 fn sort_subagents(files: &mut Vec<PathBuf>) {
     files.sort_by(|left, right| {
@@ -578,25 +366,13 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn resolve(
-        agent: &str,
+    pub fn resolve_file(
+        format: Format,
         id: &str,
         roots: &[String],
         control: &TranscriptControl<'_>,
     ) -> Result<Self, ReaderError> {
-        let format = Format::parse(agent)?;
-        if !valid_id(id) {
-            return Err(ReaderError::NotFound);
-        }
-        if format.database() && format != Format::Kilo {
-            return transcript_database::resolve(format, id, roots, control);
-        }
-        let main = match main_file(format, id, roots, control) {
-            Err(ReaderError::NotFound) if format == Format::Kilo => {
-                return transcript_database::resolve(format, id, roots, control)
-            }
-            result => result?,
-        };
+        let main = main_file(format, id, roots, control)?;
         Self::from_listed(format, main, id, true, control)
     }
 
@@ -708,43 +484,13 @@ impl Sources {
     }
 }
 
-pub(super) fn stamp_of(epochs: impl IntoIterator<Item = Option<SourceEpoch>>) -> String {
-    let stamp = epochs
-        .into_iter()
-        .map(|epoch| {
-            epoch.map_or_else(
-                || "-".to_owned(),
-                |epoch| format!("{}:{}", epoch.length, epoch.rounded_ms()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("|");
-    if stamp.len() > 64 {
-        format!("{:x}", Sha256::digest(stamp.as_bytes()))
-    } else {
-        stamp
-    }
-}
-
-pub(super) fn stamp_now(
-    agent: &str,
+pub(super) fn stamp_now_file(
+    format: Format,
     id: &str,
     roots: &[String],
     control: &TranscriptControl<'_>,
 ) -> Result<String, ReaderError> {
-    let format = Format::parse(agent)?;
-    if !valid_id(id) {
-        return Err(ReaderError::NotFound);
-    }
-    if format.database() && format != Format::Kilo {
-        return transcript_database::stamp_now(format, id, roots, control);
-    }
-    let file = match main_file(format, id, roots, control) {
-        Err(ReaderError::NotFound) if format == Format::Kilo => {
-            return transcript_database::stamp_now(format, id, roots, control)
-        }
-        result => result?,
-    };
+    let file = main_file(format, id, roots, control)?;
     if file
         .extension()
         .is_some_and(|extension| extension == "json")

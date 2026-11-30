@@ -32,7 +32,7 @@ fn base_row() -> Value {
     json!({
         "date": "2026-10-22", "agent": "codex", "entry": "cli", "provider": "openai", "model": "synthetic",
         "totalTokens": 100, "inputUncached": null, "output": 0, "cacheRead": null, "cacheWrite": 0, "reasoning": null,
-        "knownUsage": {"output": 0}, "knownRecords": {"output": 1}, "perf": {"durationMs": 2000, "durationRecords": 1, "genMs": 2000, "outputTokens": 50},
+        "knownUsage": {"output": 0}, "knownRecords": {"output": 1}, "perf": {"durationMs": 2000, "durationRecords": 1, "e2eMs": 2000, "e2eRecords": 1, "e2eOutputTokens": 150},
         "pricingReasons": {"usage-incomplete": 1}, "unpricedTokens": {"usage-incomplete": 100},
         "incompleteTokens": {"missing-inputUncached": 100}, "costParts": null
     })

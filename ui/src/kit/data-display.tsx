@@ -78,14 +78,13 @@ const dots: Record<string, string> = {
   copilot: "bg-agent-copilot", cline: "bg-agent-cline", pi: "bg-agent-pi", "continue": "bg-agent-continue", kilo: "bg-agent-kilo", qwen: "bg-agent-qwen", kimi: "bg-agent-kimi", qoder: "bg-agent-qoder",
 };
 const marks = { 16: "h-4 w-4 min-w-4 max-w-none", 20: "h-5 w-5 min-w-5 max-w-none", 24: "h-6 w-6 min-w-6 max-w-none" };
-// Theme helpers (fluid-helpers.css): Claude's mark in its orange, black marks light in the dark theme.
-const markTone: Record<string, string> = { claude: " ff-mark-claude", codex: " ff-mark-mono", opencode: " ff-mark-mono", cursor: " ff-mark-mono", mimo: " ff-mark-mono", copilot: " ff-mark-mono", pi: " ff-mark-mono", continue: " ff-mark-mono", antigravity: " ff-mark-antigravity" };
-type CatalogWindow = Window & { agentCatalog?: { agents: Record<string, { name: string; icon: string }> } };
+type CatalogWindow = Window & { agentCatalog?: { agents: Record<string, { name: string; icon: string }>; markTone?: Record<string, string> } };
 export function AgentMark({ agent, variant, size = 20 }: { agent: string; variant: "icon" | "dot"; size?: 16 | 20 | 24 }) {
-  const meta = (window as CatalogWindow).agentCatalog?.agents[agent];
+  const catalog = (window as CatalogWindow).agentCatalog;
+  const meta = catalog?.agents[agent];
   const icon = meta?.icon ?? "ui/layout-grid";
   return variant === "dot" ? <span className={"inline-flex shrink-0 rounded-full " + marks[size] + " " + (dots[agent] ?? "bg-muted")} role="img" aria-label={meta?.name ?? agent} />
-    : <img width={size} height={size} className={marks[size] + " shrink-0" + (markTone[agent] ?? "")} src={`assets/${icon}.svg`} alt={meta?.name ?? agent} />;
+    : <img width={size} height={size} className={marks[size] + " shrink-0" + (catalog?.markTone?.[agent] ?? "")} src={`assets/${icon}.svg`} alt={meta?.name ?? agent} />;
 }
 
 type ToastMessage = { id: number; message: string; tone: "neutral" | "warn" } | null;
@@ -99,7 +98,10 @@ function publish(message: ToastMessage) {
   for (const listener of listeners) listener();
 }
 export const toast = {
-  show(message: string, { tone = "neutral" }: { tone?: "neutral" | "warn" } = {}) { publish({ id: ++sequence, message, tone }); },
+  show(message: string, { tone = "neutral" }: { tone?: "neutral" | "warn" } = {}) {
+    if (listeners.size === 0 && window.appShell?.toast) { window.appShell.toast(message); return; }
+    publish({ id: ++sequence, message, tone });
+  },
 };
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); if (listeners.size === 0) { currentToast = null; clearTimeout(toastTimer); } }; }
 // Mounted with the gallery now and the app shell at M9. The newest announcement replaces the

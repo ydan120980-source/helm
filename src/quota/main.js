@@ -41,7 +41,7 @@ function runtimeDiscoveryEnvironment() {
   return { platform: process.platform, home: app.getPath('home'), appData: app.getPath('appData'), localAppData: process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData/Local'), programFiles: process.env.ProgramFiles, programFilesX86: process.env['ProgramFiles(x86)'], path: [process.env.Path || process.env.PATH || '', ...(installers?.searchDirectories() || [])].join(';') };
 }
 const dataDir = path.resolve(argument('--quota-data-dir') || path.join(app.getPath('appData'), 'AgentUsage-M1-Quota'));
-app.setName('QuotaDock'); app.setPath('userData', dataDir); app.setAppUserModelId('local.agentusage.quota');
+app.setName('Helm'); app.setPath('userData', dataDir); app.setAppUserModelId('local.agentusage.quota');
 app.commandLine.appendSwitch('disable-background-networking'); app.commandLine.appendSwitch('disable-component-update');
 // Bound temporary allocation growth, not live-data capacity. In pinned V8 15,
 // the growth percentage schedules ordinary collection sooner after a GC; it
@@ -105,7 +105,7 @@ else {
           icon: iconTarget,
           iconIndex: 0,
           appUserModelId: 'local.agentusage.quota',
-          description: 'QuotaDock · 额度台',
+          description: 'Helm · 本地 AI Agent 工作台',
         };
         const programsDir = path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs');
         const staleElectronLnk = path.join(programsDir, 'Electron.lnk');
@@ -123,7 +123,7 @@ else {
         if (fs.existsSync(desktopLnk)) shell.writeShortcutLink(desktopLnk, 'update', shortcutOpts);
       } catch { /* best-effort shortcut alignment */ }
     }
-    window = new BrowserWindow({ show: false, width: Math.min(1480, area.width), height: Math.min(960, area.height), minWidth: 800, minHeight: 600, backgroundColor: GROUND[dark ? 'dark' : 'light'], title: 'QuotaDock · 额度台', icon: appIcon, titleBarStyle:'hidden', titleBarOverlay:titleBarOverlay(dark ? 'dark' : 'light'), autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    window = new BrowserWindow({ show: false, width: Math.min(1480, area.width), height: Math.min(960, area.height), minWidth: 800, minHeight: 600, backgroundColor: GROUND[dark ? 'dark' : 'light'], title: 'Helm · 本地 AI Agent 工作台', icon: appIcon, titleBarStyle:'hidden', titleBarOverlay:titleBarOverlay(dark ? 'dark' : 'light'), autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     if (!appIcon.isEmpty()) window.setIcon(appIcon);
     const valid = event => event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
     configHealth = new ConfigHealthService(async (agent, scope) => {
@@ -294,7 +294,6 @@ else {
       if(result.canceled)return {canceled:true};
       fs.writeFileSync(result.filePath,JSON.stringify(config,null,2),{mode:0o600});return {saved:true};
     });
-    usageHandle('usage:get', known => usageState(known));
     usageHandle('usage:getPacked', known => usage.getPacked(known));
     usageHandle('usage:performanceState',(...args)=>{if(args.length)throw Error('STATISTICS_COMMAND_REJECTED');return usage.performanceState();});
     ipcMain.handle('usage:statisticsDiagnostics', (event, ...args) => {
@@ -303,7 +302,6 @@ else {
       return usage.diagnostics();
     });
     usageHandle('usage:refreshPacked', async known => { await usage.refresh(); return usage.getPacked(known); });
-    usageHandle('usage:refresh', async () => { await usage.refresh(); return usageState(); });
     usageHandle('usage:enabled', async value => { await usage.setEnabled(value); return usageState(); });
     usageHandle('usage:interval', async value => { await usage.setRefreshInterval(value); return usageState(); });
     usageHandle('usage:subscription', async (agent, fee) => { await usage.setSubscription(agent, fee); return usageState(); });
@@ -467,7 +465,7 @@ else {
     handle('quota:refreshAll', () => { if (!service.runtimeBusy()) service.executable = selectedExecutable(); return service.refreshAll(); });
     handle('quota:setAutoRefresh', value => service.setAutoRefresh(value));
     handle('quota:remove', async id => { const account = service.account(connectionId(id)); const result = await dialog.showMessageBox(window, { type: 'question', buttons: ['取消', '退出此账号并移除'], defaultId: 0, cancelId: 0, message: '移除 ' + account.alias + '？', detail: '仅退出本应用的独立连接并移除额度缓存。其他客户端是否保持登录需在验收时确认。' }); if (result.response === 1) await service.remove(id); return service.state(); });
-    handle('quota:chooseExecutable', async () => { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); const result = await dialog.showOpenDialog(window, { title: '选择官方 Codex CLI 的 codex.exe', properties: ['openFile'], filters: [{ name: 'Codex', extensions: ['exe'] }] }); if (!result.canceled && path.basename(result.filePaths[0]).toLowerCase() === 'codex.exe') { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); service.executable = result.filePaths[0]; fs.writeFileSync(path.join(dataDir, 'runtime.json'), JSON.stringify({ executable: service.executable })); } return service.state(); });
+    handle('quota:chooseExecutable', async () => { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); const result = await dialog.showOpenDialog(window, { title: '选择官方 Codex CLI 的 codex.exe', properties: ['openFile'], filters: [{ name: 'Codex', extensions: ['exe'] }] }); if (!result.canceled && path.basename(result.filePaths[0]).toLowerCase() === 'codex.exe') { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); service.executable = result.filePaths[0]; require('../m1/fs-atomic').writeJsonAtomic(path.join(dataDir, 'runtime.json'), { executable: service.executable }); } return service.state(); });
     await window.loadFile(path.join(__dirname, '../../design/desktop-reference/index.html'));
     // Started by Windows at login: stays in the tray, with the window a click away.
     if (!quitting && !window.isDestroyed() && !(process.argv.includes('--hidden') && desktopShell.tray)) {
@@ -477,12 +475,12 @@ else {
     if (!quitting) { lookSoon(); void usage.start().catch(() => { if (!quitting && !window.isDestroyed()) window.webContents.send('usage:update'); }); }
     // Updates wait for the window: a check shortly after start-up, then every few hours. Only a packaged build does this.
     if (!quitting) updates.start();
-  }).catch(() => { if (!quitting) { dialog.showErrorBox('QuotaDock', '额度窗口初始化失败，请检查独立数据目录。'); app.exit(1); } });
+  }).catch(() => { if (!quitting) { dialog.showErrorBox('Helm', '额度窗口初始化失败，请检查独立数据目录。'); app.exit(1); } });
   app.on('before-quit', event => {
     if (stopped) { desktopShell?.close(); updates?.close(); return; }
     event.preventDefault();
     void shutdown().then(() => app.quit()).catch(() => {
-      try { dialog.showErrorBox('QuotaDock', '子进程退出等待失败，请重试退出；若仍失败，请在任务管理器确认该应用的进程已结束。'); } catch { /* the window may already be gone */ }
+      try { dialog.showErrorBox('Helm', '子进程退出等待失败，请重试退出；若仍失败，请在任务管理器确认该应用的进程已结束。'); } catch { /* the window may already be gone */ }
     });
   });
 }

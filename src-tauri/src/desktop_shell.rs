@@ -1,6 +1,5 @@
-use crate::{
-    quota_host::{guard, QuotaHost},
-    reader,
+use crate::app_bus::{
+    emit_quota_events, read_quota_accounts, require_main_window, schedule_open_command,
 };
 use quota_engine::{
     account_service::message,
@@ -11,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, File},
-    io::{self, Read},
-    os::windows::fs::MetadataExt,
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -389,20 +386,7 @@ fn valid_code(code: &str) -> bool {
 }
 
 fn read_owned<T: serde::de::DeserializeOwned>(path: &Path, limit: usize) -> Option<T> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > limit as u64 {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > limit {
-        return None;
-    }
-    serde_json::from_slice(&bytes).ok()
+    usage_engine::fs_safe::read_bounded_json(path, limit)
 }
 
 pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -412,7 +396,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             if event.action_id() == "tap"
                 && !owner.state::<DesktopShell>().closed.load(Ordering::Acquire)
             {
-                reader::schedule_open_command(&owner, Some("show-quota".to_owned()));
+                schedule_open_command(&owner, Some("show-quota".to_owned()));
             }
         })?;
     }
@@ -434,14 +418,10 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 if !shell.notices || shell.closed.load(Ordering::Acquire) {
                     return;
                 }
-                let host = owned.state::<QuotaHost>();
-                let Ok(result) = host.quota_state(true) else {
+                let Some(accounts) = read_quota_accounts(&owned) else {
                     return;
                 };
-                let Some(accounts) = result["accounts"].as_array() else {
-                    return;
-                };
-                let Ok(notices) = shell.notices(accounts) else {
+                let Ok(notices) = shell.notices(&accounts) else {
                     return;
                 };
                 for notice in notices {
@@ -474,6 +454,11 @@ pub fn changed(app: &AppHandle) {
     }
 }
 
+pub fn notify_quota_changed(app: &AppHandle) {
+    changed(app);
+    emit_quota_events(app);
+}
+
 pub fn record_read(app: &AppHandle, id: &str, code: Option<&str>, automatic: bool) {
     if let Some(shell) = app.try_state::<DesktopShell>() {
         shell.record(id, code, automatic, false);
@@ -499,14 +484,13 @@ pub fn forget(app: &AppHandle, id: &str) {
 
 #[tauri::command]
 pub fn shell_get(window: WebviewWindow, shell: State<'_, DesktopShell>) -> Result<Value, String> {
-    guard(&window)?;
+    require_main_window(&window)?;
     shell.snapshot(window.app_handle().tray_by_id(TRAY).is_some())
 }
 
 #[tauri::command]
 pub async fn shell_set(window: WebviewWindow, patch: ShellPatch) -> Result<Value, String> {
-    guard(&window)?;
-    let app = window.app_handle().clone();
+    let app = require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let shell = app.state::<DesktopShell>();
         shell.update(patch)?;
@@ -522,7 +506,7 @@ pub fn shell_read_history(
     shell: State<'_, DesktopShell>,
     id: String,
 ) -> Result<Vec<Value>, String> {
-    guard(&window)?;
+    require_main_window(&window)?;
     if id.len() > 64 {
         return Err("ACCOUNT_NOT_FOUND".to_owned());
     }

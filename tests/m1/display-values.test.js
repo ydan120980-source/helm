@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { cost, reset, usd } = require('../../design/desktop-reference/display-values');
+const { cost, reset, usd, formatPerf, formatTps } = require('../../design/desktop-reference/display-values');
 
 test('the shared money formatter preserves locale rounding, bounds and invalid-input behaviour', () => {
   const values = [0, -0, .004999, .005, 1.005, 2.675, -3.005, 1e-12, 123456789.12345, Number.MAX_SAFE_INTEGER, Number.MAX_VALUE, NaN, Infinity, -Infinity];
@@ -23,4 +23,16 @@ test('elapsed and unknown reset dates stay unknown without inferring replenished
   assert.equal(reset('invalid', now), '重置未知');
   assert.equal(reset('2026-10-03T07:00:00Z', now), '待刷新');
   assert.equal(reset('2026-10-03T10:14:00Z', now), '2 小时 14 分钟后');
+});
+test('formatTps and formatPerf guard non-finite inputs and avoid rounding tiny positive speeds to zero', () => {
+  assert.equal(formatTps(Infinity), null);
+  assert.equal(formatTps(NaN), null);
+  assert.equal(formatTps(0), null);
+  assert.equal(formatTps(0.028), '< 0.1 tok/s');
+  assert.equal(formatTps(0.333), '≈ 0.3 tok/s');
+  assert.equal(formatTps(2863), '≈ 2,863 tok/s');
+  assert.equal(formatPerf({ e2eMs: 1000, e2eOutputTokens: Infinity, e2eRecords: 1 }), null);
+  const tiny = formatPerf({ durationMs: 3_600_000, durationRecords: 1, e2eMs: 3_600_000, e2eOutputTokens: 100, e2eRecords: 1 });
+  assert.equal(tiny.speed, '< 0.1 tok/s');
+  assert.equal(tiny.speedKind, 'e2e');
 });

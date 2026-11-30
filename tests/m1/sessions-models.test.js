@@ -40,18 +40,24 @@ test('time grouping follows the last activity day, pinned sessions lead and name
   state.query='my name';assert.deepEqual(model.groups().flatMap(group=>group.sessions.map(item=>item.key)),['a']);
   state.query='agent title';assert.deepEqual(model.groups().flatMap(group=>group.sessions.map(item=>item.key)),['b']);
 });
-test('inspectorView projects range-scoped perf and modelDetails without zero fabrication',()=>{
-  const s=session('perf',{days:[day('2026-10-25',{perf:{durationMs:2000,durationRecords:1,decodeMs:2000,decodeOutputTokens:100}}),day('2026-10-26',{perf:{durationMs:6000,durationRecords:1,firstTokenMs:500,firstTokenRecords:1,decodeMs:2000,decodeOutputTokens:400}})],perf:{durationMs:8000,durationRecords:2,firstTokenMs:500,firstTokenRecords:1,decodeMs:4000,decodeOutputTokens:500},modelStats:[{provider:'openai',model:'gpt-4.1',totalTokens:10,records:1,inputUncached:6,output:2,cacheRead:2,cacheWrite:0,reasoning:0,estimatedCostUsd:null,estimatedCostUpperUsd:null,perf:{durationMs:6000,durationRecords:1,firstTokenMs:500,firstTokenRecords:1,decodeMs:2000,decodeOutputTokens:400}}]});
+test('inspectorView projects range-scoped e2e primary and decode secondary perf without zero fabrication',()=>{
+  const s=session('perf',{days:[day('2026-10-25',{perf:{durationMs:2000,durationRecords:1,e2eMs:2000,e2eRecords:1,e2eOutputTokens:100}}),day('2026-10-26',{perf:{durationMs:6000,durationRecords:1,firstTokenMs:2000,firstTokenRecords:1,e2eMs:6000,e2eRecords:1,e2eOutputTokens:600,decodeMs:4000,decodeRecords:1,decodeOutputTokens:600}})],perf:{durationMs:8000,durationRecords:2,firstTokenMs:2000,firstTokenRecords:1,e2eMs:8000,e2eRecords:2,e2eOutputTokens:700,decodeMs:4000,decodeRecords:1,decodeOutputTokens:600},modelStats:[{provider:'openai',model:'gpt-4.1',totalTokens:10,records:1,inputUncached:6,output:2,cacheRead:2,cacheWrite:0,reasoning:0,estimatedCostUsd:null,estimatedCostUpperUsd:null,perf:{durationMs:6000,durationRecords:1,firstTokenMs:2000,firstTokenRecords:1,e2eMs:6000,e2eRecords:1,e2eOutputTokens:600,decodeMs:4000,decodeRecords:1,decodeOutputTokens:600}}]});
   const {model,state}=fixture([s]);
   const todayGroup=model.groups()[0];
   const todayDetail=model.inspectorView(todayGroup.sessions[0],todayGroup);
-  assert.equal(todayDetail.perf.speed,'≈ 200 tok/s');
-  assert.equal(todayDetail.perf.ttft,'500ms');
+  assert.equal(todayDetail.perf.speedKind,'e2e');
+  assert.equal(todayDetail.perf.speed,'≈ 100 tok/s');
+  assert.equal(todayDetail.perf.decodeSpeed,'≈ 150 tok/s');
+  assert.equal(todayDetail.perf.ttft,'2.0s');
   assert.equal(todayDetail.perf.duration,'6.0s');
   assert.equal(todayDetail.modelDetails.length,1);
   assert.equal(todayDetail.modelDetails[0].cacheRate,'25.0%');
-  assert.equal(todayDetail.modelDetails[0].perf.speed,'≈ 200 tok/s');
+  assert.equal(todayDetail.modelDetails[0].perf.speedKind,'e2e');
+  assert.equal(todayDetail.modelDetails[0].perf.speed,'≈ 100 tok/s');
   state.range='all';
   const allGroup=model.groups()[0];
-  assert.equal(model.inspectorView(allGroup.sessions[0],allGroup).perf.speed,'≈ 125 tok/s');
+  const allPerf=model.inspectorView(allGroup.sessions[0],allGroup).perf;
+  assert.equal(allPerf.speedKind,'e2e');
+  assert.equal(allPerf.speed,'≈ 88 tok/s');
+  assert.equal(allPerf.decodeSpeed,'≈ 150 tok/s');
 });

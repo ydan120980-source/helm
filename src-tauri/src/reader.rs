@@ -1,4 +1,10 @@
-use crate::{desktop_io, window_shell};
+use crate::{
+    app_bus::{
+        is_local_window_label, require_main_window, AppRuntime, IPC_SENDER_REJECTED,
+        MAIN_WINDOW as MAIN,
+    },
+    desktop_io, window_shell,
+};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -20,8 +26,8 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use usage_engine::{
+    collection_diagnostic::{self, is_source_read_error, CollectionFailure},
     custom_sources::{self, CustomSources},
-    collection_diagnostic::{self, CollectionFailure},
     cost_export, local_snapshot, policy,
     session_labels::SessionLabels,
     session_list::{valid_key, SessionList},
@@ -57,8 +63,6 @@ mod price_sync;
 
 #[path = "project_host.rs"]
 mod project_host;
-
-const MAIN: &str = "main";
 
 #[tauri::command]
 async fn usage_export_statistics(
@@ -338,29 +342,6 @@ struct CollectionStatus {
     partial_error: bool,
     retry: u8,
     failure: Option<CollectionFailure>,
-}
-
-const DATA_NOTICES: &[&str] = &[
-    "USAGE_UNREPORTED",
-    "SOURCE_USAGE_CONFLICT",
-    "SOURCE_USAGE_REGRESSION",
-    "SOURCE_ROW_INVALID",
-    "DEEPSEEK_FORMAT_UNSUPPORTED",
-    "DEEPSEEK_SEED_INVALID",
-    "DEEPSEEK_ENCODING_CONFLICT",
-    "DEEPSEEK_LOG_INCOMPLETE",
-    "CURSOR_SOURCE_MODE_CONFLICT",
-    "COPILOT_SOURCE_MODE_CONFLICT",
-    "SOURCE_FORMAT_UNSUPPORTED",
-    "SOURCE_USAGE_ESTIMATED",
-    "CURSOR_CSV_SCHEMA",
-    "CURSOR_CSV_INVALID",
-    "SOURCE_COMPRESSION_UNSUPPORTED",
-    "ANTIGRAVITY_MODEL_UNPAIRED",
-];
-
-fn is_source_read_error(code: &str) -> bool {
-    !DATA_NOTICES.contains(&code)
 }
 
 fn custom_has_read_error(custom: &Value) -> bool {
@@ -706,17 +687,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[cfg(windows)]
-pub(crate) fn is_probe(app: &AppHandle) -> bool {
-    app.state::<Reader>().probe
-}
-
-#[cfg(windows)]
-pub(crate) fn fixture_legacy_source(app: &AppHandle) -> Option<PathBuf> {
-    app.state::<Reader>().fixture_legacy_source.clone()
-}
-
-#[cfg(windows)]
-pub(crate) fn import_legacy_usage(
+fn import_legacy_usage(
     app: &AppHandle,
     source: &Path,
 ) -> Result<usage_engine::store::LegacyUsageImportReport, String> {
@@ -1171,10 +1142,7 @@ async fn usage_custom_export(window: WebviewWindow, id: String) -> Result<Value,
 
 #[tauri::command]
 async fn usage_data_info(window: WebviewWindow) -> Result<Value, String> {
-    if window.label() != MAIN {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
-    let app = window.app_handle().clone();
+    let app = require_main_window(&window)?;
     let version = app.package_info().version.to_string();
     blocking(app, move |reader| {
         Ok(json!({
@@ -1188,10 +1156,8 @@ async fn usage_data_info(window: WebviewWindow) -> Result<Value, String> {
 
 #[tauri::command]
 async fn usage_open_data(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != MAIN {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
-    blocking(window.app_handle().clone(), |reader| {
+    let app = require_main_window(&window)?;
+    blocking(app, |reader| {
         fs::create_dir_all(&reader.usage_dir).map_err(|_| "DIRECTORY_OPEN_FAILED".to_owned())?;
         tauri_plugin_opener::open_path(&reader.usage_dir, None::<&str>)
             .map_err(|_| "DIRECTORY_OPEN_FAILED".to_owned())
@@ -1239,10 +1205,7 @@ async fn usage_pricing(app: AppHandle, view: Option<String>) -> Result<Value, St
 }
 
 fn main_window_app(window: &WebviewWindow) -> Result<AppHandle, String> {
-    if window.label() != MAIN {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
-    Ok(window.app_handle().clone())
+    require_main_window(window)
 }
 
 async fn mutate_usage(
@@ -1561,9 +1524,7 @@ pub(crate) fn schedule_open_command(app: &AppHandle, command: Option<String>) {
 
 #[tauri::command]
 fn desktop_take_open_command(window: WebviewWindow) -> Result<Option<String>, String> {
-    if window.label() != MAIN {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
+    require_main_window(&window)?;
     window
         .state::<Reader>()
         .pending_command
@@ -1767,6 +1728,26 @@ fn probe_input(app: AppHandle) -> io::Result<()> {
 fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
     {
+        app.manage(crate::app_bus::AppHooks {
+            open_main: Box::new(|app, command| schedule_open_command(app, command)),
+            prepare_shutdown: Box::new(|app, close_update| prepare_shutdown(app, close_update)),
+            allow_exit_retry: Box::new(|app| allow_exit_retry(app)),
+            import_legacy_usage: Box::new(|app, source| import_legacy_usage(app, source)),
+            select_legacy: Box::new(|app| crate::quota_host::select_legacy(app)),
+            github_sync_body: Box::new(|app, device, at| Box::pin(github_sync_body(app, device, at))),
+            read_quota_accounts: Box::new(|app| {
+                let host = app.state::<crate::quota_host::QuotaHost>();
+                host.quota_state(true)
+                    .ok()
+                    .and_then(|result| result["accounts"].as_array().cloned())
+            }),
+            refresh_codex: Box::new(|app, id, automatic| {
+                Box::pin(async move {
+                    let host = app.state::<crate::quota_host::QuotaHost>();
+                    crate::codex_host::refresh(&host, &app, &id, automatic).await
+                })
+            }),
+        });
         let reader = app.state::<Reader>();
         let host = crate::quota_host::QuotaHost::open(_quota_dir, reader.probe)?;
         let shell = crate::desktop_shell::DesktopShell::open(
@@ -1881,9 +1862,9 @@ fn local_ipc(
     dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
     move |invoke| {
-        if !matches!(invoke.message.webview_ref().label(), "main" | "tray-card") {
+        if !is_local_window_label(invoke.message.webview_ref().label()) {
             // Third-party login views are never allowed to dispatch app commands.
-            invoke.resolver.reject("IPC_SENDER_REJECTED");
+            invoke.resolver.reject(IPC_SENDER_REJECTED);
             return true;
         }
         dispatch(invoke)
@@ -2056,6 +2037,10 @@ pub fn run() -> Result<(), String> {
             {
                 reader.collect_with_preferences(true).map_err(|_| "READER_COLLECTION_FAILED")?;
             }
+            app.manage(AppRuntime {
+                probe: reader.probe,
+                fixture_legacy_source: reader.fixture_legacy_source.clone(),
+            });
             app.manage(reader);
             setup(app, &quota_dir)
         })
@@ -2258,6 +2243,8 @@ pub fn run() -> Result<(), String> {
             project_host::project_worktree_remove,
             project_host::project_github_state,
             project_host::project_github_create_pr,
+            project_host::project_storage_inspect,
+            project_host::project_storage_clean,
             project_host::project_open_folder,
             project_host::project_open_url,
         ]))

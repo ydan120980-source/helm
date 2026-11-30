@@ -1,7 +1,10 @@
 [package]
 name = "usage-engine"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 num-bigint = "0.4"
@@ -24,6 +27,7 @@ icu_collator = { version = "2", features = ["compiled_data"] }
 icu_locale = { version = "2", features = ["compiled_data"] }
 sys-locale = "0.3"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
+project-workspace = { path = "../project-workspace" }
 tokscale-core = { path = "../../vendor/tokscale-core" }
 url = "2"
 

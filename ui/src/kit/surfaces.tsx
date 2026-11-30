@@ -9,6 +9,7 @@ import { fontWeights } from "@/lib/font-weight";
 import { ScrollArea as FluidScrollArea } from "@/components/ui/scroll-area";
 import { spring } from "@ui/design/motion";
 import { isComposing } from "./ime";
+import { subscribeBodyClass } from "./body-class";
 import { useKitMotion } from "./motion-mode";
 
 const FOCUSABLE = "input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex=\"-1\"])";
@@ -20,7 +21,6 @@ interface SheetProps {
   icon?: ReactNode; subtitle?: ReactNode;
 }
 // The widget column (window-shell.js) docks or floats on the right: body.summary-docked / summary-floating.
-function subscribeBody(listener: () => void) { const observer = new MutationObserver(listener); observer.observe(document.body, { attributes: true, attributeFilter: ["class"] }); return () => observer.disconnect(); }
 const widgetsOpen = () => !document.body.classList.contains("session-reading") && (document.body.classList.contains("summary-docked") || document.body.classList.contains("summary-floating"));
 // Every sheet stays inside the window and scrolls its body (owner 2026-11-01: the price editor's 43 candidates
 // pushed its tabs and save button off-screen); scrollable={false} is the opt-out for a sheet known to be short.
@@ -30,7 +30,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   const presentation = useRef({ placement, size });
   // A floating detail card on the right moves to the left while the widget column is open, so it never
   // covers the widgets; opening the column with the card shown moves it over (owner 2026-10-29).
-  const widgets = useSyncExternalStore(subscribeBody, widgetsOpen);
+  const widgets = useSyncExternalStore(subscribeBodyClass, widgetsOpen);
   if (open) presentation.current = { placement: placement === "right" && floating && widgets ? "left" : placement, size };
   const shownPlacement = presentation.current.placement, shownSize = presentation.current.size;
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);

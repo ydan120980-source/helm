@@ -3,8 +3,9 @@ import { IconBrandGithub, IconExternalLink, IconGitBranch, IconGitCommit, IconGi
 import { Banner, Button, EmptyState, Form, Marquee, Markdown, SearchField, Segmented, Select, Sheet, SplitPane, Switch, TextArea, TextField, toast } from "@ui/kit";
 import { getProjectBridge, projectErrorMessage, type GitState, type GithubProjectState, type ProjectEntry } from "@ui/data";
 import { githubActions, useGithub, type GithubRepoOverview } from "@ui/data/github-host";
+import { GithubExploreTab } from "./github-explore";
 
-type GithubSubTab = "prs" | "issues" | "commits" | "repos";
+type GithubSubTab = "prs" | "issues" | "commits" | "repos" | "explore";
 
 const formatWhen = (value: string | null) => {
   if (!value) return "";
@@ -29,7 +30,7 @@ export function GithubTab({
   const [state, setState] = useState<GithubProjectState | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [subTab, setSubTab] = useState<GithubSubTab>(project ? "prs" : "repos");
+  const [subTab, setSubTab] = useState<GithubSubTab>(project ? "prs" : ghConnected ? "repos" : "explore");
   const [prState, setPrState] = useState<"all" | "open" | "closed">("all");
   const [issueState, setIssueState] = useState<"open" | "closed" | "all">("open");
   const [query, setQuery] = useState("");
@@ -91,8 +92,9 @@ export function GithubTab({
   }, [loadGithub]);
 
   useEffect(() => {
+    if (subTab === "explore") return;
     if (!projectId && subTab !== "repos") {
-      setSubTab("repos");
+      setSubTab(ghConnected ? "repos" : "explore");
     } else if (state && !state.available && ghConnected && subTab !== "repos") {
       setSubTab("repos");
     }
@@ -224,7 +226,7 @@ export function GithubTab({
     window.settingsUi?.openSection("account");
   };
 
-  if (loading && !state && subTab !== "repos") {
+  if (loading && !state && subTab !== "repos" && subTab !== "explore") {
     return (
       <div className="pj-pane-scroll p-4" data-project-github={project?.id ?? "account"}>
         <EmptyState message="正在读取 GitHub 仓库状态、PR、Issues 与个人提交…" />
@@ -240,111 +242,179 @@ export function GithubTab({
       { value: "commits" as const, label: `我的 Commits (${state!.myCommits.length})` },
     ] : []),
     { value: "repos" as const, label: `已授权仓库${ghConnected ? ` (${repoCatalog.length})` : ""}` },
+    { value: "explore" as const, label: "搜索项目" },
   ];
 
   return (
     <div className="pj-subpage" data-project-github={project?.id ?? "account"}>
-      <div className="pj-strip">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-2.5">
-            <h2 className="truncate text-subtitle font-semibold text-foreground">
-              {subTab === "repos"
-                ? (ghConnected && ghAccount.connection.login ? `@${ghAccount.connection.login} 的 GitHub 仓库` : "GitHub 仓库与远程维护")
-                : (state?.repoInfo?.fullName ?? state?.remoteRepo ?? project?.remoteRepo ?? "GitHub 仓库")}
-            </h2>
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
-              {subTab === "repos" ? (
-                ghConnected ? (
+      {subTab !== "explore" ? (
+        <div className="pj-strip">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-2.5">
+              <h2 className="truncate text-subtitle font-semibold text-foreground">
+                {subTab === "repos"
+                  ? (ghConnected && ghAccount.connection.login ? `@${ghAccount.connection.login} 的 GitHub 仓库` : "GitHub 仓库与远程维护")
+                  : (state?.repoInfo?.fullName ?? state?.remoteRepo ?? project?.remoteRepo ?? "GitHub 仓库")}
+              </h2>
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
+                {subTab === "repos" ? (
+                  ghConnected ? (
+                    <>
+                      <span>{repoCatalog.length + " 个已授权仓库"}</span>
+                      {ghAccount.sync.enabled && ghAccount.sync.repository ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-micro text-foreground">{"同步至 " + ghAccount.sync.repository}</span>
+                        </>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span>{"尚未连接 GitHub 账号"}</span>
+                  )
+                ) : state?.repoInfo ? (
                   <>
-                    <span>{repoCatalog.length + " 个已授权仓库"}</span>
-                    {ghAccount.sync.enabled && ghAccount.sync.repository ? (
+                    <span>{state.repoInfo.isPrivate ? "Private" : "Public"}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-micro text-foreground">{state.repoInfo.defaultBranch}</span>
+                    {state.login ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono text-micro text-foreground">{"同步至 " + ghAccount.sync.repository}</span>
+                        <span>{"@" + state.login}</span>
+                      </>
+                    ) : null}
+                    {state.repoInfo.stargazerCount > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{"★ " + state.repoInfo.stargazerCount}</span>
+                      </>
+                    ) : null}
+                    {state.repoInfo.forkCount > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{"Fork " + state.repoInfo.forkCount}</span>
                       </>
                     ) : null}
                   </>
+                ) : state?.login ? (
+                  <span>{"@" + state.login}</span>
+                ) : ghConnected && ghAccount.connection.login ? (
+                  <span>{"@" + ghAccount.connection.login}</span>
                 ) : (
-                  <span>{"尚未连接 GitHub 账号"}</span>
-                )
-              ) : state?.repoInfo ? (
-                <>
-                  <span>{state.repoInfo.isPrivate ? "Private" : "Public"}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-micro text-foreground">{state.repoInfo.defaultBranch}</span>
-                  {state.login ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{"@" + state.login}</span>
-                    </>
-                  ) : null}
-                  {state.repoInfo.stargazerCount > 0 ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{"★ " + state.repoInfo.stargazerCount}</span>
-                    </>
-                  ) : null}
-                  {state.repoInfo.forkCount > 0 ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{"Fork " + state.repoInfo.forkCount}</span>
-                    </>
-                  ) : null}
-                </>
-              ) : state?.login ? (
-                <span>{"@" + state.login}</span>
-              ) : ghConnected && ghAccount.connection.login ? (
-                <span>{"@" + ghAccount.connection.login}</span>
-              ) : (
-                <span>{"未连接 GitHub"}</span>
-              )}
-            </span>
+                  <span>{"未连接 GitHub"}</span>
+                )}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!ghConnected ? (
+                <Button variant="primary" size="compact" leadingIcon={IconBrandGithub} onClick={openGithubConnect}>
+                  {"前往连接 GitHub"}
+                </Button>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="compact"
+                leadingIcon={IconRefresh}
+                loading={subTab === "repos" ? ghAccount.repositoriesLoading : loading}
+                onClick={() => {
+                  if (subTab === "repos") {
+                    if (ghConnected) void githubActions.repositories();
+                  } else {
+                    void loadGithub();
+                  }
+                }}
+              >
+                {subTab === "repos" ? "刷新列表" : "刷新仓库"}
+              </Button>
+              {subTab !== "repos" && state?.repoInfo?.url ? (
+                <Button variant="secondary" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(state.repoInfo!.url)}>
+                  {"打开 GitHub"}
+                </Button>
+              ) : null}
+              {subTab !== "repos" && state?.available ? (
+                <Button variant="primary" size="compact" leadingIcon={IconGitPullRequest} onClick={openPrSheet}>
+                  {"发起 PR"}
+                </Button>
+              ) : null}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!ghConnected ? (
-              <Button variant="primary" size="compact" leadingIcon={IconBrandGithub} onClick={openGithubConnect}>
-                {"前往连接 GitHub"}
-              </Button>
-            ) : null}
-            <Button
-              variant="secondary"
-              size="compact"
-              leadingIcon={IconRefresh}
-              loading={subTab === "repos" ? ghAccount.repositoriesLoading : loading}
-              onClick={() => {
-                if (subTab === "repos") {
-                  if (ghConnected) void githubActions.repositories();
-                } else {
-                  void loadGithub();
-                }
-              }}
-            >
-              {subTab === "repos" ? "刷新列表" : "刷新仓库"}
-            </Button>
-            {subTab !== "repos" && state?.repoInfo?.url ? (
-              <Button variant="secondary" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(state.repoInfo!.url)}>
-                {"打开 GitHub"}
-              </Button>
-            ) : null}
-            {subTab !== "repos" && state?.available ? (
-              <Button variant="primary" size="compact" leadingIcon={IconGitPullRequest} onClick={openPrSheet}>
-                {"发起 PR"}
-              </Button>
-            ) : null}
-          </div>
+          {subTab !== "repos" && state?.repoInfo?.description ? (
+            <Marquee text={state.repoInfo.description} className="text-caption text-muted-foreground" />
+          ) : null}
         </div>
-        {subTab !== "repos" && state?.repoInfo?.description ? (
-          <Marquee text={state.repoInfo.description} className="text-caption text-muted-foreground" />
+      ) : null}
+
+      <div className="pj-subbar" data-project-github-nav>
+        <Segmented
+          size="compact"
+          value={subTab}
+          onChange={setSubTab}
+          aria-label="GitHub 功能视图"
+          items={segmentItems}
+        />
+        {subTab !== "explore" && (showProjectGithub || subTab === "repos") ? (
+          <div className="flex min-w-0 items-center gap-2">
+            {subTab === "prs" ? (
+              <Select
+                size="compact"
+                aria-label="PR 状态"
+                value={prState}
+                onChange={val => setPrState(val as "all" | "open" | "closed")}
+                options={[
+                  { value: "all", label: "全部 PR" },
+                  { value: "open", label: "Open PR" },
+                  { value: "closed", label: "Closed / Merged" },
+                ]}
+              />
+            ) : null}
+            {subTab === "issues" ? (
+              <Select
+                size="compact"
+                aria-label="Issue 状态"
+                value={issueState}
+                onChange={val => setIssueState(val as "open" | "closed" | "all")}
+                options={[
+                  { value: "open", label: "Open Issues" },
+                  { value: "closed", label: "Closed Issues" },
+                  { value: "all", label: "全部 Issues" },
+                ]}
+              />
+            ) : null}
+            {subTab === "commits" && localBranches.length ? (
+              <Select
+                size="compact"
+                aria-label="Commit 分支"
+                value={commitBranch}
+                onChange={setCommitBranch}
+                options={[
+                  { value: "default", label: "默认分支" },
+                  ...localBranches.slice(0, 20).map(b => ({ value: b, label: b })),
+                ]}
+              />
+            ) : null}
+            <div className="w-48 min-w-0">
+              <SearchField
+                value={query}
+                onChange={setQuery}
+                placeholder={subTab === "repos" ? "筛选仓库名或简介…" : "过滤标题 / 编号…"}
+                variant="filled"
+                aria-label="搜索 GitHub 条目"
+              />
+            </div>
+          </div>
         ) : null}
       </div>
 
-      {error ? (
+      {subTab !== "explore" && error ? (
         <div className="px-3 pt-2">
           <Banner tone="error">{error}</Banner>
         </div>
       ) : null}
 
-      {subTab !== "repos" && state && !state.available ? (
+      {subTab === "explore" ? (
+        <div className="pj-subpage-body">
+          <GithubExploreTab />
+        </div>
+      ) : subTab !== "repos" && state && !state.available ? (
         <div className="pj-pane-scroll p-4">
           <Banner
             tone="warn"
@@ -366,68 +436,8 @@ export function GithubTab({
             {state.error || "请先确认已连接 GitHub 账号或本机 gh CLI，且当前目录已配置 GitHub origin 远端。"}
           </Banner>
         </div>
-      ) : null}
-
-      {(showProjectGithub || subTab === "repos") ? (
+      ) : (showProjectGithub || subTab === "repos") ? (
         <>
-          <div className="pj-subbar">
-            <Segmented
-              size="compact"
-              value={subTab}
-              onChange={setSubTab}
-              aria-label="GitHub 功能视图"
-              items={segmentItems}
-            />
-            <div className="flex min-w-0 items-center gap-2">
-              {subTab === "prs" ? (
-                <Select
-                  size="compact"
-                  aria-label="PR 状态"
-                  value={prState}
-                  onChange={val => setPrState(val as "all" | "open" | "closed")}
-                  options={[
-                    { value: "all", label: "全部 PR" },
-                    { value: "open", label: "Open PR" },
-                    { value: "closed", label: "Closed / Merged" },
-                  ]}
-                />
-              ) : null}
-              {subTab === "issues" ? (
-                <Select
-                  size="compact"
-                  aria-label="Issue 状态"
-                  value={issueState}
-                  onChange={val => setIssueState(val as "open" | "closed" | "all")}
-                  options={[
-                    { value: "open", label: "Open Issues" },
-                    { value: "closed", label: "Closed Issues" },
-                    { value: "all", label: "全部 Issues" },
-                  ]}
-                />
-              ) : null}
-              {subTab === "commits" && localBranches.length ? (
-                <Select
-                  size="compact"
-                  aria-label="Commit 分支"
-                  value={commitBranch}
-                  onChange={setCommitBranch}
-                  options={[
-                    { value: "default", label: "默认分支" },
-                    ...localBranches.slice(0, 20).map(b => ({ value: b, label: b })),
-                  ]}
-                />
-              ) : null}
-              <div className="w-48 min-w-0">
-                <SearchField
-                  value={query}
-                  onChange={setQuery}
-                  placeholder={subTab === "repos" ? "筛选仓库名或简介…" : "过滤标题 / 编号…"}
-                  variant="filled"
-                  aria-label="搜索 GitHub 条目"
-                />
-              </div>
-            </div>
-          </div>
 
           {subTab === "repos" && !ghConnected ? (
             <div className="flex flex-1 items-center justify-center p-6">

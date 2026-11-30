@@ -47,10 +47,12 @@ pub fn title(value: Option<&Value>) -> Option<String> {
         Some(Value::String(text)) => text,
         _ => return None,
     };
-    let control = Regex::new(r"[\x00-\x1f\x7f]+").unwrap();
-    let spaces = Regex::new(r"\s+").unwrap();
-    let cleaned = control.replace_all(text, " ");
-    let line = spaces.replace_all(&cleaned, " ");
+    static CONTROL_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"[\x00-\x1f\x7f]+").unwrap());
+    static SPACES_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"\s+").unwrap());
+    let cleaned = CONTROL_RE.replace_all(text, " ");
+    let line = SPACES_RE.replace_all(&cleaned, " ");
     let line = js_trim(&line);
     if line.is_empty() {
         return None;
@@ -119,7 +121,9 @@ fn resume_base(agent: &str, id: &str) -> Option<String> {
 pub fn resume_command(agent: &str, session: Option<&Value>) -> Option<String> {
     let session = session?;
     let id = session.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    if !Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap().is_match(id) {
+    static SESSION_ID_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
+    if !SESSION_ID_RE.is_match(id) {
         return None;
     }
     let command = resume_base(agent, id)?;

@@ -67,7 +67,10 @@ fn prepare(
         .client
         .post(endpoint)
         .header(header::ACCEPT, "application/json")
-        .header(header::USER_AGENT, "AgentUsage-Quota/1");
+        .header(
+            header::USER_AGENT,
+            crate::protocol_defaults::defaults().quota_user_agent.as_str(),
+        );
     if adapter == "opencode-zen" {
         let body = serde_json::to_vec(&form).map_err(|_| ProviderHttpError::ActionInvalid)?;
         Ok(request

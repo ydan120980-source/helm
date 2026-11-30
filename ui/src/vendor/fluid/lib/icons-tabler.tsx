@@ -72,7 +72,7 @@ import {
   IconInfoCircle,
 } from "@tabler/icons-react";
 import type { ComponentType } from "react";
-import type { IconComponent, IconComponentProps, IconName } from "@/lib/icon-context";
+import type { IconComponent, IconComponentProps, IconName } from "@/lib/icon-types";
 
 // Tabler: `strokeWidth` → `stroke` prop
 function tabler(Icon: ComponentType<{ size?: number; stroke?: number; className?: string }>): IconComponent {

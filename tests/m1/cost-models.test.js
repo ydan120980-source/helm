@@ -49,10 +49,12 @@ test('quota summary reads quotaHost only and uses one account plus count, never 
   globals.quotaHost.providers=()=>({accounts:[{provider:'workbuddy',quota:{pools:[{balances:[{id:'total',remaining:'9007199254740993.01',currency:'USD'}]}]}},{provider:'workbuddy',quota:{pools:[{balances:[{remaining:'999',currency:'USD'}]}]}}]});
   assert.equal(m.quotaSummary('workbuddy'),'余额 9007199254740993.01 USD · 共 2 个账号');
 });
-test('cost model computes hero and row perf views without inventing values when absent',()=>{
-  const {m}=setup(),timed={...row('2026-10-26','codex',1),perf:{durationMs:5000,durationRecords:1,firstTokenMs:1000,firstTokenRecords:1,decodeMs:4000,decodeOutputTokens:400}};
+test('cost model computes hero and row perf views with e2e primary, decode secondary, and null when absent',()=>{
+  const {m}=setup(),timed={...row('2026-10-26','codex',1),perf:{durationMs:5000,durationRecords:1,firstTokenMs:1000,firstTokenRecords:1,e2eMs:5000,e2eRecords:1,e2eOutputTokens:400,decodeMs:4000,decodeRecords:1,decodeOutputTokens:400,outputTokens:999}};
   const view=m.view([timed,row('2026-10-25','codex',1)]);
-  assert.equal(view.hero.perf.speed,'≈ 100 tok/s');
+  assert.equal(view.hero.perf.speedKind,'e2e');
+  assert.equal(view.hero.perf.speed,'≈ 80 tok/s');
+  assert.equal(view.hero.perf.decodeSpeed,'≈ 100 tok/s');
   assert.equal(view.table[0].perf.ttft,'1.0s');
   assert.equal(view.table[0].perf.duration,'5.0s');
   assert.equal(m.view([row('2026-10-25','codex',1)]).hero.perf,null);

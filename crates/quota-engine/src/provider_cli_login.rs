@@ -1,6 +1,6 @@
 use crate::{
     account_cache::read_bounded,
-    account_service::AccountError,
+    account_types::AccountError,
     agent_runtime::{self, Environment},
     provider_vault::{wipe, Secret},
     windows_job::{ExecutablePin, JobError, JobProcess, StartOptions},

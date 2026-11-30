@@ -1,6 +1,8 @@
 use crate::local_snapshot::select_snapshot;
 use crate::snapshot_codec::pack;
+use crate::time::is_iso_date;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 // G9: JS plans deltas by row object identity (WeakMap). Rust Values carry no
 // identity, so structural equality stands in until the projection layer reuses
@@ -16,12 +18,28 @@ pub fn snapshot_delta(previous: Option<&Value>, next: &Value, base_revision: i64
     if next_daily.len() > 100_000 || next_hourly.len() > 50_000 {
         return Err("INVALID_USAGE_SNAPSHOT".to_string());
     }
+    fn row_key(row: &Value) -> (Option<&str>, Option<i64>, Option<&str>, Option<&str>) {
+        (
+            row.get("date").and_then(Value::as_str),
+            row.get("hour").and_then(Value::as_i64),
+            row.get("agent").and_then(Value::as_str),
+            row.get("model").and_then(Value::as_str),
+        )
+    }
     let plan = |before: &[Value], after: &[Value]| -> Option<(Vec<Value>, Vec<i64>)> {
+        let mut index_by_key: HashMap<(Option<&str>, Option<i64>, Option<&str>, Option<&str>), Vec<usize>> =
+            HashMap::with_capacity(before.len());
+        for (index, row) in before.iter().enumerate() {
+            index_by_key.entry(row_key(row)).or_default().push(index);
+        }
         let mut changed = 0;
         let mut rows: Vec<Value> = Vec::new();
         let mut order: Vec<i64> = Vec::new();
         for row in after {
-            if let Some(index) = before.iter().position(|b| b == row) {
+            let found = index_by_key
+                .get(&row_key(row))
+                .and_then(|candidates| candidates.iter().copied().find(|&index| &before[index] == row));
+            if let Some(index) = found {
                 order.push(index as i64);
             } else {
                 changed += 1;
@@ -45,9 +63,7 @@ pub fn snapshot_delta(previous: Option<&Value>, next: &Value, base_revision: i64
     let mut start: Option<String> = None;
     for row in next_daily {
         let date = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
-        let b = date.as_bytes();
-        let shaped = date.len() == 10 && b[4] == b'-' && b[7] == b'-' && date.bytes().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == b'-' } else { c.is_ascii_digit() });
-        if !shaped {
+        if !is_iso_date(date) {
             return Err("INVALID_USAGE_ROW".to_string());
         }
         if start.as_deref().map(|s| date < s).unwrap_or(true) {

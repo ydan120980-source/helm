@@ -247,7 +247,7 @@ pub async fn desktop_menu(window: WebviewWindow, name: String) -> Result<bool, S
 pub fn menu_event(window: &Window, event: MenuEvent) {
     #[cfg(windows)]
     if event.id().as_ref() == "shell-import-legacy" {
-        crate::quota_host::select_legacy(window.app_handle());
+        crate::app_bus::select_legacy(window.app_handle());
         return;
     }
     if let Some(command) = event.id().as_ref().strip_prefix("shell-") {

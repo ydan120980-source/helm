@@ -2,6 +2,7 @@
 // Device authorization protocol adapted from XDTrees/dsh-xdpool 2def4d0
 // vendor/channel-pack (MIT; upstream iJetLi/deepseek-harness-codearts).
 const https = require('node:https');
+const { httpsRequest, abortableDelay } = require('./http-client');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { detectZCodeVersion } = require('./system-tools');
 const ORIGIN = 'https://zcode.z.ai', VERSION = detectZCodeVersion();
@@ -9,25 +10,17 @@ function zcodeContext(value) { return value && typeof value === 'object' && !Arr
 function authURL(value) { try { const url = new URL(value); if (url.protocol === 'https:' && !url.username && !url.password && !url.port && value.length <= 16384 && ['zcode.z.ai', 'open.bigmodel.cn', 'bigmodel.cn', 'z.ai', 'chat.z.ai'].includes(url.hostname)) return url.href; } catch { /* Untrusted response URL. */ } throw Error('PROVIDER_LOGIN_FAILED'); }
 function requestJSON(operation, secret, body, { signal, request = https.request } = {}) {
   if (operation !== 'init' && !/^poll\/[A-Za-z0-9_-]{1,256}$/.test(operation) || typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) return Promise.reject(Error('PROVIDER_ACTION_INVALID'));
-  if (signal?.aborted) return Promise.reject(Error('PROVIDER_CANCELED'));
-  return new Promise((resolve, reject) => {
-    let done = false, req, response, bytes = 0; const chunks = [];
-    const finish = (error, value) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); if (error) { req?.destroy(); response?.destroy(); reject(error); } else resolve(value); };
-    const abort = () => finish(Error('PROVIDER_CANCELED')), timer = setTimeout(() => finish(Error('PROVIDER_TIMEOUT')), 15000), payload = operation === 'init' ? JSON.stringify(body) : null;
-    try { req = request(ORIGIN + '/api/v1/oauth/cli/' + operation, { method: payload ? 'POST' : 'GET', headers: { Accept: 'application/json', Authorization: 'Bearer ' + secret, 'User-Agent': 'ZCode/' + VERSION, 'X-ZCode-App-Version': VERSION, 'HTTP-Referer': ORIGIN, 'X-Platform': 'win32', ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) } }, incoming => {
-      if (done) { incoming.destroy(); return; }
-      response = incoming;
-      if (incoming.statusCode !== 200) { finish(Error(incoming.statusCode >= 300 && incoming.statusCode < 400 ? 'PROVIDER_REDIRECT_REJECTED' : incoming.statusCode === 429 ? 'PROVIDER_RATE_LIMITED' : incoming.statusCode === 401 || incoming.statusCode === 403 ? 'PROVIDER_AUTH_REQUIRED' : 'PROVIDER_REQUEST_FAILED')); return; }
-      incoming.on('data', chunk => { bytes += chunk.length; if (bytes > 524288) finish(Error('PROVIDER_OUTPUT_LIMIT')); else chunks.push(chunk); });
-      incoming.on('error', () => finish(Error('PROVIDER_REQUEST_FAILED'))); incoming.on('aborted', () => finish(Error('PROVIDER_REQUEST_FAILED')));
-      incoming.on('end', () => { if (done) return; try { finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { finish(Error('PROVIDER_RESPONSE_INVALID')); } });
-    }); } catch { finish(Error('PROVIDER_REQUEST_FAILED')); return; }
-    req.on('error', () => finish(Error(signal?.aborted ? 'PROVIDER_CANCELED' : 'PROVIDER_REQUEST_FAILED'))); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
-    if (payload) req.end(payload); else req.end();
+  const payload = operation === 'init' ? JSON.stringify(body) : null;
+  return httpsRequest(ORIGIN + '/api/v1/oauth/cli/' + operation, {
+    method: payload ? 'POST' : 'GET',
+    headers: { Accept: 'application/json', Authorization: 'Bearer ' + secret, 'User-Agent': 'ZCode/' + VERSION, 'X-ZCode-App-Version': VERSION, 'HTTP-Referer': ORIGIN, 'X-Platform': 'win32', ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) },
+    body: payload,
+    signal,
+    request,
+    statusError: status => status >= 300 && status < 400 ? 'PROVIDER_REDIRECT_REJECTED' : status === 429 ? 'PROVIDER_RATE_LIMITED' : status === 401 || status === 403 ? 'PROVIDER_AUTH_REQUIRED' : 'PROVIDER_REQUEST_FAILED',
   });
 }
-function delay(ms, signal) { return new Promise((resolve, reject) => { const abort = () => { clearTimeout(timer); reject(Error('PROVIDER_CANCELED')); }, timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms); signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort(); }); }
-async function loginZcode(signal, open, { send = requestJSON, sleep = delay, now = Date.now } = {}) {
+async function loginZcode(signal, open, { send = requestJSON, sleep = abortableDelay, now = Date.now } = {}) {
   const stageRequest = async (operation, ...args) => { try { return await send(operation, ...args); } catch (error) { if (error.message === 'PROVIDER_REQUEST_FAILED') throw Error(operation === 'init' ? 'PROVIDER_ZCODE_INIT_FAILED' : 'PROVIDER_ZCODE_POLL_FAILED', { cause: error }); throw error; } };
   if (signal.aborted) throw Error('PROVIDER_CANCELED'); const secret = randomBytes(32).toString('hex'), init = await stageRequest('init', secret, { provider: 'bigmodel' }, { signal }), flow = init?.data;
   if (init?.code !== 0 || !/^[A-Za-z0-9_-]{1,256}$/.test(flow?.flow_id || '')) throw Error('PROVIDER_RESPONSE_INVALID');

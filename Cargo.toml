@@ -1,11 +1,19 @@
 [workspace]
 resolver = "2"
-members = ["crates/usage-engine", "crates/quota-engine", "src-tauri"]
+members = ["crates/project-workspace", "crates/usage-engine", "crates/quota-engine", "src-tauri"]
 default-members = ["crates/usage-engine"]
 
 [workspace.package]
 edition = "2021"
 version = "0.1.8"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [profile.release]
 lto = true

@@ -21,7 +21,7 @@ class ReadHistory {
   list(id) { return [...(this.lines[id] ?? [])].reverse(); }
   forget(id) { if (this.lines[id]) { delete this.lines[id]; this.later(); } }
   later() { if (this.timer) return; this.timer = setTimeout(() => { this.timer = null; this.save(); }, SAVE_MS); this.timer.unref?.(); }
-  save() { try { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify(this.lines)); } catch { /* It is a record for reading; losing it harms nothing. */ } }
+  save() { try { require('../m1/fs-atomic').writeJsonAtomic(this.file, this.lines); } catch { /* It is a record for reading; losing it harms nothing. */ } }
   close() { if (this.timer) { clearTimeout(this.timer); this.timer = null; this.save(); } }
 }
 module.exports = { ReadHistory, KEEP };

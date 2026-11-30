@@ -20,15 +20,10 @@ function sessionSelection(selection = {}) {
   if (!selection || typeof selection !== 'object' || Array.isArray(selection) || Object.keys(selection).some(key => !['range','recent'].includes(key)) || !['today','7','30','all'].includes(range) || typeof recent !== 'boolean') throw Error('SESSION_SELECTION_INVALID');
   return {range,recent,key:JSON.stringify([range,recent])};
 }
+const { writeJsonAtomic, writeStreamAtomic } = require('./fs-atomic');
 function atomic(file, value, ledger = false) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = file + '.tmp-' + crypto.randomBytes(6).toString('hex');
-  try {
-    if(ledger){const fd=fs.openSync(temporary,'w',0o600);try{require('./write-statistics').writeStatistics(value,text=>fs.writeFileSync(fd,text));}finally{fs.closeSync(fd);}}
-    else fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
-    fs.renameSync(temporary, file);
-  }
-  catch (error) { try { fs.unlinkSync(temporary); } catch {} throw error; }
+  if (ledger) writeStreamAtomic(file, write => require('./write-statistics').writeStatistics(value, write));
+  else writeJsonAtomic(file, value);
 }
 /**
  * Move a damaged file aside instead of failing the whole application. The bytes

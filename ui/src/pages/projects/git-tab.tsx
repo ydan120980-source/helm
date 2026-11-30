@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { IconFolder, IconGitBranch, IconTrash } from "@tabler/icons-react";
+import { IconDatabase, IconFolder, IconGitBranch, IconTrash } from "@tabler/icons-react";
 import {
   AgentMark,
   Banner,
@@ -15,12 +15,14 @@ import {
   Segmented,
   SplitDiff,
   SplitPane,
-   splitDiffByFile,
+  formatBytes,
+  splitDiffByFile,
   toast,
   type FileTreeEntry,
 } from "@ui/kit";
 import {
   getProjectBridge,
+  matchWorktreeSessions,
   normalizePathKey,
   projectErrorMessage,
   useSessionsHost,
@@ -34,17 +36,6 @@ import {
 } from "@ui/data";
 
 export type GitSubView = "graph" | "changes" | "worktrees";
-
-function matchWorktreeSessions(wtPath: string, sessions: SessionRow[]): SessionRow[] {
-  const key = normalizePathKey(wtPath);
-  if (!key) return [];
-  return sessions
-    .filter(s => {
-      const sk = normalizePathKey(s.cwd);
-      return Boolean(sk) && (sk === key || sk.startsWith(key + "/"));
-    })
-    .sort((a, b) => b.end.localeCompare(a.end));
-}
 
 interface MatrixWorktreeCell {
   wt: GitWorktreeInfo;
@@ -85,6 +76,11 @@ export function GitTab({
   focusCommitHash,
   onReloadGit,
   onOpenFolder,
+  storageByWorktreeId,
+  storageScanning,
+  onScanStorage,
+  onOpenStorage,
+  onWorktreeRemoved,
 }: {
   project: ProjectEntry;
   git: GitState | null;
@@ -101,6 +97,11 @@ export function GitTab({
   focusCommitHash?: string | null;
   onReloadGit: (opts?: { wtId?: string | null; br?: string | null; q?: string }) => Promise<void>;
   onOpenFolder: (wtId?: string | null) => void;
+  storageByWorktreeId?: Record<string, number> | null;
+  storageScanning?: boolean;
+  onScanStorage?: () => void;
+  onOpenStorage?: (wtId: string) => void;
+  onWorktreeRemoved?: () => void;
 }) {
   const bridge = getProjectBridge();
   const sessionsHost = useSessionsHost();
@@ -216,6 +217,7 @@ export function GitTab({
       return;
     }
     toast.show("已移除工作树：" + wt.name);
+    onWorktreeRemoved?.();
     const nextWt = worktreeId === wt.id ? (git?.worktrees[0]?.id ?? null) : worktreeId;
     onWorktreeChange(nextWt);
     await onReloadGit({ wtId: nextWt });
@@ -433,9 +435,28 @@ export function GitTab({
   }
 
   const totalDirty = git.changes.length;
+  const conflictCount = git.conflicts.length;
 
   return (
     <div className="pj-subpage" data-project-git={project.id}>
+      <div className="pj-subbar" data-project-git-nav>
+        <Segmented
+          size="compact"
+          value={subView}
+          onChange={next => onSubViewChange(next as GitSubView)}
+          aria-label="Git 功能视图"
+          items={[
+            { value: "graph", label: `Commit 树 (${git.commits.length})` },
+            { value: "changes", label: `工作区变更 (${totalDirty})` },
+            {
+              value: "worktrees",
+              label: conflictCount > 0
+                ? `Worktree 与冲突 (${git.worktrees.length} · ⚠${conflictCount})`
+                : `Worktree 与冲突 (${git.worktrees.length})`,
+            },
+          ]}
+        />
+      </div>
       {subView === "graph" ? (
         <SplitPane
           direction="vertical"
@@ -684,14 +705,27 @@ export function GitTab({
                     { value: "conflict", label: "有冲突" },
                   ]}
                 />
-                <div className="w-44 min-w-0">
-                  <SearchField
-                    value={wtQuery}
-                    onChange={setWtQuery}
-                    placeholder="搜分支 / 路径…"
-                    variant="filled"
-                    aria-label="搜索 Worktree"
-                  />
+                <div className="flex min-w-44 flex-1 items-center justify-end gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <SearchField
+                      value={wtQuery}
+                      onChange={setWtQuery}
+                      placeholder="搜分支 / 路径…"
+                      variant="filled"
+                      aria-label="搜索 Worktree"
+                    />
+                  </div>
+                  {onScanStorage ? (
+                    <Button
+                      variant="ghost"
+                      size="compact"
+                      leadingIcon={IconDatabase}
+                      loading={Boolean(storageScanning)}
+                      onClick={onScanStorage}
+                    >
+                      {"产物占用"}
+                    </Button>
+                  ) : null}
                 </div>
               </div>
               <div className="pj-pane-scroll p-2.5">
@@ -776,6 +810,18 @@ export function GitTab({
                               <span className="shrink-0 font-mono tabular-nums">{"↑" + wt.ahead + " ↓" + wt.behind}</span>
                             ) : null}
                             <Marquee text={wt.path} className="min-w-0 flex-1 font-mono text-muted-foreground" />
+                            {storageByWorktreeId && typeof storageByWorktreeId[wt.id] === "number" ? (
+                              <button
+                                type="button"
+                                data-worktree-storage-pill={wt.id}
+                                className="pj-pill pj-pill-neutral shrink-0 cursor-pointer tabular-nums"
+                                onClick={() => onOpenStorage?.(wt.id)}
+                                title="查看并清理该并行工作副本的构建产物"
+                              >
+                                <IconDatabase size={11} className="shrink-0" aria-hidden="true" />
+                                <span>{formatBytes(storageByWorktreeId[wt.id])}</span>
+                              </button>
+                            ) : null}
                           </div>
 
                           {wtSessions.length ? (

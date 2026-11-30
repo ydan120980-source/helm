@@ -1,7 +1,7 @@
 use crate::aggregate::{add, MAP_FIELDS};
 use crate::js_json::stringify;
+use crate::agent_catalog::revision;
 use crate::pricing::Eval;
-use crate::source_registry::revision;
 use crate::time::{iso_from_ms, parse_iso};
 use crate::usage_math::{hour_of, local_day};
 use serde_json::{json, Map, Value};

@@ -103,6 +103,9 @@ const tones: Record<string, { fill: string; stroke: string; background: string }
   "accent": { fill: "fill-accent-text", stroke: "stroke-accent-text", background: "bg-accent-text" },
   "warn": { fill: "fill-warn", stroke: "stroke-warn", background: "bg-warn" },
 };
+export function hasAgentTone(agent: string): boolean {
+  return Object.hasOwn(tones, "agent:" + agent);
+}
 export function chartTone(tone: ChartTone) {
   return tones[tone] ?? (tone.startsWith("series:") ? tones["series:other"] : tones.muted);
 }

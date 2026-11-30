@@ -3,8 +3,7 @@ const { fork } = require('node:child_process');
 const { authURL, zcodeContext } = require('./zcode-login');
 const { consoleAuthURL, consoleCredentials } = require('./opencode-console-login');
 const { normalizeCredential } = require('./provider-credentials');
-const CODES = new Set(['PROVIDER_CANCELED', 'PROVIDER_LOGIN_TIMEOUT', 'PROVIDER_LOGIN_FAILED', 'PROVIDER_TIMEOUT', 'PROVIDER_AUTH_REQUIRED', 'PROVIDER_ACCESS_DENIED', 'PROVIDER_ORGANIZATION_REQUIRED', 'PROVIDER_RATE_LIMITED', 'PROVIDER_REDIRECT_REJECTED', 'PROVIDER_REQUEST_FAILED', 'PROVIDER_RESPONSE_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CHROME_MISSING', 'PROVIDER_BROWSER_FAILED', 'PROVIDER_ZCODE_INIT_FAILED', 'PROVIDER_ZCODE_POLL_FAILED']);
-const code = error => CODES.has(error?.message) ? error.message : 'PROVIDER_LOGIN_FAILED';
+const { PROVIDER_DEVICE_LOGIN_CODES: CODES, loginErrorCode: code } = require('./errors');
 function runDeviceLogin(adapter, signal, open, { forkProcess = fork, timeoutMs = 330000 } = {}) {
   if (!['zcode-device', 'opencode-zen'].includes(adapter)) return Promise.reject(Error('PROVIDER_ACTION_INVALID'));
   if (signal.aborted) return Promise.reject(Error('PROVIDER_CANCELED'));

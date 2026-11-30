@@ -50,7 +50,7 @@ export function CostTableView({ host, snapshot }: { host: CostHost; snapshot: Co
             <span role="columnheader" className="min-w-0 truncate">{state.by === "agent" ? "Agent · 模型数" : "模型 · 使用方"}</span>
             <span role="columnheader" className="flex justify-end">{sort("tokens", "Token")}</span>
             <span role="columnheader" className="flex justify-end">{sort("cost", "估算")}</span>
-            <span role="columnheader" className="text-right">{"速度"}</span>
+            <span role="columnheader" className="text-right">{"端到端速度"}</span>
             <span role="columnheader" className="text-left">{"构成"}</span>
             <span role="columnheader" className="hidden text-left lg:block">{"走势"}</span>
             <span role="columnheader" aria-hidden="true" />

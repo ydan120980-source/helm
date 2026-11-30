@@ -4,6 +4,27 @@ fn token_code(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"_!#$%&'*+.^`|~-".contains(&byte)
 }
 
+/// Canonical allowed cookie names per provider (`None` = any valid cookie token name).
+/// Shared between credential normalization and desktop webview login extraction.
+pub fn allowed_cookie_names(provider: &str) -> Option<&'static [&'static str]> {
+    match provider {
+        "mimo" => Some(&[
+            "api-platform_serviceToken",
+            "userId",
+            "api-platform_ph",
+            "api-platform_slh",
+        ]),
+        "claude" => Some(&["sessionKey"]),
+        "opencode" => Some(&["auth", "__Host-auth", "__Host-console_session"]),
+        "workbuddy" | "gemini" | "qoder" => None,
+        _ => Some(&[
+            "WorkosCursorSessionToken",
+            "__Secure-next-auth.session-token",
+            "next-auth.session-token",
+        ]),
+    }
+}
+
 /// Normalize only the credential supplied by the caller for a catalog route.
 pub fn normalize_credential(adapter: &str, value: &str) -> Option<String> {
     let route = routes().ok()?.get(adapter)?;
@@ -16,31 +37,12 @@ pub fn normalize_credential(adapter: &str, value: &str) -> Option<String> {
         return (!value.contains(' ')).then(|| value.to_owned());
     }
     let provider = route["provider"].as_str()?;
-    let (required, allowed): (&[&str], Option<&[&str]>) = match provider {
-        "mimo" => (
-            &["api-platform_serviceToken", "userId"],
-            Some(&[
-                "api-platform_serviceToken",
-                "userId",
-                "api-platform_ph",
-                "api-platform_slh",
-            ]),
-        ),
-        "claude" => (&["sessionKey"], Some(&["sessionKey"])),
-        "opencode" => (
-            &[],
-            Some(&["auth", "__Host-auth", "__Host-console_session"]),
-        ),
-        "workbuddy" | "gemini" | "qoder" => (&[], None),
-        _ => (
-            &[],
-            Some(&[
-                "WorkosCursorSessionToken",
-                "__Secure-next-auth.session-token",
-                "next-auth.session-token",
-            ]),
-        ),
+    let required: &[&str] = match provider {
+        "mimo" => &["api-platform_serviceToken", "userId"],
+        "claude" => &["sessionKey"],
+        _ => &[],
     };
+    let allowed = allowed_cookie_names(provider);
     let value = if value
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Cookie:"))

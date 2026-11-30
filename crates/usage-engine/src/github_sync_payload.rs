@@ -1,4 +1,4 @@
-use crate::{agent_catalog::is_builtin, local_snapshot::date_shape};
+use crate::{agent_catalog::is_builtin, time::is_iso_date};
 use serde::Serialize;
 use serde_json::{Number, Value};
 
@@ -59,13 +59,13 @@ pub fn payload<'a>(
     let days = daily
         .iter()
         .filter_map(|row| {
-            let day = row.get("date");
+            let day = row.get("date").and_then(Value::as_str);
             let agent = row["agent"].as_str()?;
-            if !date_shape(day) || !is_builtin(agent) || catalog[agent]["custom"] == true {
+            if !day.is_some_and(is_iso_date) || !is_builtin(agent) || catalog[agent]["custom"] == true {
                 return None;
             }
             Some(Day {
-                date: day?.as_str()?,
+                date: day?,
                 agent,
                 model: truncate_model(row["model"].as_str().unwrap_or("模型未记录")),
                 total_tokens: known(&row["totalTokens"]),

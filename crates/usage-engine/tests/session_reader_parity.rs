@@ -394,7 +394,7 @@ fn transcript_lane_retains_ownership_after_timeout_and_drains_on_close() {
 #[test]
 fn session_list_codec_roundtrips_perf_and_model_stats_and_rejects_bad_pairs() {
     use serde_json::json;
-    let perf = json!({"durationMs": 5000, "durationRecords": 1, "firstTokenMs": 800, "firstTokenRecords": 1, "genMs": 4200, "outputTokens": 420});
+    let perf = json!({"durationMs": 5000, "durationRecords": 1, "firstTokenMs": 800, "firstTokenRecords": 1, "e2eMs": 5000, "e2eRecords": 1, "e2eOutputTokens": 420, "decodeMs": 4200, "decodeRecords": 1, "decodeOutputTokens": 420, "outputTokens": 420});
     let stat = json!({
         "provider": "openai",
         "model": "gpt-4.1",
@@ -407,7 +407,7 @@ fn session_list_codec_roundtrips_perf_and_model_stats_and_rejects_bad_pairs() {
         "reasoning": 0,
         "estimatedCostUsd": 0.01,
         "estimatedCostUpperUsd": 0.01,
-        "perf": {"durationMs": 5000, "durationRecords": 1, "genMs": 4200, "outputTokens": 420}
+        "perf": {"durationMs": 5000, "durationRecords": 1, "e2eMs": 5000, "e2eRecords": 1, "e2eOutputTokens": 420, "outputTokens": 420}
     });
     let day = json!({
         "date": "2026-11-20",
@@ -424,7 +424,7 @@ fn session_list_codec_roundtrips_perf_and_model_stats_and_rejects_bad_pairs() {
         "estimatedCostUsd": 0.01,
         "estimatedCostUpperUsd": 0.01,
         "knownUsage": {"inputUncached": 40},
-        "perf": {"durationMs": 5000, "durationRecords": 1, "genMs": 4200, "outputTokens": 420}
+        "perf": {"durationMs": 5000, "durationRecords": 1, "e2eMs": 5000, "e2eRecords": 1, "e2eOutputTokens": 420, "outputTokens": 420}
     });
     let session = json!({
         "key": "a".repeat(64),
@@ -455,7 +455,9 @@ fn session_list_codec_roundtrips_perf_and_model_stats_and_rejects_bad_pairs() {
     let unpacked = session_list_codec::unpack(packed.schema_version, &packed.session_bytes).unwrap();
     assert_eq!(unpacked, expected);
     assert_eq!(unpacked.sessions[0].model_stats.len(), 1);
-    assert_eq!(unpacked.sessions[0].perf.get("outputTokens"), Some(&json!(420)));
+    assert_eq!(unpacked.sessions[0].perf.get("e2eOutputTokens"), Some(&json!(420)));
+    assert_eq!(unpacked.sessions[0].perf.get("decodeOutputTokens"), Some(&json!(420)));
+    assert!(unpacked.sessions[0].perf.get("outputTokens").is_none(), "legacy outputTokens must be stripped by session_list");
 
     let mut frame: Value = serde_json::from_slice(&packed.session_bytes).unwrap();
     frame["dayPerf"] = json!([[99, {}]]);

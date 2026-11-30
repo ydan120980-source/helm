@@ -1,6 +1,6 @@
-use crate::agent_catalog::{builtin_agents, builtin_icon, custom_id, is_builtin};
+use crate::agent_catalog::{builtin_agents, builtin_icon, custom_id, is_builtin, revision};
 use crate::aggregate::PERF_FIELDS;
-use crate::source_registry::revision;
+use crate::time::is_iso_date;
 use serde_json::{json, Map, Value};
 
 const SOURCE_ERRORS: [&str; 36] = [
@@ -73,17 +73,8 @@ fn safe_positive(value: &Value) -> bool {
     value.as_f64().map(|n| n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_991.0 && n > 0.0).unwrap_or(false)
 }
 
-pub(crate) fn date_shape(value: Option<&Value>) -> bool {
-    match value {
-        Some(Value::String(s)) => {
-            let b = s.as_bytes();
-            s.len() == 10
-                && b[4] == b'-'
-                && b[7] == b'-'
-                && s.bytes().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == b'-' } else { c.is_ascii_digit() })
-        }
-        _ => false,
-    }
+fn date_shape(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str).is_some_and(is_iso_date)
 }
 
 fn filtered_map(source: Option<&Value>, keys: &[&str], positive_integer: bool) -> Value {

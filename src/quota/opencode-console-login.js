@@ -2,6 +2,8 @@
 // Fixed Console device flow verified against anomalyco/opencode 4d59657,
 // packages/core/src/plugin/provider/opencode.ts (MIT). No config/model routes.
 const https = require('node:https');
+const { httpsRequest, abortableDelay } = require('./http-client');
+const { quotaUserAgent: QUOTA_USER_AGENT } = require('./protocol-defaults.json');
 const ORIGIN = 'https://opencode.ai/console', CLIENT_ID = 'opencode-cli';
 function consoleContext(value) { return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).join(',') === 'orgId' && typeof value.orgId === 'string' && /^(?:wrk_|org_)[A-Za-z0-9_-]{1,100}$/.test(value.orgId) ? { orgId: value.orgId } : undefined; }
 function consoleAuthURL(value) { try { const url = new URL(value, ORIGIN + '/'); if (url.origin === 'https://opencode.ai' && !url.username && !url.password && url.pathname.startsWith('/console/') && typeof value === 'string' && value.length <= 16384) return url.href; } catch { /* Fixed own-site URL only. */ } throw Error('PROVIDER_LOGIN_FAILED'); }
@@ -15,24 +17,17 @@ function consoleCredentials(token, orgId, now = Date.now()) {
 function requestConsole(operation, body, { signal, request = https.request, credential } = {}) {
   const route = { init: '/auth/device/code', poll: '/auth/device/token', orgs: '/api/orgs' }[operation];
   if (!route || operation === 'orgs' && !tokenValid(credential)) return Promise.reject(Error('PROVIDER_ACTION_INVALID'));
-  if (signal.aborted) return Promise.reject(Error('PROVIDER_CANCELED'));
-  return new Promise((resolve, reject) => {
-    let req, response, done = false, bytes = 0; const chunks = [];
-    const finish = (error, value) => { if (done) return; done = true; clearTimeout(timer); signal.removeEventListener('abort', abort); if (error) { req?.destroy(); response?.destroy(); reject(error); } else resolve(value); };
-    const abort = () => finish(Error('PROVIDER_CANCELED')), timer = setTimeout(() => finish(Error('PROVIDER_TIMEOUT')), 15000), payload = operation === 'orgs' ? null : JSON.stringify(body);
-    try { req = request(ORIGIN + route, { method: payload ? 'POST' : 'GET', headers: { Accept: 'application/json', 'User-Agent': 'AgentUsage-Quota/1', ...(credential ? { Authorization: 'Bearer ' + credential } : {}), ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) } }, incoming => {
-      if (done) { incoming.destroy(); return; } response = incoming;
-      const status = incoming.statusCode;
-      if (status !== 200 && !(operation === 'poll' && status === 400)) { finish(Error(status === 401 ? 'PROVIDER_AUTH_REQUIRED' : status === 403 ? 'PROVIDER_ACCESS_DENIED' : status === 429 ? 'PROVIDER_RATE_LIMITED' : status >= 300 && status < 400 ? 'PROVIDER_REDIRECT_REJECTED' : 'PROVIDER_REQUEST_FAILED')); return; }
-      incoming.on('data', chunk => { bytes += chunk.length; if (bytes > 524288) finish(Error('PROVIDER_OUTPUT_LIMIT')); else chunks.push(chunk); });
-      incoming.on('error', () => finish(Error('PROVIDER_REQUEST_FAILED'))); incoming.on('aborted', () => finish(Error('PROVIDER_REQUEST_FAILED')));
-      incoming.on('end', () => { if (done) return; try { finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { finish(Error('PROVIDER_RESPONSE_INVALID')); } });
-    }); } catch { finish(Error('PROVIDER_REQUEST_FAILED')); return; }
-    req.on('error', () => finish(Error(signal.aborted ? 'PROVIDER_CANCELED' : 'PROVIDER_REQUEST_FAILED'))); signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort(); if (!done) req.end(payload || undefined);
+  const payload = operation === 'orgs' ? null : JSON.stringify(body);
+  return httpsRequest(ORIGIN + route, {
+    method: payload ? 'POST' : 'GET',
+    headers: { Accept: 'application/json', 'User-Agent': QUOTA_USER_AGENT, ...(credential ? { Authorization: 'Bearer ' + credential } : {}), ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) },
+    body: payload,
+    signal,
+    request,
+    acceptStatus: status => status === 200 || (operation === 'poll' && status === 400),
   });
 }
-function delay(ms, signal) { return new Promise((resolve, reject) => { const abort = () => { clearTimeout(timer); reject(Error('PROVIDER_CANCELED')); }, timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms); signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort(); }); }
-async function loginConsole(signal, open, { send = requestConsole, sleep = delay, now = Date.now } = {}) {
+async function loginConsole(signal, open, { send = requestConsole, sleep = abortableDelay, now = Date.now } = {}) {
   if (signal.aborted) throw Error('PROVIDER_CANCELED');
   const init = await send('init', { client_id: CLIENT_ID, supports_org_scope: true }, { signal });
   if (signal.aborted) throw Error('PROVIDER_CANCELED');

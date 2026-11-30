@@ -1,194 +1,34 @@
-use crate::quota_host::{changed, guard, QuotaHost};
+use crate::codex_runtime::{desktop_runtime, Runtime, REQUIRED};
+use crate::desktop_shell::notify_quota_changed as changed;
+use crate::quiet_refresh::has_healthy_quota;
+use crate::quota_host::{guard, QuotaHost};
 use quota_engine::account_service::RefreshOutcome;
 use quota_engine::{
     codex_rpc::{CodexRpc, Error},
     windows_job::ExecutablePin,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    fs::{self, OpenOptions},
-    io::Read,
-    os::windows::fs::MetadataExt,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{fs, path::PathBuf};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tokio::sync::watch;
 use usage_engine::time::now_ms;
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Runtime {
-    pub executable: PathBuf,
-    pub sha256: String,
-}
-
-pub struct CodexHost {
-    root: PathBuf,
-    state: Mutex<Inner>,
-}
-
-struct Inner {
-    runtime: Option<Runtime>,
-    active: Option<Operation>,
-    identities: HashMap<String, String>,
-    closed: bool,
-}
-
-struct Operation {
-    id: Option<String>,
-    alias: Option<String>,
-    canceled: watch::Sender<bool>,
-    done: watch::Sender<bool>,
-}
-
-struct Ticket<'a> {
-    host: &'a CodexHost,
-    app: &'a AppHandle,
-}
-
-const REQUIRED: &str = "CODEX_EXECUTABLE_REQUIRED";
-
-impl CodexHost {
-    pub fn open(root: &Path, probe: bool) -> Self {
-        let runtime = if probe {
-            None
-        } else {
-            read_runtime(&root.join("codex-runtime.json"))
-        };
-        Self {
-            root: root.to_path_buf(),
-            state: Mutex::new(Inner {
-                runtime,
-                active: None,
-                identities: HashMap::new(),
-                closed: false,
-            }),
-        }
-    }
-
-    pub fn enrich(&self, state: &mut Value) -> Result<(), String> {
-        let inner = self.state.lock().map_err(|_| "PROVIDER_STORAGE_FAILED")?;
-        state["executableAvailable"] = json!(inner.runtime.is_some());
-        state["operationBusy"] = json!(inner.active.is_some() || state["operationBusy"] == true);
-        if let Some(operation) = &inner.active {
-            if let Some(id) = &operation.id {
-                let rows = state["accounts"]
-                    .as_array_mut()
-                    .ok_or("CODEX_PROTOCOL_INVALID")?;
-                if let Some(alias) = &operation.alias {
-                    state["pendingLogin"] = json!({"accountId":id});
-                    state["accounts"].as_array_mut().ok_or("CODEX_PROTOCOL_INVALID")?.push(json!({
-                        "id":id,"alias":alias,"provider":"codex","status":"connecting","busy":true,
-                        "quota":null,"plan":null,"lastAttempt":null,"errorCode":null,"nextRefreshAt":null
-                    }));
-                } else if let Some(row) = rows.iter_mut().find(|row| row["id"] == *id) {
-                    row["busy"] = json!(true);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn begin<'a>(
-        &'a self,
-        app: &'a AppHandle,
-        id: Option<&str>,
-        alias: Option<&str>,
-        needs_runtime: bool,
-    ) -> Result<(Ticket<'a>, Option<ExecutablePin>, watch::Receiver<bool>), String> {
-        let mut inner = self.state.lock().map_err(|_| "PROVIDER_STORAGE_FAILED")?;
-        if inner.closed || inner.active.is_some() {
-            return Err("RUNTIME_BUSY".to_owned());
-        }
-        let pin = if needs_runtime {
-            let runtime = inner.runtime.as_ref().ok_or(REQUIRED)?;
-            Some(
-                ExecutablePin::from_sha256(&runtime.executable, &runtime.sha256)
-                    .map_err(|_| REQUIRED)?,
-            )
-        } else {
-            None
-        };
-        let (canceled, receiver) = watch::channel(false);
-        inner.active = Some(Operation {
-            id: id.map(str::to_owned),
-            alias: alias.map(str::to_owned),
-            canceled,
-            done: watch::channel(false).0,
-        });
-        drop(inner);
-        changed(app);
-        Ok((Ticket { host: self, app }, pin, receiver))
-    }
-
-    pub async fn close(&self) -> Result<(), String> {
-        let pending = {
-            let mut state = self.state.lock().map_err(|_| "PROVIDER_STORAGE_FAILED")?;
-            state.closed = true;
-            state.active.as_ref().map(|operation| {
-                operation.canceled.send_replace(true);
-                operation.done.subscribe()
-            })
-        };
-        if let Some(mut pending) = pending {
-            let _ = pending.wait_for(|done| *done).await;
-        }
-        Ok(())
-    }
-
-    fn home(&self, id: &str) -> Result<PathBuf, String> {
-        if uuid::Uuid::parse_str(id).is_err() {
-            return Err("ACCOUNT_NOT_FOUND".to_owned());
-        }
-        let home = self.root.join("codex-homes").join(id);
-        check_path(&home).map_err(|_| "PROVIDER_STORAGE_FAILED".to_owned())?;
-        Ok(home)
-    }
-
-    fn verify_identity(&self, id: &str, identity: Option<String>) -> Result<(), Error> {
-        if let Some(identity) = identity {
-            let mut state = self.state.lock().map_err(|_| Error::Unavailable)?;
-            match state.identities.get(id) {
-                Some(expected) if expected != &identity => return Err(Error::AuthRequired),
-                Some(_) => {}
-                None => { state.identities.insert(id.to_owned(), identity); }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn desktop_runtime(base: &Path) -> Option<Runtime> {
-    desktop_runtime_with(base, quota_engine::codex_rpc::verify_desktop_cli)
-}
-
-fn desktop_runtime_with<F>(base: &Path, mut verify: F) -> Option<Runtime>
-where
-    F: FnMut(&Path) -> Result<ExecutablePin, &'static str>,
-{
-    let mut versions: Vec<_> = fs::read_dir(base).ok()?.filter_map(Result::ok).collect();
-    versions.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.file_name()));
-    versions.into_iter().find_map(|version| {
-        let executable = version.path().join("codex.exe");
-        let pin = verify(&executable).ok()?;
-        Some(Runtime { executable, sha256: pin.sha256() })
-    })
-}
 
 pub(crate) fn discover(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<QuotaHost>();
-        if host.probe || !host.codex.state.lock().is_ok_and(|state| {
-            !state.closed && state.runtime.is_none()
-        }) {
+        if host.probe
+            || !host
+                .codex
+                .state
+                .lock()
+                .is_ok_and(|state| !state.closed && state.runtime.is_none())
+        {
             return;
         }
-        let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+        let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
         let Some(runtime) = desktop_runtime(&PathBuf::from(base).join("OpenAI/Codex/bin")) else {
             return;
         };
@@ -203,44 +43,6 @@ pub(crate) fn discover(app: &AppHandle) {
             changed(&app);
         }
     });
-}
-
-impl Drop for Ticket<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.host.state.lock() {
-            if let Some(active) = state.active.take() {
-                active.done.send_replace(true);
-            }
-        }
-        changed(self.app);
-    }
-}
-
-fn check_path(path: &Path) -> std::io::Result<()> {
-    for part in path.ancestors() {
-        match fs::symlink_metadata(part) {
-            Ok(meta) if meta.file_attributes() & 0x400 != 0 => {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn read_runtime(file: &Path) -> Option<Runtime> {
-    check_path(file).ok()?;
-    let handle = OpenOptions::new().read(true).open(file).ok()?;
-    if !handle.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    handle.take(32768).read_to_end(&mut bytes).ok()?;
-    let selected: Runtime = serde_json::from_slice(&bytes).ok()?;
-    let _ = ExecutablePin::from_sha256(&selected.executable, &selected.sha256).ok()?;
-    selected.executable.is_file().then_some(selected)
 }
 
 fn reply(host: &QuotaHost, result: Result<(), String>) -> Result<Value, String> {
@@ -385,7 +187,7 @@ async fn refresh_once(
     {
         return Ok(Some(RefreshOutcome::Skipped));
     }
-    let prior = automatic && crate::quota_host::has_healthy_quota(
+    let prior = automatic && has_healthy_quota(
         &host.accounts.quota_state(true, now_ms()).map_err(|error| error.to_string())?, id
     );
     let (_ticket, pin, mut canceled) = host.codex.begin(app, Some(id), None, true)?;
@@ -558,58 +360,4 @@ pub async fn quota_choose_executable(
     guard(&window)?;
     let result = choose(&host, &window).await;
     reply(&host, result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_runtime_rejects_an_unsigned_impostor() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let version = root.path().join("1");
-        fs::create_dir(&version)?;
-        fs::write(version.join("codex.exe"), b"fixture, no signature")?;
-        assert!(desktop_runtime(root.path()).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn desktop_runtime_with_selects_latest_verified_version_and_skips_unverified() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let v1 = root.path().join("0.1.0");
-        let v2 = root.path().join("0.2.0");
-        let v3 = root.path().join("0.3.0");
-        for dir in [&v1, &v2, &v3] {
-            fs::create_dir(dir)?;
-            fs::write(dir.join("codex.exe"), b"synthetic-codex-binary")?;
-        }
-        // Suppose 0.3.0 fails verification, 0.2.0 passes, 0.1.0 passes.
-        // desktop_runtime_with must pick 0.2.0 in descending version order.
-        let selected = desktop_runtime_with(root.path(), |path| {
-            if path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "0.3.0") {
-                Err("SIGNATURE_INVALID")
-            } else {
-                ExecutablePin::new(path).map_err(|_| "PIN_FAILED")
-            }
-        })
-        .expect("selects highest verified version");
-        assert_eq!(selected.executable, v2.join("codex.exe"));
-        assert_eq!(selected.sha256.len(), 64);
-        Ok(())
-    }
-
-    #[test]
-    fn a_different_observed_account_does_not_replace_the_original() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let host = CodexHost::open(root.path(), true);
-        assert!(host.verify_identity("local", Some("first".to_owned())).is_ok());
-        assert!(host.verify_identity("local", None).is_ok());
-        assert!(matches!(
-            host.verify_identity("local", Some("different".to_owned())),
-            Err(Error::AuthRequired)
-        ));
-        assert!(host.verify_identity("local", Some("first".to_owned())).is_ok());
-        Ok(())
-    }
 }

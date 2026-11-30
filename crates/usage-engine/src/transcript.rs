@@ -3,17 +3,16 @@ use crate::{
     transcript_changes::{ChangedFile, TranscriptChange},
     transcript_continuation,
     transcript_events::{Event, RowEvents, Text},
-    transcript_lines::{JsonlReader, LineError, LineSpan},
+    transcript_lines::{JsonlReader, LineSpan},
     transcript_marks::prefix,
     transcript_sources::{self as sources, Format, Sources},
-    transcript_tasks::{ReadBudget, TranscriptUnreadable},
 };
+pub use crate::transcript_model::{ReaderError, TranscriptControl};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
-    fmt, io,
     ops::ControlFlow,
 };
 
@@ -30,72 +29,24 @@ const TIGHT: usize = 160;
 const PAGE: usize = 512 * 1024;
 const HITS: usize = 5000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderError {
-    NotFound,
-    Unsupported,
-    Unreadable,
-    Changed,
-    TooLarge,
-    InvalidPart,
-    InvalidSearch,
-}
-
-impl fmt::Display for ReaderError {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self {
-            Self::NotFound => "TRANSCRIPT_NOT_FOUND",
-            Self::Unsupported => "TRANSCRIPT_UNSUPPORTED",
-            Self::Unreadable => "TRANSCRIPT_UNREADABLE",
-            Self::Changed => "TRANSCRIPT_CHANGED",
-            Self::TooLarge => "TRANSCRIPT_TOO_LARGE",
-            Self::InvalidPart => "TRANSCRIPT_PART_INVALID",
-            Self::InvalidSearch => "TRANSCRIPT_SEARCH_INVALID",
-        })
+fn resolve_sources(
+    agent: &str,
+    id: &str,
+    roots: &[String],
+    control: &TranscriptControl<'_>,
+) -> Result<Sources, ReaderError> {
+    let format = Format::parse(agent)?;
+    if !sources::valid_id(id) {
+        return Err(ReaderError::NotFound);
     }
-}
-
-impl std::error::Error for ReaderError {}
-
-impl From<LineError> for ReaderError {
-    fn from(error: LineError) -> Self {
-        match error {
-            LineError::Busy => Self::Changed,
-            LineError::Io(error) if error.kind() == io::ErrorKind::NotFound => Self::NotFound,
-            _ => Self::Unreadable,
+    if format.database() && format != Format::Kilo {
+        return crate::transcript_database::resolve(format, id, roots, control);
+    }
+    match Sources::resolve_file(format, id, roots, control) {
+        Err(ReaderError::NotFound) if format == Format::Kilo => {
+            crate::transcript_database::resolve(format, id, roots, control)
         }
-    }
-}
-
-impl From<TranscriptUnreadable> for ReaderError {
-    fn from(_: TranscriptUnreadable) -> Self {
-        Self::Unreadable
-    }
-}
-
-impl From<transcript_continuation::InvalidTranscriptPart> for ReaderError {
-    fn from(_: transcript_continuation::InvalidTranscriptPart) -> Self {
-        Self::InvalidPart
-    }
-}
-
-#[derive(Default)]
-pub struct TranscriptControl<'a> {
-    budget: Option<&'a ReadBudget>,
-}
-
-impl<'a> TranscriptControl<'a> {
-    pub fn with_budget(budget: &'a ReadBudget) -> Self {
-        Self {
-            budget: Some(budget),
-        }
-    }
-
-    pub(crate) fn check(&self) -> Result<(), ReaderError> {
-        if let Some(budget) = self.budget {
-            budget.check()?;
-        }
-        Ok(())
+        result => result,
     }
 }
 
@@ -531,7 +482,7 @@ impl Session {
         if expected.is_some_and(|stamp| units(stamp) > 200) {
             return Err(ReaderError::InvalidPart);
         }
-        let sources = Sources::resolve(agent, id, roots, control)?;
+        let sources = resolve_sources(agent, id, roots, control)?;
         if expected.is_some_and(|stamp| sources.stamp() != stamp) {
             return Err(ReaderError::Changed);
         }
@@ -621,7 +572,14 @@ impl Session {
                             break;
                         }
                         builder.row(
-                            plan.read(offset, source, &mut reader, &mut cached, control)?,
+                            plan.read(
+                                offset,
+                                &source.path,
+                                |row| source.row(row),
+                                &mut reader,
+                                &mut cached,
+                                control,
+                            )?,
                             index,
                             LineSpan {
                                 offset: offset as u64,
@@ -775,7 +733,8 @@ impl<'a, 'b> Replay<'a, 'b> {
                 let row = if let Some(plan) = &source.plan {
                     plan.read(
                         pointer.span.offset as usize,
-                        source,
+                        &source.path,
+                        |row| source.row(row),
                         reader,
                         &mut self.raw,
                         self.control,
@@ -999,7 +958,19 @@ pub fn stamp(
     roots: &[String],
     control: &TranscriptControl<'_>,
 ) -> Result<String, ReaderError> {
-    sources::stamp_now(agent, id, roots, control)
+    let format = Format::parse(agent)?;
+    if !sources::valid_id(id) {
+        return Err(ReaderError::NotFound);
+    }
+    if format.database() && format != Format::Kilo {
+        return crate::transcript_database::stamp_now(format, id, roots, control);
+    }
+    match sources::stamp_now_file(format, id, roots, control) {
+        Err(ReaderError::NotFound) if format == Format::Kilo => {
+            crate::transcript_database::stamp_now(format, id, roots, control)
+        }
+        result => result,
+    }
 }
 
 pub fn part(

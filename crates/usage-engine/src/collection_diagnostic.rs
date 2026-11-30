@@ -166,3 +166,27 @@ pub fn from_message(value: &Value, stage: &str, fallback: &'static str) -> Colle
         .unwrap_or_else(|| classify(&serde_json::json!({"message": error}), stage));
     CollectionFailure { error, diagnostic }
 }
+
+/// Source diagnostic codes that represent data/format notices rather than read failures.
+pub const DATA_NOTICES: &[&str] = &[
+    "USAGE_UNREPORTED",
+    "SOURCE_USAGE_CONFLICT",
+    "SOURCE_USAGE_REGRESSION",
+    "SOURCE_ROW_INVALID",
+    "DEEPSEEK_FORMAT_UNSUPPORTED",
+    "DEEPSEEK_SEED_INVALID",
+    "DEEPSEEK_ENCODING_CONFLICT",
+    "DEEPSEEK_LOG_INCOMPLETE",
+    "CURSOR_SOURCE_MODE_CONFLICT",
+    "COPILOT_SOURCE_MODE_CONFLICT",
+    "SOURCE_FORMAT_UNSUPPORTED",
+    "SOURCE_USAGE_ESTIMATED",
+    "CURSOR_CSV_SCHEMA",
+    "CURSOR_CSV_INVALID",
+    "SOURCE_COMPRESSION_UNSUPPORTED",
+    "ANTIGRAVITY_MODEL_UNPAIRED",
+];
+
+pub fn is_source_read_error(code: &str) -> bool {
+    !DATA_NOTICES.contains(&code)
+}

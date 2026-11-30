@@ -325,10 +325,6 @@
     "qoder": "可选国际版与国内版网站会话接入，默认关闭；个人、资源包与共享积分池分开展示，不与其他 Agent 混算。"
   },
   "planned": [
-    "kimi",
-    "copilot",
-    "qwen",
-    "kilo",
-    "cline"
+    "qwen"
   ]
 }

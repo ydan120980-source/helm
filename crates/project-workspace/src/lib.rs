@@ -1,0 +1,160 @@
+//! Project workspace inspection, Git/worktree orchestration, and GitHub CLI queries.
+//!
+//! Organized into focused submodules with a strict acyclic dependency order:
+//! `paths` -> `git_fast` / `overview` / `storage` / `worktree` / `github` -> `git`.
+
+mod discovery;
+mod git;
+mod git_fast;
+mod github;
+mod overview;
+mod paths;
+mod storage;
+mod worktree;
+
+pub use discovery::{group_project_candidates, project_source_label, read_saved_roots, Candidate, ProjectGroup};
+pub use git::{
+    git_fetch, inspect_git_commit, inspect_git_file_diff, inspect_git_file_diff_at,
+    inspect_project_git, layout_commit_graph, CommitFileStat, GitBranchInfo, GitCommitDetail,
+    GitCommitEdge, GitCommitNode, GitCommitRefBadge, GitFileDiff, GitInspectOptions, GitStashInfo,
+    GitState, GitTagInfo, RawCommitInput,
+};
+pub use git_fast::{fast_git_summary, fast_worktree_branch, git_common_dir, git_common_dir_fast, FastGitSummary};
+pub use github::{create_github_pr, inspect_project_github, CreatePrRequest, GithubInspectOptions};
+pub use overview::{
+    inspect_project_overview, read_project_doc, DetectedResultRef, LanguageStat, ProjectDirNode,
+    ProjectDocContent, ProjectDocEntry, ProjectOverview, ProjectStackItem, ProjectTestSuite,
+};
+pub use paths::{
+    is_safe_openable_url, is_sensitive_name, is_sensitive_path, normalize_path, normalize_raw_path,
+    parse_git_remote_repo, project_id_for_key, safe_resolve_inside, worktree_id_for_path,
+};
+pub use storage::{
+    clean_artifact_target, detect_artifact_in_use, display_path, inspect_projects_storage,
+    inspect_projects_storage_with_caches, inspect_shared_caches, summarize_clean_results,
+    ArtifactCategory, ArtifactEntry, CleanArtifactItemResult, CleanItemStatus, SharedCacheInfo,
+    SharedCacheStatus, StorageCleanResult, StorageProjectInput, StorageScanResult,
+    StorageWorktreeGroup, StorageWorktreeInput,
+};
+pub use worktree::{
+    create_worktree, detect_worktree_conflicts, remove_worktree, GitWorkingFile,
+    GitWorktreeConflict, GitWorktreeInfo, WorktreeCreateRequest,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn remote_and_url_validation() {
+        assert_eq!(
+            parse_git_remote_repo("https://github.com/ydan120980-source/helm.git").as_deref(),
+            Some("ydan120980-source/helm")
+        );
+        assert_eq!(
+            parse_git_remote_repo("git@github.com:pingdotgg/t3code.git").as_deref(),
+            Some("pingdotgg/t3code")
+        );
+        assert_eq!(parse_git_remote_repo("https://gitlab.com/a/b.git"), None);
+        assert!(is_safe_openable_url("https://github.com/a/b/pull/1").is_some());
+        assert!(is_safe_openable_url("https://user:pass@github.com/a/b").is_none());
+        assert!(is_safe_openable_url("https://evil.example/a/b").is_none());
+    }
+
+    #[test]
+    fn overview_docs_git_and_worktree_conflicts_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main_repo = tmp.path().join("demo");
+        let wt_feature = tmp.path().join("demo-wt");
+        let outside = tmp.path().join("outside.md");
+        fs::write(&outside, "# secret").unwrap();
+        fs::create_dir_all(main_repo.join("src")).unwrap();
+        fs::create_dir_all(main_repo.join("docs")).unwrap();
+
+        let status = Command::new("git")
+            .args(["init", "-b", "main"])
+            .arg(&main_repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        git(&main_repo, &["config", "user.name", "Test User"]);
+        git(&main_repo, &["config", "user.email", "test@example.com"]);
+        git(&main_repo, &["remote", "add", "origin", "https://github.com/org/demo.git"]);
+
+        fs::write(
+            main_repo.join("package.json"),
+            r#"{"name":"demo","description":"Demo","scripts":{"test":"node --test"},"dependencies":{"react":"^19.0.0"},"devDependencies":{"tailwindcss":"^4.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(main_repo.join("README.md"), "# Demo\n\nHi").unwrap();
+        fs::write(main_repo.join("docs/PLAN.md"), "# Plan").unwrap();
+        fs::write(main_repo.join("src/index.ts"), "export const x = 1;\n").unwrap();
+        fs::write(main_repo.join(".env"), "SECRET=1").unwrap();
+
+        git(&main_repo, &["add", "package.json", "README.md", "docs/PLAN.md", "src/index.ts"]);
+        git(&main_repo, &["commit", "-m", "init"]);
+
+        let wt_s = wt_feature.to_string_lossy().to_string();
+        git(&main_repo, &["worktree", "add", "-b", "codex/wt1", &wt_s, "main"]);
+
+        // Overlapping edits in both worktrees on src/index.ts
+        fs::write(main_repo.join("src/index.ts"), "export const x = 2;\n").unwrap();
+        fs::write(wt_feature.join("src/index.ts"), "export const x = 3;\n").unwrap();
+
+        let overview = inspect_project_overview(&main_repo, "p1").unwrap();
+        assert_eq!(overview.name, "demo");
+        assert!(overview.stack.iter().any(|s| s.name == "React"));
+        assert!(overview.stack.iter().any(|s| s.name == "Tailwind CSS"));
+        assert!(overview.plans.iter().any(|d| d.path == "docs/PLAN.md"));
+        assert!(!overview.docs.iter().any(|d| d.name == ".env"));
+
+        let doc = read_project_doc(&main_repo, "README.md").unwrap();
+        assert!(doc.content.contains("Demo"));
+        assert_eq!(
+            read_project_doc(&main_repo, "../outside.md").err().as_deref(),
+            Some("PROJECT_PATH_REJECTED")
+        );
+        assert_eq!(
+            read_project_doc(&main_repo, ".env").err().as_deref(),
+            Some("PROJECT_PATH_REJECTED")
+        );
+
+        let git_state = inspect_project_git(&main_repo, "p1", &GitInspectOptions::default());
+        assert!(git_state.is_git);
+        assert_eq!(git_state.worktrees.len(), 2);
+        assert!(git_state
+            .conflicts
+            .iter()
+            .any(|c| c.kind == "dirty-overlap" && c.files.contains(&"src/index.ts".to_owned())));
+        assert!(!git_state.commits.is_empty());
+
+        let detail = inspect_git_commit(&main_repo, &git_state.commits[0].hash).unwrap();
+        assert_eq!(detail.subject, "init");
+
+        let diff = inspect_git_file_diff(&main_repo, "src/index.ts", false).unwrap();
+        assert!(diff.diff.contains("export const x = 2"));
+        assert_eq!(
+            inspect_git_file_diff(&main_repo, ".env", false).err().as_deref(),
+            Some("PROJECT_PATH_REJECTED")
+        );
+    }
+}
+

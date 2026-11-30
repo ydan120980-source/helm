@@ -1,9 +1,11 @@
 use crate::{
     account_cache::{read_bounded, valid_id, SECRET_LIMIT},
     dpapi,
-    provider_antigravity_cli::{profile_access_token, ADAPTER as AGY, PROFILE_CONTEXT},
     provider_catalog::routes,
-    provider_context as context,
+    provider_context::{
+        self as context, profile_access_token, AGY_ADAPTER as AGY,
+        AGY_PROFILE_CONTEXT as PROFILE_CONTEXT,
+    },
     provider_credentials::normalize_credential,
     resource_state::date_millis,
 };

@@ -15,8 +15,8 @@ use crate::policy::{local_path, sources};
 use crate::pricing::{self, evaluate, is_identifier, validate, Eval, FIELDS};
 use crate::pricing_labels::FIXABLE;
 use crate::runtime_catalog;
+use crate::agent_catalog;
 use crate::sessions::resume_command;
-use crate::source_registry;
 use crate::source_scope as scope;
 use crate::sources::Scan;
 use crate::store_io::{atomic, load, quarantine_file, Recovery};
@@ -286,7 +286,7 @@ impl Store {
     }
 
     pub fn catalog(&self) -> Value {
-        source_registry::catalog(&self.state)
+        agent_catalog::catalog(&self.state)
     }
 
     pub fn workbench(&mut self, selection: &Value) -> Result<Value, String> {
@@ -306,7 +306,18 @@ impl Store {
                 cache.views.clear();
             }
             let calendar = self.projection_calendar.clone().filter(|c| c.timezone() == snapshot["timezone"].as_str().unwrap_or(""));
-            let view = match workbench::build(self, &value, &snapshot, calendar.as_ref()) {
+            let estimator = self.current_pricing();
+            let catalog = self.catalog();
+            let disabled_sources = self.settings["sources"]["disabled"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let ctx = workbench::BuildContext {
+                settings: &self.workbench_settings,
+                catalog,
+                estimator,
+                records: self.record_refs().collect(),
+                state: &self.state,
+                disabled_sources,
+            };
+            let view = match workbench::build(ctx, &value, &snapshot, calendar.as_ref()) {
                 Ok(view) => view,
                 Err(error) => {
                     self.workbench_cache = Some(cache);
@@ -321,7 +332,9 @@ impl Store {
     }
 
     pub fn save_workbench(&mut self, value: &Value) -> Result<Value, String> {
-        let next = workbench::change(self, value)?;
+        let current = self.workbench_settings.clone();
+        let salt = self.state["salt"].as_str().unwrap_or("").to_string();
+        let next = workbench::change(&current, &salt, value, |selection| self.workbench(selection))?;
         let file = path::join(&[&self.dir, "workbench.json"]);
         atomic(Path::new(&file), &next, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.workbench_settings = next;
@@ -466,24 +479,20 @@ impl Store {
                 Some(cr) if cacheable > 0 => Some(((cr as f64 / cacheable as f64) * 1000.0).round() / 10.0),
                 _ => None,
             };
+            let output_f = record
+                .get("output")
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.is_finite());
             let dur = record
                 .get("durationMs")
                 .and_then(|v| v.as_f64())
-                .filter(|n| n.is_finite() && *n >= 1.0 && *n <= 3_600_000.0);
+                .filter(|n| n.is_finite() && *n >= 1.0 && *n <= 3_600_000.0 && n.fract() == 0.0);
             let ft = record
                 .get("firstTokenMs")
                 .and_then(|v| v.as_f64())
-                .filter(|n| n.is_finite() && *n >= 1.0 && dur.is_some_and(|d| *n <= d));
+                .filter(|n| n.is_finite() && *n >= 1.0 && dur.is_some_and(|d| *n <= d) && n.fract() == 0.0);
             let conflict = record.get("usageConflict").map(crate::normalize::truthy).unwrap_or(false);
-            let out_f = output.map(|v| v as f64).filter(|n| !conflict && *n >= 100.0);
-            let decode_tps = match (out_f, dur, ft) {
-                (Some(o), Some(d), Some(f)) if d - f >= 100.0 => Some((o / ((d - f) / 1000.0)).round()),
-                _ => None,
-            };
-            let e2e_tps = match (out_f, dur) {
-                (Some(o), Some(d)) if d >= 1000.0 => Some((o / (d / 1000.0)).round()),
-                _ => None,
-            };
+            let (decode_tps, e2e_tps) = compute_request_tps(output_f, dur, ft, conflict);
             let session_key_str = record.get("sessionKey").and_then(|v| v.as_str());
             let session_meta = session_key_str.and_then(|k| self.state["sessions"].get(k));
             let session_title = session_meta
@@ -2275,4 +2284,100 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
         skipped_records,
         merged_files,
     })
+}
+
+fn round_tps(tokens: f64, span_ms: f64) -> f64 {
+    let rate = tokens / (span_ms / 1000.0);
+    if rate >= 1.0 {
+        rate.round()
+    } else {
+        (rate * 1000.0).round() / 1000.0
+    }
+}
+
+fn compute_request_tps(
+    output: Option<f64>,
+    dur: Option<f64>,
+    ft: Option<f64>,
+    conflict: bool,
+) -> (Option<f64>, Option<f64>) {
+    let out_f = output.filter(|n| !conflict && n.is_finite() && *n >= 100.0);
+    let decode_tps = match (out_f, dur, ft) {
+        (Some(o), Some(d), Some(f)) if d - f >= 1000.0 => Some(round_tps(o, d - f)),
+        _ => None,
+    };
+    let e2e_tps = match (out_f, dur) {
+        (Some(o), Some(d)) if d >= 1000.0 => Some(round_tps(o, d)),
+        _ => None,
+    };
+    (decode_tps, e2e_tps)
+}
+
+#[cfg(test)]
+mod request_speed_tests {
+    use super::{compute_request_tps, Store};
+    use serde_json::json;
+
+    #[test]
+    fn sub_second_decode_bursts_are_excluded_while_e2e_and_full_decode_remain() {
+        // Tool-call-only burst: 9,072 tokens over 169ms decode span (53,680 tok/s artifact)
+        let (decode, e2e) = compute_request_tps(Some(9072.0), Some(3169.0), Some(3000.0), false);
+        assert_eq!(decode, None, "sub-second decode span (<1000ms) must not emit decodeTps");
+        assert_eq!(e2e, Some(2863.0));
+
+        // Exact 999ms / 1000ms boundaries
+        assert_eq!(compute_request_tps(Some(200.0), Some(999.0), None, false), (None, None));
+        assert_eq!(compute_request_tps(Some(200.0), Some(1999.0), Some(1000.0), false), (None, Some(100.0)));
+        assert_eq!(compute_request_tps(Some(200.0), Some(2000.0), Some(1000.0), false), (Some(200.0), Some(100.0)));
+
+        // Slow valid requests (< 1 tok/s) keep positive fractional rate rather than rounding to 0
+        assert_eq!(compute_request_tps(Some(100.0), Some(300_000.0), None, false), (None, Some(0.333)));
+        assert_eq!(compute_request_tps(Some(100.0), Some(3_600_000.0), None, false), (None, Some(0.028)));
+
+        // Conflicting or tiny output emits neither
+        assert_eq!(compute_request_tps(Some(500.0), Some(5000.0), Some(1000.0), true), (None, None));
+        assert_eq!(compute_request_tps(Some(99.0), Some(5000.0), Some(1000.0), false), (None, None));
+    }
+
+    #[test]
+    fn store_request_logs_end_to_end_enforces_integer_timings_1s_decode_and_slow_rates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = Store::new(dir.path().to_str().expect("utf8 path"), &json!({})).expect("store");
+        let base_ts = "2026-11-28T10:00:00Z";
+        store.state["records"] = json!({
+            "burst": {
+                "id": "burst", "timestamp": base_ts, "agent": "antigravity", "provider": "google",
+                "model": "gemini-4", "entry": "desktop", "totalTokens": 9100, "output": 9072,
+                "durationMs": 3169, "firstTokenMs": 3000, "quality": "measured"
+            },
+            "slow": {
+                "id": "slow", "timestamp": "2026-11-28T10:01:00Z", "agent": "claude", "provider": "anthropic",
+                "model": "claude-sonnet", "entry": "cli", "totalTokens": 500, "output": 100,
+                "durationMs": 300000, "quality": "measured"
+            },
+            "fractional": {
+                "id": "fractional", "timestamp": "2026-11-28T10:02:00Z", "agent": "codex", "provider": "openai",
+                "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
+                "durationMs": 2500.5, "firstTokenMs": 500, "quality": "measured"
+            },
+            "normal": {
+                "id": "normal", "timestamp": "2026-11-28T10:03:00Z", "agent": "codex", "provider": "openai",
+                "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
+                "durationMs": 2000, "firstTokenMs": 1000, "quality": "measured"
+            }
+        });
+        let page = store.request_logs(&json!({ "period": "all", "page": 1, "pageSize": 20 })).expect("logs");
+        let rows = page["rows"].as_array().expect("rows");
+        let by_id = |id: &str| rows.iter().find(|r| r["id"] == id).expect("row");
+
+        assert_eq!(by_id("burst")["decodeTps"], json!(null));
+        assert_eq!(by_id("burst")["e2eTps"], json!(2863.0));
+        assert_eq!(by_id("slow")["firstTokenMs"], json!(null));
+        assert_eq!(by_id("slow")["decodeTps"], json!(null));
+        assert_eq!(by_id("slow")["e2eTps"], json!(0.333));
+        assert_eq!(by_id("fractional")["durationMs"], json!(null));
+        assert_eq!(by_id("fractional")["e2eTps"], json!(null));
+        assert_eq!(by_id("normal")["decodeTps"], json!(200.0));
+        assert_eq!(by_id("normal")["e2eTps"], json!(100.0));
+    }
 }

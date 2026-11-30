@@ -305,9 +305,67 @@ body:not([data-motion="full"]) [data-landed] { animation: none; }
 .ff-action-bar { background: color-mix(in srgb, var(--popover) 82%, transparent); backdrop-filter: blur(20px) saturate(180%); box-shadow: var(--pop-shadow); }
 @media (prefers-reduced-transparency: reduce) { .ff-action-bar { background: var(--popover); backdrop-filter: none; } }
 .ff-reader-strip[data-show="true"] { opacity: 1; pointer-events: auto; }
-/* Continuous corners on everything with a real corner; pills and circles stay round. Radii are unchanged. */
+/* Continuous corners on every rounded surface app-wide; pills and circles stay round. */
 @supports (corner-shape: superellipse(1.25)) {
-  :is(.rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl, [class*="rounded-[10px]"], .card, .panel-frame, .quota-card, .summary-panel, .topbar nav button, .range-tabs, .range-tabs button) { corner-shape: var(--corner); }
+  :is(
+    .rounded-md,
+    .rounded-lg,
+    .rounded-xl,
+    .rounded-2xl,
+    [class*="rounded-[10px]"],
+    [class*="rounded-[inherit]"],
+    .card,
+    .panel-frame,
+    .quota-card,
+    .summary-panel,
+    .summary-tile,
+    .summary-line-btn,
+    .topbar .brand,
+    .topbar nav button,
+    .motion-indicator,
+    .sidebar-profile,
+    .sidebar-profile .profile-edit,
+    .sidebar-account-popover,
+    .sidebar-account-item,
+    .sidebar-hub-link,
+    .sidebar-group-head,
+    .sidebar-list-item,
+    .sidebar-resizer-tip,
+    .right-rail-btn,
+    .right-rail-ring-btn,
+    .right-rail-indicator,
+    .app-titlebar .window-icon,
+    [data-widget-slot],
+    [data-sortable] [data-sort-key] > *,
+    .pj-workbench,
+    .pj-switcher-trigger,
+    .pj-switcher-panel,
+    .pj-nav-item,
+    .pj-stack-chip,
+    .pj-file-row,
+    .pj-storage-panel,
+    .pj-diff-root,
+    .pj-wt-card,
+    .pj-matrix-row,
+    .pj-matrix-kpi,
+    .pj-matrix-wt-cell,
+    .pj-matrix-pair-btn,
+    .pj-gh-row,
+    .pj-test-row,
+    .pj-graph-row,
+    .pj-storage-tabs,
+    .pj-storage-tab,
+    .pj-storage-row,
+    .pj-storage-preview-row,
+    .pj-pill,
+    .pj-wt-agent-chip,
+    .range-tabs,
+    .range-tabs button,
+    [role="dialog"],
+    [role="menu"],
+    [role="tablist"],
+    [role="tab"]
+  ) { corner-shape: var(--corner); }
 }
 /* A filled search bar's ring and active surface belong to the whole bar, never an inner sub-box. */
 .ff-search-filled { transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }

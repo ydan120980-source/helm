@@ -9,7 +9,7 @@
 })(typeof window === 'undefined' ? this : window, function(labels) {
   const FIELDS = ['inputUncached', 'output', 'cacheRead', 'cacheWrite', 'reasoning'];
   const PARTS = ['inputUncached', 'output', 'cacheRead', 'cacheWrite'];
-  const PERF_KEYS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
+  const PERF_KEYS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'decodeOutputTokens', 'e2eOutputTokens'];
   // Reasons an estimate is a range rather than one number.
   const RANGED = ['cache-write-unreported', 'context-unreported', 'reasoning-unreported', 'time-tariff-unreported'];
   const known = value => value !== null && value !== undefined && Number.isFinite(value);

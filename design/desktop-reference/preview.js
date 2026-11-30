@@ -102,7 +102,7 @@ function invalidate() {
 }
 function filters() { return { period: state.period, agent: state.agent, source: state.source, model: state.model }; }
 function setUsage(patch) {
-  const previous = JSON.stringify(state), oldFilters = JSON.stringify(filters());
+  const previous = JSON.stringify(state);
   if (patch.period && ['all', '30', '7', 'today'].includes(patch.period) && patch.period !== state.period) {
     state.period = patch.period; state.trendRange = null;
   }
@@ -137,9 +137,7 @@ function setUsage(patch) {
     try { localStorage.setItem(hiddenKey, JSON.stringify(state.hidden)); } catch { /* Session only. */ }
   }
   if (previous === JSON.stringify(state)) return;
-  const filtersChanged = oldFilters !== JSON.stringify(filters());
-  if (!checkCalendar()) { if (filtersChanged) updateCalendar(); invalidate(); }
-  if (filtersChanged) window.dispatchEvent(new Event('usage-filter-change'));
+  if (!checkCalendar()) invalidate();
 }
 let projectedUsage = null;
 function getUsage() {
@@ -229,13 +227,9 @@ window.usageData = { ready: () => !localSnapshot?.loading, rows: () => data(), h
     setUsage({ agent, source: 'all', model }); view('usage'); },
   showAgent(agent) { setUsage({ agent, model: 'all' }); view('usage'); }
 };
-function updateCalendar(rows = data()) {
-  window.usageCalendar = { today, min: coverageStart, recorded: new Set(filterRows(rows).map(row => row.date)) };
-}
 function publishFacts() {
   recorded = window.insightsMath.recordedFields(templates);
   const rows = data();
-  updateCalendar(rows);
   window.appShell.facts(rows.length ? coverageStart : '暂无', localSnapshot?.previewReadError ? '读取失败 · 保留最后有效快照' : demoState === 'error' ?
     '演示读取失败 · 历史保留' : realData ? '快照采集 ' + (localSnapshot.collectedAt ? new Date(localSnapshot.collectedAt).toLocaleString('zh-CN') : '时间未记录') :
       enabled ? '合成数据 · 演示快照 ' + sequence : '演示已暂停 · 历史仍可查看');
@@ -249,16 +243,10 @@ function view(name) {
 const themeKey = 'agentusage.theme.v1', darkScheme = matchMedia('(prefers-color-scheme: dark)');
 let themePreference = 'system';
 function applyTheme() { window.appShell.theme(themePreference === 'dark' || themePreference === 'system' && darkScheme.matches); }
-function setTheme(value) { themePreference = value; try { localStorage.setItem(themeKey, value); } catch { /* Kept for this session. */ } applyTheme(); applyHeatPalette(); checkCalendar(); settingsChanged(); }
+function setTheme(value) { themePreference = value; try { localStorage.setItem(themeKey, value); } catch { /* Kept for this session. */ } applyTheme(); checkCalendar(); settingsChanged(); }
 applyTheme();
-darkScheme.addEventListener('change', () => { if (themePreference === 'system') { applyTheme(); applyHeatPalette(); checkCalendar(); } });
-function applyHeatPalette() { const palette = { orange: ['#f3c29e', '#e8955d', '#ce713b', '#914b28'], blue: ['#afc8e5', '#789cc9', '#506fa7', '#304d80'],
- green: ['#bcd5c3', '#8cb498', '#5c8e6c', '#386349'], mono: ['#dadcde', '#a8adb2', '#6d747d', '#333a43'] }[state.palette];
-  // Higher usage always reads as more contrast: dark on light, bright on dark.
-  if (document.body.classList.contains('dark')) palette.reverse();
-  palette.forEach((color, i) => document.documentElement.style.setProperty('--heat' +
-  (i +
-  1), color)); }
+darkScheme.addEventListener('change', () => { if (themePreference === 'system') { applyTheme(); checkCalendar(); } });
+function applyHeatPalette() { document.body.dataset.heatPalette = state.palette; }
 let restoredView = 'quota';
 try { const start = localStorage.getItem('agentusage.startView'); if (['usage', 'cost', 'stats', 'projects', 'sessions', 'sources', 'settings', 'quota'].includes(start)) restoredView = start; } catch { /* The default start page. */ }
 try {
@@ -309,7 +297,6 @@ async function refreshUsage() {
   finally { refreshing = false; invalidate(); }
 }
 // The demo directory sheet moved into the React sources page (M4).
-window.addEventListener('source-catalog', () => { window.dispatchEvent(new Event('agent-options')); });
 async function exportStatistics({ range, sources }) {
   const daily = range === 'all' ? data() : rangeRows(data());
   if (usageBridge) {
@@ -350,7 +337,7 @@ function publishAgentUsage() {
     for (const [cause, tokens] of Object.entries(row.incompleteTokens || {})) stats.incomplete[cause] = (stats.incomplete[cause] || 0) + tokens;
     if (row.totalTokens > (row.pricedTokens || 0)) stats.unpricedAgents[row.agent] = (stats.unpricedAgents[row.agent] || 0) + row.totalTokens - (row.pricedTokens || 0);
   }
-  window.agentUsageTotals = totals; window.usageModels = models;
+  window.usageModels = models;
   window.dispatchEvent(new CustomEvent('agent-usage', { detail: totals })); window.dispatchEvent(new CustomEvent('usage-models', { detail: models }));
 }
 function applyUsageState(next) {

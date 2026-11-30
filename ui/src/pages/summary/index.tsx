@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { IconX } from "@tabler/icons-react";
+import { IconCloudUpload, IconDownload, IconFolder, IconRefresh, IconSearch, IconSettings, IconX } from "@tabler/icons-react";
 import { AgentMark, BarChart, Button, Figure, Segmented, StackBar, SummaryReveal, widgetTone, type ChartTone } from "@ui/kit";
-import { getUsageBridge, useBridge, useProjectSelection, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
+import { getGlobals, getUsageBridge, showView, useBridge, useProjectSelection, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
+import { githubActions, useGithub } from "@ui/data/github-host";
 import { useInsightsHost } from "@ui/data/insights-host";
 import { useUsageHost } from "@ui/data/usage-host";
 import { useSessions, useUsage, useWidgetQuota } from "@ui/data/widget-data";
@@ -10,6 +11,7 @@ import { ago } from "../../app-shell";
 import { appShell, useShell, type StatsTab } from "../../app-store";
 import { agentName, money, short } from "../widgets/shared";
 import { nextReset } from "../widgets/quota";
+import { formatTps, speedTooltip } from "../perf-card";
 
 // The right column: one calm, focused card per page drawn directly from saved facts.
 // On Stats (用量 / 费用 / 请求日志), the summary prioritizes TODAY's live metrics first,
@@ -24,7 +26,7 @@ const md = (day: string) => Number(day.slice(5, 7)) + " 月 " + Number(day.slice
 const byAgent = (rows: UsageRow[]) => [...new Set(rows.map(row => row.agent))].map(agent => { const own = rows.filter(row => row.agent === agent); return { agent, tokens: tokens(own), cost: cost(own) }; });
 
 function Frame({ title, sub, action, children }: { title: string; sub?: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="flex flex-col gap-5 rounded-2xl bg-card p-5 shadow-card" data-summary-card>
+  return <section className="flex min-h-full flex-1 flex-col gap-5 p-4" data-summary-card>
     <header className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-baseline gap-2">
         <h2 className="shrink-0 text-subtitle font-semibold text-foreground">{title}</h2>
@@ -65,7 +67,7 @@ function Line({ agent, name, detail, value, valueTone = "default", share, shareT
         onClick={onClick}
         data-summary-line
         data-active={active || undefined}
-        className="summary-line-btn flex flex-col gap-1.5 rounded-xl px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="summary-line-btn flex flex-col gap-1.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {inner}
       </button>
@@ -232,6 +234,9 @@ function StatsSummary() {
     const write = both.reduce((sum, row) => sum + (row.cacheWrite ?? 0), 0);
     const hitDenom = read + input + write;
 
+    const dv = getGlobals().displayValues;
+    const focusPerf = dv.formatPerf(dv.mergePerf(focusRows));
+
     return {
       todayKey,
       focusDay,
@@ -239,6 +244,7 @@ function StatsSummary() {
       subLabel: uState.selectedDay ? "单日" : scopeMode === "today" ? md(todayKey) : undefined,
       focusTokens,
       focusCost,
+      focusPerf,
       yesterdayTokens,
       monthCost,
       dailyAvgCost,
@@ -253,12 +259,6 @@ function StatsSummary() {
       any: focusRows.length > 0,
     };
   }, [usage, uState.agent, uState.model, uState.selectedDay, scopeMode, activeTab]);
-
-  const avgDecodeTps = useMemo(() => {
-    const speeds = (logPulse?.rows ?? []).map(r => r.decodeTps ?? r.e2eTps).filter((v): v is number => v !== null && v > 0);
-    if (!speeds.length) return null;
-    return Math.round(speeds.reduce((s, v) => s + v, 0) / speeds.length);
-  }, [logPulse]);
 
   if (!view) return <Frame title="今日统计"><Note>还没有记录</Note></Frame>;
 
@@ -345,7 +345,7 @@ function StatsSummary() {
           <button
             type="button"
             onClick={() => switchTab("cost")}
-            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="text-micro text-muted-foreground">{"本月累计"}</span>
             <span className="text-body font-semibold tabular-nums">{view.monthCost === null ? "未定价" : money(view.monthCost)}</span>
@@ -356,14 +356,17 @@ function StatsSummary() {
           <button
             type="button"
             onClick={() => switchTab("logs")}
-            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="text-micro text-muted-foreground">{uState.selectedDay ? "当日请求" : scopeMode === "today" ? "今日请求" : "累计请求"}</span>
             <span className="text-body font-semibold tabular-nums">
               {logPulse ? (logPulse.total >= 1e4 ? short(logPulse.total) : logPulse.total.toLocaleString()) + " 条" : "—"}
             </span>
-            <span className="text-micro text-muted-foreground tabular-nums">
-              {avgDecodeTps ? `≈${avgDecodeTps} tok/s` : hitText ? `缓存 ${hitText}` : "查看明细"}
+            <span
+              className="text-micro text-muted-foreground tabular-nums"
+              title={view.focusPerf?.e2eSpeed ? speedTooltip(view.focusPerf) : undefined}
+            >
+              {view.focusPerf?.e2eSpeed ? `${view.focusPerf.e2eSpeed} E2E` : hitText ? `缓存 ${hitText}` : "查看明细"}
             </span>
           </button>
         </div>
@@ -441,7 +444,7 @@ function StatsSummary() {
         {logPulse && logPulse.rows.length > 0 ? (
           <div className="flex flex-col gap-0.5" data-summary-recent-logs>
             {logPulse.rows.slice(0, 3).map(row => {
-              const speed = row.decodeTps ?? row.e2eTps;
+              const speedText = formatTps(row.e2eTps);
               return (
                 <Line
                   key={row.id}
@@ -449,7 +452,7 @@ function StatsSummary() {
                   name={row.model}
                   detail={[
                     agentName(row.agent),
-                    speed ? `≈${speed} tok/s` : short(row.totalTokens) + " tok",
+                    speedText ? `${speedText} E2E` : short(row.totalTokens) + " tok",
                   ].join(" · ")}
                   value={formatLogCost(row)}
                   onClick={() => {
@@ -470,14 +473,121 @@ function StatsSummary() {
       {view.missing ? <Note>{short(view.missing) + " Token 未计价，未计入金额"}</Note> : null}
       {active?.fallbackTokens ? <Note>{"全部历史中有 " + money(active.fallbackUsd) + " 为保底估算"}</Note> : null}
       {active?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(active.floorUsd) + " 仅按已报告字段估算"}</p> : null}
+
+      <div className="mt-auto flex items-center gap-2 border-t border-border pt-3.5" data-summary-dock-actions>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); }}>
+          {"刷新统计"}
+        </Button>
+        <Button variant="secondary" size="compact" leadingIcon={IconDownload} onClick={() => window.settingsUi?.openExport()}>
+          {"导出数据"}
+        </Button>
+      </div>
     </Frame>
+  );
+}
+
+function openSummarySession(session: { key: string; agent: string; title?: string | null; project?: string | null }) {
+  const host = window.sessionsHost;
+  showView("sessions");
+  if (!host) return;
+  if (!host.readable(session.agent)) {
+    host.read(null);
+    host.drillDown(session.agent, "all", session.title || session.project || "");
+    return;
+  }
+  host.read(session as Parameters<typeof host.read>[0]);
+}
+
+/** Bottom-anchored Today Pulse + quick actions that eliminate empty vertical voids in docked summaries. */
+function SummaryTodayPulse() {
+  const usage = useUsage();
+  const pulse = useMemo(() => {
+    if (!usage?.today) return null;
+    const todayRows = usage.rows.filter(row => row.date === usage.today);
+    const yesterdayRows = usage.rows.filter(row => row.date === shift(usage.today!, -1));
+    const todayTokens = tokens(todayRows);
+    const todayCost = todayRows.length ? cost(todayRows) : null;
+    const yesterdayTokens = yesterdayRows.length ? tokens(yesterdayRows) : null;
+    const agents = byAgent(todayRows).sort((a, b) => b.tokens - a.tokens);
+    return {
+      todayTokens,
+      todayCost,
+      yesterdayTokens,
+      activeAgents: agents.length,
+      segments: agents.slice(0, 4).map((item, index) => ({
+        key: item.agent,
+        value: item.tokens,
+        tone: tone(item.agent, index),
+        label: agentName(item.agent) + " " + short(item.tokens),
+      })),
+    };
+  }, [usage]);
+
+  if (!pulse) return null;
+
+  return (
+    <div className="flex flex-col gap-2.5" data-summary-today-pulse>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-caption font-semibold text-muted-foreground">{"今日快照"}</span>
+        <Button variant="ghost" size="compact" onClick={() => showView("stats")}>{"统计 ›"}</Button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => { appShell.setStatsTab("usage"); showView("stats"); }}
+          className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <span className="text-micro text-muted-foreground">{"今日 Token"}</span>
+          <span className="text-body font-semibold tabular-nums">{short(pulse.todayTokens)}</span>
+          <span className="text-micro text-muted-foreground tabular-nums">
+            {pulse.yesterdayTokens !== null ? "昨日 " + short(pulse.yesterdayTokens) : "本地统计"}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => { appShell.setStatsTab("cost"); showView("stats"); }}
+          className="summary-tile flex min-w-0 flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <span className="text-micro text-muted-foreground">{"今日估算"}</span>
+          <span className="text-body font-semibold tabular-nums">{money(pulse.todayCost)}</span>
+          <span className="text-micro text-muted-foreground tabular-nums">
+            {pulse.activeAgents > 0 ? pulse.activeAgents + " 个活跃 Agent" : "暂无记录"}
+          </span>
+        </button>
+      </div>
+      {pulse.segments.length > 0 ? (
+        <StackBar height={4} segments={pulse.segments} aria-label="今日各 Agent 占比" />
+      ) : null}
+    </div>
   );
 }
 
 function QuotaSummary() {
   const { host, grid } = useWidgetQuota(), m = host.model, next = nextReset(host, grid, "all");
+  const list = useSessions();
+  const githubState = useGithub().state;
+  const canSync = (githubState.connection.status === "connected" || githubState.connection.status === "expired")
+    && githubState.sync.enabled
+    && Boolean(githubState.sync.repository);
   const dials = grid.hero?.now?.dials ?? [], warned = grid.live.filter(entry => entry.warn);
   const connected = host.get().state.accounts.length || host.get().providerState?.accounts.length;
+  const recentSessions = useMemo(() => {
+    if (!list?.sessions?.length) return [];
+    const labels = window.sessionsHost?.labels() ?? {};
+    return [...list.sessions]
+      .sort((a, b) => b.end.localeCompare(a.end))
+      .slice(0, 3)
+      .map(session => {
+        const priced = session.days.filter(day => day.estimatedCostUsd !== null);
+        return {
+          session,
+          name: labels[session.key]?.alias || session.title || session.project || "未知项目",
+          cost: priced.length ? priced.reduce((sum, day) => sum + day.estimatedCostUsd!, 0) : null,
+          tokens: session.days.reduce((sum, day) => sum + day.totalTokens, 0),
+        };
+      });
+  }, [list]);
+
   return <Frame title="额度" sub={grid.live.length + " 个连接"}>
     {next ? <Lead figure={m.clock(next.at).match(/\d{1,2}:\d{2}$/)?.[0] ?? m.clock(next.at)} caption={"下一次恢复 · " + next.who + " " + next.label + " · " + m.span(next.at - Date.now()) + "后"} />
       : <Note>{connected ? "没有额度窗口" : "还没有连接额度"}</Note>}
@@ -492,6 +602,42 @@ function QuotaSummary() {
       <Line name="正常" value={grid.live.length - warned.length} />
       <Line name="未连接" value={grid.idle.length} />
     </Part>
+
+    <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
+      <SummaryTodayPulse />
+      {recentSessions.length ? (
+        <Part
+          title="最近会话"
+          action={<Button variant="ghost" size="compact" onClick={() => showView("sessions")}>{"全部 ›"}</Button>}
+        >
+          <div className="flex flex-col gap-0.5">
+            {recentSessions.map(row => (
+              <Line
+                key={row.session.key}
+                agent={row.session.agent}
+                name={row.name}
+                detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"}
+                value={money(row.cost)}
+                onClick={() => openSummarySession(row.session)}
+              />
+            ))}
+          </div>
+        </Part>
+      ) : null}
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2" data-summary-dock-actions>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.quotaUi?.refreshAll(); }}>
+          {"刷新额度"}
+        </Button>
+        <Button variant="secondary" size="compact" leadingIcon={IconDownload} onClick={() => window.settingsUi?.openExport()}>
+          {"导出"}
+        </Button>
+        {canSync ? (
+          <Button variant="ghost" size="compact" leadingIcon={IconCloudUpload} onClick={() => { void githubActions.syncNow(); }}>
+            {githubState.sync.status === "syncing" ? "同步中…" : "同步"}
+          </Button>
+        ) : null}
+      </div>
+    </div>
   </Frame>;
 }
 
@@ -515,7 +661,18 @@ function SessionsSummary() {
   return <Frame title="会话" sub="今天">
     <Lead figure={view.count === null ? null : String(view.count)} unit="个会话" />
     {view.agents.length > 1 ? <Part title="今天各 Agent">{view.agents.map((item, index) => <Line key={item.agent} agent={item.agent} name={agentName(item.agent)} value={item.count} share={view.count ? item.count / view.count : null} shareTone={tone(item.agent, index)} />)}</Part> : null}
-    <Part title="最近会话">{view.recent.length ? view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"} value={money(row.cost)} />) : <Note>还没有会话</Note>}</Part>
+    <Part title="最近会话">{view.recent.length ? <div className="flex flex-col gap-0.5">{view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"} value={money(row.cost)} onClick={() => openSummarySession(row.session)} />)}</div> : <Note>还没有会话</Note>}</Part>
+    <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
+      <SummaryTodayPulse />
+      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+        <Button variant="secondary" size="compact" leadingIcon={IconSearch} onClick={() => { window.dispatchEvent(new Event("quick-switch")); }}>
+          {"快速切换"}
+        </Button>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.sessionsHost?.load(); }}>
+          {"刷新会话"}
+        </Button>
+      </div>
+    </div>
   </Frame>;
 }
 
@@ -540,6 +697,17 @@ function SourcesSummary() {
       const valueTone = unreportedOnly ? "muted" : source.status === "error" ? "warn" : "default";
       return <Line key={source.agent} agent={source.agent} name={agentName(source.agent)} detail={source.observedRecords.toLocaleString("zh-CN") + " 条记录" + (source.lastSuccess ? " · 最近成功 " + ago(source.lastSuccess) : "")} value={label} valueTone={valueTone} />;
     }) : <Note>还没有来源</Note>}</Part>
+    <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
+      <SummaryTodayPulse />
+      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); void window.sourcesHost?.load(true); }}>
+          {"重新采集"}
+        </Button>
+        <Button variant="secondary" size="compact" leadingIcon={IconSettings} onClick={() => showView("settings")}>
+          {"设置"}
+        </Button>
+      </div>
+    </div>
   </Frame>;
 }
 
@@ -563,6 +731,17 @@ function ProjectsSummary() {
       <Line name="已设预算" value={budgets.length + " 项"} />
       <Line name="状态" value={alerted > 0 ? alerted + " 项达到或可能超过" : "均未超预算"} />
     </Part> : <Note>可在项目页按自然周期设置预算提醒</Note>}
+    <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
+      <SummaryTodayPulse />
+      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+        <Button variant="secondary" size="compact" leadingIcon={IconFolder} onClick={() => showView("projects")}>
+          {"打开项目页"}
+        </Button>
+        <Button variant="secondary" size="compact" leadingIcon={IconDownload} onClick={() => window.settingsUi?.openExport()}>
+          {"导出"}
+        </Button>
+      </div>
+    </div>
   </Frame>;
 }
 
@@ -576,11 +755,11 @@ const PAGES: Record<string, () => ReactNode> = {
   sessions: SessionsSummary,
   sources: SourcesSummary,
 };
-export function PageSummary({ view }: { view: string }) {
+export function PageSummary({ view, animateSwitch = true }: { view: string; animateSwitch?: boolean }) {
   const Page = PAGES[view];
   return Page ? (
-    <SummaryReveal viewKey={view}>
-      <div className="flex flex-col pb-4" data-page-summary={view}><Page /></div>
+    <SummaryReveal viewKey={view} animate={animateSwitch}>
+      <div className="flex min-h-full flex-1 flex-col" data-page-summary={view} data-fill=""><Page /></div>
     </SummaryReveal>
   ) : null;
 }

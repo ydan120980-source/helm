@@ -89,6 +89,17 @@ pub(crate) fn workbuddy_account(value: &Value) -> Option<(&str, &str, Option<&st
     Some((uid, domain, enterprise))
 }
 
+pub(crate) const AGY_ADAPTER: &str = "antigravity-cli";
+pub(crate) const AGY_PROFILE_CONTEXT: &str = "antigravityProfile";
+pub(crate) const AGY_MAX_AUTH_BYTES: usize = 12 * 1024;
+
+pub(crate) fn profile_access_token(profile: &Value) -> Option<&str> {
+    profile["token"]["access_token"].as_str().filter(|token| {
+        (8..=AGY_MAX_AUTH_BYTES).contains(&token.len())
+            && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+    })
+}
+
 fn visible_ascii(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| {
         (1..=256).contains(&text.len()) && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))

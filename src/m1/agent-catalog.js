@@ -26,6 +26,10 @@
     ['qoder', 'Qoder', 'Qoder IDE / CLI', '项目会话 JSONL · IDE 本地数据库']
   ];
   const usageOnly = new Set(['copilot','cline','pi','continue','kilo','qwen','kimi']);
+  const builtinIds = Object.freeze(definitions.map(([id]) => id));
+  const builtinSet = new Set(builtinIds);
+  const markTone = Object.freeze({ claude: ' ff-mark-claude', codex: ' ff-mark-mono', opencode: ' ff-mark-mono', cursor: ' ff-mark-mono', mimo: ' ff-mark-mono', copilot: ' ff-mark-mono', pi: ' ff-mark-mono', continue: ' ff-mark-mono', antigravity: ' ff-mark-antigravity' });
+  const cardNames = Object.freeze({ deepseek: 'DeepSeek', copilot: 'Copilot' });
   const agents = Object.fromEntries(definitions.map(([id, name, label, hint]) => [id, Object.freeze({name, label, hint, icon:'agents/' + id, quota:id === 'codex', ...(usageOnly.has(id) ? {usageOnly:true} : {})})]));
   function install(catalog) {
     if(!catalog || typeof catalog !== 'object')return;
@@ -34,5 +38,5 @@
     if(changed && typeof window!=='undefined')window.dispatchEvent(new Event('source-catalog'));
   }
   if(typeof window!=='undefined')install(window.previewUsage?.sourceCatalog);
-  return Object.freeze({agents,install,get sources(){return Object.freeze(Object.keys(agents));},get labels(){return Object.freeze(Object.fromEntries(Object.entries(agents).map(([id,a])=>[id,a.label])));}});
+  return Object.freeze({agents,builtinIds,isBuiltin:id=>builtinSet.has(id),markTone,cardNames,install,get sources(){return Object.freeze(Object.keys(agents));},get labels(){return Object.freeze(Object.fromEntries(Object.entries(agents).map(([id,a])=>[id,a.label])));}});
 });

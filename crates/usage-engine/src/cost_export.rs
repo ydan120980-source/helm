@@ -41,21 +41,15 @@ struct Window<'a> {
     to: &'a str,
 }
 
-fn date_shape(date: &str) -> bool {
-    date.len() == 10
-        && date.bytes().enumerate().all(|(index, byte)| match index {
-            4 | 7 => byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-}
-
 fn window<'a>(
     from: Option<&'a str>,
     to: Option<&'a str>,
 ) -> Result<Option<Window<'a>>, ExportRejected> {
     match (from, to) {
         (None, None) => Ok(None),
-        (Some(from), Some(to)) if from <= to && date_shape(from) && date_shape(to) => {
+        (Some(from), Some(to))
+            if from <= to && crate::time::is_iso_date(from) && crate::time::is_iso_date(to) =>
+        {
             Ok(Some(Window { from, to }))
         }
         _ => Err(ExportRejected),

@@ -14,6 +14,7 @@ export type * from "./sources-host";
 export {
   getProjectBridge,
   matchProjectForCwd,
+  matchWorktreeSessions,
   normalizePathKey,
   projectErrorMessage,
   projectNavigation,

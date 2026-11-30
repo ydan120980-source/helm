@@ -78,7 +78,7 @@ class QuotaWatch {
     if (LOWS.includes(patch.low)) out.low = patch.low;
     return out;
   }
-  save() { try { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify({ settings: this.settings, marks: this.marks })); } catch { /* A notice may repeat after a restart; nothing else depends on it. */ } }
+  save() { try { require('../m1/fs-atomic').writeJsonAtomic(this.file, { settings: this.settings, marks: this.marks }); } catch { /* A notice may repeat after a restart; nothing else depends on it. */ } }
   set(patch) { this.settings = { ...this.settings, ...this.clean(patch) }; this.save(); this.check(); return this.settings; }
   check() {
     this.rows = windowRows(this.accounts());

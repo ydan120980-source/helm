@@ -45,11 +45,13 @@ fn keys(value: &Value, allowed: &[&str]) -> Result<(), String> {
 }
 
 fn field(value: &Value) -> Result<String, String> {
+    static FIELD_PART_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_$-]+$").unwrap());
     let text = value.as_str().unwrap_or("");
     let bad = text.is_empty()
         || text.encode_utf16().count() > 240
         || text.split('.').any(|part| {
-            !Regex::new(r"^[a-zA-Z0-9_$-]+$").unwrap().is_match(part) || ["__proto__", "prototype", "constructor"].contains(&part)
+            !FIELD_PART_RE.is_match(part) || ["__proto__", "prototype", "constructor"].contains(&part)
         });
     if bad {
         return Err("CUSTOM_FIELD_INVALID".to_string());
@@ -230,8 +232,10 @@ pub fn parse(obj: &Value, source: &Value, salt: &str) -> Outcome {
     let mut time = values.get("time").cloned().unwrap_or(Value::Null);
     let time_unit = options.get("timeUnit").and_then(|v| v.as_str()).unwrap_or("iso");
     if time_unit == "iso" {
+        static ISO_TS_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$").unwrap());
         let text = time.as_str().unwrap_or("");
-        if !Regex::new(r"^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$").unwrap().is_match(text) {
+        if !ISO_TS_RE.is_match(text) {
             return Outcome::Invalid;
         }
     } else {
@@ -490,7 +494,9 @@ pub fn scan(source: &Value, salt: &str, previous: &Value, audit: &mut Audit) -> 
         let file_stamp = match stamp(file) {
             Ok(file_stamp) => file_stamp,
             Err(error) => {
-                diagnostics["errors"].as_array_mut().unwrap().push(json!(if Regex::new(r"^[A-Z_]+$").unwrap().is_match(&error) { error } else { "SOURCE_UNREADABLE".to_string() }));
+                static UPPER_CODE_RE: std::sync::LazyLock<Regex> =
+                    std::sync::LazyLock::new(|| Regex::new(r"^[A-Z_]+$").unwrap());
+                diagnostics["errors"].as_array_mut().unwrap().push(json!(if UPPER_CODE_RE.is_match(&error) { error } else { "SOURCE_UNREADABLE".to_string() }));
                 continue;
             }
         };
@@ -529,7 +535,9 @@ pub fn scan(source: &Value, salt: &str, previous: &Value, audit: &mut Audit) -> 
             failure = Some(error);
         }
         if let Some(error) = failure {
-            diagnostics["errors"].as_array_mut().unwrap().push(json!(if Regex::new(r"^[A-Z_]+$").unwrap().is_match(&error) { error } else { "SOURCE_UNREADABLE".to_string() }));
+            static UPPER_CODE_RE: std::sync::LazyLock<Regex> =
+                std::sync::LazyLock::new(|| Regex::new(r"^[A-Z_]+$").unwrap());
+            diagnostics["errors"].as_array_mut().unwrap().push(json!(if UPPER_CODE_RE.is_match(&error) { error } else { "SOURCE_UNREADABLE".to_string() }));
             continue;
         }
         files.insert(key.clone(), json!({"stamp": file_stamp, "configHash": config_hash, "version": version, "records": records, "counts": counts}));
@@ -571,8 +579,10 @@ pub fn sample(source: &Value, audit: &mut Audit) -> Value {
         if !object(Some(obj)) || depth > 12 || fields.len() >= 300 {
             return;
         }
+        static FIELD_PART_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_$-]+$").unwrap());
         for (key, value) in obj.as_object().unwrap() {
-            if !Regex::new(r"^[a-zA-Z0-9_$-]+$").unwrap().is_match(key) || ["__proto__", "prototype", "constructor", "content", "text", "messages", "prompt", "completion"].contains(&key.as_str()) {
+            if !FIELD_PART_RE.is_match(key) || ["__proto__", "prototype", "constructor", "content", "text", "messages", "prompt", "completion"].contains(&key.as_str()) {
                 continue;
             }
             let dotted = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
@@ -676,7 +686,9 @@ pub fn valid_saved(sources: Option<&Value>) -> bool {
         _ => return false,
     };
     fn valid(id: &str, source: &Value, previous: bool) -> bool {
-        if !Regex::new(r"^custom-[a-f0-9-]{36}$").unwrap().is_match(id) || !object(Some(source)) {
+        static CUSTOM_ID_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"^custom-[a-f0-9-]{36}$").unwrap());
+        if !CUSTOM_ID_RE.is_match(id) || !object(Some(source)) {
             return false;
         }
         if source.get("id").and_then(|v| v.as_str()) != Some(id) {
@@ -720,9 +732,10 @@ pub fn valid_saved(sources: Option<&Value>) -> bool {
                 None => return false,
             }
         }
-        let hex64 = Regex::new(r"^[a-f0-9]{64}$").unwrap();
+        static HEX64_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"^[a-f0-9]{64}$").unwrap());
         for (key, file) in source["files"].as_object().unwrap() {
-            if !hex64.is_match(key) || !object(Some(file)) || !hex64.is_match(file.get("configHash").and_then(|v| v.as_str()).unwrap_or("")) {
+            if !HEX64_RE.is_match(key) || !object(Some(file)) || !HEX64_RE.is_match(file.get("configHash").and_then(|v| v.as_str()).unwrap_or("")) {
                 return false;
             }
             let file_version = file.get("version").and_then(|v| v.as_i64()).unwrap_or(i64::MIN);
@@ -735,7 +748,7 @@ pub fn valid_saved(sources: Option<&Value>) -> bool {
             };
             for record in records {
                 if record.get("agent").and_then(|v| v.as_str()) != Some(id)
-                    || !hex64.is_match(record.get("id").and_then(|v| v.as_str()).unwrap_or(""))
+                    || !HEX64_RE.is_match(record.get("id").and_then(|v| v.as_str()).unwrap_or(""))
                     || number(record.get("totalTokens")).is_none()
                     || record.get("timestamp").and_then(|v| v.as_str()).and_then(parse_iso).is_none()
                 {

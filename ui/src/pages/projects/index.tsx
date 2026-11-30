@@ -3,16 +3,14 @@ import {
   IconAlertTriangle,
   IconChartBar,
   IconChevronDown,
-  IconFileCode,
+  IconDatabase,
   IconFileText,
   IconFolder,
   IconGitBranch,
-  IconGitCommit,
   IconGitFork,
   IconGitMerge,
   IconPlus,
   IconRefresh,
-  IconSearch,
   IconTrash,
 } from "@tabler/icons-react";
 import {
@@ -30,10 +28,12 @@ import {
   SideRow,
   SplitPane,
   TextField,
+  formatBytes,
   toast,
 } from "@ui/kit";
 import {
   getProjectBridge,
+  matchWorktreeSessions,
   normalizePathKey,
   projectErrorMessage,
   projectNavigation,
@@ -41,23 +41,15 @@ import {
   useSessionsHost,
   type GitState,
   type ProjectOverview,
+  type StorageScanResult,
 } from "@ui/data";
 import { usePageStages } from "@ui/data/page-stages";
 import { useGithub } from "@ui/data/github-host";
 import { OverviewTab } from "./overview-tab";
 import { GitTab, type GitSubView } from "./git-tab";
 import { GithubTab } from "./github-tab";
-import { GithubExploreTab } from "./github-explore";
 import { SessionsBudgetTab } from "./sessions-budget-tab";
-
-function matchWorktreeSessions(wtPath: string, sessions: readonly { cwd: string | null; agent: string }[]) {
-  const key = normalizePathKey(wtPath);
-  if (!key) return [];
-  return sessions.filter(s => {
-    const sk = normalizePathKey(s.cwd);
-    return Boolean(sk) && (sk === key || sk.startsWith(key + "/"));
-  });
-}
+import { StorageTab } from "./storage-tab";
 
 export function ProjectsPage() {
   const { active } = usePageStages("projects", 1);
@@ -91,15 +83,45 @@ export function ProjectsPage() {
   const [newDirSuffix, setNewDirSuffix] = useState("");
   const [creatingWt, setCreatingWt] = useState(false);
 
+  const [storageScope, setStorageScope] = useState<"project" | "all">("project");
+  const [storageFocusWorktreeId, setStorageFocusWorktreeId] = useState<string | null>(null);
+  const [storageResult, setStorageResult] = useState<StorageScanResult | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageError, setStorageError] = useState("");
+
   const wtRef = useRef(worktreeId);
   wtRef.current = worktreeId;
   const branchRef = useRef(branchFilter);
   branchRef.current = branchFilter;
   const queryRef = useRef(gitQuery);
   queryRef.current = gitQuery;
+  const storageScopeRef = useRef(storageScope);
+  storageScopeRef.current = storageScope;
+  const selTabRef = useRef(sel.tab);
+  selTabRef.current = sel.tab;
   const loadSeqRef = useRef(0);
+  const storageSeqRef = useRef(0);
   const prevProjectIdRef = useRef<string | null>(null);
+  const prevProjectsKeyRef = useRef<string>("");
   const projectCacheRef = useRef(new Map<string, { overview: ProjectOverview | null; git: GitState | null }>());
+  const storageCacheRef = useRef(new Map<string, StorageScanResult>());
+
+  const invalidateStorageCache = useCallback((projectId?: string | null) => {
+    storageSeqRef.current += 1;
+    storageCacheRef.current.delete("__all__");
+    if (projectId) storageCacheRef.current.delete(projectId);
+    else storageCacheRef.current.clear();
+  }, []);
+
+  const projectsKey = useMemo(() => [...sel.projects.map(p => p.id)].sort().join(","), [sel.projects]);
+  useEffect(() => {
+    if (prevProjectsKeyRef.current && prevProjectsKeyRef.current !== projectsKey) {
+      invalidateStorageCache();
+      setStorageResult(null);
+      setStorageLoading(false);
+    }
+    prevProjectsKeyRef.current = projectsKey;
+  }, [projectsKey, invalidateStorageCache]);
 
   useEffect(() => {
     if (!active) return;
@@ -186,6 +208,16 @@ export function ProjectsPage() {
   const selectedProjectId = selectedProject?.id ?? null;
 
   useEffect(() => {
+    if (!active || !selectedProjectId) return;
+    const onRefreshRequest = () => {
+      void loadOverviewOnly(selectedProjectId);
+      void loadGitOnly(selectedProjectId);
+    };
+    window.addEventListener("projects-refresh-request", onRefreshRequest);
+    return () => window.removeEventListener("projects-refresh-request", onRefreshRequest);
+  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly]);
+
+  useEffect(() => {
     if (!active || !selectedProjectId || !bridge) return;
     const reqSeq = ++loadSeqRef.current;
     const isSwitch = prevProjectIdRef.current !== selectedProjectId;
@@ -205,6 +237,13 @@ export function ProjectsPage() {
       setOverview(cached?.overview ?? null);
       setGit(cached?.git ?? null);
       if (cached?.git) projectNavigation.setActiveGit(cached.git);
+      setStorageFocusWorktreeId(null);
+      if (storageScopeRef.current === "project") {
+        storageSeqRef.current += 1;
+        setStorageLoading(false);
+        setStorageResult(storageCacheRef.current.get(selectedProjectId) ?? null);
+        setStorageError("");
+      }
     }
     setOverviewError("");
     setOverviewLoading(true);
@@ -337,14 +376,103 @@ export function ProjectsPage() {
     setCreateWtOpen(false);
     setNewBranch("");
     setNewDirSuffix("");
+    invalidateStorageCache(selectedProject.id);
+    setStorageResult(null);
     await loadGitOnly(selectedProject.id);
     void projectNavigation.refreshList();
   };
+
+  const loadStorage = useCallback(async (opts?: { projectId?: string | null; scope?: "project" | "all"; force?: boolean }) => {
+    if (!bridge?.storageInspect) return;
+    const nextScope = opts?.scope ?? storageScope;
+    const targetProjectId = nextScope === "all" ? null : (opts?.projectId ?? selectedProjectId);
+    if (nextScope === "project" && !targetProjectId) return;
+    const cacheKey = nextScope === "all" ? "__all__" : targetProjectId!;
+    if (!opts?.force) {
+      const cached = storageCacheRef.current.get(cacheKey);
+      if (cached) {
+        storageSeqRef.current += 1;
+        setStorageLoading(false);
+        setStorageResult(cached);
+        setStorageError("");
+        return;
+      }
+    }
+    const reqSeq = ++storageSeqRef.current;
+    setStorageLoading(true);
+    setStorageError("");
+    try {
+      const reply = await bridge.storageInspect({
+        projectId: targetProjectId,
+        scope: nextScope,
+      });
+      if (storageSeqRef.current !== reqSeq) return;
+      setStorageLoading(false);
+      if (reply.ok) {
+        storageCacheRef.current.set(cacheKey, reply.storage);
+        setStorageResult(reply.storage);
+      } else {
+        const msg = projectErrorMessage(reply.error);
+        setStorageError(msg);
+        if (selTabRef.current !== "storage") {
+          toast.show(msg, { tone: "warn" });
+        }
+      }
+    } catch (err) {
+      if (storageSeqRef.current !== reqSeq) return;
+      setStorageLoading(false);
+      const msg = projectErrorMessage(err instanceof Error ? err.message : "PROJECT_STORAGE_UNAVAILABLE");
+      setStorageError(msg);
+      if (selTabRef.current !== "storage") {
+        toast.show(msg, { tone: "warn" });
+      }
+    }
+  }, [bridge, storageScope, selectedProjectId]);
+
+  useEffect(() => {
+    if (!active || sel.tab !== "storage") return;
+    if (storageScope === "project" && !selectedProjectId) return;
+    void loadStorage({ projectId: selectedProjectId, scope: storageScope });
+  }, [active, sel.tab, storageScope, selectedProjectId, loadStorage]);
+
+  const currentProjectStorageBytes = useMemo(() => {
+    if (!selectedProjectId) return null;
+    const cached = storageCacheRef.current.get(selectedProjectId);
+    if (cached) return cached.totalBytes;
+    if (storageResult) {
+      const matching = storageResult.groups.filter(g => g.projectId === selectedProjectId);
+      if (matching.length > 0 || (storageResult.scope === "project" && storageResult.scannedProjects > 0)) {
+        return matching.reduce((sum, g) => sum + g.totalBytes, 0);
+      }
+    }
+    return null;
+  }, [selectedProjectId, storageResult]);
+
+  const storageByWorktreeId = useMemo(() => {
+    if (!selectedProjectId) return null;
+    const source = storageCacheRef.current.get(selectedProjectId) ?? storageResult;
+    if (!source) return null;
+    const matching = source.groups.filter(g => g.projectId === selectedProjectId);
+    if (!matching.length) return null;
+    const map: Record<string, number> = {};
+    for (const g of matching) {
+      map[g.worktreeId] = g.totalBytes;
+    }
+    return map;
+  }, [selectedProjectId, storageResult]);
 
   const openGitView = (view: GitSubView) => {
     setGitSubView(view);
     projectNavigation.setTab("git");
   };
+
+  const gitRailTail = git?.isGit
+    ? conflictCount > 0
+      ? `⚠${conflictCount}`
+      : dirtyCount > 0
+        ? `${dirtyCount}改`
+        : String(git.worktrees.length)
+    : undefined;
 
   const navItems: {
     key: string;
@@ -355,13 +483,6 @@ export function ProjectsPage() {
     onClick: () => void;
   }[] = [
     {
-      key: "explore",
-      label: "搜索 GitHub 项目",
-      selected: sel.tab === "explore",
-      icon: IconSearch,
-      onClick: () => projectNavigation.setTab("explore"),
-    },
-    {
       key: "overview",
       label: "概览与文档",
       selected: sel.tab === "overview",
@@ -370,28 +491,23 @@ export function ProjectsPage() {
       onClick: () => projectNavigation.setTab("overview"),
     },
     {
-      key: "graph",
-      label: "Commit 树",
-      selected: sel.tab === "git" && gitSubView === "graph",
-      icon: IconGitCommit,
-      tail: git?.isGit ? String(git.commits.length) : undefined,
-      onClick: () => openGitView("graph"),
-    },
-    {
-      key: "changes",
-      label: "工作区变更",
-      selected: sel.tab === "git" && gitSubView === "changes",
-      icon: IconFileCode,
-      tail: git?.isGit ? String(dirtyCount) : undefined,
-      onClick: () => openGitView("changes"),
-    },
-    {
-      key: "worktrees",
-      label: "Worktree 与冲突",
-      selected: sel.tab === "git" && gitSubView === "worktrees",
+      key: "git",
+      label: "Git 与工作树",
+      selected: sel.tab === "git",
       icon: IconGitFork,
-      tail: git?.isGit ? (conflictCount ? `${git.worktrees.length} · ⚠${conflictCount}` : String(git.worktrees.length)) : undefined,
-      onClick: () => openGitView("worktrees"),
+      tail: gitRailTail,
+      onClick: () => projectNavigation.setTab("git"),
+    },
+    {
+      key: "storage",
+      label: "空间与产物",
+      selected: sel.tab === "storage",
+      icon: IconDatabase,
+      tail: currentProjectStorageBytes !== null ? formatBytes(currentProjectStorageBytes) : undefined,
+      onClick: () => {
+        setStorageFocusWorktreeId(null);
+        projectNavigation.setTab("storage");
+      },
     },
     {
       key: "github",
@@ -808,8 +924,31 @@ export function ProjectsPage() {
             }
             second={
               <div className="pj-workspace">
-                {sel.tab === "explore" ? (
-                  <GithubExploreTab />
+                {sel.tab === "storage" ? (
+                  <StorageTab
+                    project={selectedProject}
+                    projectCount={sel.projects.length}
+                    storage={storageResult}
+                    loading={storageLoading}
+                    error={storageError}
+                    scope={storageScope}
+                    focusWorktreeId={storageFocusWorktreeId}
+                    onScopeChange={next => {
+                      storageSeqRef.current += 1;
+                      setStorageLoading(false);
+                      setStorageScope(next);
+                      const key = next === "all" ? "__all__" : selectedProjectId;
+                      setStorageResult(key ? (storageCacheRef.current.get(key) ?? null) : null);
+                      setStorageError("");
+                    }}
+                    onClearFocusWorktree={() => setStorageFocusWorktreeId(null)}
+                    onRefresh={() => void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true })}
+                    onCleaned={() => {
+                      storageCacheRef.current.clear();
+                      void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true });
+                    }}
+                    onOpenFolder={(pid, wtId) => void bridge?.openFolder(pid, wtId)}
+                  />
                 ) : sel.tab === "sessions" ? (
                   <SessionsBudgetTab project={selectedProject} git={git} />
                 ) : sel.tab === "github" ? (
@@ -875,6 +1014,22 @@ export function ProjectsPage() {
                         focusCommitHash={sel.focusCommitHash}
                         onReloadGit={reloadSelectedGit}
                         onOpenFolder={wtId => void bridge?.openFolder(selectedProject.id, wtId)}
+                        storageByWorktreeId={storageByWorktreeId}
+                        storageScanning={storageLoading}
+                        onScanStorage={bridge?.storageInspect ? () => {
+                          if (selectedProject) {
+                            void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
+                          }
+                        } : undefined}
+                        onOpenStorage={wtId => {
+                          setStorageScope("project");
+                          setStorageFocusWorktreeId(wtId);
+                          projectNavigation.setTab("storage");
+                        }}
+                        onWorktreeRemoved={() => {
+                          invalidateStorageCache(selectedProject.id);
+                          setStorageResult(null);
+                        }}
                       />
                     ) : null}
                   </>

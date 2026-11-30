@@ -251,13 +251,14 @@ pub fn kimi(objects: &[Value], salt: &str, file: &str) -> Parsed {
 }
 
 pub fn continue_rows(data: &[Value], salt: &str) -> Parsed {
+    static CONTINUE_TS_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$").unwrap());
     let mut parsed = Parsed::new();
-    let pattern = Regex::new(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$").unwrap();
     for row in data {
         let time = row
             .get("timestamp")
             .and_then(|v| v.as_str())
-            .filter(|t| pattern.is_match(t))
+            .filter(|t| CONTINUE_TS_RE.is_match(t))
             .map(|t| format!("{}Z", t.replace(' ', "T")));
         let id_value = match (row.get("id").and_then(|v| v.as_i64()), &time) {
             (Some(id), Some(time)) if id.abs() <= 9_007_199_254_740_991 => json!(stringify(&json!([id, time]))),

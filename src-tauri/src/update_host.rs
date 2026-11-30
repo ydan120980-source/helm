@@ -1,4 +1,4 @@
-use crate::reader;
+use crate::app_bus;
 use quota_engine::agent_install_plans::{compare, version};
 use reqwest::{redirect::Policy, ClientBuilder, Url};
 use serde::Serialize;
@@ -203,7 +203,7 @@ fn client(builder: ClientBuilder) -> ClientBuilder {
 }
 
 fn make_updater(app: &AppHandle) -> Option<Updater> {
-    if !app.config().bundle.active || reader::is_probe(app) {
+    if !app.config().bundle.active || app_bus::is_probe(app) {
         return None;
     }
     let key = option_env!("QUOTADOCK_UPDATER_PUBLIC_KEY")?.trim();
@@ -228,7 +228,7 @@ fn publish(app: &AppHandle) {
 impl UpdateHost {
     pub(crate) fn open(app: &AppHandle) -> Self {
         let updater = make_updater(app);
-        let supported = !reader::is_probe(app);
+        let supported = !app_bus::is_probe(app);
         let can_install = app.config().bundle.active && supported;
         Self {
             updater,
@@ -728,17 +728,17 @@ fn install(app: &AppHandle) -> Result<View> {
     })?;
     let result = (|| {
         let (bytes, _) = verified_pending(&ready)?;
-        reader::prepare_shutdown(app, false).map_err(|_| INSTALL_FAILED)?;
+        app_bus::prepare_shutdown(app, false).map_err(|_| INSTALL_FAILED)?;
         match &ready {
             PendingInstall::Signed(signed) => {
                 if signed.update.install(bytes).is_err() {
-                    reader::allow_exit_retry(app);
+                    app_bus::allow_exit_retry(app);
                     return Err(INSTALL_FAILED);
                 }
             }
             PendingInstall::Release { .. } => {
                 if launch_nsis_installer(&bytes).is_err() {
-                    reader::allow_exit_retry(app);
+                    app_bus::allow_exit_retry(app);
                     return Err(INSTALL_FAILED);
                 }
                 app.exit(0);
@@ -763,10 +763,7 @@ fn install(app: &AppHandle) -> Result<View> {
 }
 
 fn guard(window: &WebviewWindow) -> std::result::Result<AppHandle, String> {
-    if window.label() != "main" {
-        return Err("IPC_SENDER_REJECTED".to_owned());
-    }
-    Ok(window.app_handle().clone())
+    app_bus::require_main_window(window)
 }
 
 fn reply(app: &AppHandle, result: Result<View>) -> Value {
@@ -815,7 +812,7 @@ pub(crate) fn update_open(window: WebviewWindow, url: String) -> std::result::Re
     let view = app.state::<UpdateHost>().view();
     let allowed = view.latest.as_ref().is_some_and(|latest| latest.url == url)
         || view.releases_url == url;
-    if reader::is_probe(&app) || !allowed {
+    if app_bus::is_probe(&app) || !allowed {
         return Ok(false);
     }
     tauri_plugin_opener::open_url(url, None::<&str>)

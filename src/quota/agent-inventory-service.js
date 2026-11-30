@@ -31,7 +31,7 @@ class AgentInventoryService {
     this.locators = new Map(); this.result = null; this.checkedAt = null; this.busy = false; this.error = null;
   }
   projects() { try { const saved = JSON.parse(fs.readFileSync(this.file, 'utf8')); return Array.isArray(saved?.projects) ? saved.projects.filter(item => typeof item === 'string' && path.isAbsolute(item)) : []; } catch { return []; } }
-  saveProjects(list) { fs.mkdirSync(path.dirname(this.file), { recursive: true }); const temp = this.file + '.tmp'; fs.writeFileSync(temp, JSON.stringify({ projects: list }, null, 2), { mode: 0o600 }); fs.renameSync(temp, this.file); }
+  saveProjects(list) { require('../m1/fs-atomic').writeJsonAtomic(this.file, { projects: list }, { pretty: true }); }
   state() { return { busy: this.busy, error: this.error, checkedAt: this.checkedAt, inventory: this.result, repaired: this.repaired.length, projects: this.projects().map((root, index) => ({ id: index, name: path.basename(root) })) }; }
   async check() {
     if (this.busy) throw Error('INVENTORY_BUSY');

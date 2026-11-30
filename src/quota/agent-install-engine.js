@@ -153,7 +153,7 @@ function makeEngine({ root, environment, report = () => {}, signal, http = recei
     const destination = own(root, path.join(root, 'node', crypto.randomUUID())); await host('expand', { source: zip, destination }, cwd);
     const executable = own(root, path.join(destination, match[2].slice(0, -4), 'node.exe'));
     if (!/^v24\./.test((await execute(executable, ['--version'], cwd)).trim())) throw new Error('INSTALL_DEPENDENCY_FAILED');
-    const saved = { executable, hash: sha(executable) }; fs.mkdirSync(path.dirname(manifest), { recursive: true }); fs.writeFileSync(manifest + '.tmp', JSON.stringify(saved), { mode: 0o600 }); fs.renameSync(manifest + '.tmp', manifest); return executable;
+    const saved = { executable, hash: sha(executable) }; require('../m1/fs-atomic').writeJsonAtomic(manifest, saved, { guard: p => own(root, p) }); return executable;
   }
   function findBinary(directory, names) {
     const pending = [directory]; let checked = 0;
@@ -200,7 +200,7 @@ function makeEngine({ root, environment, report = () => {}, signal, http = recei
     stage('postcheck'); await probe(saved, cwd); canceled(); activate(agent, saved); return { installed: true, version: saved.version };
   }
   function activate(agent, saved) {
-    const active = own(root, path.join(root, agent, 'active.json')); fs.writeFileSync(active + '.tmp', JSON.stringify(saved), { mode: 0o600 }); fs.renameSync(active + '.tmp', active);
+    const active = own(root, path.join(root, agent, 'active.json')); require('../m1/fs-atomic').writeJsonAtomic(active, saved, { guard: p => own(root, p) });
   }
   return { inspect, install, metadata };
 }

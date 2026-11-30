@@ -9,7 +9,7 @@
 // does not) is exactly what made Agents incomparable before.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {addPerf, mergePerf} = require('../../src/m1/aggregate');
+const {addPerf, mergePerf, PERF_FIELDS} = require('../../src/m1/aggregate');
 const rec = (durationMs, output, firstTokenMs) => ({
   durationMs, output, ...(firstTokenMs === undefined ? {} : {firstTokenMs}),
 });
@@ -53,6 +53,40 @@ test('a first token at the very end contributes nothing to the streaming rate', 
   addPerf(perf, rec(5000, 100, 5000));
   assert.equal(perf.e2eMs, 5000, 'the turn still counts end to end');
   assert.equal(perf.decodeMs, undefined, 'a zero-length stream is not a rate');
+});
+
+test('a sub-second decode span (<1000ms) feeds e2e only so short tool bursts never skew decode speed', () => {
+  const perf = {};
+  addPerf(perf, rec(1500, 1200, 600));   // 900ms decode span -> e2e only
+  addPerf(perf, rec(1169, 9072, 1000));  // 169ms decode span -> e2e only
+  addPerf(perf, rec(1999, 200, 1000));   // exact 999ms decode span -> e2e only
+  assert.equal(perf.e2eRecords, 3);
+  assert.equal(perf.e2eMs, 4668);
+  assert.equal(perf.decodeMs, undefined, 'decode requires >= 1000ms streaming span');
+  assert.equal(perf.decodeRecords, undefined);
+
+  addPerf(perf, rec(2000, 200, 1000));   // exact 1000ms boundary -> counts in decode
+  assert.equal(perf.decodeRecords, 1);
+  assert.equal(perf.decodeMs, 1000);
+  assert.equal(perf.decodeOutputTokens, 200);
+});
+
+test('exact duration (999/1000ms), output (99/100), and firstTokenMs=0 boundaries are enforced', () => {
+  const perf = {};
+  addPerf(perf, rec(999, 500, 100));     // duration < 1000ms -> neither e2e nor decode
+  addPerf(perf, rec(5000, 99, 1000));    // output < 100 -> neither e2e nor decode
+  addPerf(perf, rec(5000, 100, 0));      // ft === 0 is invalid -> e2e only, no firstTokenRecords
+  assert.equal(perf.durationRecords, 3);
+  assert.equal(perf.firstTokenRecords, 2);
+  assert.equal(perf.e2eRecords, 1);
+  assert.equal(perf.e2eMs, 5000);
+  assert.equal(perf.e2eOutputTokens, 100);
+  assert.equal(perf.decodeRecords, undefined);
+
+  addPerf(perf, rec(1000, 100));         // exact dur=1000 & output=100 -> counts in e2e
+  assert.equal(perf.e2eRecords, 2);
+  assert.equal(perf.e2eMs, 6000);
+  assert.equal(perf.e2eOutputTokens, 200);
 });
 
 test('a first token beyond the duration is discarded, keeping end-to-end', () => {
@@ -99,8 +133,9 @@ test('merging adds both rates without blending them', () => {
   assert.equal(a.decodeOutputTokens, 500);
 });
 
-test('merge ignores non-perf keys and non-positive values', () => {
+test('merge ignores non-perf keys, obsolete outputTokens, and non-positive values', () => {
   const target = {};
-  mergePerf(target, {decodeMs: 100, bogus: 50, e2eMs: 0, decodeRecords: -3});
-  assert.deepEqual(target, {decodeMs: 100}, 'only real, positive perf counters merge');
+  assert.equal(PERF_FIELDS.includes('outputTokens'), false, 'unused legacy outputTokens must stay removed');
+  mergePerf(target, {decodeMs: 1000, outputTokens: 500, bogus: 50, e2eMs: 0, decodeRecords: -3});
+  assert.deepEqual(target, {decodeMs: 1000}, 'only real, positive perf counters merge');
 });

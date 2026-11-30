@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type ProjectTab = "explore" | "overview" | "git" | "github" | "sessions";
+export type ProjectTab = "overview" | "git" | "storage" | "github" | "sessions";
 
 export interface ProjectEntry {
   id: string;
@@ -273,6 +273,96 @@ export interface GithubProjectState {
   fetchedAt: string;
 }
 
+export type ArtifactCategory = "build" | "deps" | "output" | "cache";
+
+export interface ArtifactEntry {
+  id: string;
+  projectId: string;
+  worktreeId: string;
+  relPath: string;
+  fullPath: string;
+  name: string;
+  category: ArtifactCategory;
+  ecosystem: string;
+  sizeBytes: number;
+  fileCount: number;
+  lastModifiedMs: number;
+  idleDays: number;
+  inUse: boolean;
+  inUseReason: string | null;
+  truncated: boolean;
+}
+
+export interface StorageWorktreeGroup {
+  projectId: string;
+  projectName: string;
+  worktreeId: string;
+  worktreeName: string;
+  worktreePath: string;
+  branch: string | null;
+  isMain: boolean;
+  totalBytes: number;
+  reclaimableBytes: number;
+  artifacts: ArtifactEntry[];
+}
+
+export type SharedCacheStatus = "active" | "installed" | "not_found";
+
+export interface SharedCacheInfo {
+  id: string;
+  label: string;
+  kind: "package" | "compiler" | string;
+  status: SharedCacheStatus;
+  path: string | null;
+  sizeBytes: number | null;
+  truncated: boolean;
+  hint: string;
+}
+
+export interface StorageScanResult {
+  scope: "project" | "all";
+  scannedProjects: number;
+  scannedWorktrees: number;
+  totalBytes: number;
+  reclaimableBytes: number;
+  staleBuildBytes: number;
+  inUseBytes: number;
+  groups: StorageWorktreeGroup[];
+  sharedCaches: SharedCacheInfo[];
+  truncated: boolean;
+  scannedAt: string;
+}
+
+export interface CleanArtifactItemRequest {
+  projectId: string;
+  worktreeId: string;
+  relPath: string;
+}
+
+export type CleanItemStatus =
+  | "deleted"
+  | "skipped_in_use"
+  | "skipped_missing"
+  | "skipped_unsafe"
+  | "failed";
+
+export interface CleanArtifactItemResult {
+  projectId: string;
+  worktreeId: string;
+  relPath: string;
+  status: CleanItemStatus;
+  freedBytes: number;
+  message: string | null;
+}
+
+export interface StorageCleanResult {
+  deletedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  freedBytes: number;
+  items: CleanArtifactItemResult[];
+}
+
 export interface ProjectBridge {
   list(): Promise<ProjectListReply>;
   add(): Promise<{ ok: true; canceled?: boolean; projectId?: string; projects: ProjectEntry[] } | { ok: false; error: string }>;
@@ -288,6 +378,8 @@ export interface ProjectBridge {
   worktreeRemove(projectId: string, worktreeId: string, force?: boolean): Promise<{ ok: true } | { ok: false; error: string }>;
   githubState(projectId: string, options?: { branch?: string | null; prState?: "open" | "closed" | "all"; issueState?: "open" | "closed" | "all" }): Promise<{ ok: true; github: GithubProjectState } | { ok: false; error: string }>;
   githubCreatePr(projectId: string, request: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<{ ok: true; url: string; number: number | null } | { ok: false; error: string }>;
+  storageInspect?(options?: { projectId?: string | null; scope?: "project" | "all" }): Promise<{ ok: true; storage: StorageScanResult } | { ok: false; error: string }>;
+  storageClean?(items: CleanArtifactItemRequest[]): Promise<{ ok: true; result: StorageCleanResult } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }
@@ -310,6 +402,9 @@ export const PROJECT_ERRORS: Record<string, string> = {
   PROJECT_GITHUB_UNAVAILABLE: "未能读取 GitHub 仓库信息，请检查 gh 登录状态或网络连接。",
   PROJECT_PR_INVALID: "请填写有效的 PR 标题和分支信息。",
   PROJECT_CLONE_TARGET_EXISTS: "目标文件夹下已存在同名非空目录，请换一个父目录。",
+  PROJECT_STORAGE_UNAVAILABLE: "当前桌面壳暂不支持构建产物空间扫描（请通过 Tauri 桌面端运行）。",
+  PROJECT_STORAGE_EMPTY: "请先选择至少一个可清理的构建产物目录。",
+  PROJECT_STORAGE_TOO_MANY_ITEMS: "单次最多清理 200 个目录，请分批选择后再清理。",
 };
 
 export function projectErrorMessage(code: string | null | undefined, fallback = "操作没有完成，请重试。"): string {
@@ -468,10 +563,11 @@ export const projectNavigation = {
         };
         notify();
         return reply;
-      } catch {
-        selectionState = { ...selectionState, loading: false, error: PROJECT_ERRORS.PROJECT_NOT_FOUND };
+      } catch (err) {
+        const code = err instanceof Error && err.message ? err.message : "PROJECT_BRIDGE_UNAVAILABLE";
+        selectionState = { ...selectionState, loading: false, error: projectErrorMessage(code) };
         notify();
-        return { ok: false, error: "PROJECT_NOT_FOUND" };
+        return { ok: false, error: code };
       } finally {
         inFlightListPromise = null;
       }
@@ -551,4 +647,18 @@ function subscribe(listener: () => void) {
 
 export function useProjectSelection(): ProjectSelectionState {
   return useSyncExternalStore(subscribe, () => selectionState);
+}
+
+/** Match sessions whose cwd sits inside (or equals) the given worktree path, newest first. */
+export function matchWorktreeSessions<T extends { cwd: string | null; end?: string }>(
+  wtPath: string,
+  sessions: readonly T[],
+): T[] {
+  const key = normalizePathKey(wtPath);
+  if (!key) return [];
+  const matched = sessions.filter(s => {
+    const sk = normalizePathKey(s.cwd);
+    return Boolean(sk) && (sk === key || sk.startsWith(key + "/"));
+  });
+  return matched.sort((a, b) => (b.end ?? "").localeCompare(a.end ?? ""));
 }

@@ -8,37 +8,7 @@ const rangeStart = () => state.range === 'all' ? '0000-01-01' : window.usageMath
 const fieldText = (part, format = short) => part.value === null ? '未报告' : format(part.value) + (part.partial ? '（部分未报告）' : '');
 const shortId = id => !id ? '未记录' : id.length > 14 ? id.slice(0, 8) + '…' + id.slice(-4) : id;
 const displayModel = model => model === 'unknown' ? '模型未记录' : model;
-const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
-function mergePerf(rows) {
-  const out = {};
-  for (const row of rows || []) {
-    const src = row?.perf;
-    if (!src || typeof src !== 'object') continue;
-    for (const k of PERF_FIELDS) {
-      const v = src[k];
-      if (Number.isFinite(v) && v > 0) out[k] = (out[k] || 0) + v;
-    }
-  }
-  return out;
-}
-function formatPerf(perf) {
-  if (!perf || typeof perf !== 'object') return null;
-  const rateText = r => '≈ ' + (r >= 1 ? Math.round(r).toLocaleString('en-US') : r.toFixed(1)) + ' tok/s';
-  const decodeRate = perf.decodeOutputTokens > 0 && perf.decodeMs > 0 ? perf.decodeOutputTokens / (perf.decodeMs / 1000) : null;
-  const e2eRate = perf.e2eOutputTokens > 0 && perf.e2eMs > 0 ? perf.e2eOutputTokens / (perf.e2eMs / 1000) : null;
-  const rate = decodeRate !== null ? decodeRate : e2eRate;
-  const speed = rate === null ? null : rateText(rate);
-  const speedKind = decodeRate !== null ? 'decode' : e2eRate !== null ? 'e2e' : null;
-  const decodeSpeed = decodeRate === null ? null : rateText(decodeRate);
-  const e2eSpeed = e2eRate === null ? null : rateText(e2eRate);
-  const fmtMs = ms => ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's';
-  const ttftMs = perf.firstTokenMs > 0 && perf.firstTokenRecords > 0 ? perf.firstTokenMs / perf.firstTokenRecords : null;
-  const durationMs = perf.durationMs > 0 && perf.durationRecords > 0 ? perf.durationMs / perf.durationRecords : null;
-  const ttft = ttftMs === null ? null : fmtMs(ttftMs);
-  const duration = durationMs === null ? null : fmtMs(durationMs);
-  if (speed === null && ttft === null && duration === null) return null;
-  return { speed, speedKind, decodeSpeed, e2eSpeed, ttft, duration, rate, decodeRate, e2eRate, ttftMs, durationMs };
-}
+const { mergePerf, formatPerf } = window.displayValues;
 function demoList() {
     const day = window.usageMath.localDay(Intl.DateTimeFormat().resolvedOptions().timeZone), shift = (date, n) => { const v = new Date(date + 'T12:00:00Z'); v.setUTCDate(v.getUTCDate() + n); return v.toISOString().slice(0, 10); };
     const projects = [['C:\\Users\\demo\\work\\agent-usage', 'agent-usage'], ['D:\\repos\\obsidian-vault', 'obsidian-vault'], ['C:\\Users\\demo\\work\\site', 'site'], ['E:\\labs\\qq-speed-3d', 'qq-speed-3d'], ['C:\\Users\\demo\\notes', 'notes']];

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AgentMark, Badge, Breakdown, Button, LabelRow, LineChart, Sheet, Value, type BreakdownPart, type ChartTone, Segmented } from "@ui/kit";
 import type { CostDetail, CostHost } from "@ui/data/cost-host";
 import type { Rates } from "@ui/data";
-import { PerformanceCard } from "../perf-card";
+import { PerformanceCard, speedMeta, speedTooltip } from "../perf-card";
 import { CostAmount } from "./amount";
 import { ensurePricing, usePricing } from "../settings/pricing/store";
 
@@ -177,14 +177,26 @@ export function DetailSheet({ detail, host }: { detail: CostDetail | null; host:
           <div data-cost-detail-users className="ff-scrollbar-hidden -mx-2 flex max-h-64 flex-col overflow-y-auto overflow-x-hidden px-2" tabIndex={0}
             aria-label={by === "agent" ? "Agent 的全部模型费用" : "模型的全部使用方用量"}>
             {detail.item.users.map(user => {
-              const userSpeed = host.model.formatPerf?.(user.perf)?.speed ?? null;
+              const userPerf = host.model.formatPerf?.(user.perf) ?? null;
+              const userTag = userPerf ? speedMeta(userPerf).tag : null;
               return <LabelRow
                 key={user.key}
                 leading={by === "model" && user.agent ? <AgentMark agent={user.agent} variant="icon" size={20} /> : undefined}
                 title={by === "agent" ? host.displayModel(user.model!) : host.model.agentName(user.agent!)}
                 tag={host.model.pct(user.share)}
                 share={user.share}
-                aside={host.short(user.tokens) + " Token" + (userSpeed ? " · " + userSpeed : "")}
+                aside={
+                  userPerf?.speed ? (
+                    <>
+                      {host.short(user.tokens) + " Token · "}
+                      <span title={speedTooltip(userPerf)}>
+                        {userPerf.speed + (userTag ? " " + userTag : "")}
+                      </span>
+                    </>
+                  ) : (
+                    host.short(user.tokens) + " Token"
+                  )
+                }
                 value={by === "agent" ? <CostAmount text={host.model.amount(user.lower, user.upper)} /> : undefined} />;
             })}
           </div>

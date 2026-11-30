@@ -99,7 +99,7 @@ class ProviderQuotaService {
   state() { return { schemaVersion: 'ProviderQuotaStateV1', refreshConcurrency: this.scheduler.state(), capabilities: capabilities(), experimentalEnabled: this.experimentalEnabled(), cacheError: this.cacheError, cleanupError: this.cleanupError, pendingWebsiteLogin: this.pendingWebsite ? { adapter: this.pendingWebsite.adapter, id: this.pendingWebsite.id } : null, accounts: this.rows.map(row => ({ ...row, remembered: this.remembered.has(row.id), credentialExpiresAt: this.remembered.get(row.id) || null, passive: routes[row.adapter].kind === 'passive', errorMessage: row.errorCode === 'PROVIDER_PASSIVE_PENDING' ? '等待本人配置官方状态栏导出；尚未收到额度观测。' : MESSAGES[row.errorCode] || LOGIN_MESSAGES[row.errorCode] || null, quota: resourceView(row.quota, { ...row, busy: this.busy.has(row.id) }, this.now()), credentialReady: routes[row.adapter].kind === 'passive' || this.secrets.has(row.id), credentialRetryable: ['PROVIDER_SECRET_STORAGE_FAILED', 'PROVIDER_SECURE_STORAGE_REQUIRED'].includes(row.errorCode), busy: this.busy.has(row.id), ...this.identities.view(row.id) })) }; }
   // Experimental routes are off by default (owner 2026-11-04). A synthetic run starts with them on; its own suites turn them off.
   experimentalEnabled() { try { return JSON.parse(fs.readFileSync(path.join(this.root, 'experimental.json'), 'utf8')).enabled === true; } catch { return this.fixture === true; } }
-  setExperimental(value) { if (typeof value !== 'boolean') throw new Error('PROVIDER_ACTION_INVALID'); fs.mkdirSync(this.root, { recursive: true }); fs.writeFileSync(path.join(this.root, 'experimental.json'), JSON.stringify({ enabled: value })); this.notify(); return this.state(); }
+  setExperimental(value) { if (typeof value !== 'boolean') throw new Error('PROVIDER_ACTION_INVALID'); require('../m1/fs-atomic').writeJsonAtomic(path.join(this.root, 'experimental.json'), { enabled: value }); this.notify(); return this.state(); }
   // A new connection only; one the person already has keeps working.
   allowed(adapter, id) { if (id === null && Object.hasOwn(routes, adapter) && experimental(routes[adapter]) && !this.experimentalEnabled()) throw new Error('PROVIDER_EXPERIMENTAL_OFF'); }
   notify() { this.schedulePassive(); if (!this.closed) this.changed(); }
@@ -116,7 +116,7 @@ class ProviderQuotaService {
     try {
       const contents = JSON.stringify({ schemaVersion: 'ProviderQuotaCacheV1', connections: rows.map(({ id, adapter, alias, quota }) => ({ id, adapter, alias, quota })) });
       if (Buffer.byteLength(contents) > CACHE_LIMIT) throw Error('PROVIDER_STORAGE_FAILED');
-      const temporary = own(this.root, this.file + '.tmp'); fs.writeFileSync(temporary, contents, { mode: 0o600 }); fs.renameSync(temporary, this.file);
+      require('../m1/fs-atomic').writeTextAtomic(this.file, contents, { guard: p => own(this.root, p) });
     }
     catch (cause) { throw new Error('PROVIDER_STORAGE_FAILED', { cause }); }
   }

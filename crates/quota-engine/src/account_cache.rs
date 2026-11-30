@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
-    fmt,
-    fs::{self, File},
-    io::{self, Read, Write},
+    fmt, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -376,37 +375,4 @@ fn read_legacy_json(file: &Path, limit: usize) -> Result<Option<Value>, CacheErr
         .transpose()
 }
 
-pub(crate) fn read_bounded(file: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
-    for path in file.ancestors().filter(|part| !part.as_os_str().is_empty()) {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if metadata.file_type().is_symlink() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-        }
-    }
-    let handle = match File::open(file) {
-        Ok(handle) => handle,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let metadata = handle.metadata()?;
-    if !metadata.is_file() || metadata.len() > limit as u64 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = Vec::new();
-    handle.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(Some(bytes))
-}
+pub(crate) use usage_engine::fs_safe::read_bounded_bytes as read_bounded;

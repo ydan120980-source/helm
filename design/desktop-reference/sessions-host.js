@@ -27,13 +27,13 @@
   try{state.labels=await bridge.setSessionLabel(key,patch)||{};publish();return true;}catch{toast(patch.alias!==undefined?'保存会话名称失败':patch.group!==undefined?'保存分组失败':'置顶失败');return false;}
  }
  // The reading view (SESSIONS-READER-20261101.md): one session at a time, read from its file on request, never kept here.
- // Agents with a conversation reader (src/m1/transcript.js READERS).
- const READABLE=new Set(['codex','claude','opencode','mimo','zcode','gemini','deepseek','antigravity','copilot','cline','pi','continue','kilo','qwen','kimi','cursor','workbuddy','qoder']);
+ // Agents with a conversation reader derive from the canonical built-in agent catalogue.
+ const isReadable=agent=>Boolean(window.agentCatalog?.isBuiltin?.(agent));
  // Several conversations may be open side by side (UI-SESSIONS-MULTI-20261102.md); each keeps its place when another closes.
  const MAX_ALSO=2,target=(session,slot)=>({key:session.key,slot,agent:session.agent,name:session.name||session.title||null,project:session.project||null,start:session.start,end:session.end,find:typeof session.find==='string'?session.find.slice(0,120):null,file:typeof session.file==='string'?session.file:null});let slots=0;
- function read(session){if(!session||!READABLE.has(session.agent)){state.reading=null;state.also=[];publish();return;}state.also=state.also.filter(pane=>pane.key!==session.key);state.reading=target(session,state.reading?.slot??0);publish();}
- function readAlso(session){if(!state.reading||!READABLE.has(session?.agent)||state.reading.key===session.key||state.also.some(pane=>pane.key===session.key)||state.also.length>=MAX_ALSO)return;state.also=[...state.also,target(session,++slots)];publish();}
- function readInSlot(slot,session){if(!READABLE.has(session?.agent)||state.reading?.key===session.key||state.also.some(pane=>pane.key===session.key))return;if(state.reading?.slot===slot)state.reading=target(session,slot);else state.also=state.also.map(pane=>pane.slot===slot?target(session,slot):pane);publish();}
+ function read(session){if(!session||!isReadable(session.agent)){state.reading=null;state.also=[];publish();return;}state.also=state.also.filter(pane=>pane.key!==session.key);state.reading=target(session,state.reading?.slot??0);publish();}
+ function readAlso(session){if(!state.reading||!isReadable(session?.agent)||state.reading.key===session.key||state.also.some(pane=>pane.key===session.key)||state.also.length>=MAX_ALSO)return;state.also=[...state.also,target(session,++slots)];publish();}
+ function readInSlot(slot,session){if(!isReadable(session?.agent)||state.reading?.key===session.key||state.also.some(pane=>pane.key===session.key))return;if(state.reading?.slot===slot)state.reading=target(session,slot);else state.also=state.also.map(pane=>pane.slot===slot?target(session,slot):pane);publish();}
  function closePane(key){if(state.reading?.key===key){const [next,...rest]=state.also;state.reading=next??null;state.also=next?rest:[];}else state.also=state.also.filter(pane=>pane.key!==key);publish();}
  function compare(keys){state.compare=Array.isArray(keys)&&keys.length?keys.slice(0,2):null;publish();}
  // Figures of a conversation for a comparison: read when asked, no text of the conversation, not kept here.
@@ -92,7 +92,7 @@
  async function copyResume(key){if(!bridge){toast('界面预览不复制命令；桌面应用里会把恢复命令复制到剪贴板。');return false;}try{await bridge.copyResume(key);toast('已复制恢复命令，粘贴到 PowerShell 里执行即可回到该会话。');return true;}catch{toast('无法生成这个会话的恢复命令。');return false;}}
  // Other pages open the sessions page on an Agent and range; the page may mount after the request.
  function drillDown(agent='all',range='today',query=null){state.drill={agent,range,query:typeof query==='string'?query.slice(0,120):null,seq:++drills};publish();}
- window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:agent=>READABLE.has(agent),transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly});
+ window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly});
  // The pre-migration reader kept for the widgets, the usage page and the home page (list/loaded/reload/count).
  window.sessionsUi=Object.freeze({count,reload:load,drillDown,list:()=>state.list,get loaded(){return Boolean(state.list);}});
  window.addEventListener('ui-view-change',event=>{if(event.detail==='sessions')void load(state.range,false);});

@@ -3455,6 +3455,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "project-workspace"
+version = "0.1.8"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3542,7 +3554,7 @@ dependencies = [
 
 [[package]]
 name = "quota-engine"
-version = "0.1.0"
+version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3570,6 +3582,7 @@ name = "quotadock-desktop"
 version = "0.1.8"
 dependencies = [
  "mimalloc",
+ "project-workspace",
  "quota-engine",
  "reqwest 0.13.5",
  "serde",
@@ -5609,7 +5622,7 @@ dependencies = [
 
 [[package]]
 name = "usage-engine"
-version = "0.1.0"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -5620,6 +5633,7 @@ dependencies = [
  "indexmap 2.14.2",
  "num-bigint",
  "num-traits",
+ "project-workspace",
  "rand 0.8.8",
  "regex",
  "rusqlite",

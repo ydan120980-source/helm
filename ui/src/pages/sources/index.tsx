@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconPlus, IconRefresh } from "@tabler/icons-react";
-import { Badge, Banner, Button, Card, Disclosure, EmptyState, IconButton, PageHeader, SectionHeader, Segmented, Switch } from "@ui/kit";
+import { Badge, Banner, Button, Card, Disclosure, EmptyState, IconButton, PageHeader, SectionHeader, Segmented, Switch, compactTokens } from "@ui/kit";
 import { showView, sourcesModel, useSourcesHost, useViewActive, type SourceReadStatus } from "@ui/data";
 import { useInsightsHost, type AttentionItem } from "@ui/data/insights-host";
 import { useUsage } from "@ui/data/widget-data";
@@ -11,7 +11,7 @@ import { SourceCard } from "./source-card";
 const kinds = [["all", "全部"], ["sources", "来源"], ["cost", "费用"], ["sessions", "会话"], ["budget", "预算"]] as const;
 const SHOWN = 6;
 
-const compact = (value: number) => value >= 1e9 ? (value / 1e9).toFixed(1) + "B" : value >= 1e6 ? (value / 1e6).toFixed(1) + "M" : value >= 1e3 ? (value / 1e3).toFixed(1) + "K" : String(value);
+const compact = (value: number) => compactTokens(value);
 const DAYS = 14;
 
 /** One item that belongs to no card, or any item when the whole list is opened. */

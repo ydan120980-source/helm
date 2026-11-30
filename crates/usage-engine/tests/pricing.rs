@@ -315,10 +315,17 @@ fn cache_write_1h_and_service_tier_multiplier_match_js() {
     assert!(perf.get("e2eMs").is_none());
     usage_engine::aggregate::add_perf(
         &mut perf,
+        &json!({"durationMs": 1800, "firstTokenMs": 900, "output": 120}),
+    );
+    assert!(perf.get("decodeMs").is_none(), "sub-second decode span (<1000ms) must be excluded");
+    assert_eq!(perf["e2eMs"], json!(1800.0));
+    let mut perf_full = serde_json::Map::new();
+    usage_engine::aggregate::add_perf(
+        &mut perf_full,
         &json!({"durationMs": 4000, "firstTokenMs": 1000, "output": 120}),
     );
-    assert_eq!(perf["decodeMs"], json!(3000.0));
-    assert_eq!(perf["e2eMs"], json!(4000.0));
+    assert_eq!(perf_full["decodeMs"], json!(3000.0));
+    assert_eq!(perf_full["e2eMs"], json!(4000.0));
     let mut tier_pricing = usage_engine::valuation::Pricing::new(
         json!({}),
         json!({

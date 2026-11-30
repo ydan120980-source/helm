@@ -4,6 +4,9 @@ export interface DisplayValues {
   usd(value: number): string;
   cost(lower: T.NullableNumber | undefined, upper?: T.NullableNumber, coverage?: T.NullableNumber): { text: string; lower: T.NullableNumber; upper: T.NullableNumber; partial: boolean };
   reset(date: string, now?: number): string;
+  mergePerf(rows: { perf?: T.PerfCounters }[] | null | undefined): T.PerfCounters;
+  formatPerf(perf: T.PerfCounters | null | undefined): T.PerfView | null;
+  formatTps(rate: T.NullableNumber | undefined): string | null;
 }
 export interface PricingLabels { REASONS: Readonly<Record<string, string>>; CAUSES: Readonly<Record<string, string>>; FIXABLE: readonly string[]; remediation(reason: string, cause?: string): { summary: string; steps: string[] } }
 export interface ModelStats { tokens?: number; pricedTokens?: number; agents?: string[]; unpricedAgents?: Record<string, number>; reasons?: Record<string, number>; unpriced?: Record<string, number>; incomplete?: Record<string, number> }

@@ -17,37 +17,7 @@
   const monthLabel = (month, year = data.today().slice(0, 4)) => { const [y, m] = month.split('-'); return (y === year ? '' : y + ' 年 ') + Number(m) + ' 月'; };
   const KINDS = ['input', 'output', 'read', 'write'];
   const PART_NAMES = { inputUncached: ['输入', '未缓存'], output: ['输出', '含推理'], cacheRead: ['缓存读取', ''], cacheWrite: ['缓存写入', ''] };
-  const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
-  function mergePerf(rows) {
-    const out = {};
-    for (const row of rows || []) {
-      const src = row?.perf;
-      if (!src || typeof src !== 'object') continue;
-      for (const k of PERF_FIELDS) {
-        const v = src[k];
-        if (Number.isFinite(v) && v > 0) out[k] = (out[k] || 0) + v;
-      }
-    }
-    return out;
-  }
-  function formatPerf(perf) {
-    if (!perf || typeof perf !== 'object') return null;
-    const rateText = r => '≈ ' + (r >= 1 ? Math.round(r).toLocaleString('en-US') : r.toFixed(1)) + ' tok/s';
-    const decodeRate = perf.decodeOutputTokens > 0 && perf.decodeMs > 0 ? perf.decodeOutputTokens / (perf.decodeMs / 1000) : null;
-    const e2eRate = perf.e2eOutputTokens > 0 && perf.e2eMs > 0 ? perf.e2eOutputTokens / (perf.e2eMs / 1000) : null;
-    const rate = decodeRate !== null ? decodeRate : e2eRate;
-    const speed = rate === null ? null : rateText(rate);
-    const speedKind = decodeRate !== null ? 'decode' : e2eRate !== null ? 'e2e' : null;
-    const decodeSpeed = decodeRate === null ? null : rateText(decodeRate);
-    const e2eSpeed = e2eRate === null ? null : rateText(e2eRate);
-    const fmtMs = ms => ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's';
-    const ttftMs = perf.firstTokenMs > 0 && perf.firstTokenRecords > 0 ? perf.firstTokenMs / perf.firstTokenRecords : null;
-    const durationMs = perf.durationMs > 0 && perf.durationRecords > 0 ? perf.durationMs / perf.durationRecords : null;
-    const ttft = ttftMs === null ? null : fmtMs(ttftMs);
-    const duration = durationMs === null ? null : fmtMs(durationMs);
-    if (speed === null && ttft === null && duration === null) return null;
-    return { speed, speedKind, decodeSpeed, e2eSpeed, ttft, duration, rate, decodeRate, e2eRate, ttftMs, durationMs };
-  }
+  const { mergePerf, formatPerf } = globals.displayValues;
 
   // The range and its comparable earlier window: a preset (same rule as the usage page's) or one month.
   const md = date => Number(date.slice(5, 7)) + '/' + Number(date.slice(8));

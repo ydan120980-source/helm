@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UnknownLabel } from "@ui/kit/surfaces";
 import { AgentMark, Badge, Breakdown, Combobox, CopyButton, LabelRow, LineChart, Marquee, Sheet, StatusDot, Switch, TextField, Value, type BreakdownPart, type ChartTone } from "@ui/kit";
 import { useSessionsHost, type SessionGroup, type SessionRow, type SessionsViewModel } from "@ui/data";
-import { PerformanceCard } from "../perf-card";
+import { PerformanceCard, speedMeta, speedTooltip } from "../perf-card";
 import { CostAmount } from "../cost/amount";
 import { Part } from "../cost/detail";
 import { FolderAction, ReadAction, ResumeAction } from "./actions";
@@ -123,7 +123,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
             <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-micro text-muted-foreground tabular-nums">
               {m.output ? <span>{"输出 "}{m.output}</span> : null}
               {m.cacheRate ? <span>{"命中 "}{m.cacheRate}</span> : null}
-              {m.perf?.speed ? <span>{m.perf.speed}</span> : null}
+              {m.perf?.speed ? <span title={speedTooltip(m.perf)}>{m.perf.speed}{speedMeta(m.perf).tag ? " " + speedMeta(m.perf).tag : ""}</span> : null}
               {m.perf?.ttft ? <span>{"首字 "}{m.perf.ttft}</span> : null}
               {m.perf?.duration ? <span>{"耗时 "}{m.perf.duration}</span> : null}
             </div>
@@ -139,7 +139,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
               <span>{m.records}{" 条记录"}</span>
               {m.output ? <span>{"输出 "}{m.output}</span> : null}
               {m.cacheRate ? <span>{"缓存命中 "}{m.cacheRate}</span> : null}
-              {m.perf?.speed ? <span>{"速度 "}{m.perf.speed}</span> : null}
+              {m.perf?.speed ? <span title={speedTooltip(m.perf)}>{speedMeta(m.perf).label}{" "}{m.perf.speed}</span> : null}
               {m.perf?.ttft ? <span>{"首字 "}{m.perf.ttft}</span> : null}
               {m.perf?.duration ? <span>{"耗时 "}{m.perf.duration}</span> : null}
             </div>

@@ -1,17 +1,17 @@
 use crate::{
     normalize::truthy,
-    transcript::{ReaderError, TranscriptControl},
     transcript_changes::antigravity_created_path,
     transcript_events::{array, string, RowEvents},
     transcript_lines::{JsonlReader, LineSpan},
+    transcript_model::{Format, ReaderError, TranscriptControl},
     transcript_more,
-    transcript_sources::{Format, Source},
 };
 use indexmap::IndexMap;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ops::ControlFlow,
+    path::Path,
 };
 
 #[derive(Clone, Copy)]
@@ -56,7 +56,8 @@ impl Plan {
     pub fn read(
         &self,
         index: usize,
-        source: &Source,
+        path: &Path,
+        decode_row: impl FnOnce(&Value) -> RowEvents,
         reader: &mut JsonlReader,
         cache: &mut Option<(LineSpan, Value)>,
         control: &TranscriptControl<'_>,
@@ -77,7 +78,7 @@ impl Plan {
             return Ok(transcript_more::antigravity_pending(row));
         }
         let Some(links) = self.links.get(&index) else {
-            return Ok(source.row(row));
+            return Ok(decode_row(row));
         };
         let read = |reader: &mut JsonlReader, reference: Option<RowRef>| {
             reference
@@ -119,7 +120,7 @@ impl Plan {
                     row,
                     call.as_ref(),
                     call.as_ref(),
-                    Some(&source.path),
+                    Some(path),
                 ));
             }
             _ => read(reader, links.written)?,
@@ -128,7 +129,7 @@ impl Plan {
             row,
             call.as_ref(),
             written.as_ref(),
-            Some(&source.path),
+            Some(path),
         ))
     }
 }

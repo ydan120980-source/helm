@@ -5,7 +5,6 @@ use crate::normalize::{normalize, number, scalar_string};
 use crate::parsed::Parsed;
 use crate::pathx as path;
 use crate::policy::{mtime_ms, Audit};
-use crate::project_workspace;
 use crate::sessions::observe;
 use crate::sqlite_memory::{query, read_database};
 use regex::Regex;

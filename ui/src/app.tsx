@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { IconBrandGithub, IconCloudUpload, IconCommand, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
+import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
 import { Segmented } from "@ui/kit";
 import { useShell, viewNames } from "./app-store";
 import { Navigation, QuotaFilters } from "./app-navigation";
@@ -17,8 +17,15 @@ import { SessionsPage } from "./pages/sessions";
 import { SourcesPage } from "./pages/sources";
 import { QuickSwitch } from "./pages/sessions/quick-switch";
 import { githubActions, useGithub } from "./data/github-host";
-import { projectNavigation } from "./data/project-host";
+import { projectNavigation, useProjectSelection } from "./data/project-host";
 import { updateActions, useUpdate } from "./data/update-host";
+import {
+  RightUtilityRail,
+  SidebarWorkspace,
+  defaultLensForView,
+  type SummaryLens,
+} from "./shell-extras";
+import type { ViewName } from "./data/types";
 
 const Quota = memo(QuotaPage), AfterQuota = memo(QuotaAfter), Stats = memo(StatsPage), Projects = memo(ProjectsPage);
 const Sessions = memo(SessionsPage), Sources = memo(SourcesPage), Settings = memo(SettingsPage);
@@ -52,19 +59,62 @@ function Brand() {
  * and directly composes the pages. data-ui-root below is a CSS scope only. */
 export function App() {
   const state = useShell(), shell = useShellBehavior(state.view, state.ready, state.dark), collection = useCollection(state.ready);
+  const projectSel = useProjectSelection();
+  const [summaryLens, setSummaryLens] = useState<SummaryLens | null>(null);
+  useEffect(() => { setSummaryLens(null); }, [state.view]);
   const lastSummaryView = useRef(state.view);
   if (state.view !== "settings" && state.view !== "projects") lastSummaryView.current = state.view;
-  const activeSummaryView = (state.view === "settings" || state.view === "projects") ? lastSummaryView.current : state.view;
+  const baseSummaryView = (state.view === "settings" || state.view === "projects") ? lastSummaryView.current : state.view;
+  const activeSummaryView = summaryLens ?? baseSummaryView;
   // The sidebar and page commit immediately. Keep previous summary content visible until the
   // next view finishes preparing so switching views never flashes an empty panel.
-  const summaryView = useDeferredValue(activeSummaryView);
+  const deferredSummaryView = useDeferredValue(activeSummaryView);
   const summaryOpen = shell.dock || shell.float;
+  const wasSummaryOpen = useRef(summaryOpen);
+  const summaryView = wasSummaryOpen.current ? deferredSummaryView : activeSummaryView;
+  const summaryAnimateSwitch = wasSummaryOpen.current && summaryOpen;
+  useEffect(() => { wasSummaryOpen.current = summaryOpen; }, [summaryOpen]);
+  const summaryScrollRef = useRef<HTMLDivElement>(null);
+  const activeRailLens = summaryLens ?? defaultLensForView(state.view);
+  const activeProjectName = projectSel.projects.find(p => p.id === projectSel.selectedId)?.name ?? null;
+  const handleSelectLens = (lens: SummaryLens, targetView: ViewName) => {
+    if (!shell.summaryOffered) {
+      shell.navigate(targetView);
+      return;
+    }
+    const pageDefault = defaultLensForView(state.view);
+    if (!summaryOpen) {
+      setSummaryLens(lens === pageDefault ? null : lens);
+      shell.setSummaryOpen(true);
+      return;
+    }
+    if (activeRailLens === lens) {
+      shell.setSummaryOpen(false);
+      return;
+    }
+    setSummaryLens(lens === pageDefault ? null : lens);
+  };
+  const handleQuickRefresh = () => {
+    if (state.view === "quota") { void window.quotaUi?.refreshAll(); return; }
+    if (state.view === "sources") { void window.sourcesHost?.load(true); void window.usageHost?.refresh?.(); return; }
+    if (state.view === "sessions") { void window.usageHost?.refresh?.(); void window.sessionsHost?.load(); return; }
+    if (state.view === "projects") { void projectNavigation.refreshList(); window.dispatchEvent(new Event("projects-refresh-request")); return; }
+    void window.usageHost?.refresh?.();
+  };
+  const handleQuickExport = () => {
+    if (window.settingsUi?.openExport) { window.settingsUi.openExport(); return; }
+    shell.navigate("settings");
+  };
   useEffect(() => {
-    if (shell.float && state.view !== "settings" && state.view !== "projects" && summaryView === state.view) {
+    if (shell.float && shell.summaryOffered && summaryView === activeSummaryView) {
       document.querySelector<HTMLElement>('#summaryPanel button, #summaryPanel [href], #summaryPanel [tabindex]:not([tabindex="-1"])')?.focus();
     }
-  }, [shell.float, state.view, summaryView]);
+  }, [shell.float, shell.summaryOffered, summaryView, activeSummaryView]);
   const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    if (summaryScrollRef.current) summaryScrollRef.current.scrollTop = 0;
+    setScrolled(false);
+  }, [summaryView]);
   const githubState = useGithub().state;
   const github = githubState.connection, ghSync = githubState.sync;
   const bound = github.status === "connected" || github.status === "expired";
@@ -131,10 +181,8 @@ export function App() {
             ? "已是最新版本"
             : "检查应用更新";
   const sidebarSub = bound && github.login
-    ? "@" + github.login + (ghSync.enabled ? " · 已开启同步" : "")
-    : pulse.cost !== "—"
-      ? "今日 " + pulse.cost
-      : "快捷中心";
+    ? "@" + github.login + (github.status === "expired" ? " · 需重新授权" : "")
+    : "本地账户";
 
   const theme = <button id="theme" className={shell.integrated ? "icon-button window-icon" : "icon-button"} aria-label={state.dark ? "切换浅色外观" : "切换深色外观"}
     onClick={() => window.settingsHost?.theme.set(state.dark ? "light" : "dark")}><Image name={state.dark ? "moon" : "sun"} /></button>;
@@ -148,7 +196,7 @@ export function App() {
         title={shell.collapsed ? "展开侧栏 (Ctrl+B)" : "收起侧栏 (Ctrl+B)"} onClick={shell.toggleSidebar}><Image name="layout-sidebar" /></button>
       <button id="windowBack" className="window-icon" aria-label="后退" title="后退 (Alt+←)" disabled={shell.historyIndex === 0} onClick={() => shell.travel(-1)}><Image name="arrow-left" /></button>
       <button id="windowForward" className="window-icon" aria-label="前进" title="前进 (Alt+→)" disabled={shell.historyIndex === shell.historyLength - 1} onClick={() => shell.travel(1)}><Image name="arrow-right" /></button>
-      <span className="window-title shell-crumb"><span className="shell-crumb-app">Helm</span><span aria-hidden="true" className="shell-crumb-sep">/</span><span id="windowPage">{state.view === "stats" ? "统计 · " + (state.statsTab === "cost" ? "费用" : state.statsTab === "logs" ? "请求日志" : "用量") : viewNames[state.view]}</span></span>
+      <span className="window-title shell-crumb"><span className="shell-crumb-app">Helm</span><span aria-hidden="true" className="shell-crumb-sep">/</span><span id="windowPage">{state.view === "stats" ? "统计 · " + (state.statsTab === "cost" ? "费用" : state.statsTab === "logs" ? "请求日志" : "用量") : state.view === "projects" && activeProjectName ? "项目 · " + activeProjectName : viewNames[state.view]}</span></span>
       <span id="titlebarPageStart" className="titlebar-page" data-ui-root="" />
       <div className="titlebar-tools">
         <span className="titlebar-readout" data-ui-root="" data-page-root="title-readout">{state.ready ? <Readout /> : null}</span>
@@ -160,7 +208,7 @@ export function App() {
         <button id="windowMenu" className="window-icon" aria-label="更多操作" title="更多操作" onClick={() => { void window.windowBridge?.menu("app").catch(() => {}); }}><Image name="dots" /></button>
         <span id="titlebarPageEnd" className="titlebar-page" data-ui-root="" />
         <button id="windowSummary" className="window-icon window-summary" aria-label={shell.attention.count ? "概要 · " + shell.attention.label : "概要"} aria-pressed={shell.dock || shell.float} aria-keyshortcuts="Control+Shift+B"
-          aria-controls="summaryPanel" title={(shell.dock || shell.float ? "隐藏概要" : "显示概要") + " (Ctrl+Shift+B)"} hidden={!shell.integrated || !shell.summaryOffered} onClick={shell.toggleSummary}>
+          aria-controls="summaryPanel" title={(shell.dock || shell.float ? "隐藏概要" : "显示概要") + " (Ctrl+Shift+B)"} hidden={!shell.integrated || !shell.summaryOffered} onClick={() => { if (!summaryOpen) setSummaryLens(null); shell.toggleSummary(); }}>
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" stroke="currentColor" strokeWidth="1.5" /><path className="window-summary-pane" d="M9.5 3.5h2.25A1.75 1.75 0 0 1 13.5 5.25v5.5a1.75 1.75 0 0 1-1.75 1.75H9.5z" fill="currentColor" /></svg>
           <span className="window-summary-label">概要</span><span className="window-badge" hidden={!shell.attention.count} /></button>
       </div>
@@ -168,6 +216,7 @@ export function App() {
     <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
       <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
       <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={shell.navigate} />
+      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={shell.navigate} /> : null}
       <div className="top-actions" ref={accountAnchorRef}>
         <AnimatePresence>
           {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
@@ -181,8 +230,8 @@ export function App() {
               </span>
               <span className="sidebar-account-meta">
                 <strong>{profile.name}</strong>
-                <span title={bound && github.login ? "@" + github.login + " · GitHub" : "本地账户"}>
-                  {bound && github.login ? "@" + github.login + (github.status === "expired" ? " · 需重新授权" : " · GitHub") : "本地账户"}
+                <span data-warn={bound && github.status === "expired" ? "true" : undefined} title={sidebarSub}>
+                  {sidebarSub}
                 </span>
               </span>
               <button type="button" className="sidebar-hub-link" onClick={openAccountSettings}>
@@ -200,49 +249,50 @@ export function App() {
                 <strong>{pulse.cost}</strong>
               </span>
             </button>
-            <div className="sidebar-account-divider" role="separator" />
-            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
-              <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
-              <span className="sidebar-account-label">刷新本地采集</span>
-              <span className="sidebar-account-count">{status?.[0] === "busy" ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
-            </button>
-            {bound && ghSync.enabled && ghSync.repository ? (
-              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
-                <span className="sidebar-account-icon" aria-hidden="true"><IconCloudUpload size={15} stroke={1.75} /></span>
-                <span className="sidebar-account-label">{ghSync.status === "syncing" ? "正在同步…" : "同步到私有仓库"}</span>
-                <span className="sidebar-account-count">{ghSync.status === "ok" ? "已同步" : ghSync.status === "error" ? "失败" : ""}</span>
+            <div className="sidebar-hub-actions">
+              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
+                <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
+                <span className="sidebar-account-label">刷新本地采集</span>
+                <span className="sidebar-account-count">{status?.[0] === "busy" ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
               </button>
-            ) : null}
-            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
-              setAccountMenuOpen(false);
-              if (bound) {
-                projectNavigation.setTab("github");
-                shell.navigate("projects");
-              } else {
-                openAccountSettings();
-              }
-            }}>
-              <span className="sidebar-account-icon" aria-hidden="true"><IconBrandGithub size={15} stroke={1.75} /></span>
-              <span className="sidebar-account-label">{bound ? "GitHub 仓库维护" : "连接 GitHub 账号"}</span>
-              {bound && githubState.repoCatalog ? <span className="sidebar-account-count">{githubState.repoCatalog.length + " 仓库"}</span> : null}
-            </button>
-            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
-              if (updateState.status === "downloaded") { setAccountMenuOpen(false); void updateActions.install(); }
-              else if (updateState.status === "available") { openAboutSettings(); }
-              else { openAboutSettings(); void updateActions.check(); }
-            }}>
-              <span className="sidebar-account-icon" aria-hidden="true"><IconDownload size={15} stroke={1.75} /></span>
-              <span className="sidebar-account-label">{updateLabel}</span>
-              {updateHasNotice ? <span className="sidebar-account-count" data-warn="true">新版本</span> : <span className="sidebar-account-shortcut">{updateState.current ?? ""}</span>}
-            </button>
-            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); window.dispatchEvent(new Event("quick-switch")); }}>
-              <span className="sidebar-account-icon" aria-hidden="true"><IconCommand size={15} stroke={1.75} /></span>
-              <span className="sidebar-account-label">快速切换</span>
-              <span className="sidebar-account-shortcut">Ctrl+K</span>
-            </button>
+              {bound && ghSync.enabled && ghSync.repository ? (
+                <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
+                  <span className="sidebar-account-icon" aria-hidden="true"><IconCloudUpload size={15} stroke={1.75} /></span>
+                  <span className="sidebar-account-label">{ghSync.status === "syncing" ? "正在同步…" : "同步到私有仓库"}</span>
+                  <span className="sidebar-account-count">{ghSync.status === "ok" ? "已同步" : ghSync.status === "error" ? "失败" : ""}</span>
+                </button>
+              ) : null}
+              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+                setAccountMenuOpen(false);
+                if (bound) {
+                  projectNavigation.setTab("github");
+                  shell.navigate("projects");
+                } else {
+                  openAccountSettings();
+                }
+              }}>
+                <span className="sidebar-account-icon" aria-hidden="true"><IconBrandGithub size={15} stroke={1.75} /></span>
+                <span className="sidebar-account-label">{bound ? "GitHub 仓库维护" : "连接 GitHub 账号"}</span>
+                {bound && githubState.repoCatalog ? <span className="sidebar-account-count">{githubState.repoCatalog.length + " 仓库"}</span> : null}
+              </button>
+              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+                if (updateState.status === "downloaded") { setAccountMenuOpen(false); void updateActions.install(); }
+                else if (updateState.status === "available") { openAboutSettings(); }
+                else { openAboutSettings(); void updateActions.check(); }
+              }}>
+                <span className="sidebar-account-icon" aria-hidden="true"><IconDownload size={15} stroke={1.75} /></span>
+                <span className="sidebar-account-label">{updateLabel}</span>
+                {updateHasNotice ? <span className="sidebar-account-count" data-warn="true">新版本</span> : <span className="sidebar-account-shortcut">{updateState.current ?? ""}</span>}
+              </button>
+              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); editProfile(); }}>
+                <span className="sidebar-account-icon" aria-hidden="true"><IconPencil size={15} stroke={1.75} /></span>
+                <span className="sidebar-account-label">自定义资料</span>
+              </button>
+            </div>
             <div className="sidebar-account-divider" role="separator" />
             <div className="sidebar-hub-theme-wrap" data-ui-root="">
               <Segmented
+                size="compact"
                 value={themePref}
                 onChange={next => setTheme(next as "light" | "dark" | "system")}
                 aria-label="外观主题"
@@ -253,11 +303,6 @@ export function App() {
                 ]}
               />
             </div>
-            <div className="sidebar-account-divider" role="separator" />
-            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); editProfile(); }}>
-              <span className="sidebar-account-icon" aria-hidden="true"><IconPencil size={15} stroke={1.75} /></span>
-              <span className="sidebar-account-label">自定义资料</span>
-            </button>
           </motion.div> : null}
         </AnimatePresence>
         <div className="sidebar-profile" data-open={accountMenuOpen ? "true" : undefined} onClick={() => setAccountMenuOpen(open => !open)}>
@@ -266,11 +311,11 @@ export function App() {
             {updateHasNotice ? <i className="sidebar-avatar-dot" aria-hidden="true" /> : null}
           </button>
           <div className="sidebar-identity">
-            <strong id="profileName">{profile.name}</strong>
-            <span className="sidebar-identity-sub">{sidebarSub}</span>
+            <strong id="profileName" title={profile.name}>{profile.name}</strong>
             <p id="profileBio" hidden>{profile.bio}</p>
             <p className="profile-meta" hidden>历史覆盖 <span id="historyStart">{state.historyStart}</span><span>·</span><span id="updated">{state.updated}</span></p>
           </div>
+          <span className="sidebar-profile-dots" aria-hidden="true"><IconDots size={15} stroke={1.75} /></span>
           <button id="editProfile" className="icon-button profile-edit" aria-label="编辑资料" title="自定义资料" onClick={event => { event.stopPropagation(); setAccountMenuOpen(false); editProfile(); }}><Image name="pencil" /></button>
         </div>
         {!shell.integrated ? <>{badge}{theme}</> : null}
@@ -293,7 +338,8 @@ export function App() {
       <footer hidden><span>Helm · 本地 AI Agent 工作台</span><span id="collectionState">{state.collectionState}</span></footer>
     </main>
     <div id="panelFrame" className="panel-frame" aria-hidden="true" />
-    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen} onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative" data-ui-root="" data-page-root="widgets">{state.ready ? <Summary view={summaryView} /> : null}</div></aside>
+    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen}><div ref={summaryScrollRef} className="summary-panel-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative flex min-h-full flex-col" data-ui-root="" data-page-root="widgets">{state.ready ? <Summary view={summaryView} animateSwitch={summaryAnimateSwitch} /> : null}</div></div></aside>
+    {state.ready ? <RightUtilityRail visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} collectionBusy={Boolean(collection?.collecting)} collectionCheckedAt={collection?.checkedAt ?? null} onSelectLens={handleSelectLens} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
     <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
   </>;
 }

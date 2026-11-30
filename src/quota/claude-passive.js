@@ -1,7 +1,8 @@
 'use strict';
-const fs = require('node:fs'), path = require('node:path'), { randomUUID } = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path');
 const { projectResources, instant } = require('./resource-contract');
 const { own } = require('./agent-install-engine');
+const { writeJsonAtomic } = require('../m1/fs-atomic');
 function projectClaude(raw, observedAt) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !instant(observedAt)) throw new Error('PROVIDER_RESPONSE_INVALID');
   const limits = raw.rate_limits, windows = [];
@@ -30,7 +31,7 @@ function writeSnapshot(root, id, raw, now = Date.now()) {
   const project=provider==='claude'?projectClaude:require('./antigravity-passive').projectAntigravity;
   const quota = project(raw, new Date(now).toISOString());
   try { const old = readSnapshot(root, id,provider), sameTime = project(raw, old.fetchedAt); if (JSON.stringify(old) === JSON.stringify(sameTime)) return old; } catch { /* First observation or a previous invalid projection. */ }
-  const file = own(root, path.join(root, 'incoming', id + '.json')); fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = own(root, file + '.' + randomUUID() + '.tmp'); fs.writeFileSync(temporary, JSON.stringify(quota), { flag: 'wx', mode: 0o600 }); fs.renameSync(temporary, file); return quota;
+  const file = own(root, path.join(root, 'incoming', id + '.json'));
+  writeJsonAtomic(file, quota, { guard: p => own(root, p) }); return quota;
 }
 module.exports = { projectClaude, readSnapshot, writeSnapshot };

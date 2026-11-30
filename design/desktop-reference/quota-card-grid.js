@@ -44,11 +44,10 @@
   // An estimate, labelled as one: the share of quota left against the share of time left, once a
   // tenth of the window has passed. It never colours usage as good or bad.
   function pace(item) {return model.pace(item);}
-  // What a card is called: the short name where the catalogue's is long; all cards show their titles cleanly.
-  const CARD_NAMES = { deepseek: 'DeepSeek', copilot: 'Copilot' };
+  // Card short names and dark-mode mark tones come from the canonical agent catalogue.
+  const CARD_NAMES = window.agentCatalog?.cardNames || {};
   const CASH = { USD: '$', CNY: '¥' };
-  // The same tones the app's other marks take (kit/data-display.tsx), so a black mark reads on a dark card.
-  const MARK_TONE = { claude: ' ff-mark-claude', codex: ' ff-mark-mono', opencode: ' ff-mark-mono', cursor: ' ff-mark-mono', mimo: ' ff-mark-mono', copilot: ' ff-mark-mono', pi: ' ff-mark-mono', continue: ' ff-mark-mono' };
+  const MARK_TONE = window.agentCatalog?.markTone || {};
   const cash = item => item.unit === 'currency' && CASH[item.currency] && known(item.remaining) && item.state !== 'unlimited' ? CASH[item.currency] + decimal(item.remaining, true) : remainingText(item);
   const long = value => value.length > 16 ? ' data-long="more"' : value.length > 9 ? ' data-long' : '';
   const segments = (count, percent) => '<span class="quota-track" aria-hidden="true">' + '<i></i>'.repeat(count) + '</span><span class="quota-fill" aria-hidden="true" style="clip-path:inset(0 ' + (100 - (percent ?? 0)) + '% 0 0)">' + '<i></i>'.repeat(count) + '</span>';

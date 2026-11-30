@@ -4,7 +4,7 @@ import { IconChevronRight } from "@tabler/icons-react";
 import { data, instant, spring, staggerDelay } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
 import { INTERACTIVE } from "./sortable";
-import { chartTone, type ChartTone } from "./charts/tones";
+import { chartTone, hasAgentTone, type ChartTone } from "./charts/tones";
 import { useHoverCard } from "./hover-card";
 
 // The widget sidebar's building blocks (owner decision 2026-10-27,
@@ -15,12 +15,11 @@ import { useHoverCard } from "./hover-card";
 
 export type WidgetColorMode = "agent" | "mono" | "ink";
 export type WidgetSurface = "plain" | "soft" | "tint" | "inv";
-const AGENTS = new Set(["codex", "claude", "cursor", "workbuddy", "antigravity", "deepseek", "gemini", "opencode", "zcode", "mimo", "copilot", "cline", "pi", "continue", "kilo", "qwen", "kimi", "qoder"]);
 
 /** The colour of the index-th series under a colour mode; an unknown Agent falls back to the ramp. */
 export function widgetTone(mode: WidgetColorMode, index: number, agent?: string | null): ChartTone {
   if (mode === "ink") return ("ink:" + (index % 4 + 1)) as ChartTone;
-  if (mode === "agent" && agent && AGENTS.has(agent)) return ("agent:" + agent) as ChartTone;
+  if (mode === "agent" && agent && hasAgentTone(agent)) return ("agent:" + agent) as ChartTone;
   return ("ramp:" + (index % 5 + 1)) as ChartTone;
 }
 
@@ -43,7 +42,7 @@ export function WidgetCard({ type, title, sub, meta, surface = "plain", accent, 
   return <motion.section className={"flex min-w-0 flex-col gap-3 rounded-2xl p-4 text-foreground shadow-card outline-none focus-visible:ring-1 focus-visible:ring-ring" + (onOpen ? " cursor-pointer" : "")} data-widget={type}
     data-widget-open={onOpen ? "" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={open} onKeyDown={key}
     initial={enter} animate={{ opacity: 1, y: 0 }} transition={settle} whileTap={onOpen && full ? pressed : undefined}
-    data-widget-bg={surface} data-widget-accent={accent && AGENTS.has(accent) ? accent : "none"} aria-label={label ?? title}>
+    data-widget-bg={surface} data-widget-accent={accent && hasAgentTone(accent) ? accent : "none"} aria-label={label ?? title}>
     <header className="flex min-h-6 items-center justify-between gap-2">
       <h3 className="flex min-w-0 items-baseline gap-2 truncate text-body font-semibold">{title}{sub ? <span className="truncate text-caption font-normal text-muted-foreground">{sub}</span> : null}</h3>
       {meta ? <div className="flex shrink-0 items-center gap-2 text-caption text-muted-foreground">{meta}</div> : null}

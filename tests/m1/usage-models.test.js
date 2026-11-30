@@ -185,24 +185,25 @@ test('S4 unknown totals stay unknown in model shares, activity cells, hours and 
 test('usage formatPerf keeps streaming and end-to-end rates apart, returning null when unavailable', () => {
   assert.equal(model.formatPerf(null), null);
   assert.equal(model.formatPerf({}), null);
-  // A record with a first token feeds both rates: streaming from that token, end to end
-  // across the whole turn. The headline is the streaming rate.
+  // A record with a first token feeds both rates: end to end is the comparable headline,
+  // while streaming from the first token stays available as the secondary rate.
   assert.deepEqual(model.formatPerf({
     durationMs: 16500, durationRecords: 1, firstTokenMs: 5000, firstTokenRecords: 1,
     decodeMs: 10000, decodeRecords: 1, e2eMs: 16500, e2eRecords: 1,
     decodeOutputTokens: 1800, e2eOutputTokens: 1800,
   }), {
-    speed: '≈ 180 tok/s', speedKind: 'decode', decodeSpeed: '≈ 180 tok/s', e2eSpeed: '≈ 109 tok/s',
-    ttft: '5.0s', duration: '16.5s', rate: 180, decodeRate: 180, e2eRate: 1800 / 16.5, ttftMs: 5000, durationMs: 16500,
+    speed: '≈ 109 tok/s', speedKind: 'e2e', decodeSpeed: '≈ 180 tok/s', e2eSpeed: '≈ 109 tok/s',
+    ttft: '5.0s', duration: '16.5s', rate: 1800 / 16.5, decodeRate: 180, e2eRate: 1800 / 16.5, ttftMs: 5000, durationMs: 16500,
     decodeRecords: 1, e2eRecords: 1, firstTokenRecords: 1, durationRecords: 1,
   });
   const sub = model.formatPerf({
     durationMs: 850, durationRecords: 1, firstTokenMs: 420, firstTokenRecords: 1,
-    decodeMs: 10000, decodeRecords: 1, e2eMs: 850, e2eRecords: 1,
+    decodeMs: 10000, decodeRecords: 1, e2eMs: 10000, e2eRecords: 1,
     decodeOutputTokens: 5, e2eOutputTokens: 5,
   });
   assert.equal(sub.speed, '≈ 0.5 tok/s');
-  assert.equal(sub.speedKind, 'decode');
+  assert.equal(sub.speedKind, 'e2e');
+  assert.equal(sub.decodeSpeed, '≈ 0.5 tok/s');
   assert.equal(sub.ttft, '420ms');
   assert.equal(sub.duration, '850ms');
 });

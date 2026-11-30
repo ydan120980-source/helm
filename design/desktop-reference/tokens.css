@@ -109,10 +109,10 @@
   --category-cache-write: #a5c7f5;
   --category-reasoning: #cbe0fc;
   --heat0: #e8e9eb;
-  --heat1: #713b23;
-  --heat2: #aa5028;
-  --heat3: #d96f34;
-  --heat4: #f2a16c;
+  --heat1: #f3c29e;
+  --heat2: #e8955d;
+  --heat3: #ce713b;
+  --heat4: #914b28;
 
   /* Type: system UI stack, fixed scale. Smallest step is 11px. */
   --ui-font: Inter, 'Noto Sans SC', system-ui, 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
@@ -230,6 +230,7 @@ body.dark {
   --category-cache-write: #3f6496;
   --category-reasoning: #2d496d;
   --heat0: #2c2c2c;
+  --heat1: #914b28; --heat2: #ce713b; --heat3: #e8955d; --heat4: #f3c29e;
   --ticket-shade: rgba(0, 0, 0, .45);
   --series-claude: var(--agent-claude); --series-mimo: var(--agent-mimo); --series-antigravity: var(--agent-antigravity); --series-workbuddy: var(--agent-workbuddy); --series-zcode: var(--agent-zcode); --series-codex: var(--agent-codex); --series-deepseek: var(--agent-deepseek); --series-cursor: var(--agent-cursor); --series-gemini: var(--agent-gemini); --series-opencode: var(--agent-opencode); --series-copilot: var(--agent-copilot); --series-cline: var(--agent-cline); --series-pi: var(--agent-pi); --series-continue: var(--agent-continue); --series-kilo: var(--agent-kilo); --series-qwen: var(--agent-qwen); --series-kimi: var(--agent-kimi); --series-qoder: var(--agent-qoder);
   --series-other: #b9bdc6;
@@ -445,3 +446,13 @@ body.dark {
   --ff-shadow-2-inset: var(--ff-shadow-2);
   --ff-shadow-3-inset: var(--ff-shadow-3);
 }
+
+/* Heatmap palettes live purely in CSS tokens (light = deeper for higher usage; dark = reversed for contrast). */
+body[data-heat-palette='orange'] { --heat1: #f3c29e; --heat2: #e8955d; --heat3: #ce713b; --heat4: #914b28; }
+body.dark[data-heat-palette='orange'] { --heat1: #914b28; --heat2: #ce713b; --heat3: #e8955d; --heat4: #f3c29e; }
+body[data-heat-palette='blue'] { --heat1: #afc8e5; --heat2: #789cc9; --heat3: #506fa7; --heat4: #304d80; }
+body.dark[data-heat-palette='blue'] { --heat1: #304d80; --heat2: #506fa7; --heat3: #789cc9; --heat4: #afc8e5; }
+body[data-heat-palette='green'] { --heat1: #bcd5c3; --heat2: #8cb498; --heat3: #5c8e6c; --heat4: #386349; }
+body.dark[data-heat-palette='green'] { --heat1: #386349; --heat2: #5c8e6c; --heat3: #8cb498; --heat4: #bcd5c3; }
+body[data-heat-palette='mono'] { --heat1: #dadcde; --heat2: #a8adb2; --heat3: #6d747d; --heat4: #333a43; }
+body.dark[data-heat-palette='mono'] { --heat1: #333a43; --heat2: #6d747d; --heat3: #a8adb2; --heat4: #dadcde; }

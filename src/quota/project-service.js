@@ -57,10 +57,7 @@ class ProjectService {
   }
 
   saveManualRoots(list) {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = this.file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify({ projects: list }, null, 2), { mode: 0o600 });
-    fs.renameSync(temp, this.file);
+    require('../m1/fs-atomic').writeJsonAtomic(this.file, { projects: list }, { pretty: true });
   }
 
   async discoverAllGroups() {

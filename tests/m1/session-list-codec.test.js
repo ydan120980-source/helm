@@ -55,14 +55,16 @@ test('fused packed-day selection matches ordinary validation for every numeric f
   const source=list(1),frame=structuredClone(original);source.sessions[0].days[0].knownUsage=value;frame.usage[0]=value;await check(source,frame);
  }
 });
-test('session codec preserves dayPerf, rowPerf, rowModelStats and rejects malformed extensions',async()=>{
+test('session codec preserves dayPerf, rowPerf, rowModelStats, strips legacy outputTokens, and rejects malformed extensions',async()=>{
  const base=list(2);
- base.sessions[0].perf={durationMs:4000,durationRecords:2,firstTokenMs:800,firstTokenRecords:1,decodeMs:3200,decodeOutputTokens:160};
- base.sessions[0].days[0].perf={durationMs:4000,durationRecords:2,decodeMs:3200,decodeOutputTokens:160};
- base.sessions[0].modelStats=[{provider:'openai',model:'gpt-4.1',totalTokens:10,records:1,inputUncached:4,output:6,cacheRead:0,cacheWrite:0,reasoning:0,estimatedCostUsd:0.01,estimatedCostUpperUsd:0.01,perf:{durationMs:4000,durationRecords:1,decodeMs:4000,decodeOutputTokens:160}}];
+ base.sessions[0].perf={durationMs:4000,durationRecords:2,firstTokenMs:800,firstTokenRecords:1,e2eMs:4000,e2eRecords:2,e2eOutputTokens:320,decodeMs:3200,decodeRecords:1,decodeOutputTokens:160,outputTokens:999};
+ base.sessions[0].days[0].perf={durationMs:4000,durationRecords:2,e2eMs:4000,e2eRecords:2,e2eOutputTokens:320,decodeMs:3200,decodeRecords:1,decodeOutputTokens:160,outputTokens:999};
+ base.sessions[0].modelStats=[{provider:'openai',model:'gpt-4.1',totalTokens:10,records:1,inputUncached:4,output:6,cacheRead:0,cacheWrite:0,reasoning:0,estimatedCostUsd:0.01,estimatedCostUpperUsd:0.01,perf:{durationMs:4000,durationRecords:1,e2eMs:4000,e2eRecords:1,e2eOutputTokens:160,decodeMs:3000,decodeRecords:1,decodeOutputTokens:160,outputTokens:999}}];
  const wire=pack(base),decoded=unpack(wire);
  assert.deepEqual(decoded,selectSessions(base));
  assert.deepEqual(await unpackAsync(wire),selectSessions(base));
+ assert.equal(decoded.sessions[0].perf.outputTokens,undefined,'legacy outputTokens must be stripped');
+ assert.equal(decoded.sessions[0].perf.e2eOutputTokens,320);
  assert.equal(decoded.sessions[1].perf,undefined);
  assert.equal(decoded.sessions[1].modelStats,undefined);
  const orig=JSON.parse(new TextDecoder().decode(wire.sessionBytes));

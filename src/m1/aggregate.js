@@ -9,7 +9,7 @@
 // full duration where it does not — makes Agents incomparable: a client that never
 // records a first-token time would report its end-to-end rate as if it were streaming
 // speed. Keep them apart so each rate is honest on its own and can be compared.
-const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
+const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'decodeOutputTokens', 'e2eOutputTokens'];
 function addPerf(perf, record) {
   const dur = record?.durationMs;
   if (!Number.isSafeInteger(dur) || dur < 1 || dur > 3_600_000) return;
@@ -22,14 +22,15 @@ function addPerf(perf, record) {
   }
   if (record.usageConflict || !Number.isFinite(record.output) || record.output < 100) return;
   const out = record.output;
-  // End-to-end: the whole turn, for every record with >= 100 output tokens and >= 1s duration.
+  // End-to-end (primary): full turn including TTFT and reasoning tokens (>= 100 output tokens, >= 1s duration).
   if (dur >= 1000) {
     perf.e2eMs = (perf.e2eMs || 0) + dur;
     perf.e2eRecords = (perf.e2eRecords || 0) + 1;
     perf.e2eOutputTokens = (perf.e2eOutputTokens || 0) + out;
   }
-  // Streaming: only records that recorded a first token and >= 100ms decode span.
-  if (ft === null || dur - ft < 100) return;
+  // Streaming (secondary): records with first-token timing and >= 1s decode span
+  // (symmetric with e2e to filter sub-second tool-call bursts that skew decode speed).
+  if (ft === null || dur - ft < 1000) return;
   perf.decodeMs = (perf.decodeMs || 0) + (dur - ft);
   perf.decodeRecords = (perf.decodeRecords || 0) + 1;
   perf.decodeOutputTokens = (perf.decodeOutputTokens || 0) + out;

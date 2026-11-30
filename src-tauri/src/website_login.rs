@@ -1,4 +1,6 @@
-use quota_engine::{account_service::AccountError, provider_vault::Secret};
+use quota_engine::{
+    account_service::AccountError, provider_credentials::allowed_cookie_names, provider_vault::Secret,
+};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tauri::{
@@ -30,7 +32,7 @@ fn site(adapter: &str) -> Option<Site> {
         "gemini-web" => (
             "https://gemini.google.com/usage",
             &["google.com", "gemini.google.com"],
-            None,
+            allowed_cookie_names("gemini"),
             &[
                 "gemini.google.com",
                 "accounts.google.com",
@@ -47,7 +49,7 @@ fn site(adapter: &str) -> Option<Site> {
         "opencode-web" => (
             "https://opencode.ai/auth",
             &["opencode.ai"],
-            Some(&["auth", "__Host-auth", "__Host-console_session"]),
+            allowed_cookie_names("opencode"),
             &[
                 "opencode.ai",
                 "auth.opencode.ai",
@@ -90,7 +92,7 @@ fn site(adapter: &str) -> Option<Site> {
         "claude-web" => (
             "https://claude.ai/login",
             &["claude.ai"],
-            Some(&["sessionKey"]),
+            allowed_cookie_names("claude"),
             &["claude.ai", "accounts.google.com", "appleid.apple.com"],
             &[
                 "claude.ai",
@@ -109,7 +111,7 @@ fn site(adapter: &str) -> Option<Site> {
                 "codebuddy.cn",
                 "www.codebuddy.cn",
             ],
-            None,
+            allowed_cookie_names("workbuddy"),
             &[
                 "www.workbuddy.cn",
                 "workbuddy.cn",
@@ -142,11 +144,7 @@ fn site(adapter: &str) -> Option<Site> {
         "cursor-web" => (
             "https://cursor.com/dashboard",
             &["cursor.com"],
-            Some(&[
-                "WorkosCursorSessionToken",
-                "__Secure-next-auth.session-token",
-                "next-auth.session-token",
-            ]),
+            allowed_cookie_names("cursor"),
             &[
                 "cursor.com",
                 "authenticator.cursor.sh",
@@ -178,12 +176,7 @@ fn site(adapter: &str) -> Option<Site> {
         "mimo-web" => (
             "https://platform.xiaomimimo.com",
             &["platform.xiaomimimo.com", "xiaomimimo.com"],
-            Some(&[
-                "api-platform_serviceToken",
-                "userId",
-                "api-platform_ph",
-                "api-platform_slh",
-            ]),
+            allowed_cookie_names("mimo"),
             &[
                 "platform.xiaomimimo.com",
                 "account.xiaomi.com",
@@ -200,14 +193,14 @@ fn site(adapter: &str) -> Option<Site> {
         "qoder-web" => (
             "https://qoder.com/account/usage",
             &["qoder.com", "www.qoder.com"],
-            None,
+            allowed_cookie_names("qoder"),
             &["qoder.com", "www.qoder.com", "accounts.google.com", "github.com"],
             &["qoder.com", "accounts.google.com", "gstatic.com", "github.com"],
         ),
         "qoder-cn-web" => (
             "https://qoder.com.cn/account/usage",
             &["qoder.com.cn", "www.qoder.com.cn"],
-            None,
+            allowed_cookie_names("qoder"),
             &[
                 "qoder.com.cn",
                 "www.qoder.com.cn",

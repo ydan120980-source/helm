@@ -23,11 +23,11 @@ test('product menus route existing actions; theme/state are presentation-only',(
  f.menu.items[0].submenu[0].click();assert.deepEqual(f.messages.pop(),['window:command','refresh']);
  f.handlers.get('window:theme')(f.event,'dark');assert.deepEqual(f.overlays[0],{color:'#111112',symbolColor:'#f5f5f5',height:44});
  f.window.emit('focus');assert.deepEqual(f.messages.pop(),['window:state',{focused:true,maximized:false}]);
- f.handlers.get('window:menu')(f.event,'about');assert.equal(f.notices[0].message,'QuotaDock '+version);
+ f.handlers.get('window:menu')(f.event,'about');assert.equal(f.notices[0].message,'Helm '+version);
 });
 test('the title bar popup holds the same three groups, separated, with the same actions',()=>{
  const f=fixture();
- assert.deepEqual(f.app.items.map(i=>i.type==='separator'?'|':i.label),['刷新当前页面','导出统计…','|','显示 / 隐藏侧栏','显示 / 隐藏概要','切换深浅外观','色彩外观','|','界面动效','设置','|','关于 QuotaDock']);
+ assert.deepEqual(f.app.items.map(i=>i.type==='separator'?'|':i.label),['刷新当前页面','导出统计…','|','显示 / 隐藏侧栏','显示 / 隐藏概要','切换深浅外观','色彩外观','|','界面动效','设置','|','关于 Helm']);
  f.app.items[0].click();assert.deepEqual(f.messages.pop(),['window:command','refresh']);
  f.handlers.get('window:menu')(f.event,'app');assert.equal(f.app.popups,1);
  assert.throws(()=>f.handlers.get('window:menu')({},'app'),/WINDOW_ACTION_REJECTED/);

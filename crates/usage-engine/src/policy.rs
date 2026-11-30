@@ -446,7 +446,8 @@ pub fn codex_state_dbs(roots: &[String]) -> Vec<String> {
             }
         }
     }
-    let pattern = Regex::new(r"^state_([1-9]\d*)\.sqlite$").unwrap();
+    static STATE_SQLITE_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^state_([1-9]\d*)\.sqlite$").unwrap());
     let mut files = Vec::new();
     for dir in dirs {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -455,7 +456,7 @@ pub fn codex_state_dbs(roots: &[String]) -> Vec<String> {
         let mut best: Option<(u64, String)> = None;
         for entry in entries.filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().to_string();
-            let Some(captures) = pattern.captures(&name) else {
+            let Some(captures) = STATE_SQLITE_RE.captures(&name) else {
                 continue;
             };
             let Ok(generation) = captures[1].parse::<u64>() else {

@@ -7,7 +7,7 @@
 // never written to any Agent's files.
 const fs = require('node:fs');
 const path = require('node:path');
-const { atomic } = require('./store');
+const { writeJsonAtomic } = require('./fs-atomic');
 const { title } = require('./sessions');
 const FILE = 'session-labels.json', SCHEMA = 'SessionLabelsV1', KEY = /^[a-f0-9]{64}$/, MAX = 10000, MAX_TURN = 100000, MAX_GROUP = 40;
 const validTurn = value => Number.isSafeInteger(value) && value > 0 && value <= MAX_TURN;
@@ -42,7 +42,7 @@ class SessionLabels {
     const next = entry({ ...this.labels[key], ...patch }), labels = { ...this.labels };
     if (next) labels[key] = next; else delete labels[key];
     if (Object.keys(labels).length > MAX) throw new Error('SESSION_LABEL_LIMIT');
-    atomic(this.file, { schemaVersion: SCHEMA, labels });
+    writeJsonAtomic(this.file, { schemaVersion: SCHEMA, labels });
     this.labels = labels;
     return this.all();
   }

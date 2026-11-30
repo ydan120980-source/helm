@@ -8,9 +8,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
-use usage_engine::project_workspace::{
-    self, project_id_for_key, CreatePrRequest, GitInspectOptions, GitState, GithubInspectOptions,
-    WorktreeCreateRequest,
+use project_workspace::{
+    self, group_project_candidates, project_id_for_key, project_source_label, read_saved_roots,
+    worktree_id_for_path, CleanArtifactItemResult, CleanItemStatus, CreatePrRequest,
+    GitInspectOptions, GitState, GithubInspectOptions, SharedCacheInfo, StorageProjectInput,
+    StorageWorktreeInput, WorktreeCreateRequest,
 };
 use usage_engine::store_io::atomic;
 
@@ -85,6 +87,7 @@ impl CachedGitSummary {
 pub(super) struct ProjectHost {
     registry: Mutex<HashMap<String, RegisteredProject>>,
     git_cache: Mutex<HashMap<String, CachedGitSummary>>,
+    shared_caches: Mutex<Option<(Instant, Vec<SharedCacheInfo>)>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -96,24 +99,12 @@ pub(super) struct FileDiffOptions {
     pub commit: Option<String>,
 }
 
-fn read_saved_roots(file: &Path) -> Vec<PathBuf> {
-    let Ok(text) = fs::read_to_string(file) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    parsed["projects"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .collect()
-        })
-        .unwrap_or_default()
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CleanArtifactItemRequest {
+    pub project_id: String,
+    pub worktree_id: String,
+    pub rel_path: String,
 }
 
 fn save_manual_roots(file: &Path, list: &[PathBuf]) -> Result<(), String> {
@@ -122,22 +113,6 @@ fn save_manual_roots(file: &Path, list: &[PathBuf]) -> Result<(), String> {
         .map(|p| p.to_string_lossy().to_string())
         .collect();
     atomic(file, &json!({ "projects": values }), false).map_err(|_| "PROJECT_PATH_REJECTED".to_owned())
-}
-
-struct Candidate {
-    dir: PathBuf,
-    manual: bool,
-    session: bool,
-    latest_session_at: Option<String>,
-}
-
-struct Group {
-    key: String,
-    common_dir: Option<String>,
-    dirs: Vec<Candidate>,
-    manual: bool,
-    session: bool,
-    latest_session_at: Option<String>,
 }
 
 fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
@@ -157,89 +132,7 @@ fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
         })
         .unwrap_or_default();
 
-    let mut candidates: HashMap<String, Candidate> = HashMap::new();
-    let mut register_dir = |dir: PathBuf, is_manual: bool, session_at: Option<String>| {
-        if !dir.is_absolute() || !dir.is_dir() {
-            return;
-        }
-        let norm = project_workspace::normalize_path(&dir);
-        candidates
-            .entry(norm)
-            .and_modify(|c| {
-                if is_manual {
-                    c.manual = true;
-                } else {
-                    c.session = true;
-                }
-                if let Some(ref ts) = session_at {
-                    if c.latest_session_at.as_ref().is_none_or(|prev| ts > prev) {
-                        c.latest_session_at = Some(ts.clone());
-                    }
-                }
-            })
-            .or_insert(Candidate {
-                dir,
-                manual: is_manual,
-                session: !is_manual,
-                latest_session_at: session_at,
-            });
-    };
-
-    for dir in manual {
-        register_dir(dir, true, None);
-    }
-    for dir in inventory_roots {
-        register_dir(dir, true, None);
-    }
-    for (cwd, end) in session_entries {
-        register_dir(PathBuf::from(cwd), false, Some(end));
-    }
-
-    let mut sorted_candidates: Vec<(String, Candidate)> = candidates.into_iter().collect();
-    sorted_candidates.sort_by(|a, b| {
-        b.1.manual
-            .cmp(&a.1.manual)
-            .then_with(|| b.1.latest_session_at.cmp(&a.1.latest_session_at))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    let mut groups: HashMap<String, Group> = HashMap::new();
-    for (norm, item) in sorted_candidates {
-        let common_dir = project_workspace::git_common_dir(&item.dir);
-        let group_key = if let Some(ref cd) = common_dir {
-            format!("git:{cd}")
-        } else {
-            format!("dir:{norm}")
-        };
-        let entry = groups.entry(group_key.clone()).or_insert(Group {
-            key: group_key,
-            common_dir,
-            dirs: Vec::new(),
-            manual: false,
-            session: false,
-            latest_session_at: None,
-        });
-        if item.manual {
-            entry.manual = true;
-        }
-        if item.session {
-            entry.session = true;
-        }
-        if let Some(ref ts) = item.latest_session_at {
-            if entry.latest_session_at.as_ref().is_none_or(|prev| ts > prev) {
-                entry.latest_session_at = Some(ts.clone());
-            }
-        }
-        entry.dirs.push(item);
-    }
-
-    let mut sorted_groups: Vec<Group> = groups.into_values().collect();
-    sorted_groups.sort_by(|a, b| {
-        b.manual
-            .cmp(&a.manual)
-            .then_with(|| b.latest_session_at.cmp(&a.latest_session_at))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    let sorted_groups = group_project_candidates(manual, inventory_roots, session_entries);
 
     let cached_snapshot: HashMap<String, CachedGitSummary> = reader
         .projects
@@ -258,13 +151,7 @@ fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
     // project immediately populates full Git/conflict state via projects_inspect_git.
     let eager_git_list = sorted_groups.len() <= 3;
 
-    for mut group in sorted_groups {
-        group.dirs.sort_by(|a, b| {
-            b.manual
-                .cmp(&a.manual)
-                .then_with(|| a.dir.as_os_str().len().cmp(&b.dir.as_os_str().len()))
-                .then_with(|| a.dir.cmp(&b.dir))
-        });
+    for group in sorted_groups {
         let mut root = group.dirs[0].dir.clone();
         let id = project_id_for_key(&group.key);
         let fast = group
@@ -393,11 +280,7 @@ fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
             .and_then(|s| s.to_str())
             .unwrap_or("project")
             .to_owned();
-        let source = match (group.manual, group.session) {
-            (true, true) => "both",
-            (true, false) => "manual",
-            (false, _) => "session",
-        };
+        let source = project_source_label(group.manual, group.session);
         let row = json!({
             "id": id,
             "name": name,
@@ -485,6 +368,10 @@ fn resolve_worktree_path(
             .get(wt_id)
             .cloned()
             .filter(|p| p.is_dir())
+            .or_else(|| {
+                (worktree_id_for_path(&entry.id, &entry.root) == wt_id && entry.root.is_dir())
+                    .then(|| entry.root.clone())
+            })
             .ok_or_else(|| "PROJECT_PATH_REJECTED".to_owned()),
     }
 }
@@ -888,6 +775,243 @@ pub(super) async fn project_github_create_pr(
         let entry = resolve_project(reader, &project_id)?;
         let (url, number) = project_workspace::create_github_pr(&entry.root, &request)?;
         Ok(json!({ "ok": true, "url": url, "number": number }))
+    })
+    .await
+}
+
+fn read_shared_caches_cached(reader: &Reader) -> Vec<SharedCacheInfo> {
+    const TTL: Duration = Duration::from_secs(60);
+    if let Ok(guard) = reader.projects.shared_caches.lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = project_workspace::inspect_shared_caches();
+    if let Ok(mut guard) = reader.projects.shared_caches.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+fn build_storage_project_input(
+    reader: &Reader,
+    entry: &RegisteredProject,
+) -> StorageProjectInput {
+    let mut worktrees_map = entry.worktrees_by_id.clone();
+    let mut main_path = entry.main_worktree_path.clone();
+    let common_dir = project_workspace::git_common_dir(&entry.root);
+    let is_git = common_dir.is_some();
+
+    if let Some(ref cd) = common_dir {
+        if let Some(fast) = project_workspace::fast_git_summary(cd, &entry.root, &entry.id) {
+            if fast.root.is_dir() {
+                main_path = fast.root;
+            }
+            // Replace stale worktree map so removed worktrees are pruned immediately.
+            worktrees_map = fast.worktrees_by_id;
+        }
+    }
+
+    if worktrees_map.is_empty() && entry.root.is_dir() {
+        let root_id = worktree_id_for_path(&entry.id, &entry.root);
+        worktrees_map.insert(root_id, entry.root.clone());
+    }
+
+    if let Ok(mut guard) = reader.projects.registry.lock() {
+        if let Some(reg) = guard.get_mut(&entry.id) {
+            reg.main_worktree_path = main_path.clone();
+            reg.worktrees_by_id = worktrees_map.clone();
+        }
+    }
+
+    let main_norm = project_workspace::normalize_path(&main_path);
+    let mut worktrees: Vec<StorageWorktreeInput> = worktrees_map
+        .into_iter()
+        .filter(|(_, p)| p.is_dir())
+        .map(|(wt_id, wt_path)| {
+            let wt_name = wt_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("worktree")
+                .to_owned();
+            let is_main = project_workspace::normalize_path(&wt_path) == main_norm;
+            let branch = if is_git {
+                project_workspace::fast_worktree_branch(&wt_path)
+            } else {
+                None
+            };
+            StorageWorktreeInput {
+                id: wt_id,
+                name: wt_name,
+                path: wt_path,
+                branch,
+                is_main,
+            }
+        })
+        .collect();
+
+    worktrees.sort_by(|a, b| b.is_main.cmp(&a.is_main).then_with(|| a.name.cmp(&b.name)));
+
+    let project_name = main_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .or_else(|| entry.root.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("project")
+        .to_owned();
+
+    StorageProjectInput {
+        project_id: entry.id.clone(),
+        project_name,
+        is_git,
+        worktrees,
+    }
+}
+
+#[tauri::command]
+pub(super) async fn project_storage_inspect(
+    window: WebviewWindow,
+    project_id: Option<String>,
+    scope: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let effective_scope = match scope.as_deref() {
+            Some("all") => "all",
+            _ if project_id.as_deref().map_or(true, str::is_empty) => "all",
+            _ => "project",
+        };
+
+        let inputs: Vec<StorageProjectInput> = if effective_scope == "all" {
+            let need_discover = reader
+                .projects
+                .registry
+                .lock()
+                .map_or(true, |guard| guard.is_empty());
+            if need_discover {
+                let _ = discover_projects(reader);
+            }
+            let registered: Vec<RegisteredProject> = reader
+                .projects
+                .registry
+                .lock()
+                .map(|guard| guard.values().cloned().collect())
+                .unwrap_or_default();
+            registered
+                .iter()
+                .filter(|entry| entry.root.is_dir())
+                .map(|entry| build_storage_project_input(reader, entry))
+                .collect()
+        } else {
+            let pid = project_id.as_deref().unwrap_or("");
+            let entry = resolve_project(reader, pid)?;
+            vec![build_storage_project_input(reader, &entry)]
+        };
+
+        let shared_caches = read_shared_caches_cached(reader);
+        let storage = project_workspace::inspect_projects_storage_with_caches(
+            &inputs,
+            effective_scope,
+            shared_caches,
+        );
+        Ok(json!({ "ok": true, "storage": storage }))
+    })
+    .await
+}
+
+const MAX_CLEAN_ITEMS_PER_CALL: usize = 200;
+
+#[tauri::command]
+pub(super) async fn project_storage_clean(
+    window: WebviewWindow,
+    items: Vec<CleanArtifactItemRequest>,
+) -> Value {
+    run_task(&window, move |reader| {
+        if items.is_empty() {
+            return Err("PROJECT_STORAGE_EMPTY".to_owned());
+        }
+        if items.len() > MAX_CLEAN_ITEMS_PER_CALL {
+            return Err("PROJECT_STORAGE_TOO_MANY_ITEMS".to_owned());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut results: Vec<CleanArtifactItemResult> = Vec::new();
+
+        for item in items {
+            let dedup_key = format!(
+                "{}:{}:{}",
+                item.project_id,
+                item.worktree_id,
+                item.rel_path.replace('\\', "/").to_ascii_lowercase()
+            );
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            let entry = match resolve_project(reader, &item.project_id) {
+                Ok(e) => e,
+                Err(_) => {
+                    results.push(CleanArtifactItemResult {
+                        project_id: item.project_id,
+                        worktree_id: item.worktree_id,
+                        rel_path: item.rel_path,
+                        status: CleanItemStatus::SkippedUnsafe,
+                        freed_bytes: 0,
+                        message: Some("项目未登记或目录已移除".to_owned()),
+                    });
+                    continue;
+                }
+            };
+            let mut resolved_wt = entry
+                .worktrees_by_id
+                .get(&item.worktree_id)
+                .cloned()
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    (worktree_id_for_path(&entry.id, &entry.root) == item.worktree_id
+                        && entry.root.is_dir())
+                    .then(|| entry.root.clone())
+                });
+            if resolved_wt.is_none() {
+                if let Some(cd) = project_workspace::git_common_dir(&entry.root) {
+                    if let Some(fast) = project_workspace::fast_git_summary(&cd, &entry.root, &entry.id) {
+                        if let Ok(mut guard) = reader.projects.registry.lock() {
+                            if let Some(reg) = guard.get_mut(&entry.id) {
+                                reg.worktrees_by_id = fast.worktrees_by_id.clone();
+                            }
+                        }
+                        resolved_wt = fast
+                            .worktrees_by_id
+                            .get(&item.worktree_id)
+                            .cloned()
+                            .filter(|p| p.is_dir());
+                    }
+                }
+            }
+            let wt_path = match resolved_wt {
+                Some(p) => p,
+                None => {
+                    results.push(CleanArtifactItemResult {
+                        project_id: item.project_id,
+                        worktree_id: item.worktree_id,
+                        rel_path: item.rel_path,
+                        status: CleanItemStatus::SkippedUnsafe,
+                        freed_bytes: 0,
+                        message: Some("工作副本未在已登记范围内".to_owned()),
+                    });
+                    continue;
+                }
+            };
+            let is_git = project_workspace::git_common_dir(&wt_path).is_some();
+            results.push(project_workspace::clean_artifact_target(
+                &entry.id,
+                &item.worktree_id,
+                &wt_path,
+                &item.rel_path,
+                is_git,
+            ));
+        }
+
+        let summary = project_workspace::summarize_clean_results(results);
+        Ok(json!({ "ok": true, "result": summary }))
     })
     .await
 }

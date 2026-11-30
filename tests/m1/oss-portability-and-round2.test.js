@@ -268,9 +268,9 @@ test('antigravity-daemon D13 decodes local hub quota, truncates/dedups buckets, 
   }
 });
 
-test('usage-model formatPerf exposes dual speedKind and sample counts, returning null when no timing fields exist', () => {
+test('usage-model formatPerf prioritizes e2e as primary speed, retains decode as secondary, and returns null without timing', () => {
   assert.equal(usageModel.formatPerf({ outputTokens: 5000 }), null);
-  const decodeView = usageModel.formatPerf({
+  const dualView = usageModel.formatPerf({
     decodeOutputTokens: 1000,
     decodeMs: 5000,
     decodeRecords: 12,
@@ -282,13 +282,14 @@ test('usage-model formatPerf exposes dual speedKind and sample counts, returning
     durationMs: 30000,
     durationRecords: 15,
   });
-  assert.equal(decodeView.speedKind, 'decode');
-  assert.equal(decodeView.decodeSpeed, '≈ 200 tok/s');
-  assert.equal(decodeView.e2eSpeed, '≈ 100 tok/s');
-  assert.equal(decodeView.decodeRecords, 12);
-  assert.equal(decodeView.e2eRecords, 15);
-  assert.equal(decodeView.firstTokenRecords, 12);
-  assert.equal(decodeView.durationRecords, 15);
+  assert.equal(dualView.speedKind, 'e2e');
+  assert.equal(dualView.speed, '≈ 100 tok/s');
+  assert.equal(dualView.e2eSpeed, '≈ 100 tok/s');
+  assert.equal(dualView.decodeSpeed, '≈ 200 tok/s');
+  assert.equal(dualView.decodeRecords, 12);
+  assert.equal(dualView.e2eRecords, 15);
+  assert.equal(dualView.firstTokenRecords, 12);
+  assert.equal(dualView.durationRecords, 15);
 
   const e2eOnly = usageModel.formatPerf({
     e2eOutputTokens: 500,
@@ -300,4 +301,13 @@ test('usage-model formatPerf exposes dual speedKind and sample counts, returning
   assert.equal(e2eOnly.speedKind, 'e2e');
   assert.equal(e2eOnly.decodeSpeed, null);
   assert.equal(e2eOnly.e2eSpeed, '≈ 100 tok/s');
+
+  const decodeFallback = usageModel.formatPerf({
+    decodeOutputTokens: 600,
+    decodeMs: 3000,
+    decodeRecords: 2,
+  });
+  assert.equal(decodeFallback.speedKind, 'decode');
+  assert.equal(decodeFallback.speed, '≈ 200 tok/s');
+  assert.equal(decodeFallback.e2eSpeed, null);
 });

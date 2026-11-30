@@ -115,3 +115,19 @@ export const sidebarPopover = {
   duration: 0.22,
   bounce: 0,
 } as const;
+
+// Right-rail lens indicator & sidebar group disclosure: critically damped (bounce: 0)
+// so frequent shell transitions settle cleanly in lockstep with docked surfaces.
+export const railIndicator = {
+  type: "spring" as const,
+  duration: 0.22,
+  bounce: 0,
+  exit: { duration: 0.14 },
+} as const;
+
+export const sidebarDisclosure = {
+  type: "spring" as const,
+  duration: 0.22,
+  bounce: 0,
+  exit: { duration: 0.14 },
+} as const;

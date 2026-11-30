@@ -8,47 +8,8 @@
   const known = Number.isFinite;
   const fields = ['inputUncached', 'output', 'cacheRead', 'cacheWrite'];
   const names = ['输入', '输出（含推理）', '缓存读取', '缓存写入'];
-  const PERF_FIELDS = ['durationMs', 'durationRecords', 'firstTokenMs', 'firstTokenRecords', 'decodeMs', 'decodeRecords', 'e2eMs', 'e2eRecords', 'outputTokens', 'decodeOutputTokens', 'e2eOutputTokens'];
-  function mergePerf(rows) {
-    const out = {};
-    for (const row of rows || []) {
-      const src = row?.perf;
-      if (!src || typeof src !== 'object') continue;
-      for (const k of PERF_FIELDS) {
-        const v = src[k];
-        if (known(v) && v > 0) out[k] = (out[k] || 0) + v;
-      }
-    }
-    return out;
-  }
-  // Two rates, never one. "decode" only counts records whose first token is known, so it
-  // measures streaming speed; "e2e" counts the whole turn including the first token. A
-  // client that never records a first token has no decode rate at all — reporting its
-  // end-to-end rate as streaming speed is what made Agents incomparable.
-  function formatPerf(perf) {
-    if (!perf || typeof perf !== 'object') return null;
-    const rateText = r => '≈ ' + (r >= 1 ? Math.round(r).toLocaleString('en-US') : r.toFixed(1)) + ' tok/s';
-    const decodeRate = perf.decodeOutputTokens > 0 && perf.decodeMs > 0 ? perf.decodeOutputTokens / (perf.decodeMs / 1000) : null;
-    const e2eRate = perf.e2eOutputTokens > 0 && perf.e2eMs > 0 ? perf.e2eOutputTokens / (perf.e2eMs / 1000) : null;
-    // The headline stays the streaming rate when it exists, otherwise the end-to-end rate,
-    // so an Agent without first-token data still shows a number — just an honest one.
-    const rate = decodeRate !== null ? decodeRate : e2eRate;
-    const speed = rate === null ? null : rateText(rate);
-    const speedKind = decodeRate !== null ? 'decode' : e2eRate !== null ? 'e2e' : null;
-    const decodeSpeed = decodeRate === null ? null : rateText(decodeRate);
-    const e2eSpeed = e2eRate === null ? null : rateText(e2eRate);
-    const fmtMs = ms => ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's';
-    const ttftMs = perf.firstTokenMs > 0 && perf.firstTokenRecords > 0 ? perf.firstTokenMs / perf.firstTokenRecords : null;
-    const durationMs = perf.durationMs > 0 && perf.durationRecords > 0 ? perf.durationMs / perf.durationRecords : null;
-    const ttft = ttftMs === null ? null : fmtMs(ttftMs);
-    const duration = durationMs === null ? null : fmtMs(durationMs);
-    if (speed === null && ttft === null && duration === null) return null;
-    const decodeRecords = known(perf.decodeRecords) && perf.decodeRecords > 0 ? perf.decodeRecords : 0;
-    const e2eRecords = known(perf.e2eRecords) && perf.e2eRecords > 0 ? perf.e2eRecords : 0;
-    const firstTokenRecords = known(perf.firstTokenRecords) && perf.firstTokenRecords > 0 ? perf.firstTokenRecords : 0;
-    const durationRecords = known(perf.durationRecords) && perf.durationRecords > 0 ? perf.durationRecords : 0;
-    return { speed, speedKind, decodeSpeed, e2eSpeed, ttft, duration, rate, decodeRate, e2eRate, ttftMs, durationMs, decodeRecords, e2eRecords, firstTokenRecords, durationRecords };
-  }
+  const displayValues = typeof module === 'object' && module.exports ? require('./display-values') : globalThis.displayValues;
+  const { mergePerf, formatPerf } = displayValues;
   const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const pad = value => String(value).padStart(2, '0');
   function shift(day, amount) {

@@ -10,7 +10,7 @@ export type Unsubscribe = () => void;
 export type Subscribe = (callback: () => void) => Unsubscribe;
 export type PriceField = "inputUncached" | "output" | "cacheRead" | "cacheWrite";
 export type UsageField = PriceField | "reasoning" | "outputPlain";
-export type PerfField = "durationMs" | "durationRecords" | "firstTokenMs" | "firstTokenRecords" | "decodeMs" | "decodeRecords" | "e2eMs" | "e2eRecords" | "outputTokens" | "decodeOutputTokens" | "e2eOutputTokens";
+export type PerfField = "durationMs" | "durationRecords" | "firstTokenMs" | "firstTokenRecords" | "decodeMs" | "decodeRecords" | "e2eMs" | "e2eRecords" | "decodeOutputTokens" | "e2eOutputTokens";
 export type PerfCounters = Partial<Record<PerfField, number>>;
 export interface PerfView { speed: string | null; speedKind: "decode" | "e2e" | null; decodeSpeed: string | null; e2eSpeed: string | null; ttft: string | null; duration: string | null; rate: NullableNumber; decodeRate: NullableNumber; e2eRate: NullableNumber; ttftMs: NullableNumber; durationMs: NullableNumber; decodeRecords?: number; e2eRecords?: number; firstTokenRecords?: number; durationRecords?: number }
 export type Rates = Record<PriceField, NullableNumber>;

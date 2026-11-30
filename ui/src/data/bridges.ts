@@ -59,12 +59,13 @@ export interface UsageBridge {
   sessions(selection?: { range?: "today" | "7" | "30" | "all"; recent?: boolean }): Promise<T.SessionList>;
   sessionSummary(selection: T.SessionSelection): Promise<T.SessionSummary>;
   sessionLabels(): Promise<T.SessionLabels>;
-  transcript(key: string): Promise<T.Transcript>;
+  transcript(key: string, proof?: unknown): Promise<T.Transcript>;
   searchTranscripts(request: { query: string; range: string; agent: string; offset: number }): Promise<T.TranscriptSearch>;
   transcriptPart(key: string, request: T.TranscriptPartRequest): Promise<T.TranscriptPart>;
   transcriptFind(key: string, request: { stamp: string; query: string }): Promise<T.TranscriptFind>;
+  transcriptStamp(key: string): Promise<{ stamp: string }>;
   transcriptCopy(key: string, request: { stamp: string; from: number; to: number }): Promise<{ copied: true }>;
-  transcriptExport(key: string, request: { stamp: string; from: number; to: number; name: string }): Promise<{ saved?: true; canceled?: true }>;
+  transcriptExport(key: string, request: { stamp: string; from: number; to: number; name: string }): Promise<T.SavedFile>;
   openLink(url: string): Promise<{ opened: true }>;
   setSessionLabel(key: string, patch: { alias?: string | null; pinned?: boolean; group?: string | null }): Promise<T.SessionLabels>;
   transcriptFacts(key: string): Promise<T.TranscriptFacts>;
@@ -77,7 +78,7 @@ export interface UsageBridge {
   requestLogs?(query?: T.RequestLogQuery): Promise<T.RequestLogsPage>;
   saveWorkbench(value: T.WorkbenchSave): Promise<T.Workbench>;
   reprice(): Promise<{ recalculated: true; records: number; sequence: number; priceBasis: T.PriceBasis }>;
-  exportProjects(selection: T.WorkbenchSelection): Promise<T.SavedFile>;
+  exportProjects(selection?: T.WorkbenchSelection): Promise<T.SavedFile>;
   onUpdate: T.Subscribe;
 }
 export interface QuotaBridge {
@@ -426,6 +427,11 @@ function installTauriReader(api: TauriApi) {
     worktreeRemove: (projectId, worktreeId, force) => invoke("project_worktree_remove", { projectId, worktreeId, force: force ?? false }),
     githubState: (projectId, options) => invoke("project_github_state", { projectId, options: options ?? null }),
     githubCreatePr: (projectId, request) => invoke("project_github_create_pr", { projectId, request }),
+    storageInspect: options => invoke("project_storage_inspect", {
+      projectId: options?.projectId ?? null,
+      scope: options?.scope ?? "project",
+    }),
+    storageClean: items => invoke("project_storage_clean", { items }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),
   };

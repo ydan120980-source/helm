@@ -32,7 +32,7 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
   const history = useRef<ViewName[]>([view]), index = useRef(0), positions = useRef(new Map<ViewName, number>());
   const [historyIndex, setHistoryIndex] = useState(0), [historyLength, setHistoryLength] = useState(1);
   const pendingTop = useRef(0), departedTop = useRef<number | null>(null), previous = useRef<ViewName | null>(null), restoreFrame = useRef(0);
-  const summaryOffered = view !== "settings" && view !== "projects", dock = integrated && summaryOffered && wide && docked, float = integrated && summaryOffered && !wide && floating;
+  const summaryOffered = view !== "settings" && view !== "projects" && !reading, dock = integrated && summaryOffered && wide && docked, float = integrated && summaryOffered && !wide && floating;
   const navigate = (next: ViewName, traveling = false) => {
     if (appShell.get().view === next) return;
     window.dispatchEvent(new Event("ui-view-leave"));
@@ -55,6 +55,11 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     if (!summaryOffered) return;
     if (wide) setDocked(value => { remember("agentusage.summary.v1", value ? "closed" : "open"); return !value; });
     else setFloating(value => !value);
+  };
+  const setSummaryOpen = (open: boolean) => {
+    if (!summaryOffered) return;
+    if (wide) { remember("agentusage.summary.v1", open ? "open" : "closed"); setDocked(open); }
+    else setFloating(open);
   };
   useLayoutEffect(() => ownNavigation(navigate));
   useLayoutEffect(() => {
@@ -112,7 +117,7 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (float && !target.closest('#summaryPanel, #windowSummary, [data-ui-portal]')) setFloating(false);
+      if (float && !target.closest('#summaryPanel, #windowSummary, .right-rail, [data-ui-portal]')) setFloating(false);
     };
     window.addEventListener("keydown", keyboard); document.addEventListener("pointerdown", outside);
     return () => { window.removeEventListener("keydown", keyboard); document.removeEventListener("pointerdown", outside); };
@@ -143,7 +148,7 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     return () => { alive = false; stopCommand(); stopState(); };
   }, [ready, view, collapsed, reading, wide]);
   useEffect(() => { if (integrated) void window.windowBridge?.theme(dark ? "dark" : "light").catch(() => {}); }, [integrated, dark]);
-  return { integrated, collapsed, narrow, wide, summaryOffered, dock, float, inactive, attention, historyIndex, historyLength, navigate, travel, toggleSidebar, toggleSummary };
+  return { integrated, collapsed, narrow, wide, reading, summaryOffered, dock, float, inactive, attention, historyIndex, historyLength, navigate, travel, toggleSidebar, toggleSummary, setSummaryOpen };
 }
 declare global { interface Window { uiShell?: { summaryAttention(count: number, label: string): void; reading(open: boolean): void } } }
 

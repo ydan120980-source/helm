@@ -275,9 +275,11 @@ async function resizeContent(app, page, w, h) {
     await assertWithinParent(page, '.pj-test-row', '.pj-pane-scroll', 'Overview test rows');
     await assertNoHorizontalOverflow(page, 'Projects Overview Plans 1280');
 
-    // 2. Commit 树 + FileTree -> SplitDiff geometry + zero giant conflict banner + zero header wrap / ref overlap
+    // 2. Git 与工作树 -> Commit 树 + FileTree -> SplitDiff geometry + zero giant conflict banner + zero header wrap / ref overlap
     const leftRailTabs = page.locator('[data-projects-page] [role="tablist"][aria-label="项目工作台视图"]');
-    await leftRailTabs.getByRole('tab', { name: /Commit 树/ }).click();
+    const gitSubTabs = page.locator('[data-project-git-nav]');
+    await leftRailTabs.getByRole('tab', { name: /Git 与工作树/ }).click();
+    await gitSubTabs.getByRole('tab', { name: /Commit 树/ }).click();
     await until(page, () => document.querySelectorAll('[data-commit-row]').length >= 3);
     assert.equal(await page.locator('[data-project-git] .ff-banner, [data-project-git] [role="status"]').filter({ hasText: '重叠' }).count(), 0, 'No giant warning banner wall in Commit 树');
     await page.locator('[data-project-conflict-pill]').waitFor({ state: 'visible' });
@@ -310,7 +312,7 @@ async function resizeContent(app, page, w, h) {
     await assertNoHorizontalOverflow(page, 'Projects Commit 树 1280');
 
     // 3. Worktree 与冲突 -> Multi-Agent Conflict Detection Matrix -> live SplitDiff on click
-    await leftRailTabs.getByRole('tab', { name: /Worktree 与冲突/ }).click();
+    await gitSubTabs.getByRole('tab', { name: /Worktree 与冲突/ }).click();
     await page.locator('[data-worktree-conflict="dirty-overlap"]').waitFor({ state: 'visible' });
     await page.locator('.pj-matrix-summary').waitFor({ state: 'visible' });
     assert(await page.locator('.pj-matrix-wt-cell').count() >= 2, 'Conflict matrix renders colliding worktree cells');
@@ -332,10 +334,16 @@ async function resizeContent(app, page, w, h) {
     await page.locator('#theme').click();
     await page.waitForFunction(() => document.body.classList.contains('dark'));
     await resizeContent(app, page, 960, 720);
-    for (const pattern of [/概览与文档/, /Commit 树/, /工作区变更/, /Worktree 与冲突/, /GitHub/]) {
+    for (const pattern of [/概览与文档/, /Git 与工作树/, /空间与产物/, /GitHub/]) {
       await leftRailTabs.getByRole('tab', { name: pattern }).click();
       await settle(page);
       await assertNoHorizontalOverflow(page, `Projects Dark 960 (${pattern})`);
+    }
+    await leftRailTabs.getByRole('tab', { name: /Git 与工作树/ }).click();
+    for (const pattern of [/Commit 树/, /工作区变更/, /Worktree 与冲突/]) {
+      await gitSubTabs.getByRole('tab', { name: pattern }).click();
+      await settle(page);
+      await assertNoHorizontalOverflow(page, `Projects Git SubView Dark 960 (${pattern})`);
     }
     await resizeContent(app, page, 1280, 860);
     await page.locator('#theme').click();

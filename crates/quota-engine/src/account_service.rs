@@ -1,3 +1,4 @@
+pub use crate::account_types::{AccountError, ReadResult};
 use crate::{
     account_cache::{
         check_accounts, legacy_accounts, valid_alias, AccountCache, CacheError, StoredAccount,
@@ -15,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
     future::Future,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -24,73 +24,7 @@ use tokio::sync::{watch, Notify};
 use usage_engine::time::{iso_from_ms, now_ms};
 use zeroize::Zeroizing;
 
-#[derive(Debug)]
-pub enum AccountError {
-    Cache(CacheError),
-    Vault(provider_vault::VaultError),
-    Observation(ObservationError),
-    Action,
-    NotFound,
-    ExperimentalOff,
-    ClientUnavailable,
-    ClientCredentialMissing,
-    CredentialUnsupported,
-    ClientEncrypted,
-    ClientRegionUnsupported,
-    LoginFailed,
-    LoginTimeout,
-    LoginBusy,
-    BrowserFailed,
-    FixtureBlocked,
-    Canceled,
-    AuthRequired,
-    Unavailable,
-    Response,
-}
 
-impl fmt::Display for AccountError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cache(error) => error.fmt(formatter),
-            Self::Vault(error) => error.fmt(formatter),
-            Self::Observation(error) => error.fmt(formatter),
-            Self::Action => formatter.write_str("PROVIDER_ACTION_INVALID"),
-            Self::NotFound => formatter.write_str("ACCOUNT_NOT_FOUND"),
-            Self::ExperimentalOff => formatter.write_str("PROVIDER_EXPERIMENTAL_OFF"),
-            Self::ClientUnavailable => formatter.write_str("PROVIDER_CLIENT_MISSING"),
-            Self::ClientCredentialMissing => {
-                formatter.write_str("PROVIDER_CLIENT_CREDENTIAL_MISSING")
-            }
-            Self::CredentialUnsupported => {
-                formatter.write_str("PROVIDER_CREDENTIAL_UNSUPPORTED")
-            }
-            Self::ClientEncrypted => formatter.write_str("PROVIDER_CLIENT_ENCRYPTED"),
-            Self::ClientRegionUnsupported => {
-                formatter.write_str("PROVIDER_CLIENT_REGION_UNSUPPORTED")
-            }
-            Self::LoginFailed => formatter.write_str("PROVIDER_LOGIN_FAILED"),
-            Self::LoginTimeout => formatter.write_str("PROVIDER_LOGIN_TIMEOUT"),
-            Self::LoginBusy => formatter.write_str("PROVIDER_LOGIN_BUSY"),
-            Self::BrowserFailed => formatter.write_str("PROVIDER_BROWSER_FAILED"),
-            Self::FixtureBlocked => formatter.write_str("PROVIDER_FIXTURE_BLOCKED"),
-            Self::Canceled => formatter.write_str("PROVIDER_CANCELED"),
-            Self::AuthRequired => formatter.write_str("PROVIDER_AUTH_REQUIRED"),
-            Self::Unavailable => formatter.write_str("PROVIDER_STORAGE_FAILED"),
-            Self::Response => formatter.write_str("PROVIDER_RESPONSE_INVALID"),
-        }
-    }
-}
-impl std::error::Error for AccountError {}
-impl From<CacheError> for AccountError {
-    fn from(error: CacheError) -> Self {
-        Self::Cache(error)
-    }
-}
-impl From<provider_vault::VaultError> for AccountError {
-    fn from(error: provider_vault::VaultError) -> Self {
-        Self::Vault(error)
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -234,10 +168,7 @@ pub struct ReadAccount {
     pub cancellation: watch::Receiver<bool>,
 }
 
-pub struct ReadResult {
-    pub observation: Observation,
-    pub renewed: Option<Secret>,
-}
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefreshOutcome {
@@ -742,7 +673,7 @@ impl AccountService {
         Fut: Future<Output = Result<ReadResult, ObservationError>>,
     {
         let adapter = account.adapter.clone().ok_or(AccountError::Action)?;
-        let native_cli = adapter == crate::provider_antigravity_cli::ADAPTER;
+        let native_cli = adapter == crate::provider_context::AGY_ADAPTER;
         let permit = tokio::select! {
             biased;
             _ = cancellation.wait_for(|canceled| *canceled) => return Err(AccountError::Canceled),
@@ -961,7 +892,7 @@ impl AccountService {
                     || account.adapter.as_deref() == Some("workbuddy-desktop")
             })
             .filter(|account| {
-                if account.adapter.as_deref() != Some(crate::provider_antigravity_cli::ADAPTER) {
+                if account.adapter.as_deref() != Some(crate::provider_context::AGY_ADAPTER) {
                     return true;
                 }
                 automatic_at.is_none_or(|now| {
@@ -1342,7 +1273,7 @@ fn legacy_credential_portable(secret: &Secret, adapter: &str, now: i64) -> bool 
         && secret.context.get("clientHome").is_none()
         && secret
             .context
-            .get(crate::provider_antigravity_cli::PROFILE_CONTEXT)
+            .get(crate::provider_context::AGY_PROFILE_CONTEXT)
             .is_none()
 }
 
