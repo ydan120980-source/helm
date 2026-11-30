@@ -1,7 +1,7 @@
 # 内置定价快照与构建期同步
 
 本文件记录 `src/m1/prices.json` 这份内置价格表从哪里来、如何更新、如何校验。它是
-[docs/m1/USAGE-PRICING-20261003.md](USAGE-PRICING-20261003.md) 定价合同在“价格从哪来”这一侧的补充。
+docs/m1/USAGE-PRICING-20261003.md 定价合同在“价格从哪来”这一侧的补充。
 
 ## 链路
 
@@ -12,7 +12,7 @@ fetch (人工 / CI，唯一需要网络的步骤)
   -> src/m1/prices.json             随包发布的运行时目录
 ```
 
-取数放在此构建期脚本之外；脚本不需要网络，重新生成从已审阅的字节复现。桌面运行期公共价格同步见 [桌面功能合同](../m2/DESKTOP-FUNCTIONAL-20261004.md)。
+取数放在此构建期脚本之外；脚本不需要网络，重新生成从已审阅的字节复现。桌面运行期公共价格同步见桌面功能合同。
 `scripts/m1/pricing-sync.js` 只 require `node:fs`、`node:path`、`node:crypto`，不发任何请求。
 `scripts/m1/` 不进交付包，`src/m1/prices.json` 进包，因此用户侧只拿到结果。
 
