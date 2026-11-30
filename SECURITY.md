@@ -18,18 +18,18 @@
 
 以下承诺按能力区分；显式连接和配置管理有独立权限边界，不能套用用量采集的白名单：
 
-1. **用量采集不读取认证文件、不执行配置。** `src/m1/policy.js` 拒绝认证类文件；统计只投影合同允许的用量字段。独立配置检查仅读取用户这次选定范围的静态白名单，不运行 MCP、hooks 或 Skill。显式连接／刷新可按适配器合同读取固定客户端的必要登录字段，不授权后台采集读取这些字段，也不读取浏览器配置或 Cookie。
-2. **不修改来源数据库；配置修改必须显式预览和应用。** 源 SQLite 字节及已提交 WAL 页仅载入内存查询，不加写锁、不迁移、不 checkpoint。配置管理可修改所选 Codex／Claude 文件，须有加密恢复记录、版本检查和本次运行内的撤销；检查、切页和选择范围不触发写入。见[配置管理合同](docs/m2/AGENT-CONFIG-CENTER-20261022.md)。
+1. **用量采集不读取认证文件、不执行配置。** `crates/usage-engine/src/policy.rs` 的 `allowed_file` 拒绝认证类文件（参考实现见 `src/m1/policy.js`）；统计只投影合同允许的用量字段。独立配置检查仅读取用户这次选定范围的静态白名单，不运行 MCP、hooks 或 Skill。显式连接／刷新可按适配器合同读取固定客户端的必要登录字段，不授权后台采集读取这些字段，也不读取浏览器配置或 Cookie。
+2. **不修改来源数据库；配置修改必须显式预览和应用。** 源 SQLite 只以只读文件句柄复制成私有快照后查询，不写源库、不建 `-shm`、不加写锁、不迁移、不 checkpoint。配置管理可修改所选 Codex／Claude 文件，须有加密恢复记录、版本检查和本次运行内的撤销；检查、切页和选择范围不触发写入。见配置管理合同。
 3. **不上传本机统计或会话内容。** 连接／刷新会将必要凭据发给对应服务的固定地址，官方 CLI 登录也会联系其服务；没有第三方凭据中转。应用保留的凭据使用 Windows safeStorage/DPAPI，拒绝明文回退。官方 CLI 的独立 home 可能包含其原生认证文件，不能声称它们也由应用 vault 加密。详见[隐私说明](docs/PRIVACY.md)。
-4. **网络按能力隔离。** 公开价格下载、额度及授权子进程、用户触发的官方安装／版本检查各有固定路线；启用额度自动刷新后，共享计时器只刷新合格的已有连接，保留冷却和不重叠限制，不自动登录或重读外部客户端认证。主进程保留网络拦截，渲染层 CSP 为 `connect-src 'none'`。见[登录与自动刷新合同](docs/m2/LOGIN-STABILITY-20261023.md)。
+4. **网络按能力隔离。** 公开价格下载、额度及授权子进程、用户触发的官方安装／版本检查各有固定路线；启用额度自动刷新后，共享计时器只刷新合格的已有连接，保留冷却和不重叠限制，不自动登录或重读外部客户端认证。主进程保留网络拦截；渲染层 CSP 只放行本机 IPC（`connect-src ipc: http://ipc.localhost`），不允许任何外部网络目标。见登录与自动刷新合同。
 
 ## 已知安全边界
 
 请在报告前了解当前**已知**的限制，这些是记录在案的设计现状而非新漏洞：
 
-- **未签名构建。** `signAndEditExecutable: false`，Windows SmartScreen 会告警。`@tokscale` 原生二进制在每次 spawn 前按 `src/m1/native.js` 中固定的 SHA-256 校验，不符时以 `NATIVE_BINARY_MISMATCH` 拒绝且不启动（目前这会让该轮采集整体失败，与其他原生校验失败相同）。校验与启动之间仍有极短的检查-使用间隔；它防的是二进制损坏或被单独替换，不替代代码签名，也不防已能写入安装目录的本地攻击者。
-- **网络封锁是 Node 层拦截，不是内核级管控。** `src/m1/policy.js:66` 的 `disableNetwork` 覆盖 `fetch`、`node:http/https`、`node:net`、`node:tls` 的常用入口，未覆盖 `http2`、`dgram`、全局 `WebSocket`、`net.Socket.prototype.connect` 或原生模块。当前代码不调用这些 API，但这不是沙箱级保证。
-- **数据损坏走隔离，不是自动回滚。** 损坏的 `statistics.json` / `preferences.json` / `billing.json` / `model-pricing.json` / `quota-cache.json` 会被移入数据目录下的 `quarantine/`，应用以空默认值继续启动，界面上说明发生了什么。原始字节保留供检查，但**没有从 `backups/` 自动恢复数据的入口**。
+- **未签名构建。** 预览版安装包没有 Authenticode 签名，Windows SmartScreen 会告警；请用 Release 附带的 `nsis-receipt.json` 里的 SHA-256 自行校验。内嵌的 tokscale-core（`vendor/tokscale-core`，固定上游 tag）随源码一起编译，不再是运行期 spawn 的外挂二进制，因此不存在"原生二进制被单独替换"的检查-使用间隔。
+- **网络边界在应用层，不是内核级管控。** 桌面版把这个边界放在两层：渲染层 CSP 只放行本机 IPC（`connect-src ipc: http://ipc.localhost`），WebView 的导航被限制为只能加载应用自身的 `http://tauri.localhost/design/desktop-reference/index.html`，且拒绝新开窗口；需要联网的能力（价格快照、额度查询、安装器下载）全部在 Rust 主进程按固定地址发起，带 https 校验、重定向限制与超时。它不是内核级防火墙，无法对抗已能改写本机程序或注入进程的本地攻击者。
+- **数据损坏走隔离，不是自动回滚。** 损坏的 `statistics.json`、`preferences.json`、`billing.json`、`workbench.json` 等会被移入数据目录下的 `quarantine/`，应用以空默认值继续启动，界面上说明发生了什么。原始字节保留供检查，但**没有从 `backups/` 自动恢复数据的入口**。
 
 ## 代码签名策略（Code Signing Policy）
 
