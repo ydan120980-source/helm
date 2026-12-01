@@ -388,7 +388,7 @@ const CheckboxItem = forwardRef<HTMLDivElement, CheckboxItemProps>(
           {/* Always semibold, so the grid cell is sized for the heaviest
               weight and the row never shifts when the label gains weight. */}
           <span
-            className="col-start-1 row-start-1 invisible [text-box:trim-both_cap_alphabetic]"
+            className="col-start-1 row-start-1 invisible"
             style={{ fontVariationSettings: fontWeights.semibold }}
             aria-hidden="true"
           >
@@ -399,7 +399,7 @@ const CheckboxItem = forwardRef<HTMLDivElement, CheckboxItemProps>(
               or focused. Both transition over 80ms. */}
           <span
             className={cn(
-              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80 [text-box:trim-both_cap_alphabetic]",
+              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
               checked || isActive
                 ? "text-foreground"
                 : "text-muted-foreground"

@@ -13,7 +13,7 @@
   --soft: #ebebee;           /* fills and control tracks, on the page and inside cards */
   --line: #e5e5e7;
   --text: #242426;
-  --muted: #66676b;          /* >= 4.5:1 on bg, card, soft and sidebar */
+  --muted: #505258;          /* deep Apple graphite: >= 6.5:1 on bg, card, soft, track and sidebar */
   --nav-selected: #dcdcdf;
 
   /* Accent: --blue is for graphics, fills and borders (>= 3:1 is not guaranteed on
@@ -59,7 +59,7 @@
   --quota-inside: #94600f; /* a model's own limit inside a window (the Claude reference) */
   --on-agent: #1d1e21;       /* text on an Agent-toned ticket */
   /* The person's own avatar (profile, sidebar): three tones they pick from, a soft diagonal fill
-     with matching initials. Same in both themes, like a photo. */
+     with matching initials. Adapted per theme for dark-mode visual harmony while keeping >= 6:1 contrast. */
   --avatar-indigo-from: #dbe5f3;
   --avatar-indigo-to: #afc3e5;
   --avatar-indigo-text: #304f7d;
@@ -76,8 +76,8 @@
   /* Palette C's single blue ramp (UI-PALETTE-QUOTA-SUMMARY-PROPOSAL-20261027.md section 2), darkest
      first: a widget's "单色" colour mode. Ink is the text colour in four strengths ("墨色"). */
   --ramp-1: #1e579f; --ramp-2: #487bc0; --ramp-3: #75a1dc; --ramp-4: #a5c7f5; --ramp-5: #cbe0fc;
-  --ink-1: var(--text); --ink-2: color-mix(in srgb, var(--text) 62%, transparent);
-  --ink-3: color-mix(in srgb, var(--text) 38%, transparent); --ink-4: color-mix(in srgb, var(--text) 20%, transparent);
+  --ink-1: var(--text); --ink-2: color-mix(in srgb, var(--text) 72%, transparent);
+  --ink-3: color-mix(in srgb, var(--text) 48%, transparent); --ink-4: color-mix(in srgb, var(--text) 24%, transparent);
   --ticket-shade: rgba(17, 19, 24, .12); /* the soft shadow a wallet pocket and slip cast */
 
   /* Activity heat scale (preview.js reverses it on dark surfaces) */
@@ -161,7 +161,7 @@
      window ground (--bg); every page sits on one rounded panel inset from the window edge. A page
      may offer a summary column on the panel's right. */
   --panel: #f5f5f7;          /* the page: Apple's grouped background; cards are white on it */
-  --panel-edge: rgba(17, 19, 24, .05);
+  --panel-edge: rgba(17, 19, 24, .04);
   --panel-radius: 16px;
   --panel-inset: 8px;
   --summary-width: 304px;
@@ -186,9 +186,15 @@
   --control-compact-height: 30px;
   --tracking-figure: -.3px;
   --tracking-hero: -1.6px;
+  --tracking-display: -0.02em;
+  --tracking-title: -0.012em;
+  --tracking-subtitle: -0.006em;
+  --tracking-body: 0em;
+  --tracking-caption: 0em;
+  --tracking-micro: 0.005em;
   --cost-chart-color: var(--text);
   --cost-chart-grid: #e0e4e2;
-  --cost-chart-caption: #717581;
+  --cost-chart-caption: #545760;
   --weight-section: 650;
   --opacity-busy: .6;
 
@@ -202,6 +208,12 @@
   --chart-tip-surface: #252526;
   --chart-tip-ink: #f5f5f5;
   --chart-tip-muted: #c6c6c8;
+  --scrollbar-thumb: rgba(36, 38, 42, .20);
+  --scrollbar-thumb-hover: rgba(36, 38, 42, .38);
+}
+:root:has(body.dark) {
+  --scrollbar-thumb: rgba(255, 255, 255, .18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, .34);
 }
 
 /* Dark surfaces and text follow fluid-functionalism's dark theme (owner, 2026-10-25,
@@ -216,12 +228,21 @@ body.dark {
   --soft: #2c2c2f;
   --line: #333336;
   --text: #f5f5f5;
-  --muted: #a3a3a3;
+  --muted: #b2b2b8;
   --nav-selected: #333333;
-  --blue: #95b4e5;
-  --accent-text: #95b4e5;
+  --blue: #5ea0ff;
+  --accent-text: #72aeff;
   --warn-text: #e0b25c;
   --good-text: #7fcf9c;
+  --avatar-indigo-from: #2a3b56;
+  --avatar-indigo-to: #1e2a3f;
+  --avatar-indigo-text: #c2d8fa;
+  --avatar-teal-from: #1f3c36;
+  --avatar-teal-to: #172d29;
+  --avatar-teal-text: #a5e0cf;
+  --avatar-coral-from: #482c26;
+  --avatar-coral-to: #341f1b;
+  --avatar-coral-text: #f3c4b6;
   --input: #afd4ff; --output: #81ade9; --read: #5d88c2; --write: #3f6496; --reason: #2d496d;
   --vivid-input: #609dff; --vivid-output: #3fcf98; --vivid-read: #ffa449; --vivid-write: #b884f5;
   --category-input: #afd4ff;
@@ -236,8 +257,8 @@ body.dark {
   --series-other: #b9bdc6;
   --ramp-1: #afd4ff; --ramp-2: #81ade9; --ramp-3: #5d88c2; --ramp-4: #3f6496; --ramp-5: #2d496d;
   /* Re-declared so the mixes resolve against the dark --text. */
-  --ink-1: var(--text); --ink-2: color-mix(in srgb, var(--text) 62%, transparent);
-  --ink-3: color-mix(in srgb, var(--text) 38%, transparent); --ink-4: color-mix(in srgb, var(--text) 20%, transparent);
+  --ink-1: var(--text); --ink-2: color-mix(in srgb, var(--text) 70%, transparent);
+  --ink-3: color-mix(in srgb, var(--text) 50%, transparent); --ink-4: color-mix(in srgb, var(--text) 28%, transparent);
   --agent-codex: #73b6fa;
   --agent-claude: #f29676;
   --agent-cursor: #c59cef;
@@ -258,8 +279,8 @@ body.dark {
   --agent-qoder: #4dcfc1;
   --quota-inside: #e3ad57;
   --cost-chart-color: var(--text);
-  --cost-chart-grid: #3a3a3a;
-  --cost-chart-caption: #a3a3a3;
+  --cost-chart-grid: #3a3a3e;
+  --cost-chart-caption: #b4b4ba;
 }
 
 /* Derived tokens live on body: a var() inside a custom property resolves where it is
@@ -267,11 +288,23 @@ body.dark {
 body {
   --hairline: color-mix(in srgb, var(--text) 9%, transparent);
   --fill: color-mix(in srgb, var(--text) 5.5%, transparent);
-  --fill-strong: color-mix(in srgb, var(--text) 10%, transparent);
+  --fill-strong: color-mix(in srgb, var(--text) 13%, transparent);
   --accent: var(--blue);
-  --pop-shadow: 0 18px 48px rgba(17, 19, 24, .16), 0 2px 8px rgba(17, 19, 24, .06), 0 0 0 1px rgba(17, 19, 24, .05);
-  /* A card is lifted off the grey page by a soft shadow, not outlined (Apple-style, owner 2026-10-28). */
-  --card-edge: 0 0 0 .5px rgba(17, 19, 24, .06), 0 1px 2px rgba(17, 19, 24, .04), 0 4px 14px -4px rgba(17, 19, 24, .06);
+  --pop-shadow: 0 18px 48px -10px rgba(17, 19, 24, .18), 0 4px 14px -2px rgba(17, 19, 24, .08), 0 0 0 0.5px rgba(17, 19, 24, .06);
+  /* A card is lifted off the grey page by a silky borderless shadow, never a hard 1px wireframe (Apple-style). */
+  --card-edge: 0 1px 2px rgba(17, 19, 24, .035), 0 4px 16px -4px rgba(17, 19, 24, .055);
+  --switch-on: #2f7cf6;
+  --switch-on-hover: #256ee4;
+  --switch-off: rgba(120, 120, 128, .28);
+  --switch-off-hover: rgba(120, 120, 128, .36);
+  --switch-off-disabled: rgba(120, 120, 128, .22);
+  --switch-thumb-shadow: 0 1px 3px rgba(17, 19, 24, .22), 0 0 0 0.5px rgba(17, 19, 24, .10);
+  --badge-neutral-bg: rgba(17, 19, 24, .045);
+  --badge-neutral-text: #505258;
+  --cost-muted: var(--muted);
+  --cost-input: var(--input);
+  --summary-tile-bg: color-mix(in srgb, var(--text) 4%, var(--card));
+  --summary-tile-edge: none;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --ease-sheet: cubic-bezier(.32, .72, 0, 1);
   --warn: #b2652f;
@@ -290,11 +323,23 @@ body {
   --drag-slot-stripe: rgba(17, 19, 24, .075);
 }
 body.dark {
-  --fill: color-mix(in srgb, var(--text) 7%, transparent);
-  --fill-strong: color-mix(in srgb, var(--text) 12%, transparent);
-  --pop-shadow: 0 22px 60px rgba(0, 0, 0, .55), 0 2px 10px rgba(0, 0, 0, .3), 0 0 0 1px rgba(255, 255, 255, .07);
-  /* Dark cards: a faint top highlight and edge, and a shadow into the darker page. */
-  --card-edge: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .05), 0 2px 8px rgba(0, 0, 0, .35);
+  --fill: color-mix(in srgb, var(--text) 7.5%, transparent);
+  --fill-strong: color-mix(in srgb, var(--text) 17%, transparent);
+  --pop-shadow: 0 24px 60px -8px rgba(0, 0, 0, .62), 0 4px 14px -2px rgba(0, 0, 0, .38), 0 0 0 0.5px rgba(255, 255, 255, .10), inset 0 0.5px 0 rgba(255, 255, 255, .08);
+  /* Dark cards: whisper-thin top highlight and deep soft shadow, no boxy outline. */
+  --card-edge: inset 0 0.5px 0 rgba(255, 255, 255, .07), 0 2px 10px -2px rgba(0, 0, 0, .40), 0 6px 18px -6px rgba(0, 0, 0, .28);
+  --switch-on: #4c8ff8;
+  --switch-on-hover: #5e9cfa;
+  --switch-off: rgba(255, 255, 255, .24);
+  --switch-off-hover: rgba(255, 255, 255, .32);
+  --switch-off-disabled: rgba(255, 255, 255, .17);
+  --switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 0 0 0.5px rgba(0, 0, 0, .22);
+  --badge-neutral-bg: rgba(255, 255, 255, .07);
+  --badge-neutral-text: #c8c8ce;
+  --cost-muted: var(--muted);
+  --cost-input: var(--input);
+  --summary-tile-bg: color-mix(in srgb, var(--text) 5.5%, var(--card));
+  --summary-tile-edge: none;
   --warn: #e3a06a;
   /* The lifted card keeps a faint top highlight; the slot behind it is a lit rather than shaded stripe. */
   --drag-lift: 0 24px 48px -12px rgba(0, 0, 0, .55), 0 12px 24px -6px rgba(0, 0, 0, .4), 0 0 0 1px rgba(255, 255, 255, .12);
@@ -359,6 +404,10 @@ body {
   --ff-card: var(--card);
   --ff-muted: var(--soft);
   --ff-muted-foreground: var(--muted);
+  --ff-track: rgba(118, 118, 128, .11);
+  --ff-track-edge: none;
+  --ff-thumb: var(--card);
+  --ff-thumb-shadow: 0 1px 2.5px rgba(0, 0, 0, .075), 0 0.5px 1px rgba(0, 0, 0, .04);
   --ff-accent: var(--line);
   --ff-selected: var(--nav-selected);
   --ff-border: var(--hairline);
@@ -373,8 +422,8 @@ body {
   --ff-overlay: 0 0 0;
   --ff-hover: var(--fill);
   --ff-active: var(--fill-strong);
-  --ff-tint: rgb(0 0 0 / .08);
-  --ff-tint-hover: rgb(0 0 0 / .065);
+  --ff-tint: rgba(17, 19, 24, .075);
+  --ff-tint-hover: rgba(17, 19, 24, .12);
   --ff-shadow-color: rgb(0 0 0 / .06);
   --ff-shadow-1: 0 0 0 1px var(--ff-shadow-color);
   --ff-shadow-2: 0 0 0 1px var(--ff-shadow-color), 0 1px 1px -.5px var(--ff-shadow-color);
@@ -416,8 +465,12 @@ body.dark {
   --ff-background: #111112;
   --ff-foreground: #f5f5f5;
   --ff-card: #232326;
-  --ff-muted: #18181a;
-  --ff-muted-foreground: #a3a3a3;
+  --ff-muted: #1c1c1f;
+  --ff-muted-foreground: #b2b2b8;
+  --ff-track: rgba(255, 255, 255, .075);
+  --ff-track-edge: none;
+  --ff-thumb: #3f3f46;
+  --ff-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .40), inset 0 0.5px 0 rgba(255, 255, 255, .10);
   --ff-accent: #525252;
   --ff-selected: #525252;
   --ff-border: color-mix(in oklab, #f5f5f5 12%, transparent);
@@ -432,19 +485,23 @@ body.dark {
   --ff-overlay: 255 255 255;
   --ff-hover: rgb(255 255 255 / .06);
   --ff-active: rgb(255 255 255 / .1);
-  --ff-tint: rgb(255 255 255 / .25);
-  --ff-tint-hover: rgb(255 255 255 / .2);
-  --ff-dm-drop: rgb(0 0 0 / .18);
-  --ff-shadow-1: inset 0 0 0 1px rgb(255 255 255 / .02);
-  --ff-shadow-2: inset 0 1px 0 0 rgb(255 255 255 / .01), inset 0 0 0 1px rgb(255 255 255 / .02), 0 1px 1px -.5px var(--ff-dm-drop);
-  --ff-shadow-3: inset 0 1px 0 0 rgb(255 255 255 / .02), inset 0 0 0 1px rgb(255 255 255 / .02), 0 0 0 1px rgb(0 0 0 / .12), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop);
-  --ff-shadow-4: inset 0 1px 0 0 rgb(255 255 255 / .02), inset 0 0 0 1px rgb(255 255 255 / .04), 0 0 0 1px rgb(0 0 0 / .14), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop), 0 6px 6px -3px var(--ff-dm-drop);
-  --ff-shadow-5: inset 0 1px 0 0 rgb(255 255 255 / .04), inset 0 0 0 1px rgb(255 255 255 / .04), 0 0 0 1px rgb(0 0 0 / .16), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop), 0 6px 6px -3px var(--ff-dm-drop), 0 12px 12px -6px var(--ff-dm-drop);
-  --ff-shadow-6: inset 0 1px 0 0 rgb(255 255 255 / .04), inset 0 0 0 1px rgb(255 255 255 / .06), 0 0 0 1px rgb(0 0 0 / .18), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop), 0 6px 6px -3px var(--ff-dm-drop), 0 12px 12px -6px var(--ff-dm-drop), 0 24px 24px -12px var(--ff-dm-drop);
+  --ff-tint: rgba(255, 255, 255, .10);
+  --ff-tint-hover: rgba(255, 255, 255, .15);
+  --ff-dm-drop: rgb(0 0 0 / .24);
+  --ff-shadow-1: inset 0 0 0 1px rgb(255 255 255 / .04);
+  --ff-shadow-2: inset 0 1px 0 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .05), 0 1px 2px -.5px var(--ff-dm-drop);
+  --ff-shadow-3: inset 0 1px 0 0 rgb(255 255 255 / .06), inset 0 0 0 1px rgb(255 255 255 / .06), 0 0 0 1px rgb(0 0 0 / .16), 0 1px 2px -.5px var(--ff-dm-drop), 0 4px 6px -2px var(--ff-dm-drop);
+  --ff-shadow-4: inset 0 1px 0 0 rgb(255 255 255 / .07), inset 0 0 0 1px rgb(255 255 255 / .07), 0 0 0 1px rgb(0 0 0 / .18), 0 1px 2px -.5px var(--ff-dm-drop), 0 4px 6px -2px var(--ff-dm-drop), 0 8px 10px -4px var(--ff-dm-drop);
+  --ff-shadow-5: inset 0 1px 0 0 rgb(255 255 255 / .08), inset 0 0 0 1px rgb(255 255 255 / .07), 0 0 0 1px rgb(0 0 0 / .2), 0 1px 2px -.5px var(--ff-dm-drop), 0 4px 6px -2px var(--ff-dm-drop), 0 8px 10px -4px var(--ff-dm-drop), 0 14px 16px -6px var(--ff-dm-drop);
+  --ff-shadow-6: inset 0 1px 0 0 rgb(255 255 255 / .09), inset 0 0 0 1px rgb(255 255 255 / .08), 0 0 0 1px rgb(0 0 0 / .22), 0 1px 2px -.5px var(--ff-dm-drop), 0 4px 6px -2px var(--ff-dm-drop), 0 8px 10px -4px var(--ff-dm-drop), 0 14px 16px -6px var(--ff-dm-drop), 0 24px 28px -12px var(--ff-dm-drop);
   --ff-shadow-7: inset 0 1px 0 0 rgb(255 255 255 / .06), inset 0 0 0 1px rgb(255 255 255 / .06), 0 0 0 1px rgb(0 0 0 / .2), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop), 0 6px 6px -3px var(--ff-dm-drop), 0 12px 12px -6px var(--ff-dm-drop), 0 24px 24px -12px var(--ff-dm-drop), 0 48px 48px -24px var(--ff-dm-drop);
   --ff-shadow-8: inset 0 1px 0 0 rgb(255 255 255 / .06), inset 0 0 0 1px rgb(255 255 255 / .06), 0 0 0 1px rgb(0 0 0 / .22), 0 1px 1px -.5px var(--ff-dm-drop), 0 3px 3px -1.5px var(--ff-dm-drop), 0 6px 6px -3px var(--ff-dm-drop), 0 12px 12px -6px var(--ff-dm-drop), 0 24px 24px -12px var(--ff-dm-drop), 0 48px 48px -24px var(--ff-dm-drop), 0 96px 96px -48px var(--ff-dm-drop);
   --ff-shadow-2-inset: var(--ff-shadow-2);
   --ff-shadow-3-inset: var(--ff-shadow-3);
+}
+body.dark [role="dialog"] {
+  --ff-track: rgba(0, 0, 0, .24);
+  --ff-thumb: #46464d;
 }
 
 /* Heatmap palettes live purely in CSS tokens (light = deeper for higher usage; dark = reversed for contrast). */

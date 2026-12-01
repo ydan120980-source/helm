@@ -151,8 +151,8 @@ export function SessionsPage() {
     {content && data.list ? null : <Card>
       {data.list && !host.snapshotOnly ? <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-caption text-muted-foreground" role="status" data-session-summary>
-        <b className="font-semibold text-foreground">{summary.sessions}</b>{" 个会话 · "}
-        {grouping === "project" ? <><b className="font-semibold text-foreground">{list.filter(group => group.kind === "project").length}</b>{" 个项目 · "}</> : null}<Value value={summary.tokens} />{" Token · "}<Estimate value={summary.estimate} />
+        <b className="font-semibold tabular-nums text-foreground">{summary.sessions}</b>{" 个会话 · "}
+        {grouping === "project" ? <><b className="font-semibold tabular-nums text-foreground">{list.filter(group => group.kind === "project").length}</b>{" 个项目 · "}</> : null}<Value value={summary.tokens} />{" Token · "}<Estimate value={summary.estimate} />
         {summary.missing ? <span title="这些记录在来源里没有会话标识，只计入用量页">{" · 另有 " + summary.missing + " 条记录无会话标识"}</span> : null}
       </p>
       <div className="flex flex-wrap items-center gap-3">

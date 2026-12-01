@@ -131,11 +131,11 @@ export function SubTabs({ value, onChange, items, idPrefix }: { value: number; o
   </TabsSubtle>;
 }
 
-export function Select<T extends string>({ value, onChange, options, placeholder, size = "default", disabled, "aria-label": label }: {
-  value: T; onChange: (value: T) => void; options: { value: T; label: string }[]; placeholder?: string; size?: Size; disabled?: boolean; "aria-label": string;
+export function Select<T extends string>({ value, onChange, options, placeholder, size = "default", disabled, error, "aria-label": label }: {
+  value: T; onChange: (value: T) => void; options: { value: T; label: string }[]; placeholder?: string; size?: Size; disabled?: boolean; error?: string; "aria-label": string;
 }) {
   return <FluidSelect value={value} onValueChange={next => { const option = options.find(option => option.value === next); if (option) onChange(option.value); }} size={size} disabled={disabled}>
-    <SelectTrigger placeholder={placeholder} aria-label={label} />
+    <SelectTrigger placeholder={placeholder} error={error} aria-label={label} />
     <SelectContent>{options.map((option, index) => <SelectItem key={option.value} index={index} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
   </FluidSelect>;
 }

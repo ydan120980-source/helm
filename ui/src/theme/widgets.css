@@ -2,6 +2,8 @@
    section 4): default card, light grey, a tint of the widget's Agent colour, or inverted. A change of
    background or colour fades in 0.2s. Hatching marks stale readings and Token that could not be priced. */
 [data-widget-bg] { background: var(--card); transition: background-color .2s, color .2s, box-shadow .24s var(--motion-ease); }
+body[data-motion='off'] [data-widget-bg] { transition: none; }
+@media (prefers-reduced-motion: reduce) { [data-widget-bg] { transition: none; } }
 /* On the home board a widget that opens its page deepens its shadow under the pointer (no lift). */
 [data-widget-open]:hover { box-shadow: var(--pop-shadow); }
 [data-widget-bg="soft"] { background: var(--surface-2); }

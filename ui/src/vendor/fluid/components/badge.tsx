@@ -3,7 +3,6 @@
 import { forwardRef, type HTMLAttributes } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
-import { useShape } from "@/lib/shape-context";
 import { useSizeVariant } from "@/lib/size-context";
 
 // ---------------------------------------------------------------------------
@@ -96,9 +95,6 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
     },
     ref
   ) => {
-    // Corner radius comes from the shape context (pill or rounded), so
-    // badges follow the rest of the app instead of hard-coding a radius.
-    const shape = useShape();
     // Resolve the size: explicit prop (legacy aliases mapped onto the
     // canonical ladder) > surrounding SizeProvider > default.
     const contextSize = useSizeVariant();
@@ -111,16 +107,16 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
     const isSolid = variant === "solid";
     const dotSize = size === "compact" ? 6 : 7;
 
-    // 15% of the hue mixed into the page background: a tint that sits at the
-    // right depth in either theme, under plain foreground text. Gray skips
-    // the mix and takes the theme's neutral fill (`--accent`), so a gray
-    // badge matches the other neutral fills around it.
+    // 14% of the hue mixed into the card surface with a whisper-subtle inner tint
+    // ring for semantic colors; neutral gray uses quiet capsule tokens
+    // (--badge-neutral-bg / --badge-neutral-text) distinct from interactive buttons.
     const colorStyle = isSolid
       ? color === "gray"
-        ? { backgroundColor: "var(--accent)", color: "var(--foreground)" }
+        ? { backgroundColor: "var(--badge-neutral-bg)", color: "var(--badge-neutral-text)" }
         : {
             color: "var(--foreground)",
-            backgroundColor: `color-mix(in srgb, ${colorValue} 15%, var(--background))`,
+            backgroundColor: `color-mix(in srgb, ${colorValue} 14%, var(--card))`,
+            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${colorValue} 24%, transparent)`,
           }
       : {};
 
@@ -131,7 +127,7 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
     return (
       <span
         ref={ref}
-        className={cn(badgeVariants({ variant, size }), shape.item, className)}
+        className={cn(badgeVariants({ variant, size }), "rounded-full", className)}
         style={{ ...colorStyle, ...style }}
         {...props}
       >
@@ -145,10 +141,9 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
             }}
           />
         )}
-        {/* text-box needs a block container. The badge root is a flex
-            container, so the label gets its own span. Height is fixed (h-*),
-            so trimming only recenters the letterforms. */}
-        <span className="[text-box:trim-both_cap_alphabetic]">{children}</span>
+        {/* Keep natural inline-flex centering without CSS text-box trimming so CJK
+            glyphs never clip or shift vertically on Windows. */}
+        <span className="inline-flex items-center font-medium">{children}</span>
       </span>
     );
   }

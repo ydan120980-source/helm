@@ -66,7 +66,7 @@ export function projectGroup({ group, model, open, onOpenChange, drawer, onDrawe
       what: <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 text-body font-semibold text-foreground" data-session-project><Marquee text={group.name} title={view.pathText} /></span>
         <span className="shrink-0 text-caption text-muted-foreground">{group.sessions.length + " 会话"}</span>
-        {view.activeCount ? <span className="flex shrink-0 items-center gap-1 text-caption text-success" data-session-active-count>
+        {view.activeCount ? <span className="flex shrink-0 items-center gap-1.5 text-caption text-success" data-session-active-count>
           <StatusDot tone="active" label={view.activeCount + " 个活跃会话"} />{view.activeCount + " 个活跃"}
         </span> : null}
       </span>,

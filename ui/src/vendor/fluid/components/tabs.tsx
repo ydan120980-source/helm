@@ -15,15 +15,13 @@ import {
   type ComponentPropsWithoutRef,
 } from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
-import { motion, AnimatePresence, useReducedMotion } from "motion/react";
+import { motion, AnimatePresence, MotionConfigContext, useReducedMotion } from "motion/react";
 import type { IconComponent } from "@/lib/icon-context";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/springs";
 import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, type SizeVariant } from "@/lib/size-context";
-import { useSurface } from "@/lib/surface-context";
-import { surfaceClasses } from "@/lib/surface-classes";
 import { useFluidHover } from "@/hooks/use-fluid-hover";
 
 // ---------------------------------------------------------------------------
@@ -194,11 +192,9 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
     const sizeClasses = useSize();
     // Concentric with the 12px track: the default size sits 4px inside it (8, as the shape gives), compact only 2px.
     const indicatorShape = shape.container === "rounded-xl" && sizeClasses.segmentPad === "p-0.5" ? "rounded-[10px]" : shape.bg;
-    const substrate = useSurface();
-    // Active pill lifts 3 levels above substrate (1 above the muted track + 2 for pop).
-    // On the page (substrate 1) this lands on surface 4, the original design.
-    // Inside a dialog (substrate 5) it lifts to surface 8 instead of staying at 4.
-    const indicatorLevel = Math.min(substrate + 3, 8);
+    const osReduced = useReducedMotion();
+    const motionConfig = useContext(MotionConfigContext);
+    const reduced = Boolean(osReduced) || motionConfig.reducedMotion === "always";
     const valueOrderCtx = useContext(TabsValueOrderContext);
 
     // Derive value order from children synchronously
@@ -344,7 +340,7 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
             // segmentPad + segmentItem add up to the ladder's control height
             // (36px default, 28px compact) so the segmented control's outer
             // box lines up with buttons, selects, and inputs beside it.
-            "relative inline-flex items-center select-none bg-muted",
+            "relative inline-flex items-center select-none bg-track",
             sizeClasses.segmentPad,
             shape.container,
             className
@@ -355,10 +351,7 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
           {selectedRect && (
             <motion.div
               className={cn(
-                "absolute pointer-events-none",
-                // A raised surface (background + shadow), not a tint, so the
-                // selected tab lifts off the muted track.
-                surfaceClasses(indicatorLevel),
+                "absolute pointer-events-none bg-thumb shadow-thumb",
                 indicatorShape
               )}
               initial={false}
@@ -372,11 +365,15 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                 opacity: isHovering ? 0.85 : 1,
               }}
               // The selection travels on spring.moderate and lands without
-              // overshoot; the dim is a plain 80ms fade.
-              transition={{
-                ...spring.moderate,
-                opacity: { duration: 0.08 },
-              }}
+              // overshoot; reduced motion drops sliding and snaps geometry at once.
+              transition={
+                reduced
+                  ? { duration: 0, opacity: { duration: 0.08 } }
+                  : {
+                      ...spring.moderate,
+                      opacity: { duration: 0.08 },
+                    }
+              }
             />
           )}
 
@@ -391,13 +388,23 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                   "absolute pointer-events-none bg-hover",
                   shape.bg
                 )}
-                initial={{
-                  left: selectedRect.left,
-                  width: selectedRect.width,
-                  top: selectedRect.top,
-                  height: selectedRect.height,
-                  opacity: 0,
-                }}
+                initial={
+                  reduced
+                    ? {
+                        left: hoverRect.left,
+                        width: hoverRect.width,
+                        top: hoverRect.top,
+                        height: hoverRect.height,
+                        opacity: 0,
+                      }
+                    : {
+                        left: selectedRect.left,
+                        width: selectedRect.width,
+                        top: selectedRect.top,
+                        height: selectedRect.height,
+                        opacity: 0,
+                      }
+                }
                 animate={{
                   left: hoverRect.left,
                   width: hoverRect.width,
@@ -410,7 +417,7 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                 // pill on spring.moderate while fading over 60ms. With it still
                 // inside (now over the selected tab), fade where it is.
                 exit={
-                  !mouseInside && selectedRect
+                  !reduced && !mouseInside && selectedRect
                     ? {
                         left: selectedRect.left,
                         width: selectedRect.width,
@@ -425,10 +432,14 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                     : { opacity: 0, transition: spring.fast.exit }
                 }
                 // spring.fast so the preview keeps up with the cursor.
-                transition={{
-                  ...spring.fast,
-                  opacity: { duration: 0.08 },
-                }}
+                transition={
+                  reduced
+                    ? { duration: 0, opacity: { duration: 0.08 } }
+                    : {
+                        ...spring.fast,
+                        opacity: { duration: 0.08 },
+                      }
+                }
               />
             )}
           </AnimatePresence>
@@ -452,10 +463,14 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                   height: focusRect.height + 4,
                 }}
                 exit={{ opacity: 0, transition: spring.fast.exit }}
-                transition={{
-                  ...spring.fast,
-                  opacity: { duration: 0.08 },
-                }}
+                transition={
+                  reduced
+                    ? { duration: 0, opacity: { duration: 0.08 } }
+                    : {
+                        ...spring.fast,
+                        opacity: { duration: 0.08 },
+                      }
+                }
               />
             )}
           </AnimatePresence>
@@ -497,7 +512,9 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
     }, [_index, value, registerTab]);
 
     const isSelected = selectedValue === value;
-    const reduced = useReducedMotion();
+    const osReduced = useReducedMotion();
+    const motionConfig = useContext(MotionConfigContext);
+    const reduced = Boolean(osReduced) || motionConfig.reducedMotion === "always";
     // Hover or selection brightens color and icon stroke; only selection
     // changes weight, so hovering never thickens a label.
     const isActive = hoveredIndex === _index || isSelected;
@@ -527,7 +544,7 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
           // outline-none: the list draws one shared focus ring instead.
           // Fixed height (not py) so the text-box trim below doesn't shrink
           // the tab — browsers without text-box support render identically.
-          "relative z-10 flex items-center px-3 cursor-pointer bg-transparent border-none outline-none",
+          "relative z-10 flex min-w-7 items-center justify-center px-3 cursor-pointer bg-transparent border-none outline-none",
           sizeClasses.segmentItem,
           sizeClasses.gap,
           className
@@ -562,7 +579,7 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
           {/* Invisible semibold copy: reserves the bold width up front, so the
               tab doesn't widen when selected and the pills don't jump. */}
           <span
-            className="col-start-1 row-start-1 invisible [text-box:trim-both_cap_alphabetic]"
+            className="col-start-1 row-start-1 invisible"
             style={{ fontVariationSettings: fontWeights.semibold }}
             aria-hidden="true"
           >
@@ -570,7 +587,7 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
           </span>
           <span
             className={cn(
-              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80 [text-box:trim-both_cap_alphabetic]",
+              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
               isActive ? "text-foreground" : "text-muted-foreground"
             )}
             // Semibold only when selected, via wght + opsz so the width barely

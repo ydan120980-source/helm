@@ -1,4 +1,5 @@
 import { Activity as ReactActivity, type ReactNode } from "react";
+import { IconChevronRight } from "@tabler/icons-react";
 import { BarChart, Button, Card, EmptyState, Figure, SectionHeader, Value, ValueButton } from "@ui/kit";
 import type { UsageHost, UsageSnapshot } from "@ui/data/usage-host";
 import { Clients, Hovered, Price } from "./shared";
@@ -6,8 +7,8 @@ import { Clients, Hovered, Price } from "./shared";
 // One of today's four readings: caption over figure, right-aligned, spaced apart without rules.
 function TodayFigure({ label, data, children }: { label: string; data: string; children: ReactNode }) {
   return <div className="flex flex-col items-end gap-1" {...{ ["data-usage-today-" + data]: "" }}>
-    <span className="text-caption text-muted-foreground">{label}</span>
-    {children}
+    <span className="flex h-4 items-center text-caption text-muted-foreground">{label}</span>
+    <span className="flex min-h-6 items-baseline">{children}</span>
   </div>;
 }
 
@@ -31,7 +32,7 @@ export function Overview({ host, snapshot, showClients, mountClients }: { host: 
             <span className="text-caption text-muted-foreground">{"API 等价估算"}</span>
             <Price value={hero.price} size="md" />
           </div>
-          <Button variant="ghost" onClick={host.cost}>{"查看费用明细"}</Button>
+          <Button variant="ghost" trailingIcon={IconChevronRight} onClick={host.cost}>{"查看费用明细"}</Button>
         </div>
         <div className="flex flex-wrap items-baseline gap-4 text-caption">
           <span>
@@ -73,7 +74,7 @@ export function Overview({ host, snapshot, showClients, mountClients }: { host: 
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div className="flex items-baseline gap-3">
             <SectionHeader title="今天" />
-            <span className="text-caption text-muted-foreground">{today.date}</span>
+            <span className="text-caption tabular-nums text-muted-foreground">{today.date}</span>
           </div>
           <div className="flex flex-wrap items-end gap-8">
             <TodayFigure label="Token" data="tokens"><Figure text={today.tokens} size="sm" /></TodayFigure>

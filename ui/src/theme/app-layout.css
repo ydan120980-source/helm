@@ -9,9 +9,14 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 var(--ui-font);
+  font: 440 14px/1.5 var(--ui-font);
+  font-synthesis-weight: none;
+  font-feature-settings: "cv05" 1, "cv11" 1;
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
+}
+body.dark {
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
 }
 :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h1:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h2:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h3:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h4:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) p:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   margin: 0;
@@ -148,7 +153,8 @@ body.dark img[src*='/ui/'] {
 .range-tabs {
   display: flex;
   padding: 3px;
-  background: #e9e9ec;
+  background: var(--ff-track);
+  box-shadow: var(--ff-track-edge);
   border-radius: 10px;
   gap: 3px;
 }
@@ -278,15 +284,16 @@ body.dark img[src*='/ui/'] {
 }
 .range-tabs button {
   background: transparent;
-  border-color: transparent;
-  border-radius: 7px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
   min-width: 66px;
 }
 .range-tabs button[aria-pressed=true] {
-  background: var(--card);
-  border-color: var(--line);
-  box-shadow: 0 1px 3px #00000009;
-  color: var(--accent-text);
+  background: var(--ff-thumb);
+  border: 0;
+  box-shadow: var(--ff-thumb-shadow);
+  color: var(--text);
 }
 .profile-meta {
   flex-wrap: wrap;
@@ -458,12 +465,14 @@ main > section, main > footer {
   min-width: 0;
 }
 body.dark .range-tabs {
-  background: var(--soft);
+  background: var(--ff-track);
+  box-shadow: var(--ff-track-edge);
 }
 .range-tabs button[aria-pressed='true'] {
+  background: var(--ff-thumb);
   color: var(--text);
   border-color: transparent;
-  box-shadow: 0 1px 3px #00000012;
+  box-shadow: var(--ff-thumb-shadow);
 }
 :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   border-top: 0;
@@ -545,7 +554,7 @@ body.dark .range-tabs {
   }
 }
 main {
-  padding-bottom: 40px;
+  padding-bottom: 48px;
 }
 main > section {
   max-width: 1050px;
@@ -1018,8 +1027,8 @@ body[data-motion='off'] .summary-panel {
   pointer-events: none;
   z-index: -1;
   border-radius: 8px;
-  background: var(--card);
-  box-shadow: 0 1px 3px #00000012;
+  background: var(--ff-thumb);
+  box-shadow: var(--ff-thumb-shadow);
 }
 .topbar nav .motion-indicator {
   background: var(--nav-selected);
@@ -1098,8 +1107,8 @@ body[data-page-hidden] [data-busy] img[src*='refresh'] {
 }
 /* Current selectors retained from polish.css at e67aaa9; retired page rules removed. */
 ::-webkit-scrollbar {
-  width: 11px;
-  height: 11px;
+  width: 9px;
+  height: 9px;
   background: transparent;
 }
 ::-webkit-scrollbar-button {
@@ -1109,24 +1118,24 @@ body[data-page-hidden] [data-busy] img[src*='refresh'] {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
+  border: 2.5px solid transparent;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text, #24262a) 26%, transparent) padding-box;
+  background: var(--scrollbar-thumb) padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, var(--text, #24262a) 42%, transparent);
+  background: var(--scrollbar-thumb-hover) padding-box;
 }
 html::-webkit-scrollbar-thumb {
-  background-color: rgba(36, 38, 42, .26);
+  background: var(--scrollbar-thumb) padding-box;
 }
 html::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(36, 38, 42, .42);
+  background: var(--scrollbar-thumb-hover) padding-box;
 }
 html:has(body.dark)::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, .22);
+  background: var(--scrollbar-thumb) padding-box;
 }
 html:has(body.dark)::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, .36);
+  background: var(--scrollbar-thumb-hover) padding-box;
 }
 :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   outline-offset: 0;
@@ -1241,7 +1250,6 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
 }
 #quota .quota-cards-bar .range-tabs {
   margin: 0;
-  background: var(--soft);
 }
 #quota .quota-cards-bar .range-tabs button {
   min-width: 0;
@@ -1283,8 +1291,7 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
 #quotaCards .quota-card {
   align-self: stretch;
   width: 100%;
-  overflow: visible;
-  contain: paint;
+  overflow: clip;
   cursor: pointer;
   user-select: none;
 }
@@ -1548,7 +1555,7 @@ body.dark .quota-card-mark {
   flex: none;
   align-items: baseline;
   font-size: var(--text-quota);
-  font-weight: 300;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   letter-spacing: var(--tracking-figure);
   line-height: 1;

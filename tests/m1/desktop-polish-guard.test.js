@@ -1,0 +1,147 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const ROOT = path.resolve(__dirname, '../..');
+
+function read(rel) {
+  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+function decodePngCornerAlphas(svgText) {
+  const match = svgText.match(/data:image\/png;base64,([A-Za-z0-9+/=]+)/);
+  assert.ok(match, 'antigravity.svg must contain an embedded PNG data URI');
+  const buf = Buffer.from(match[1], 'base64');
+  assert.equal(buf.slice(0, 8).toString('hex'), '89504e470d0a1a0a', 'valid PNG signature');
+  const w = buf.readUInt32BE(16);
+  const h = buf.readUInt32BE(20);
+  const colorType = buf[25];
+  assert.equal(colorType, 6, 'antigravity PNG must be RGBA (colorType 6)');
+  let off = 8;
+  const chunks = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.slice(off + 4, off + 8).toString('ascii');
+    if (type === 'IDAT') chunks.push(buf.slice(off + 8, off + 8 + len));
+    off += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(chunks));
+  const bpp = 4;
+  const stride = w * bpp;
+  const rgba = Buffer.alloc(w * h * 4);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)];
+    const row = y * stride;
+    const src = y * (stride + 1) + 1;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[src + i];
+      const a = i >= bpp ? rgba[row + i - bpp] : 0;
+      const b = y > 0 ? rgba[row - stride + i] : 0;
+      const c = i >= bpp && y > 0 ? rgba[row - stride + i - bpp] : 0;
+      rgba[row + i] = (f === 0 ? x : f === 1 ? x + a : f === 2 ? x + b : f === 3 ? x + ((a + b) >> 1) : x + paeth(a, b, c)) & 255;
+    }
+  }
+  const alphaAt = (x, y) => rgba[(y * w + x) * 4 + 3];
+  return [alphaAt(0, 0), alphaAt(w - 1, 0), alphaAt(0, h - 1), alphaAt(w - 1, h - 1)];
+}
+
+test('Antigravity icon asset has transparent corners (no opaque white sticker box)', () => {
+  const svg = read('design/desktop-reference/assets/agents/antigravity.svg');
+  const corners = decodePngCornerAlphas(svg);
+  assert.deepEqual(corners, [0, 0, 0, 0], `expected transparent corners, got alphas ${JSON.stringify(corners)}`);
+});
+
+test('Fluid controls do not apply CJK-clipping [text-box:trim-both_cap_alphabetic]', () => {
+  const dir = path.join(ROOT, 'ui/src/vendor/fluid/components');
+  const hits = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.tsx') && !name.endsWith('.ts')) continue;
+    const content = fs.readFileSync(path.join(dir, name), 'utf8');
+    if (content.includes('text-box:trim-both')) hits.push(name);
+  }
+  assert.deepEqual(hits, [], `CJK-clipping text-box:trim-both found in: ${hits.join(', ')}`);
+});
+
+test('Tokens and typography enforce Apple optical tracking, dark segmented track contrast, and root scrollbar tokens', () => {
+  const tokens = read('design/desktop-reference/tokens.css');
+  for (const token of ['--tracking-display:', '--tracking-title:', '--tracking-subtitle:', '--tracking-caption:', '--tracking-micro:', '--ff-track:', '--ff-thumb:', '--scrollbar-thumb:']) {
+    assert.ok(tokens.includes(token), `missing token ${token} in tokens.css`);
+  }
+  assert.ok(tokens.includes(':root:has(body.dark)'), 'root dark scrollbar token scope must exist');
+  const indexCss = read('ui/src/theme/index.css');
+  assert.ok(indexCss.includes('font-weight: 440'), 'React roots must set crisp Windows/CJK base weight 440');
+  assert.ok(indexCss.includes('font-synthesis-weight: none'), 'React roots must disable faux bold synthesis');
+  assert.ok(indexCss.includes('-webkit-font-smoothing: auto'), 'Light mode must keep crisp ClearType subpixel rendering');
+  assert.ok(indexCss.includes('--text-display--letter-spacing: var(--tracking-display)'), 'display tracking mapped');
+  assert.ok(!/@theme\s*\{/.test(indexCss), 'index.css must use @theme inline so dark-mode overrides on body.dark resolve dynamically');
+  assert.ok(indexCss.includes('[role="dialog"]') && indexCss.includes('--track: var(--ff-track);'), 'index.css must rebind --track/--thumb inside [role="dialog"] for dark dialog overrides');
+  assert.ok(tokens.includes('--ff-track-edge: none;'), 'segmented track must stay borderless without double-outline clutter');
+  assert.ok(tokens.includes('--cost-muted: var(--muted);'), 'cost-muted must be defined on body/body.dark');
+  assert.ok(tokens.includes('--switch-off-disabled:'), 'disabled switch track must have an explicit contrast token');
+});
+
+test('Fluid controls enforce unified dialog segmented thumbs, reduced motion, select error ring, and critical damping', () => {
+  const tabs = read('ui/src/vendor/fluid/components/tabs.tsx');
+  assert.ok(!tabs.includes('surfaceClasses(indicatorLevel)'), 'TabsList must not fall back to heavy surface-6/8 shadows inside dialogs');
+  assert.ok(tabs.includes('MotionConfigContext'), 'TabsList must honor in-app reducedMotion from MotionConfigContext');
+  const select = read('ui/src/vendor/fluid/components/select.tsx');
+  assert.ok(select.includes('ring-destructive'), 'borderless SelectTrigger must render error feedback via ring-destructive');
+  const springs = read('ui/src/vendor/fluid/lib/springs.ts');
+  const moderateBlock = springs.match(/moderate:\s*\{[^}]+\}/)?.[0] || '';
+  assert.ok(/bounce:\s*0\b/.test(moderateBlock), 'spring.moderate must stay critically damped (bounce: 0) per Apple HIG spec');
+});
+
+test('Shell and layout styles prevent shadow clipping, wispy quota weights, broken CSS vars, and motion=off leaks', () => {
+  const shell = read('ui/src/theme/shell.css');
+  const layout = read('ui/src/theme/app-layout.css');
+  assert.ok(!shell.includes('--text-callout'), 'undefined --text-callout must not be referenced in shell.css');
+  assert.ok(shell.includes("body[data-motion='off'] .sidebar-resizer::after"), 'sidebar-resizer::after must be outside :is() under motion=off');
+  assert.ok(shell.includes("body[data-motion='off'] *"), 'shell.css must globally disable CSS transitions under body[data-motion=off]');
+  assert.ok(shell.includes('[data-widget-bg]'), '[data-widget-bg] motion=off rule must live in unscoped shell.css');
+  const quotaFilterBlock = layout.match(/#quota \.quota-cards-bar \.range-tabs \{[^}]+\}/)?.[0] || '';
+  assert.ok(!quotaFilterBlock.includes('background: var(--soft)'), '#quotaFilter .range-tabs must inherit --ff-track instead of forcing --soft');
+  const quotaCardBlock = layout.match(/#quotaCards \.quota-card \{[^}]+\}/)?.[0] || '';
+  assert.ok(!quotaCardBlock.includes('contain: paint'), '#quotaCards .quota-card must use overflow: clip instead of shadow-clipping contain: paint');
+  const figureBlock = layout.match(/\.quota-figure \{[^}]+\}/)?.[0] || '';
+  assert.ok(!/font-weight:\s*300\b/.test(figureBlock), '.quota-figure must not use wispy font-weight: 300');
+});
+
+test('Widget SVG charts measure native width instead of distorting with preserveAspectRatio="none"', () => {
+  const widgets = read('ui/src/kit/widgets.tsx');
+  assert.ok(!widgets.includes('preserveAspectRatio="none"'), 'widgets.tsx must not stretch SVGs with preserveAspectRatio="none"');
+});
+
+test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay synchronized', () => {
+  const miniEntry = read('ui/src/theme/mini-entry.css');
+  assert.ok(miniEntry.includes('font-weight: 440'), 'mini-entry.css must match base weight 440');
+  assert.ok(miniEntry.includes('font-synthesis-weight: none'), 'mini-entry.css must disable faux bold synthesis');
+  assert.ok(miniEntry.includes('-webkit-font-smoothing: auto'), 'mini-entry.css must keep ClearType light rendering');
+  assert.ok(miniEntry.includes(':where(.dark [data-ui-root], .dark [data-ui-portal])'), 'mini-entry.css must enable antialiased dark rendering');
+  assert.ok(miniEntry.includes('--track: var(--ff-track);') && miniEntry.includes('--thumb: var(--ff-thumb);'), 'mini-entry.css must map unified segmented track/thumb tokens');
+  assert.ok(miniEntry.includes('--text-display--letter-spacing: var(--tracking-display)'), 'mini-entry.css must map optical tracking tokens');
+  assert.ok(miniEntry.includes('[role="dialog"]') && miniEntry.includes('--track: var(--ff-track);'), 'mini-entry.css must rebind dialog segmented tokens');
+
+  const miniCss = read('ui/src/theme/mini.css');
+  assert.ok(miniCss.includes('font-weight: 440') && miniCss.includes('-webkit-font-smoothing: auto'), 'mini.css must use crisp Windows ClearType base typography');
+  assert.ok(!miniCss.includes('optimizeLegibility'), 'mini.css must not force text-rendering: optimizeLegibility');
+  assert.ok(miniCss.includes('--mini-seg-track: var(--ff-track);') && miniCss.includes('--mini-seg-thumb: var(--ff-thumb);'), 'mini.css segmented controls must consume unified --ff-track/--ff-thumb tokens');
+  assert.ok(miniCss.includes('body[data-motion="off"] *'), 'mini.css must disable all transitions under body[data-motion="off"]');
+
+  const surfaces = read('ui/src/kit/surfaces.tsx');
+  assert.ok(surfaces.includes('column.align === "right" ? "text-right tabular-nums" : ""'), 'DataTable must align both header and body cells for right-aligned columns');
+  const controls = read('ui/src/kit/controls.tsx');
+  assert.ok(controls.includes('error?: string') && controls.includes('error={error}'), 'Kit Select must forward error state to SelectTrigger');
+
+  const uiDoc = read('docs/UI-SYSTEM.md');
+  assert.ok(uiDoc.includes('tests/m1/ui-design-guard.test.js') && uiDoc.includes('tests/m1/desktop-polish-guard.test.js'), 'docs/UI-SYSTEM.md must reference active UI guard tests');
+});

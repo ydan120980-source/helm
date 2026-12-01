@@ -125,7 +125,7 @@ async function m3k(page, theme) {
   // Avatar: three tones on the token gradient, initials announced, photo loads.
   const avatars = page.locator('[data-case="avatars"] [role="img"]');
   assert.equal(await avatars.count(), 9);
-  assert.equal(await avatars.nth(3).evaluate(element => getComputedStyle(element).color), 'rgb(39, 91, 80)', 'teal initials colour');
+  assert.equal(await avatars.nth(3).evaluate(element => getComputedStyle(element).color), theme === 'dark' ? 'rgb(165, 224, 207)' : 'rgb(39, 91, 80)', 'teal initials colour');
   assert.equal(await avatars.nth(0).evaluate(element => getComputedStyle(element).backgroundImage.includes('linear-gradient')), true);
   assert.deepEqual(await avatars.evaluateAll(list => list.map(element => Math.round(element.getBoundingClientRect().width))), [24, 40, 64, 24, 40, 64, 24, 40, 64]);
   assert.equal(await page.locator('[data-case="avatars"] img[alt="合成照片头像"]').evaluate(image => image.complete && image.naturalWidth > 0), true);

@@ -213,7 +213,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
             sizer and the visible label keep identical boxes. */}
         <span className={cn("inline-grid flex-1", sizeClasses.text)}>
           <span
-            className="col-start-1 row-start-1 invisible [text-box:trim-both_cap_alphabetic]"
+            className="col-start-1 row-start-1 invisible"
             style={{ fontVariationSettings: fontWeights.semibold }}
             aria-hidden="true"
           >
@@ -221,7 +221,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
           </span>
           <span
             className={cn(
-              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80 [text-box:trim-both_cap_alphabetic]",
+              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
               isActive || checked
                 ? "text-foreground"
                 : "text-muted-foreground"

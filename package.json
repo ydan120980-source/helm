@@ -59,6 +59,8 @@
     "test:query:integration": "node scripts/m1/query-integration-test.js",
     "test:ui:foundation": "node scripts/m1/ui-foundation-ui-test.js",
     "test:ux:ui": "node scripts/m1/ux-motion-redesign-ui-test.js",
+    "test:desktop:polish": "node scripts/m1/desktop-polish-ui-test.js",
+    "test:mini:ui": "node scripts/m1/mini-window-ui-test.js",
     "dist:win:setup": "node scripts/m1/check-build-deps.js && electron-builder --win nsis --x64 --publish never"
   },
   "build": {

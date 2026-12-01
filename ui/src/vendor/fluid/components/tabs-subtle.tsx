@@ -12,7 +12,7 @@ import {
   type HTMLAttributes,
 } from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, MotionConfigContext, useReducedMotion } from "motion/react";
 import type { IconComponent } from "@/lib/icon-context";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/springs";
@@ -88,6 +88,9 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
     }, [handlers]);
 
     const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+    const osReduced = useReducedMotion();
+    const motionConfig = useContext(MotionConfigContext);
+    const reduced = Boolean(osReduced) || motionConfig.reducedMotion === "always";
 
     const selectedRect = tabRects[selectedIndex];
     const hoverRect =
@@ -163,10 +166,14 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
                   height: selectedRect.height,
                   opacity: isHovering ? 0.8 : 1,
                 }}
-                transition={{
-                  ...spring.moderate,
-                  opacity: { duration: 0.08 },
-                }}
+                transition={
+                  reduced
+                    ? { duration: 0, opacity: { duration: 0.08 } }
+                    : {
+                        ...spring.moderate,
+                        opacity: { duration: 0.08 },
+                      }
+                }
               />
             )}
 
@@ -175,13 +182,23 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
               {hoverRect && !isHoveringSelected && selectedRect && (
                 <motion.div
                   className={cn("absolute bg-active pointer-events-none", shape.bg)}
-                  initial={{
-                    left: selectedRect.left,
-                    width: selectedRect.width,
-                    top: selectedRect.top,
-                    height: selectedRect.height,
-                    opacity: 0,
-                  }}
+                  initial={
+                    reduced
+                      ? {
+                          left: hoverRect.left,
+                          width: hoverRect.width,
+                          top: hoverRect.top,
+                          height: hoverRect.height,
+                          opacity: 0,
+                        }
+                      : {
+                          left: selectedRect.left,
+                          width: selectedRect.width,
+                          top: selectedRect.top,
+                          height: selectedRect.height,
+                          opacity: 0,
+                        }
+                  }
                   animate={{
                     left: hoverRect.left,
                     width: hoverRect.width,
@@ -190,7 +207,7 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
                     opacity: 0.4,
                   }}
                   exit={
-                    !mouseInside && selectedRect
+                    !reduced && !mouseInside && selectedRect
                       ? {
                           left: selectedRect.left,
                           width: selectedRect.width,
@@ -201,10 +218,14 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
                         }
                       : { opacity: 0, transition: spring.fast.exit }
                   }
-                  transition={{
-                    ...spring.fast,
-                    opacity: { duration: 0.08 },
-                  }}
+                  transition={
+                    reduced
+                      ? { duration: 0, opacity: { duration: 0.08 } }
+                      : {
+                          ...spring.fast,
+                          opacity: { duration: 0.08 },
+                        }
+                  }
                 />
               )}
             </AnimatePresence>
@@ -222,10 +243,14 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
                     height: focusRect.height + 4,
                   }}
                   exit={{ opacity: 0, transition: spring.fast.exit }}
-                  transition={{
-                    ...spring.fast,
-                    opacity: { duration: 0.08 },
-                  }}
+                  transition={
+                    reduced
+                      ? { duration: 0, opacity: { duration: 0.08 } }
+                      : {
+                          ...spring.fast,
+                          opacity: { duration: 0.08 },
+                        }
+                  }
                 />
               )}
             </AnimatePresence>
@@ -293,7 +318,7 @@ const TabsSubtleItem = forwardRef<HTMLButtonElement, TabsSubtleItemProps>(
         className={cn("inline-grid whitespace-nowrap", sizeClasses.text)}
       >
         <span
-          className="col-start-1 row-start-1 invisible [text-box:trim-both_cap_alphabetic]"
+          className="col-start-1 row-start-1 invisible"
           style={{ fontVariationSettings: fontWeights.semibold }}
           aria-hidden="true"
         >
@@ -301,7 +326,7 @@ const TabsSubtleItem = forwardRef<HTMLButtonElement, TabsSubtleItemProps>(
         </span>
         <span
           className={cn(
-            "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80 [text-box:trim-both_cap_alphabetic]",
+            "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
             isActive ? "text-foreground" : "text-muted-foreground"
           )}
           style={{

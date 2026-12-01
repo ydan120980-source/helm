@@ -260,11 +260,8 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
                   className="transition-[stroke-width] duration-80 group-hover:stroke-[2]"
                 />
               )}
-              {/* text-box only applies to block containers, so the trim lives
-                  on the label span (a blockified flex item), not the flex root.
-                  The button's height is fixed (h-*), so this doesn't change
-                  layout — it just centers the cap-to-baseline box optically. */}
-              <span className={trimLabel ? "[text-box:trim-both_cap_alphabetic]" : "inline-flex items-center"}>{label}</span>
+              {/* Keep full line-box centering so CJK and Latin glyphs stay optically centered without top-clipping. */}
+              <span className="inline-flex items-center" data-trim={trimLabel ? undefined : "off"}>{label}</span>
               {TrailingIcon && (
                 <TrailingIcon
                   size={iconSize}

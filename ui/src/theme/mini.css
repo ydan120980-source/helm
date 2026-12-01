@@ -11,11 +11,18 @@ body.mini-doc {
   color: var(--text);
   font-family: var(--ui-font);
   font-size: var(--fs-body);
+  font-weight: 440;
+  font-synthesis-weight: none;
+  font-feature-settings: "cv05" 1, "cv11" 1;
   line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
   overflow: hidden;
   user-select: none;
+}
+
+body.mini-doc.dark {
+  -webkit-font-smoothing: antialiased;
 }
 
 body.mini-doc {
@@ -24,9 +31,9 @@ body.mini-doc {
 }
 
 .mini-frame {
-  --mini-seg-track: color-mix(in srgb, var(--text) 6%, var(--bg));
-  --mini-seg-thumb: var(--card);
-  --mini-seg-thumb-shadow: var(--card-edge);
+  --mini-seg-track: var(--ff-track);
+  --mini-seg-thumb: var(--ff-thumb);
+  --mini-seg-thumb-shadow: var(--ff-thumb-shadow);
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -35,12 +42,6 @@ body.mini-doc {
   min-width: 368px;
   max-width: 672px;
   min-height: 240px;
-}
-
-body.dark .mini-frame {
-  --mini-seg-track: color-mix(in srgb, var(--text) 4%, var(--panel));
-  --mini-seg-thumb: var(--line);
-  --mini-seg-thumb-shadow: var(--card-edge);
 }
 
 /* Topbar directly on --bg window chrome (outer buttons flush with 8px panel grid). */
@@ -293,7 +294,7 @@ body.dark .mini-frame {
   border-radius: 10px;
   corner-shape: var(--corner);
   padding: 2px;
-  box-shadow: none;
+  box-shadow: var(--ff-track-edge);
 }
 
 .mini-frame .mini-seg-primary [role="tablist"] {
@@ -692,6 +693,16 @@ body.dark .mini-frame {
   to {
     transform: rotate(360deg);
   }
+}
+
+body[data-motion="off"],
+body[data-motion="off"] *,
+body[data-motion="off"] *::before,
+body[data-motion="off"] *::after {
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+  animation-duration: 0ms;
+  animation-delay: 0ms;
 }
 
 body[data-motion="off"] .mini-eye-btn,

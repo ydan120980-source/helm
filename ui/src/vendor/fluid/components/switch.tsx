@@ -251,7 +251,7 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
           sizeClasses.gap,
           sizeClasses.px,
           sizeClasses.variant === "compact" ? "py-1" : "py-2",
-          disabled && "opacity-50 pointer-events-none",
+          disabled && "pointer-events-none",
           className
         )}
         // Hover is mouse-only: a finger has no hover, so on touch the thumb
@@ -292,14 +292,17 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
           style={{
             width: m.trackWidth,
             height: m.trackHeight,
-            // On: #6B97FF, darkening to #5C89F2 on hover. Off: --accent, mixing
-            // in 10% of the overlay color on hover (darker in light mode,
-            // lighter in dark), crossfaded by transition-colors over 80ms.
+            // Track colors come from semantic switch tokens (--switch-on,
+            // --switch-off, --switch-off-disabled) so light, dark, and disabled
+            // states stay readable across every surface.
             backgroundColor: checked
-              ? hovered ? "#5C89F2" : "#6B97FF"
-              : hovered
-                ? "color-mix(in oklab, var(--accent), rgb(var(--overlay)) 10%)"
-                : "var(--accent)",
+              ? hovered ? "var(--switch-on-hover)" : "var(--switch-on)"
+              : disabled
+                ? "var(--switch-off-disabled)"
+                : hovered
+                  ? "var(--switch-off-hover)"
+                  : "var(--switch-off)",
+            opacity: disabled && checked ? 0.55 : undefined,
           }}
           // The primitive toggles through onCheckedChange; stopping the click
           // here keeps the row's onClick from toggling a second time.
@@ -311,9 +314,9 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
             <motion.span
               // Pinned to the top-left and placed only by the x and y transforms;
               // width and height carry the hover and press shapes.
-              className="absolute top-0 left-0 [display:block] rounded-full bg-white shadow-sm"
+              className={cn("absolute top-0 left-0 [display:block] rounded-full bg-white", disabled && "opacity-90")}
               initial={false}
-              style={{ x: motionX }}
+              style={{ x: motionX, boxShadow: "var(--switch-thumb-shadow)" }}
               animate={{
                 y: thumbY,
                 width: thumbWidth,
@@ -330,13 +333,15 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
         <span
           id={labelId}
           className={cn(
-            // text-box trim recenters the letterforms against the track; the
-            // track is taller than the label, so layout doesn't change.
-            "[text-box:trim-both_cap_alphabetic] transition-[color] duration-80",
+            "transition-[color] duration-80",
             sizeClasses.text,
             // Brightens when on (muted → foreground over 80ms), so
             // on/off reads in the label as well as the track color.
-            checked ? "text-foreground" : "text-muted-foreground"
+            disabled
+              ? "text-muted-foreground opacity-65"
+              : checked
+                ? "text-foreground"
+                : "text-muted-foreground"
           )}
         >
           {label}

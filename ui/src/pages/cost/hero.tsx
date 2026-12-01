@@ -16,7 +16,7 @@ function Subline({ text }: { text: string }) {
   const match = text.match(/^(.*?)([+−-][\d.]+%)$/);
   return match ?
     <>{match[1]}
-      <b className="font-semibold text-foreground">{match[2]}</b>
+      <b className="font-semibold tabular-nums text-foreground">{match[2]}</b>
     </> :
     <>{text}</>;
 }

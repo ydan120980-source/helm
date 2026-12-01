@@ -47,15 +47,24 @@ function Part({ title, action, grow = false, children }: { title: string; action
   </div>;
 }
 /** One line: a mark, a name (with an optional second line), a value; optional share bar and click handler. */
-function Line({ agent, name, detail, value, valueTone = "default", share, shareTone, active, onClick }: {
-  agent?: string; name: ReactNode; detail?: ReactNode; value: ReactNode; valueTone?: "default" | "warn" | "muted";
+function Line({ agent, name, detail, detailTail, value, valueTone = "default", share, shareTone, active, onClick }: {
+  agent?: string; name: ReactNode; detail?: ReactNode; detailTail?: ReactNode; value: ReactNode; valueTone?: "default" | "warn" | "muted";
   share?: number | null; shareTone?: ChartTone; active?: boolean; onClick?: () => void;
 }) {
   const valueColor = valueTone === "warn" ? "text-warn-text" : valueTone === "muted" ? "text-muted-foreground" : "text-foreground";
   const inner = <>
     <div className="flex min-w-0 items-center gap-2.5">
       {agent ? <AgentMark agent={agent} variant="icon" size={16} /> : null}
-      <span className="flex min-w-0 flex-1 flex-col"><span className="truncate text-body text-foreground">{name}</span>{detail ? <span className="truncate text-micro text-muted-foreground">{detail}</span> : null}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-body text-foreground">{name}</span>
+        {detail || detailTail ? (
+          <span className="flex min-w-0 items-center gap-1 text-micro text-muted-foreground">
+            {detail ? <span className="min-w-0 truncate">{detail}</span> : null}
+            {detail && detailTail ? <span aria-hidden="true" className="shrink-0">{"·"}</span> : null}
+            {detailTail ? <span className="shrink-0 tabular-nums">{detailTail}</span> : null}
+          </span>
+        ) : null}
+      </span>
       <span className={"shrink-0 text-body font-semibold tabular-nums " + valueColor}>{value}</span>
     </div>
     {share !== undefined ? <StackBar height={4} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone ?? "accent", label: String(Math.round(share * 100)) + "%" }]} aria-label="占比" /> : null}
@@ -84,7 +93,7 @@ function WindowGroup({ agent, name, children }: { agent: string; name: string; c
 function WindowRow({ label, when, value, share, shareTone }: { label: string; when?: string; value: string; share?: number | null; shareTone: ChartTone }) {
   return <div className="flex flex-col gap-1" data-summary-window>
     <div className="flex min-w-0 items-baseline gap-2 text-body"><span className="min-w-0 flex-1 truncate text-foreground">{label}</span>{when ? <span className="shrink-0 text-caption text-muted-foreground">{when}</span> : null}<span className="w-12 shrink-0 text-right font-semibold tabular-nums text-foreground">{value}</span></div>
-    {share !== undefined ? <StackBar height={4} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone, label: value }]} aria-label={label + " " + value} /> : null}
+    {share !== undefined ? <StackBar height={6} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone, label: value }]} aria-label={label + " " + value} /> : null}
   </div>;
 }
 function Days({ rows, today, count, pick, label, selectedDay, onSelectDay }: {
@@ -450,10 +459,8 @@ function StatsSummary() {
                   key={row.id}
                   agent={row.agent}
                   name={row.model}
-                  detail={[
-                    agentName(row.agent),
-                    speedText ? `${speedText} E2E` : short(row.totalTokens) + " tok",
-                  ].join(" · ")}
+                  detail={agentName(row.agent)}
+                  detailTail={speedText ? `${speedText} E2E` : short(row.totalTokens) + " tok"}
                   value={formatLogCost(row)}
                   onClick={() => {
                     usageHost.set({ agent: row.agent, model: row.model });
@@ -556,7 +563,7 @@ function SummaryTodayPulse() {
         </button>
       </div>
       {pulse.segments.length > 0 ? (
-        <StackBar height={4} segments={pulse.segments} aria-label="今日各 Agent 占比" />
+        <StackBar height={6} segments={pulse.segments} aria-label="今日各 Agent 占比" />
       ) : null}
     </div>
   );
@@ -616,7 +623,8 @@ function QuotaSummary() {
                 key={row.session.key}
                 agent={row.session.agent}
                 name={row.name}
-                detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"}
+                detail={row.session.models[0] ?? "模型未记录"}
+                detailTail={short(row.tokens) + " Token"}
                 value={money(row.cost)}
                 onClick={() => openSummarySession(row.session)}
               />
@@ -661,7 +669,7 @@ function SessionsSummary() {
   return <Frame title="会话" sub="今天">
     <Lead figure={view.count === null ? null : String(view.count)} unit="个会话" />
     {view.agents.length > 1 ? <Part title="今天各 Agent">{view.agents.map((item, index) => <Line key={item.agent} agent={item.agent} name={agentName(item.agent)} value={item.count} share={view.count ? item.count / view.count : null} shareTone={tone(item.agent, index)} />)}</Part> : null}
-    <Part title="最近会话">{view.recent.length ? <div className="flex flex-col gap-0.5">{view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={(row.session.models[0] ?? "模型未记录") + " · " + short(row.tokens) + " Token"} value={money(row.cost)} onClick={() => openSummarySession(row.session)} />)}</div> : <Note>还没有会话</Note>}</Part>
+    <Part title="最近会话">{view.recent.length ? <div className="flex flex-col gap-0.5">{view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={row.session.models[0] ?? "模型未记录"} detailTail={short(row.tokens) + " Token"} value={money(row.cost)} onClick={() => openSummarySession(row.session)} />)}</div> : <Note>还没有会话</Note>}</Part>
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
       <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>

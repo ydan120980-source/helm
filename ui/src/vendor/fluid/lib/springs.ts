@@ -21,7 +21,7 @@ export const spring = {
   moderate: {
     type: "spring" as const,
     duration: 0.26,
-    bounce: 0.08,
+    bounce: 0,
     exit: { duration: 0.14 },
   },
   // Surfaces: sheets, panels, slides, large rearrangements, with the slight bounce the owner kept.

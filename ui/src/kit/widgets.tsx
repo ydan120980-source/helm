@@ -127,7 +127,12 @@ export function MiniBars({ values, "aria-label": label }: { values: (number | nu
 
 /** Shares side by side with small gaps: kinds of Token, Agents, connection states. tall: the status block. */
 export function WidgetShares({ segments, tall = false, "aria-label": label }: { segments: { key: string; value: number; tone: ChartTone; hatched?: boolean; label: string }[]; tall?: boolean; "aria-label": string }) {
-  const { full } = useKitMotion(), hover = useHoverCard(), shown = segments.filter(segment => segment.value > 0);
+  const { full } = useKitMotion(), hover = useHoverCard();
+  const positive = segments.filter(segment => segment.value > 0);
+  const total = positive.reduce((sum, segment) => sum + segment.value, 0);
+  const shown = positive.length > 1 && !tall && total > 0
+    ? positive.filter(segment => segment.value / total >= 0.005)
+    : positive;
   return <div className={"flex gap-1 " + (tall ? "h-16" : "h-2")} role="img" aria-label={label} data-widget-shares>
     {hover.layer}
     {shown.map((segment, index) => <motion.i key={segment.key} {...hover.bind(segment.key, segment.label)} className={"min-w-1 origin-left " + (tall ? "rounded-lg " : "rounded-full ") + (segment.hatched ? "ff-widget-hatch" : chartTone(segment.tone).background)}
@@ -136,6 +141,23 @@ export function WidgetShares({ segments, tall = false, "aria-label": label }: { 
 }
 
 const W = 272;
+function useMeasuredWidth(fallback = W) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(fallback);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const update = () => {
+      const next = Math.round(element.clientWidth);
+      if (next > 0) setWidth(prev => (prev === next ? prev : next));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, width };
+}
 function smooth(points: [number, number][]) {
   return points.map(([x, y], index) => {
     if (!index) return "M" + x.toFixed(1) + " " + y.toFixed(1);
@@ -146,26 +168,28 @@ function smooth(points: [number, number][]) {
 /** A smooth line (with a faint area) over known values; unknown points break it. The highest known point is labelled. */
 export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria-label": label }: { values: (number | null)[]; tone: ChartTone; height: 64 | 80 | 96; peakLabel?: (value: number) => string; area?: boolean; "aria-label": string }) {
   const h = useSizeVariant() === "compact" ? Math.min(height, 64) : height;
+  const { ref, width: w } = useMeasuredWidth(W);
   const { full } = useKitMotion(), known = values.filter((value): value is number => value !== null), max = Math.max(...known, 0) || 1, top = peakLabel ? 20 : 6, padX = 6;
-  const x = (index: number) => values.length < 2 ? W / 2 : padX + index / (values.length - 1) * (W - padX * 2), y = (value: number) => top + (h - top - 4) * (1 - value / max);
+  const x = (index: number) => values.length < 2 ? w / 2 : padX + index / (values.length - 1) * (w - padX * 2), y = (value: number) => top + (h - top - 4) * (1 - value / max);
   const runs: [number, number][][] = [];
   values.forEach((value, index) => { if (value === null) { runs.push([]); return; } if (!runs.length) runs.push([]); runs[runs.length - 1].push([x(index), y(value)]); });
   const paths = runs.filter(run => run.length).map(run => run.length === 1 ? "M" + (run[0][0] - 1).toFixed(1) + " " + run[0][1].toFixed(1) + "H" + (run[0][0] + 1).toFixed(1) : smooth(run));
   const peak = known.length ? values.indexOf(Math.max(...known)) : -1, stroke = chartTone(tone);
-  return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + h} height={h} preserveAspectRatio="none" role="img" aria-label={label} data-widget-line>
-    {[0.33, 0.66, 1].map(at => <line key={at} x1={0} x2={W} y1={top + (h - top - 4) * at} y2={top + (h - top - 4) * at} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
+  return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + h} width={w} height={h} role="img" aria-label={label} data-widget-line>
+    {[0.33, 0.66, 1].map(at => <line key={at} x1={0} x2={w} y1={top + (h - top - 4) * at} y2={top + (h - top - 4) * at} className="stroke-border" />)}
     {area ? paths.map((path, index) => { const run = runs.filter(item => item.length)[index]; return <motion.path key={"a" + index} d={path + "L" + run.at(-1)![0].toFixed(1) + " " + h + "L" + run[0][0].toFixed(1) + " " + h + "Z"} className={stroke.fill} fillOpacity={0.12} initial={full ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? data.enter : instant} />; }) : null}
-    {paths.map((path, index) => <motion.path key={"l" + index} d={path} fill="none" strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} />)}
-    {peak >= 0 && peakLabel ? <g data-widget-peak><circle cx={x(peak)} cy={y(values[peak]!)} r={3.5} className={stroke.fill} /><text x={Math.max(24, Math.min(W - 24, x(peak)))} y={y(values[peak]!) - 8} textAnchor="middle" className="fill-foreground text-micro font-semibold">{peakLabel(values[peak]!)}</text></g> : null}
-  </svg>;
+    {paths.map((path, index) => <motion.path key={"l" + index} d={path} fill="none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} />)}
+    {peak >= 0 && peakLabel ? <g data-widget-peak><circle cx={x(peak)} cy={y(values[peak]!)} r={3.5} className={stroke.fill} /><text x={Math.max(24, Math.min(w - 24, x(peak)))} y={y(values[peak]!) - 8} textAnchor="middle" className="fill-foreground text-micro font-semibold tabular-nums">{peakLabel(values[peak]!)}</text></g> : null}
+  </svg></div>;
 }
 
 /** Stacked columns with gaps; below the axis, a hatched stub for Token that could not be priced. */
 export function WidgetColumns({ columns, height, "aria-label": label }: { columns: { key: string; label: string; detail?: ReactNode; segments: { key: string; value: number; tone: ChartTone }[]; under: boolean }[]; height: 48 | 112; "aria-label": string }) {
-  const { full } = useKitMotion(), hover = useHoverCard(), axis = height - (height > 60 ? 16 : 6), totals = columns.map(column => column.segments.reduce((sum, segment) => sum + segment.value, 0)), max = Math.max(...totals, 0) || 1, step = W / Math.max(1, columns.length), width = Math.max(2, step - 3);
-  return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + height} height={height} preserveAspectRatio="none" role="img" aria-label={label} data-widget-columns>
+  const { ref, width: w } = useMeasuredWidth(W);
+  const { full } = useKitMotion(), hover = useHoverCard(), axis = height - (height > 60 ? 16 : 6), totals = columns.map(column => column.segments.reduce((sum, segment) => sum + segment.value, 0)), max = Math.max(...totals, 0) || 1, step = w / Math.max(1, columns.length), width = Math.max(2, step - 3);
+  return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + height} width={w} height={height} role="img" aria-label={label} data-widget-columns>
     <defs><pattern id="ff-widget-hatch" width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={1.5} height={4} className="fill-muted-foreground" /></pattern></defs>
-    <line x1={0} x2={W} y1={axis + 0.5} y2={axis + 0.5} className="stroke-border" vectorEffect="non-scaling-stroke" />
+    <line x1={0} x2={w} y1={axis + 0.5} y2={axis + 0.5} className="stroke-border" />
     {hover.layer}
     {columns.map((column, index) => {
       let base = axis;
@@ -175,28 +199,29 @@ export function WidgetColumns({ columns, height, "aria-label": label }: { column
         {column.under ? <rect x={index * step + 1.5} y={axis + 3} width={width} height={height > 60 ? 9 : 3} rx={2} fill="url(#ff-widget-hatch)" /> : null}
       </motion.g>;
     })}
-  </svg>;
+  </svg></div>;
 }
 
 /** Month to date: the running total (solid), last month at the same day (dashed) and the projected month end (open dot). */
 export function WidgetMonthLine({ current, previous, projection, days, tone, "aria-label": label }: { current: (number | null)[]; previous: (number | null)[]; projection: number | null; days: number; tone: ChartTone; "aria-label": string }) {
   const height = useSizeVariant() === "compact" ? 42 : 56;
+  const { ref, width: w } = useMeasuredWidth(W);
   const { full } = useKitMotion(), padX = 4, known = [...current, ...previous, projection].filter((value): value is number => value !== null), max = Math.max(...known, 0) * 1.08 || 1;
-  const x = (index: number) => padX + index / Math.max(1, days - 1) * (W - padX * 2), y = (value: number) => (height - 4) - value / max * (height - 10);
+  const x = (index: number) => padX + index / Math.max(1, days - 1) * (w - padX * 2), y = (value: number) => (height - 4) - value / max * (height - 10);
   const pointsOf = (values: (number | null)[]) => values.map((value, index) => value === null ? null : [x(index), y(value)] as [number, number]).filter((point): point is [number, number] => point !== null);
   const lineOf = (pts: [number, number][]) => pts.map(([px, py], index) => (index ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1)).join(" ");
   const curPts = pointsOf(current), prevPts = pointsOf(previous);
   const last = current.reduce<number>((at, value, index) => value === null ? at : index, -1);
   const prevLast = previous.reduce<number>((at, value, index) => value === null ? at : index, -1);
   const stroke = chartTone(tone);
-  return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + height} height={height} preserveAspectRatio="none" role="img" aria-label={label} data-widget-month>
-    <line x1={0} x2={W} y1={height - 1} y2={height - 1} className="stroke-border" vectorEffect="non-scaling-stroke" />
-    {prevPts.length >= 2 ? <path d={lineOf(prevPts)} fill="none" strokeWidth={1.5} strokeDasharray="2 3" className="stroke-muted-foreground" vectorEffect="non-scaling-stroke" />
+  return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + height} width={w} height={height} role="img" aria-label={label} data-widget-month>
+    <line x1={0} x2={w} y1={height - 1} y2={height - 1} className="stroke-border" />
+    {prevPts.length >= 2 ? <path d={lineOf(prevPts)} fill="none" strokeWidth={1.5} strokeDasharray="2 3" className="stroke-muted-foreground" />
       : prevLast >= 0 ? <circle cx={x(prevLast)} cy={y(previous[prevLast]!)} r={3} fill="none" strokeWidth={1.5} strokeDasharray="2 2" className="stroke-muted-foreground" /> : null}
-    {curPts.length >= 2 ? <motion.path d={lineOf(curPts)} fill="none" strokeWidth={2} strokeLinejoin="round" className={stroke.stroke} vectorEffect="non-scaling-stroke" initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
+    {curPts.length >= 2 ? <motion.path d={lineOf(curPts)} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
     {last >= 0 ? <circle cx={x(last)} cy={y(current[last]!)} r={3.5} className={stroke.fill} /> : null}
     {projection !== null ? <circle cx={x(days - 1)} cy={y(projection)} r={3} fill="none" strokeDasharray="2 2" className="stroke-muted-foreground" data-widget-projection /> : null}
-  </svg>;
+  </svg></div>;
 }
 
 /** A calendar of days by week, darker for more Token; a day without records is the empty step. */
@@ -225,7 +250,7 @@ export function WidgetLanes({ lanes, axis, "aria-label": label }: { lanes: { key
         {lane.marks.map(mark => <span key={mark.key} {...hover.bind(mark.key, mark.label)} className={"absolute top-2 h-3 w-3 -translate-x-1/2 ring-2 ring-card " + (mark.kind === "expiry" ? "rotate-45 ff-widget-cell " : "rounded-full ") + chartTone(lane.tone).background} style={{ left: Math.max(0, Math.min(1, mark.at)) * 100 + "%" }} />)}
       </span>
     </div>)}
-    <div className="grid gap-2 text-micro text-muted-foreground" style={LANE} aria-hidden="true"><span /><span className="flex justify-between">{axis.map(item => <span key={item}>{item}</span>)}</span></div>
+    <div className="grid gap-2 text-micro text-muted-foreground tabular-nums" style={LANE} aria-hidden="true"><span /><span className="flex justify-between">{axis.map(item => <span key={item}>{item}</span>)}</span></div>
   </div>;
 }
 

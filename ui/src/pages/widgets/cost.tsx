@@ -70,7 +70,7 @@ export function CostDaily({ config }: WidgetProps) {
     <WidgetColumns height={48} columns={view.columns} aria-label={label} /> : <>
     <WidgetFigure value={view.lower === null ? "未计价" : money(view.lower)} after={upperText(view.lower, view.upper)} />
     <WidgetColumns height={112} columns={view.columns} aria-label={label} />
-    <span className="flex justify-between text-micro text-muted-foreground"><span>{md(view.dates[0])}</span><span>{md(view.dates.at(-1)!)}</span></span>
+    <span className="flex justify-between text-micro tabular-nums text-muted-foreground"><span>{md(view.dates[0])}</span><span>{md(view.dates.at(-1)!)}</span></span>
     <WidgetDetails aria-label="按 Agent" rows={view.byAgent.map((item, index): DetailRow => ({
       key: item.agent, tone: widgetTone(config.color, index, item.agent), name: agentName(item.agent), value: item.lower === null ? "未计价" : money(item.lower) + (item.missing ? "+" : ""),
       share: view.lower && item.lower !== null ? percent(item.lower, view.lower) : undefined, open: config.size === "l" && index === 0,

@@ -42,7 +42,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
               }]}
               center={<>
                 <small>{"已计入"}</small>
-                <b>{host.model.covered(cov.coverage)}</b>
+                <b className="tabular-nums">{host.model.covered(cov.coverage)}</b>
                 <small>{"按 Token"}</small>
               </>}
               aria-label={"已计入 " + host.model.covered(cov.coverage) +

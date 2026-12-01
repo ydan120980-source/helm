@@ -172,7 +172,7 @@ export function SourcesPage() {
       </div>
       <div className="ff-grid-cards grid gap-4">
         {sections.flatMap((section, index) => [
-          <h3 key={"heading-" + section.key} className={"col-span-full text-subtitle font-semibold text-foreground " + (index ? "pt-2" : "")} data-source-heading={section.key}>{section.title} <span className="font-normal text-muted-foreground">{section.ids.length}</span></h3>,
+          <h3 key={"heading-" + section.key} className={"col-span-full text-subtitle font-semibold text-foreground " + (index ? "pt-2" : "")} data-source-heading={section.key}>{section.title} <span className="font-normal tabular-nums text-muted-foreground">{section.ids.length}</span></h3>,
           ...section.ids.map(id => { const today = days.of(id); return <SourceCard key={id} id={id} section={section.key} issues={groups.cards[id] ?? []} spark={days.spark(id)} today={today === null ? "今天没有记录" : "今天 " + compact(today) + " Token"}
             pathsOpen={paths.includes(id)} capOpen={caps.includes(id)} togglePaths={() => toggle(setPaths, id)} toggleCap={() => toggle(setCaps, id)} changePath={(action, agent, path) => void changePath(action, agent, path)} onDemo={agent => { setDemoAgent(agent); setSheet("demo"); }} />; }),
         ])}

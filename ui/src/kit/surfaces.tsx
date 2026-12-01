@@ -88,7 +88,7 @@ export function Banner({ tone, title, children, action }: { tone: "info" | "warn
 // title keeps a cell's existing native hover reading (spec section 7); it adds no hover card.
 export interface Column<Row> {
   key: string; label: string; header?: ReactNode; render: (row: Row) => ReactNode;
-  title?: (row: Row) => string | undefined; headerTitle?: string;
+  title?: (row: Row) => string | undefined; headerTitle?: string; align?: "left" | "right";
 }
 // onRowClick is a pointer convenience only: the keyboard path is a Button inside the row.
 // variant "plain" draws no rules (Apple-style surfaces, owner 2026-10-29): a quiet header, rows apart by
@@ -98,12 +98,12 @@ export function DataTable<Row>({ columns, rows, rowKey, onRowClick, size, rowEmp
   rowEmphasis?: (row: Row) => boolean; variant?: "ruled" | "plain"; groupStart?: (row: Row) => boolean }) {
   const plain = variant === "plain";
   return <div className="min-w-0 overflow-x-auto"><Table size={size}><TableHeader><TableRow className={plain ? "border-transparent" : undefined}>{columns.map(column => <TableHead key={column.key} title={column.headerTitle}
-    className={"whitespace-nowrap" + (plain ? " pb-2 text-caption text-muted-foreground" : "")}>{column.header ?? column.label}</TableHead>)}</TableRow></TableHeader>
+    className={"whitespace-nowrap" + (plain ? " pb-2 text-caption text-muted-foreground" : "") + (column.align === "right" ? " text-right" : "")}>{column.header ?? column.label}</TableHead>)}</TableRow></TableHeader>
     <TableBody>{rows.map((row, index) => <TableRow key={rowKey(row)} index={index} data-row-key={rowKey(row)}
       className={[onRowClick ? "cursor-pointer" : "", plain ? "border-transparent" : ""].join(" ").trim() || undefined}
       onClick={onRowClick ? event => { if (!(event.target as HTMLElement).closest("button, a, input, select, textarea")) onRowClick(row); } : undefined}>
       {columns.map(column => <TableCell key={column.key} title={column.title?.(row)}
-        className={[rowEmphasis?.(row) ? "text-foreground" : "", index > 0 && groupStart?.(row) ? "pt-4" : ""].join(" ").trim() || undefined}
+        className={[rowEmphasis?.(row) ? "text-foreground" : "", index > 0 && groupStart?.(row) ? "pt-4" : "", column.align === "right" ? "text-right tabular-nums" : ""].join(" ").trim() || undefined}
         style={rowEmphasis?.(row) ? { fontVariationSettings: fontWeights.semibold } : undefined}>
         {column.render(row)}
       </TableCell>)}</TableRow>)}</TableBody>
@@ -118,7 +118,7 @@ export function TreeBranch() {
 }
 export function ListRow({ leading, title, meta, trailing, onClick, selected, multiline = false, level = 0 }: { leading?: ReactNode; title: ReactNode; meta?: ReactNode; trailing?: ReactNode; onClick?: () => void; selected?: boolean; multiline?: boolean; level?: 0 | 1 }) {
   const content = <>{level === 1 ? <TreeBranch /> : null}{leading}<span className="flex flex-1 items-center gap-2 text-left"><span className="text-subtitle">{title}</span>{meta ? <span className="text-caption text-muted-foreground">{meta}</span> : null}</span>{trailing}</>;
-  const classes = "flex w-full items-center gap-2 border-b border-border/45 text-foreground " + (multiline ? "min-h-9 " : "h-9 ") + (selected ? "bg-selected" : "bg-transparent");
+  const classes = "flex w-full items-center gap-2 border-b border-border/30 text-foreground " + (multiline ? "min-h-9 " : "h-9 ") + (selected ? "bg-selected" : "bg-transparent");
   return onClick ? <button type="button" className={classes} style={{ outlineColor: "var(--focus-ring)" }} aria-pressed={Boolean(selected)} onClick={onClick}>{content}</button> : <div className={classes}>{content}</div>;
 }
 /** A long document's outline: one line per part, the current one selected; choosing one jumps there.
@@ -173,7 +173,7 @@ export function ResultRow({ lead, title, meta, aside, lines, onClick, "aria-labe
 }
 // One setting: its name and an optional explanation on the left, its control on the right.
 export function SettingRow({ title, description, control }: { title: ReactNode; description?: ReactNode; control?: ReactNode }) {
-  return <div className="flex min-h-9 items-center justify-between gap-3 border-b border-border/45 py-3 last:border-b-0" data-setting-row>
+  return <div className="flex min-h-9 items-center justify-between gap-3 border-b border-border/30 py-3 last:border-b-0" data-setting-row>
     <div className="flex min-w-0 flex-col gap-1"><span className="text-body text-foreground">{title}</span>{description ? <span className="text-caption text-muted-foreground">{description}</span> : null}</div>
     {control ? <div className="flex shrink-0 items-center gap-3">{control}</div> : null}
   </div>;
@@ -182,7 +182,7 @@ export function SettingRow({ title, description, control }: { title: ReactNode; 
 // fill: the card takes its grid cell's full height, so a row of cards lines up.
 export function Card({ children, compact = false, title, meta, onClick, fill = false }: { children: ReactNode; compact?: boolean; title?: string; meta?: ReactNode; onClick?: () => void; fill?: boolean }) {
   return <div className={(compact ? "p-4" : "p-6") + " flex flex-col gap-3 rounded-2xl bg-card shadow-card" + (fill ? " h-full" : "")} onClick={onClick ? event => { if (!(event.target as Element).closest("button,a,input,select,textarea,summary,[role=button],[role=slider],[contenteditable]") && !String(window.getSelection?.() || "")) onClick(); } : undefined}>
-    {title || meta ? <div className="flex items-center justify-between gap-3">{title ? <h3 className="text-subtitle font-semibold text-foreground">{title}</h3> : <span />}{meta ? <span className="text-caption text-muted-foreground">{meta}</span> : null}</div> : null}
+    {title || meta ? <div className="flex items-center justify-between gap-3">{title ? <h3 className="text-subtitle font-semibold text-foreground">{title}</h3> : <span />}{meta ? <span className="text-caption tabular-nums text-muted-foreground">{meta}</span> : null}</div> : null}
     {children}
   </div>;
 }

@@ -32,6 +32,10 @@
   --card-foreground: var(--ff-foreground);
   --muted: var(--ff-muted);
   --muted-foreground: var(--ff-muted-foreground);
+  --track: var(--ff-track);
+  --track-edge: var(--ff-track-edge);
+  --thumb: var(--ff-thumb);
+  --thumb-shadow: var(--ff-thumb-shadow);
   --accent: var(--ff-accent);
   --accent-foreground: var(--ff-foreground);
   --selected: var(--ff-selected);
@@ -61,7 +65,18 @@
   --shadow-3-inset: var(--ff-shadow-3-inset);
   color: var(--foreground);
   font-family: var(--ui-font);
+  font-weight: 440;
+  font-synthesis-weight: none;
+  font-feature-settings: "cv05" 1, "cv11" 1;
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
+}
+:where(.dark [data-ui-root], .dark [data-ui-portal]) {
   -webkit-font-smoothing: antialiased;
+}
+:where([data-ui-root], [data-ui-portal]) [role="dialog"] {
+  --track: var(--ff-track);
+  --thumb: var(--ff-thumb);
 }
 
 @theme inline {
@@ -75,6 +90,8 @@
   --color-card-foreground: var(--card-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-track: var(--track);
+  --color-thumb: var(--thumb);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-selected: var(--selected);
@@ -98,6 +115,8 @@
   --color-surface-7: var(--surface-7);
   --color-surface-8: var(--surface-8);
   --shadow-card: var(--card-edge);
+  --shadow-track: var(--track-edge);
+  --shadow-thumb: var(--thumb-shadow);
   --shadow-surface-1: var(--shadow-1);
   --shadow-surface-2: var(--shadow-2);
   --shadow-surface-3: var(--shadow-3);
@@ -108,16 +127,22 @@
   --shadow-surface-8: var(--shadow-8);
   --text-display: var(--fs-display);
   --text-display--line-height: var(--lh-display);
+  --text-display--letter-spacing: var(--tracking-display);
   --text-title: var(--fs-title);
   --text-title--line-height: var(--lh-title);
+  --text-title--letter-spacing: var(--tracking-title);
   --text-subtitle: var(--fs-subtitle);
   --text-subtitle--line-height: var(--lh-subtitle);
+  --text-subtitle--letter-spacing: var(--tracking-subtitle);
   --text-body: var(--fs-body);
   --text-body--line-height: var(--lh-body);
+  --text-body--letter-spacing: var(--tracking-body);
   --text-caption: var(--fs-caption);
   --text-caption--line-height: var(--lh-caption);
+  --text-caption--letter-spacing: var(--tracking-caption);
   --text-micro: var(--fs-micro);
   --text-micro--line-height: var(--lh-micro);
+  --text-micro--letter-spacing: var(--tracking-micro);
   --text-figure-xl: var(--text-hero);
   --text-figure-xl--line-height: 1.05;
   --text-figure-xl--letter-spacing: var(--tracking-hero);
@@ -185,4 +210,18 @@
   --color-warn-soft: var(--warn-soft);
   --color-panel: var(--panel);
   --color-accent-text: var(--accent-text);
+  --color-cost-grid: var(--cost-chart-grid);
+  --color-cost-warn: var(--warn);
+  --color-cost-text: var(--text);
+  --color-cost-caption: var(--cost-chart-caption);
+  --color-cost-hairline: var(--hairline);
+  --color-cost-hit: var(--good-text);
+  --color-cost-track-strong: var(--fill-strong);
+  --color-cost-output: var(--output);
+  --color-cost-read: var(--read);
+  --color-cost-write: var(--write);
+  --color-cost-line: var(--cost-chart-color);
+  --color-cost-track: var(--fill);
+  --color-cost-input: var(--cost-input);
+  --color-cost-muted: var(--cost-muted);
 }

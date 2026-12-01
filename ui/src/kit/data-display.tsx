@@ -46,7 +46,7 @@ export function Figure({ text, unit, size, unknown = "未知", animated = true }
   else if (!direct) {
     const chars = [...text], totalDigits = chars.filter(character => /\d/.test(character)).length;
     let seenDigits = 0;
-    value = <span className="inline-flex" aria-label={text}>
+    value = <span className="inline-flex items-baseline leading-none" aria-label={text}>
       {chars.map((character, index) => {
         if (/\d/.test(character)) {
           const fromRight = totalDigits - 1 - seenDigits++;

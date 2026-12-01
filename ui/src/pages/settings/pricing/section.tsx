@@ -21,7 +21,7 @@ function PricingPanel() {
   const [query, setQuery] = useState(""), [expanded, setExpanded] = useState(false);
   const coverage = pricing.coverage(window.usageModels ?? {}), totals = pricing.unpricedTotals(gaps);
   const percent = model.coverageText(coverage), shares = model.shares(coverage, totals), legend = view.coverageLegend(coverage, totals);
-  const legendText = legend.empty ?? legend.items.map(item => item.label + " " + item.tokens).concat(legend.total).join(" · ");
+  const legendText = legend.empty ?? legend.items.map(item => item.label + " " + item.tokens).concat(legend.total.replace(/^共 /, "共\u00A0")).join(" · ");
   const table = model.table(models, gaps, query, expanded, pricing);
   const columns = [
     { key: "model", label: "模型", render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-start gap-1"><Button variant="ghost" size="compact" aria-label={row.openLabel} onClick={() => void openEditor(item.key, true)}>{row.model}</Button><span className="pl-3 text-caption text-muted-foreground">{row.detail}</span></span>; } },
@@ -29,7 +29,7 @@ function PricingPanel() {
       render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-start gap-1"><Badge tone={row.scope === "priced" ? "neutral" : "warn"}>{row.basis}</Badge>{row.routedTo ? <span className="text-caption text-muted-foreground">按 {row.routedTo}</span> : null}</span>; } },
     { key: "rates", label: "每百万 Token 价格", headerTitle: "输入 · 输出 · 缓存读取 · 缓存写入", title: (item: UsedModel) => view.rates(item.row, pricing).title || undefined,
       render: (item: UsedModel) => { const rates = view.rates(item.row, pricing); return rates.priced ? <span className="tabular-nums">{rates.values.map((value, index) => <Fragment key={index}>{index ? " · " : ""}<Value value={value} /></Fragment>)}</span> : <Value value={null} unknown="未定价" />; } },
-    { key: "usage", label: "用量", title: (item: UsedModel) => view.row(item, table.byGap[item.key], pricing).leftOut?.title,
+    { key: "usage", label: "用量", align: "right" as const, title: (item: UsedModel) => view.row(item, table.byGap[item.key], pricing).leftOut?.title,
       render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-end gap-1 tabular-nums"><span>{row.tokens}</span>{row.leftOut ? <span className={"text-caption " + (row.leftOut.fixable ? "text-warn-text" : "text-muted-foreground")}>{row.leftOut.text}</span> : row.share ? <span className="text-caption text-muted-foreground">{row.share}</span> : null}</span>; } },
   ];
   return <>

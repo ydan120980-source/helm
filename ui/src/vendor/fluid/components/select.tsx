@@ -237,9 +237,9 @@ const triggerVariants = cva(
     variants: {
       variant: {
         bordered:
-          "border border-border bg-transparent text-foreground hover:bg-hover",
+          "border-0 bg-track/85 text-foreground hover:bg-track",
         borderless:
-          "border border-transparent bg-transparent text-foreground hover:bg-hover",
+          "border-0 bg-transparent text-foreground hover:bg-hover",
       },
     },
     defaultVariants: {
@@ -289,7 +289,7 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
             sizeClasses.gap,
             compact ? "min-w-[128px]" : "min-w-[160px]",
             shape.input,
-            error && "border-destructive/50 hover:border-destructive/50",
+            error && "ring-1 ring-inset ring-destructive/70",
             className
           )}
           {...props}
@@ -307,7 +307,7 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
                 span keyed off the trigger's `group` class. */}
             {/* py-1/-my-1 keeps truncate's overflow:hidden from clipping
                 ascenders/descenders outside the trimmed box. */}
-            <span className="min-w-0 flex-1 text-left truncate [text-box:trim-both_cap_alphabetic] py-1 -my-1 group-data-[placeholder]:text-muted-foreground">
+            <span className="min-w-0 flex-1 text-left truncate group-data-[placeholder]:text-muted-foreground">
               <SelectPrimitive.Value placeholder={placeholder} />
             </span>
           </span>
@@ -711,7 +711,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
             rendered — the animated checkmark below keys off our context. */}
         {/* py-1/-my-1 keeps truncate's overflow:hidden from clipping
             ascenders/descenders outside the trimmed box. */}
-        <span className="flex-1 min-w-0 truncate [text-box:trim-both_cap_alphabetic] py-1 -my-1">
+        <span className="flex-1 min-w-0 truncate">
           <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
         </span>
 

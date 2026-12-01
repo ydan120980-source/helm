@@ -101,9 +101,9 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "全�
   };
   // One Agent picker for every page (owner 2026-10-28): a tray holding the marks in their own colours,
   // the chosen one raised on a card-coloured tile that springs between choices.
-  return <div className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-xl bg-muted p-1" data-agent-filter-tray>
+  return <div className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-xl bg-track p-1" data-agent-filter-tray>
     <div ref={scroller} className="ff-agent-row relative flex min-w-0 flex-1"><div ref={root} role="radiogroup" aria-label={label} className="relative flex w-max shrink-0 gap-1" onKeyDown={keydown} data-agent-filter>
-    {rect ? <motion.span key={full ? "moving" : "direct"} aria-hidden="true" data-agent-indicator className="pointer-events-none absolute left-0 top-0 rounded-lg bg-card shadow-card"
+    {rect ? <motion.span key={full ? "moving" : "direct"} aria-hidden="true" data-agent-indicator className="pointer-events-none absolute left-0 top-0 rounded-lg bg-thumb shadow-thumb"
       initial={false} animate={full ? rect : undefined} style={full ? undefined : rect} transition={spring.moderate} /> : null}
     {options.map(agent => <button key={agent.id} type="button" role="radio" aria-checked={value === agent.id}
       aria-label={agent.name} title={agent.name + (agent.recorded ? "" : " · 暂无记录")} data-agent={agent.id}

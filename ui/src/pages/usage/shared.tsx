@@ -142,14 +142,14 @@ export function Clients({ items, host, today = false }: { items: UsageClient[]; 
                     <span className="truncate text-foreground" title={model.name}>{model.name}</span>
                   </span>
                   <span className="usage-clients-share flex min-w-0 items-center justify-end gap-2">
-                    <span className="w-7 shrink-0">
+                    <span className="w-10 shrink-0">
                       <StackBar
-                        height={4}
+                        height={6}
                         unknown={model.fraction === null}
                         segments={
                           model.fraction === null
                             ? []
-                            : [{ key: client.id + "/" + model.key, value: model.fraction, tone: "ink:3", label: model.name + " " + (model.share ?? "未知") }]
+                            : [{ key: client.id + "/" + model.key, value: model.fraction, tone: "ink:2", label: model.name + " " + (model.share ?? "未知") }]
                         }
                         aria-label={model.name + " 占比"}
                       />

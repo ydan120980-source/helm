@@ -47,6 +47,7 @@ export function KitGallery() {
         <div data-case="select-default"><Select value={selected} onChange={setSelected} options={choices} aria-label="默认 Agent" /></div>
         <div data-case="select-compact"><Select value={compactSelected} onChange={setCompactSelected} options={choices} size="compact" aria-label="紧凑 Agent" /></div>
         <div data-case="select-placeholder"><Select value={placeholder} onChange={setPlaceholder} options={choices} placeholder="选择合成 Agent" aria-label="尚未选择 Agent" /></div>
+        <div data-case="select-error"><Select value="" onChange={noop} options={choices} placeholder="请选择有效来源" error="请选择一项" aria-label="错误状态 Agent" /></div>
       </div></Group>
       <Group title="操作菜单 Menu"><div className="flex items-center gap-3">
         <Menu trigger={<Button variant="secondary" onClick={noop}>打开操作菜单</Button>} items={[{ label: "查看合成记录", onSelect: () => setMenuResult("已查看合成记录") }, { label: "不可用操作", onSelect: noop, disabled: true }, { label: "断开合成连接", onSelect: () => setMenuResult("已断开合成连接"), tone: "danger" }]} />
@@ -69,6 +70,7 @@ export function KitGallery() {
       </div></Group>
       <Group title="弹窗 Sheet"><div className="flex items-center gap-3">{(["sm", "lg", "xl"] as const).map(size => <Button key={size} variant="secondary" onClick={() => setSheet(size)}>打开 {size} 弹窗</Button>)}</div>
         <Sheet open={sheet !== null} onOpenChange={open => { if (!open) setSheet(null); }} size={sheet ?? "sm"} title="合成详情" description="仅供组件审核，不读取本机数据。" footer={<Button variant="primary" onClick={() => setSheet(null)}>完成</Button>}>
+          <Segmented value={compactPeriod} onChange={setCompactPeriod} size="compact" items={[{ value: "today", label: "今日" }, { value: "7d", label: "7 天" }]} aria-label="弹窗范围" />
           <ListRow title="剩余额度" trailing={<Value value={null} />} /><ListRow title="精确余额" trailing={<Value value="0.10000000000000000001" />} />
         </Sheet>
       </Group>
@@ -82,7 +84,7 @@ export function KitGallery() {
         <div data-case="banner-error"><Banner tone="error" title="合成错误" action={<Button variant="secondary" onClick={noop}>重试</Button>}>读取失败，请重试。</Banner></div>
       </Group>
       <Group title="表格 DataTable 与列表行 ListRow">
-        <DataTable columns={[{ key: "name", label: "合成记录", render: (row: { name: string; value: string | null }) => row.name }, { key: "value", label: "原始精确值", render: (row: { name: string; value: string | null }) => <Value value={row.value} /> }]} rows={[{ name: "精确余额", value: "0.10000000000000000001" }, { name: "未知额度", value: null }, { name: "部分数据", value: "12+" }]} rowKey={row => row.name} />
+        <DataTable columns={[{ key: "name", label: "合成记录", render: (row: { name: string; value: string | null }) => row.name }, { key: "value", label: "原始精确值", align: "right", render: (row: { name: string; value: string | null }) => <Value value={row.value} /> }]} rows={[{ name: "精确余额", value: "0.10000000000000000001" }, { name: "未知额度", value: null }, { name: "部分数据", value: "12+" }]} rowKey={row => row.name} />
         <ListRow leading={<AgentMark agent="codex" variant="icon" />} title="默认行" meta="合成说明" trailing={<Value value="12+" />} />
         <ListRow title="选中行" meta="可用键盘操作" onClick={() => setRow(!row)} selected={row} trailing={<Value value={null} />} />
       </Group>

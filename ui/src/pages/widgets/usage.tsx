@@ -89,7 +89,7 @@ export function UsageWeek({ config }: WidgetProps) {
   const tone = config.color === "agent" ? "ink:1" as const : widgetTone(config.color, 0);
   return frame(config, { title: "近 7 天", meta: pick }, <>
     <WidgetLine height={config.size === "s" ? 64 : 96} values={view.values} tone={tone} peakLabel={format} aria-label={view.dates.map((date, index) => md(date) + " " + format(view.values[index])).join("，")} />
-    <span className="flex justify-between text-micro text-muted-foreground">{[0, 2, 4, 6].map(index => <span key={index}>{md(view.dates[index])}</span>)}</span>
+    <span className="flex justify-between text-micro tabular-nums text-muted-foreground">{[0, 2, 4, 6].map(index => <span key={index}>{md(view.dates[index])}</span>)}</span>
     {config.size === "s" ? null : <WidgetDetails aria-label="近 7 天明细" rows={[
       { key: "total", name: "合计", value: format(view.total) + (metric === "tokens" ? " Token" : "") },
       { key: "days", name: "每天", value: "", open: config.size === "l", sub: view.dates.map((date, index) => ({ key: date, name: md(date) + " " + WEEKDAYS[weekday(date)], value: format(view.values[index]), fraction: view.values[index] === null ? null : view.values[index]! / Math.max(...view.values.map(value => value ?? 0), 1), tone })) },
@@ -116,7 +116,7 @@ export function UsageLive({ config }: WidgetProps) {
     <WidgetFigure value={short(view.total)} after="Token" />
     {config.size === "s" ? null : <>
       <WidgetLine height={80} values={view.values} tone={tone} area={false} aria-label={"最近 24 小时每小时的 Token，本小时 " + short(last) + "，上一小时 " + short(before)} />
-      <span className="flex justify-between text-micro text-muted-foreground"><span>24 小时前</span><span>12 小时前</span><span>本小时</span></span>
+      <span className="flex justify-between text-micro tabular-nums text-muted-foreground"><span>24 小时前</span><span>12 小时前</span><span>本小时</span></span>
       <WidgetDetails aria-label="最近 24 小时明细" rows={[
         { key: "agents", name: "按 Agent", value: view.agents.length + " 个", sub: view.agents.map((item, index) => ({ key: item.agent, name: agentName(item.agent), value: percent(item.value, view.total), fraction: view.total ? item.value / view.total : 0, tone: widgetTone(config.color, index, item.agent) })) },
         ...view.latest ? [{ key: "latest", name: "最近一条记录", value: String(view.latest.hour).padStart(2, "0") + ":00 · " + agentName(view.latest.agent) }] : [],

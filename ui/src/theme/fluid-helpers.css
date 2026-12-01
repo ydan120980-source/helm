@@ -189,7 +189,7 @@
   filter: brightness(0) invert(0.85);
 }
 .ff-mark-antigravity {
-  border-radius: 22%;
+  border-radius: 0;
 }
 .odometer-digit {
   height: 1em;
@@ -269,8 +269,8 @@ body:not([data-motion='full']) .kit-column-bar { transition: fill-opacity 140ms 
 .ff-tree-chevron { transition: transform var(--motion-feedback) var(--ease-out); }
 .ff-tree-chevron[data-open] { transform: rotate(90deg); }
 body:not([data-motion="full"]) .ff-tree-chevron { transition: none; }
-body[data-motion="off"] :is(.ff-side-row, .ff-side-actions, .ff-reader-tail, .ff-reader-strip, .ff-resize-handle::after, .ff-search-filled, [data-pane-pressing]) { transition: none; }
-@media (prefers-reduced-motion: reduce) { .ff-tree-chevron, .ff-side-row, .ff-side-actions, .ff-reader-tail, .ff-reader-strip, .ff-resize-handle::after, .ff-search-filled { transition: none; } }
+body[data-motion="off"] :is(.ff-side-row, .ff-side-actions, .ff-reader-tail, .ff-reader-strip, .ff-resize-handle::after, .ff-search-filled, [data-pane-pressing], .kit-column-bar, .kit-heat-cell, .kit-heat-label, .kit-bar-rule, .kit-bar-active, [data-sortable] [data-sort-key] > *) { transition: none; }
+@media (prefers-reduced-motion: reduce) { .ff-tree-chevron, .ff-side-row, .ff-side-actions, .ff-reader-tail, .ff-reader-strip, .ff-resize-handle::after, .ff-search-filled, .kit-heat-cell, .kit-heat-label, .kit-bar-rule, .kit-bar-active, [data-sortable] [data-sort-key] > * { transition: none; } }
 .ff-count-add { color: var(--ff-count-add); }
 .ff-count-del { color: var(--ff-count-del); }
 .ff-count-edit { color: var(--ff-count-edit); }
@@ -317,6 +317,7 @@ body:not([data-motion="full"]) [data-landed] { animation: none; }
     .card,
     .panel-frame,
     .quota-card,
+    .quota-plan,
     .summary-panel,
     .summary-tile,
     .summary-line-btn,

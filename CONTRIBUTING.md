@@ -17,9 +17,10 @@ npm run verify
 
 ## Required Checks Before Opening a PR
 
-1. **JS / UI verification**:
+1. **JS / UI verification** (frontend & unified `@ui/kit` standards: [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md)):
    ```powershell
    npm run build:ui       # whenever ui/ changes; keeps design/desktop-reference/ui/ in sync
+   npm run build:mini     # whenever ui/ changes; keeps design/desktop-reference/tray/ in sync
    npm run verify         # ESLint + TypeScript typecheck + Node unit tests
    npm run audit:runtime  # runtime module boundary audit
    npm run governance     # packaging & boundary checks

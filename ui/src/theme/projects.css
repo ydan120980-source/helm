@@ -255,12 +255,13 @@ body[data-motion='reduced'] .pj-switcher-panel {
   cursor: pointer;
   transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
 }
-.pj-nav-item:hover {
-  background: var(--hover);
+.pj-nav-item:hover:not([data-selected="true"]) {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
   color: var(--foreground);
 }
 .pj-nav-item[data-selected="true"] {
-  background: var(--ff-side-selected);
+  background: var(--card);
+  box-shadow: var(--card-edge);
   color: var(--foreground);
   font-weight: 600;
 }
