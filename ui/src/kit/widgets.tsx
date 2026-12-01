@@ -2,6 +2,7 @@ import { createContext, useContext, useId, useLayoutEffect, useRef, useState, ty
 import { AnimatePresence, motion } from "motion/react";
 import { IconChevronRight } from "@tabler/icons-react";
 import { data, instant, spring, staggerDelay } from "@ui/design/motion";
+import { useSizeVariant } from "@/lib/size-context";
 import { useKitMotion } from "./motion-mode";
 import { INTERACTIVE } from "./sortable";
 import { chartTone, hasAgentTone, type ChartTone } from "./charts/tones";
@@ -144,17 +145,18 @@ function smooth(points: [number, number][]) {
 }
 /** A smooth line (with a faint area) over known values; unknown points break it. The highest known point is labelled. */
 export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria-label": label }: { values: (number | null)[]; tone: ChartTone; height: 64 | 80 | 96; peakLabel?: (value: number) => string; area?: boolean; "aria-label": string }) {
-  const { full } = useKitMotion(), known = values.filter((value): value is number => value !== null), max = Math.max(...known, 0) || 1, top = peakLabel ? 22 : 6, padX = 6;
-  const x = (index: number) => values.length < 2 ? W / 2 : padX + index / (values.length - 1) * (W - padX * 2), y = (value: number) => top + (height - top - 4) * (1 - value / max);
+  const h = useSizeVariant() === "compact" ? Math.min(height, 64) : height;
+  const { full } = useKitMotion(), known = values.filter((value): value is number => value !== null), max = Math.max(...known, 0) || 1, top = peakLabel ? 20 : 6, padX = 6;
+  const x = (index: number) => values.length < 2 ? W / 2 : padX + index / (values.length - 1) * (W - padX * 2), y = (value: number) => top + (h - top - 4) * (1 - value / max);
   const runs: [number, number][][] = [];
   values.forEach((value, index) => { if (value === null) { runs.push([]); return; } if (!runs.length) runs.push([]); runs[runs.length - 1].push([x(index), y(value)]); });
   const paths = runs.filter(run => run.length).map(run => run.length === 1 ? "M" + (run[0][0] - 1).toFixed(1) + " " + run[0][1].toFixed(1) + "H" + (run[0][0] + 1).toFixed(1) : smooth(run));
   const peak = known.length ? values.indexOf(Math.max(...known)) : -1, stroke = chartTone(tone);
-  return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + height} height={height} preserveAspectRatio="none" role="img" aria-label={label} data-widget-line>
-    {[0.33, 0.66, 1].map(at => <line key={at} x1={0} x2={W} y1={top + (height - top - 4) * at} y2={top + (height - top - 4) * at} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
-    {area ? paths.map((path, index) => { const run = runs.filter(item => item.length)[index]; return <motion.path key={"a" + index} d={path + "L" + run.at(-1)![0].toFixed(1) + " " + height + "L" + run[0][0].toFixed(1) + " " + height + "Z"} className={stroke.fill} fillOpacity={0.12} initial={full ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? data.enter : instant} />; }) : null}
+  return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + h} height={h} preserveAspectRatio="none" role="img" aria-label={label} data-widget-line>
+    {[0.33, 0.66, 1].map(at => <line key={at} x1={0} x2={W} y1={top + (h - top - 4) * at} y2={top + (h - top - 4) * at} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
+    {area ? paths.map((path, index) => { const run = runs.filter(item => item.length)[index]; return <motion.path key={"a" + index} d={path + "L" + run.at(-1)![0].toFixed(1) + " " + h + "L" + run[0][0].toFixed(1) + " " + h + "Z"} className={stroke.fill} fillOpacity={0.12} initial={full ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? data.enter : instant} />; }) : null}
     {paths.map((path, index) => <motion.path key={"l" + index} d={path} fill="none" strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} />)}
-    {peak >= 0 && peakLabel ? <g data-widget-peak><circle cx={x(peak)} cy={y(values[peak]!)} r={3.5} className={stroke.fill} /><text x={Math.max(24, Math.min(W - 24, x(peak)))} y={y(values[peak]!) - 9} textAnchor="middle" className="fill-foreground text-micro font-semibold">{peakLabel(values[peak]!)}</text></g> : null}
+    {peak >= 0 && peakLabel ? <g data-widget-peak><circle cx={x(peak)} cy={y(values[peak]!)} r={3.5} className={stroke.fill} /><text x={Math.max(24, Math.min(W - 24, x(peak)))} y={y(values[peak]!) - 8} textAnchor="middle" className="fill-foreground text-micro font-semibold">{peakLabel(values[peak]!)}</text></g> : null}
   </svg>;
 }
 
@@ -178,13 +180,20 @@ export function WidgetColumns({ columns, height, "aria-label": label }: { column
 
 /** Month to date: the running total (solid), last month at the same day (dashed) and the projected month end (open dot). */
 export function WidgetMonthLine({ current, previous, projection, days, tone, "aria-label": label }: { current: (number | null)[]; previous: (number | null)[]; projection: number | null; days: number; tone: ChartTone; "aria-label": string }) {
-  const { full } = useKitMotion(), height = 64, known = [...current, ...previous, projection].filter((value): value is number => value !== null), max = Math.max(...known, 0) * 1.08 || 1;
-  const x = (index: number) => index / Math.max(1, days - 1) * W, y = (value: number) => height - value / max * (height - 4);
-  const line = (values: (number | null)[]) => values.map((value, index) => value === null ? null : [x(index), y(value)] as [number, number]).filter((point): point is [number, number] => point !== null).map(([px, py], index) => (index ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1)).join(" ");
-  const last = current.reduce<number>((at, value, index) => value === null ? at : index, -1), stroke = chartTone(tone);
+  const height = useSizeVariant() === "compact" ? 42 : 56;
+  const { full } = useKitMotion(), padX = 4, known = [...current, ...previous, projection].filter((value): value is number => value !== null), max = Math.max(...known, 0) * 1.08 || 1;
+  const x = (index: number) => padX + index / Math.max(1, days - 1) * (W - padX * 2), y = (value: number) => (height - 4) - value / max * (height - 10);
+  const pointsOf = (values: (number | null)[]) => values.map((value, index) => value === null ? null : [x(index), y(value)] as [number, number]).filter((point): point is [number, number] => point !== null);
+  const lineOf = (pts: [number, number][]) => pts.map(([px, py], index) => (index ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1)).join(" ");
+  const curPts = pointsOf(current), prevPts = pointsOf(previous);
+  const last = current.reduce<number>((at, value, index) => value === null ? at : index, -1);
+  const prevLast = previous.reduce<number>((at, value, index) => value === null ? at : index, -1);
+  const stroke = chartTone(tone);
   return <svg className="w-full shrink-0 overflow-visible" viewBox={"0 0 " + W + " " + height} height={height} preserveAspectRatio="none" role="img" aria-label={label} data-widget-month>
-    {previous.some(value => value !== null) ? <path d={line(previous)} fill="none" strokeWidth={1.5} strokeDasharray="2 3" className="stroke-muted-foreground" vectorEffect="non-scaling-stroke" /> : null}
-    {last >= 0 ? <motion.path d={line(current)} fill="none" strokeWidth={2} strokeLinejoin="round" className={stroke.stroke} vectorEffect="non-scaling-stroke" initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
+    <line x1={0} x2={W} y1={height - 1} y2={height - 1} className="stroke-border" vectorEffect="non-scaling-stroke" />
+    {prevPts.length >= 2 ? <path d={lineOf(prevPts)} fill="none" strokeWidth={1.5} strokeDasharray="2 3" className="stroke-muted-foreground" vectorEffect="non-scaling-stroke" />
+      : prevLast >= 0 ? <circle cx={x(prevLast)} cy={y(previous[prevLast]!)} r={3} fill="none" strokeWidth={1.5} strokeDasharray="2 2" className="stroke-muted-foreground" /> : null}
+    {curPts.length >= 2 ? <motion.path d={lineOf(curPts)} fill="none" strokeWidth={2} strokeLinejoin="round" className={stroke.stroke} vectorEffect="non-scaling-stroke" initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
     {last >= 0 ? <circle cx={x(last)} cy={y(current[last]!)} r={3.5} className={stroke.fill} /> : null}
     {projection !== null ? <circle cx={x(days - 1)} cy={y(projection)} r={3} fill="none" strokeDasharray="2 2" className="stroke-muted-foreground" data-widget-projection /> : null}
   </svg>;

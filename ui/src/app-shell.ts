@@ -128,9 +128,12 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
       if (presentation.uiKeyboard.isComposing()) return;
       if (action === "back") travel(-1); if (action === "forward") travel(1); if (action === "sidebar") toggleSidebar(); if (action === "summary") toggleSummary();
       if (action === "theme") window.settingsHost?.theme.set(document.body.classList.contains("dark") ? "light" : "dark");
-      if (action === "settings") navigate("settings");
-      if (action === "show-quota" || action === "show-connect") navigate("quota");
+      if (action === "settings" || action === "show-settings") navigate("settings");
+      if (action === "show-quota" || action === "show-connect" || action === "show-overview") navigate("quota");
       if (action === "show-connect") window.dispatchEvent(new Event("first-run-guide"));
+      if (action === "show-usage") { appShell.setStatsTab("usage"); navigate("stats"); }
+      if (action === "show-cost") { appShell.setStatsTab("cost"); navigate("stats"); }
+      if (action === "show-sessions") navigate("sessions");
       if (action.startsWith("motion-")) presentation.uiMotion.setPreference(action.slice(7));
       if (action.startsWith("theme-")) window.settingsHost?.theme.set(action.slice(6) as "system" | "light" | "dark");
       if (action === "export") { appShell.setStatsTab("usage"); navigate("stats"); window.settingsUi?.openExport(); }

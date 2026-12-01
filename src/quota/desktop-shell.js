@@ -25,7 +25,7 @@ function trayText(rows) {
   // The tooltip has room for about 127 characters on Windows.
   return ('Helm · ' + top.agentName + ' ' + top.window + ' 剩余 ' + top.remaining + '%').slice(0, 120);
 }
-const CARD_WIDTH = 340, CARD_ROWS = 6;
+const CARD_WIDTH = 368, CARD_ROWS = 6;
 // An account's own name only where one Agent has several connections to tell apart.
 function cardRows(rows) {
   const accounts = new Map(); for (const row of rows) (accounts.get(row.agent) ?? accounts.set(row.agent, new Set()).get(row.agent)).add(row.account);
@@ -102,8 +102,20 @@ class DesktopShell {
     ipcMain.handle('shell:set', (event, patch) => { guard(event); return this.set(patch); });
     const fromCard = event => { if (!this.card || event.sender !== this.card.webContents) throw new Error('IPC_SENDER_REJECTED'); };
     ipcMain.handle('tray:rows', event => { fromCard(event); return cardRows(this.last ?? []); });
-    ipcMain.handle('tray:size', (event, height) => { fromCard(event); if (Number.isFinite(height)) this.place(Math.min(640, Math.max(120, Math.ceil(height)))); return true; });
-    ipcMain.handle('tray:open', (event, command) => { fromCard(event); if (command !== null && !['show-quota', 'show-connect'].includes(command)) throw new Error('IPC_SENDER_REJECTED'); this.closeCard(); this.showWindow(command); return true; });
+    ipcMain.handle('tray:size', (event, height, width) => {
+      fromCard(event);
+      const nextH = Number.isFinite(height) ? Math.min(740, Math.max(220, Math.ceil(height))) : 520;
+      const nextW = Number.isFinite(width) ? Math.min(720, Math.max(320, Math.ceil(width))) : CARD_WIDTH;
+      this.place(nextH, nextW);
+      return true;
+    });
+    ipcMain.handle('tray:open', (event, command) => {
+      fromCard(event);
+      if (command !== null && !['show-quota', 'show-connect', 'show-usage', 'show-cost', 'show-sessions', 'show-overview', 'show-settings'].includes(command)) throw new Error('IPC_SENDER_REJECTED');
+      this.closeCard(); this.showWindow(command); return true;
+    });
+    ipcMain.handle('tray:quit', event => { fromCard(event); this.closeCard(); this.quit(); return true; });
+    ipcMain.handle('tray:dismiss', event => { fromCard(event); this.closeCard(); return true; });
     this.window.on('close', event => {
       if (this.quitting() || !this.tray || !this.settings.closeToTray) return;
       event.preventDefault(); this.window.hide();
@@ -123,19 +135,23 @@ class DesktopShell {
     nativeTheme.on('updated', () => { this.drawn = null; this.update(this.last ?? []); });
   }
   quitting() { return this.exitPath(); }
-  place(height) {
+  place(height, width = CARD_WIDTH) {
     const { screen } = this.electron, icon = this.tray.getBounds(), area = screen.getDisplayMatching(icon).workArea;
-    if (this.card && !this.card.isDestroyed()) this.card.setBounds(cardPlace(icon, area, CARD_WIDTH, height));
+    if (!this.card || this.card.isDestroyed()) return;
+    const base = cardPlace(icon, area, CARD_WIDTH, height);
+    const rightEdge = base.x + base.width;
+    const x = width > CARD_WIDTH ? Math.round(Math.max(area.x + 8, rightEdge - width)) : base.x;
+    this.card.setBounds({ x, y: base.y, width, height });
   }
   toggleCard() {
     if (this.card && !this.card.isDestroyed()) { this.closeCard(); return; }
     // Windows gives the blur to the click that closes the card first, so that click must not open it again.
     if (Date.now() - (this.cardClosed ?? 0) < 250) return;
     const { BrowserWindow, nativeTheme } = this.electron, dark = nativeTheme.shouldUseDarkColors;
-    this.card = new BrowserWindow({ show: false, width: CARD_WIDTH, height: 240, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: dark ? '#1c1c1e' : '#ffffff', webPreferences: { preload: this.preload, contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    this.card = new BrowserWindow({ show: false, width: CARD_WIDTH, height: 520, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: dark ? '#111112' : '#ececee', webPreferences: { preload: this.preload, contextIsolation: true, nodeIntegration: false, sandbox: true } });
     this.card.setMenu(null);
     this.card.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); this.card.webContents.on('will-navigate', event => event.preventDefault());
-    this.place(240);
+    this.place(520);
     this.card.on('blur', () => this.closeCard());
     this.card.once('closed', () => { this.card = null; });
     this.card.once('ready-to-show', () => { if (this.card && !this.card.isDestroyed()) { this.card.show(); this.card.focus(); } });

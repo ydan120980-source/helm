@@ -22,19 +22,24 @@ export function CostMonth({ config }: WidgetProps) {
     const rows = scoped(usage.rows, config.agent), today = usage.today, insights = getGlobals().costInsights;
     const month = insights.months(rows, { today })[0];
     if (!month) return null;
-    const start = today.slice(0, 8) + "01", days = Number(shift(shift(start, 32).slice(0, 8) + "01", -1).slice(8, 10));
+    const start = today.slice(0, 8) + "01", end = shift(shift(start, 32).slice(0, 8) + "01", -1), days = Number(end.slice(8, 10));
     const run = (from: string, count: number) => { let total: number | null = null; return Array.from({ length: count }, (_, index) => { const date = shift(from, index), day = rows.filter(row => row.date === date && row.estimatedCostUsd !== null); if (day.length) total = (total ?? 0) + day.reduce((sum, row) => sum + row.estimatedCostUsd!, 0); return total; }); };
-    const elapsed = Number(today.slice(8, 10)), before = shift(start, -1).slice(0, 8) + "01";
+    const elapsed = Number(today.slice(8, 10)), prevEnd = shift(start, -1), before = prevEnd.slice(0, 8) + "01", prevDays = Number(prevEnd.slice(8, 10));
     const previousRows = rows.filter(row => row.date >= before && row.date < start && Number(row.date.slice(8, 10)) <= elapsed && row.estimatedCostUsd !== null);
-    return { month, days, current: run(start, elapsed), previous: run(before, elapsed), previousTotal: previousRows.length ? previousRows.reduce((sum, row) => sum + row.estimatedCostUsd!, 0) : null, missing: unpriced(rows.filter(row => row.date >= start)) };
+    return { month, start, end, days, elapsed, current: run(start, elapsed), previous: run(before, Math.min(prevDays, days)), previousTotal: previousRows.length ? previousRows.reduce((sum, row) => sum + row.estimatedCostUsd!, 0) : null, missing: unpriced(rows.filter(row => row.date >= start)) };
   }, [usage, config.agent]);
   if (!view) return frame(config, { title: "本月至今" }, <Empty text="本月还没有记录" />);
   const { month } = view, delta = month.delta === null ? null : <WidgetPill>比上月同期 {month.delta >= 0 ? "↑" : "↓"}{Math.abs(Math.round(month.delta * 100))}%</WidgetPill>;
   return frame(config, { title: "本月至今", meta: delta }, config.size === "s" ? <WidgetFigure size="md" value={month.lower === null ? "未计价" : money(month.lower)} after={upperText(month.lower, month.upper)} /> : <>
     <WidgetFigure value={month.lower === null ? "未计价" : money(month.lower)} after={upperText(month.lower, month.upper)} />
     <WidgetMonthLine aria-label="本月累计花费" current={view.current} previous={view.previous} projection={month.projection?.lower ?? null} days={view.days} tone={config.color === "agent" ? "ink:1" : widgetTone(config.color, 0)} />
+    <span className="flex justify-between text-micro tabular-nums text-muted-foreground"><span>{md(view.start)}</span><span>{md(view.end)}</span></span>
     <WidgetDetails aria-label="本月明细" rows={[
-      ...month.projection ? [{ key: "projection", name: "推算整月", value: money(month.projection.lower) + (month.projection.upper > month.projection.lower + 0.005 ? " – " + money(month.projection.upper).replace("$", "") : "") }] : [],
+      ...month.projection
+        ? [{ key: "projection", name: "推算整月", value: money(month.projection.lower) + (month.projection.upper > month.projection.lower + 0.005 ? " – " + money(month.projection.upper).replace("$", "") : "") }]
+        : view.elapsed < 7 && month.lower !== null
+          ? [{ key: "pace", name: "推算整月", value: "本月第 " + view.elapsed + " 天 · 满 7 天后推算" }]
+          : [],
       ...view.previousTotal !== null ? [{ key: "previous", name: "上月同期", value: money(view.previousTotal) }] : [],
       ...view.missing > 0 ? [{ key: "missing", name: "未计入", value: short(view.missing) + " Token" }] : [],
     ]} />

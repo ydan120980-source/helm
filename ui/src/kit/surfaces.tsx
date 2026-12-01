@@ -61,14 +61,14 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   </Dialog>;
 }
 
-export function Disclosure({ open, defaultOpen = false, onOpenChange, summary, actions, flush = false, children }: {
-  open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void; summary: ReactNode; actions?: ReactNode; /** Lined up with the rest of its card. */ flush?: boolean; children: ReactNode;
+export function Disclosure({ open, defaultOpen = false, onOpenChange, summary, actions, flush = false, highlight = "item", children }: {
+  open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void; summary: ReactNode; actions?: ReactNode; /** Lined up with the rest of its card. */ flush?: boolean; highlight?: "trigger" | "item"; children: ReactNode;
 }) {
   const [localOpen, setLocalOpen] = useState(defaultOpen), id = useId();
   const expanded = open ?? localOpen;
   // fluid sizes an accordion to w-72; a disclosure spans its container.
   return <Accordion className={"w-full" + (flush ? " ff-disclosure-flush" : "")} type="single" collapsible value={expanded ? id : ""} onValueChange={(value: string) => { const next = value === id; setLocalOpen(next); onOpenChange?.(next); }}>
-    <AccordionItem value={id}>{actions ? <div className="flex items-center gap-3"><div className="min-w-0 flex-1"><AccordionTrigger>{summary}</AccordionTrigger></div><div className="flex shrink-0 items-center gap-2">{actions}</div></div> : <AccordionTrigger>{summary}</AccordionTrigger>}<AccordionContent>{children}</AccordionContent></AccordionItem>
+    <AccordionItem value={id} highlight={highlight}>{actions ? <div className="flex items-center gap-3"><div className="min-w-0 flex-1"><AccordionTrigger>{summary}</AccordionTrigger></div><div className="flex shrink-0 items-center gap-2">{actions}</div></div> : <AccordionTrigger>{summary}</AccordionTrigger>}<AccordionContent>{children}</AccordionContent></AccordionItem>
   </Accordion>;
 }
 

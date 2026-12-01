@@ -187,6 +187,11 @@ pub fn desktop_theme(window: WebviewWindow, value: String) -> Result<bool, Strin
     {
         eprintln!("{code}");
     }
+    #[cfg(windows)]
+    {
+        crate::app_bus::sync_dock_bar(window.app_handle());
+        crate::tray_card::sync_theme(window.app_handle());
+    }
     Ok(true)
 }
 

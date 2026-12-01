@@ -29,6 +29,10 @@ use usage_engine::{
 pub const TRAY: &str = "quotadock";
 const KEEP: usize = 40;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Preferences {
@@ -41,6 +45,14 @@ struct Preferences {
     theme: Option<String>,
     #[serde(default)]
     marks: Map<String, Value>,
+    #[serde(default = "default_true")]
+    lightweight_mode: bool,
+    #[serde(default)]
+    dock_pins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mini_widgets: Option<Value>,
+    #[serde(default)]
+    mini_drawer_open: bool,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +120,10 @@ impl DesktopShell {
                 maximized: false,
                 theme: None,
                 marks: Map::new(),
+                lightweight_mode: true,
+                dock_pins: Vec::new(),
+                mini_widgets: None,
+                mini_drawer_open: false,
             });
         let mut lines: BTreeMap<String, Vec<ReadLine>> =
             read_owned(&root.join("read-history.json"), 512 * 1024).unwrap_or_default();
@@ -153,6 +169,111 @@ impl DesktopShell {
             .lock()
             .ok()
             .and_then(|prefs| prefs.theme.clone())
+    }
+
+    pub fn lightweight_mode(&self) -> bool {
+        self.preferences
+            .lock()
+            .map_or(true, |prefs| prefs.lightweight_mode)
+    }
+
+    pub fn set_lightweight_mode(&self, enabled: bool) -> Result<bool, String> {
+        let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("SHELL_STATE_UNAVAILABLE".to_owned());
+        }
+        if prefs.lightweight_mode == enabled {
+            return Ok(enabled);
+        }
+        let prev = prefs.lightweight_mode;
+        prefs.lightweight_mode = enabled;
+        if self.save_preferences(&prefs).is_err() {
+            prefs.lightweight_mode = prev;
+            return Err("SHELL_STORAGE_FAILED".to_owned());
+        }
+        Ok(enabled)
+    }
+
+    pub fn dock_pins(&self) -> Vec<String> {
+        self.preferences
+            .lock()
+            .map_or_else(|_| Vec::new(), |prefs| prefs.dock_pins.clone())
+    }
+
+    pub fn set_dock_pins(&self, pins: Vec<String>) -> Result<Vec<String>, String> {
+        let mut clean = Vec::new();
+        for key in pins {
+            let trimmed = key.trim();
+            if !trimmed.is_empty()
+                && trimmed.len() <= 160
+                && !clean.iter().any(|existing: &String| existing == trimmed)
+            {
+                clean.push(trimmed.to_owned());
+                if clean.len() == 2 {
+                    break;
+                }
+            }
+        }
+        let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("SHELL_STATE_UNAVAILABLE".to_owned());
+        }
+        if prefs.dock_pins == clean {
+            return Ok(clean);
+        }
+        let prev = std::mem::replace(&mut prefs.dock_pins, clean.clone());
+        if self.save_preferences(&prefs).is_err() {
+            prefs.dock_pins = prev;
+            return Err("SHELL_STORAGE_FAILED".to_owned());
+        }
+        Ok(clean)
+    }
+
+    pub fn mini_drawer_open(&self) -> bool {
+        self.preferences
+            .lock()
+            .is_ok_and(|prefs| prefs.mini_drawer_open)
+    }
+
+    pub fn set_mini_drawer_open(&self, open: bool) -> Result<bool, String> {
+        let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("SHELL_STATE_UNAVAILABLE".to_owned());
+        }
+        if prefs.mini_drawer_open == open {
+            return Ok(open);
+        }
+        let prev = prefs.mini_drawer_open;
+        prefs.mini_drawer_open = open;
+        if self.save_preferences(&prefs).is_err() {
+            prefs.mini_drawer_open = prev;
+            return Err("SHELL_STORAGE_FAILED".to_owned());
+        }
+        Ok(open)
+    }
+
+    pub fn mini_widgets(&self) -> Option<Value> {
+        self.preferences
+            .lock()
+            .ok()
+            .and_then(|prefs| prefs.mini_widgets.clone())
+    }
+
+    pub fn set_mini_widgets(&self, layout: Value) -> Result<Value, String> {
+        let serialized = serde_json::to_string(&layout).map_err(|_| "SHELL_STORAGE_FAILED")?;
+        if serialized.len() > 16 * 1024 {
+            return Err("SHELL_STORAGE_FAILED".to_owned());
+        }
+        let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("SHELL_STATE_UNAVAILABLE".to_owned());
+        }
+        let prev = prefs.mini_widgets.replace(layout.clone());
+        if self.save_preferences(&prefs).is_err() {
+            prefs.mini_widgets = prev;
+            return Err("SHELL_STORAGE_FAILED".to_owned());
+        }
+        Ok(layout)
     }
 
     pub fn remember_theme(&self, theme: &str) -> Result<(), String> {
@@ -221,6 +342,10 @@ impl DesktopShell {
             maximized: prefs.maximized,
             theme: prefs.theme.clone(),
             marks: std::mem::take(&mut prefs.marks),
+            lightweight_mode: prefs.lightweight_mode,
+            dock_pins: prefs.dock_pins.clone(),
+            mini_widgets: prefs.mini_widgets.clone(),
+            mini_drawer_open: prefs.mini_drawer_open,
         };
         if let Some(watch) = patch.watch {
             next.watch.enabled = watch.enabled.unwrap_or(next.watch.enabled);
@@ -566,6 +691,40 @@ mod tests {
         assert!(shell.notices(std::slice::from_ref(&account))?.is_empty());
         assert!(shell.notices(&[])?.is_empty());
         assert_eq!(shell.notices(&[account])?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mini_window_preferences_round_trip_and_enforce_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let shell = DesktopShell::open(root.path(), true, false);
+        assert!(shell.lightweight_mode());
+        assert!(shell.dock_pins().is_empty());
+        assert!(!shell.mini_drawer_open());
+        assert!(shell.mini_widgets().is_none());
+
+        assert!(!shell.set_lightweight_mode(false)?);
+        let pins = shell.set_dock_pins(vec![
+            "  ".to_owned(),
+            "cx/main/5h".to_owned(),
+            "cx/main/5h".to_owned(),
+            "cx/main/weekly".to_owned(),
+            "ag/main/weekly".to_owned(),
+        ])?;
+        assert_eq!(pins, vec!["cx/main/5h", "cx/main/weekly"]);
+        assert!(shell.set_mini_drawer_open(true)?);
+        let layout = json!({"version":1,"cards":[{"id":"cost.month","size":"S"}]});
+        assert_eq!(shell.set_mini_widgets(layout.clone())?, layout);
+        let oversized = json!({"blob":"x".repeat(20_000)});
+        assert!(shell.set_mini_widgets(oversized).is_err());
+        shell.close();
+
+        let reopened = DesktopShell::open(root.path(), true, false);
+        assert!(!reopened.lightweight_mode());
+        assert_eq!(reopened.dock_pins(), vec!["cx/main/5h", "cx/main/weekly"]);
+        assert!(reopened.mini_drawer_open());
+        assert_eq!(reopened.mini_widgets(), Some(layout));
         Ok(())
     }
 }

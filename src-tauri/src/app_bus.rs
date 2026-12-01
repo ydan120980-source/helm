@@ -38,12 +38,13 @@ pub fn require_tray_window(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// Broadcasts quota-state updates to the main window and tray card.
+/// Broadcasts quota-state updates to the main window, tray card, and native Dock bar.
 #[cfg(windows)]
 pub fn emit_quota_events(app: &AppHandle) {
     let _ = app.emit_to(MAIN_WINDOW, "quota:providerUpdate", ());
     let _ = app.emit_to(MAIN_WINDOW, "quota:update", ());
     let _ = app.emit_to(TRAY_CARD_WINDOW, "tray:update", ());
+    sync_dock_bar(app);
 }
 
 /// Immutable startup flags shared across host modules without coupling to `reader::Reader`.
@@ -67,10 +68,17 @@ type SyncBodyFuture = Pin<Box<dyn Future<Output = Result<(String, usize), String
 #[cfg(windows)]
 type CodexRefreshFuture = Pin<Box<dyn Future<Output = Result<RefreshOutcome, String>> + Send>>;
 
+#[cfg(windows)]
+type MiniRefreshFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
 /// Startup-wired cross-host hooks registered once by `reader::setup`.
 #[cfg(windows)]
 pub struct AppHooks {
     pub open_main: Box<dyn Fn(&AppHandle, Option<String>) + Send + Sync>,
+    pub quit_app: Box<dyn Fn(&AppHandle) + Send + Sync>,
+    pub enter_lightweight: Box<dyn Fn(&AppHandle) + Send + Sync>,
+    pub sync_dock: Box<dyn Fn(&AppHandle) + Send + Sync>,
+    pub refresh_mini: Box<dyn Fn(AppHandle) -> MiniRefreshFuture + Send + Sync>,
     pub prepare_shutdown: Box<dyn Fn(&AppHandle, bool) -> Result<(), &'static str> + Send + Sync>,
     pub allow_exit_retry: Box<dyn Fn(&AppHandle) + Send + Sync>,
     pub import_legacy_usage:
@@ -86,6 +94,38 @@ pub fn schedule_open_command(app: &AppHandle, command: Option<String>) {
     if let Some(hooks) = app.try_state::<AppHooks>() {
         (hooks.open_main)(app, command);
     }
+}
+
+#[cfg(windows)]
+pub fn schedule_quit_app(app: &AppHandle) {
+    if let Some(hooks) = app.try_state::<AppHooks>() {
+        (hooks.quit_app)(app);
+    }
+}
+
+#[cfg(windows)]
+pub fn enter_lightweight(app: &AppHandle) {
+    if let Some(hooks) = app.try_state::<AppHooks>() {
+        (hooks.enter_lightweight)(app);
+    }
+}
+
+#[cfg(windows)]
+pub fn sync_dock_bar(app: &AppHandle) {
+    if let Some(hooks) = app.try_state::<AppHooks>() {
+        (hooks.sync_dock)(app);
+    }
+}
+
+#[cfg(windows)]
+pub async fn refresh_mini(app: AppHandle) -> Result<(), String> {
+    let fut = {
+        let Some(hooks) = app.try_state::<AppHooks>() else {
+            return Err("READER_STORAGE_FAILED".to_owned());
+        };
+        (hooks.refresh_mini)(app.clone())
+    };
+    fut.await
 }
 
 #[cfg(windows)]

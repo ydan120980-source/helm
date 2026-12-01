@@ -325,6 +325,7 @@ struct Reader {
     start_in_tray: bool,
     probe_reads: [AtomicUsize; 6],
     tasks: TranscriptTasks,
+    mini_cache: crate::mini_cache::MiniCache,
 }
 
 #[derive(Default)]
@@ -357,6 +358,28 @@ fn custom_has_read_error(custom: &Value) -> bool {
 }
 
 impl Reader {
+    fn populate_mini_cache_from_store(&self, store: &mut Store) {
+        let checked_at = self
+            .collection_status
+            .lock()
+            .ok()
+            .and_then(|s| s.checked_at.clone());
+        let enabled = store.settings["enabled"] != false;
+        let collecting = self.collection.try_lock().is_err();
+        if let Ok(raw) = store.snapshot() {
+            let selected =
+                local_snapshot::select_snapshot(&raw, Some(&store.catalog())).unwrap_or(raw);
+            let sessions = crate::mini_cache::project_sessions_from_store(store);
+            self.mini_cache.store_from_snapshot(
+                &selected,
+                sessions,
+                enabled,
+                collecting,
+                checked_at.as_deref(),
+            );
+        }
+    }
+
     fn count_probe_read(&self, index: usize) {
         if self.cold_tray_probe {
             self.probe_reads[index].fetch_add(1, Ordering::Relaxed);
@@ -528,6 +551,7 @@ impl Reader {
                 return Ok(false);
             }
             self.commit_scan(store, stamp, scan.as_ref())?;
+            self.populate_mini_cache_from_store(store);
             Ok(true)
         }).map(|updated| updated.unwrap_or(false))
     }
@@ -753,8 +777,14 @@ fn start_collection_timer(app: &AppHandle) {
                 _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
             }
             let collected = blocking(app.clone(), move |reader| reader.collect_scheduled(interval)).await;
-            if collected.is_ok() && app.get_webview_window(MAIN).is_some() {
-                let _ = app.emit_to(MAIN, "usage:update", ());
+            if matches!(collected, Ok(true)) {
+                if app.get_webview_window(MAIN).is_some() {
+                    let _ = app.emit_to(MAIN, "usage:update", ());
+                }
+                #[cfg(windows)]
+                if app.get_webview_window(crate::app_bus::TRAY_CARD_WINDOW).is_some() {
+                    let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
+                }
             }
         }
     });
@@ -1533,29 +1563,84 @@ fn desktop_take_open_command(window: WebviewWindow) -> Result<Option<String>, St
         .map_err(|_| "READER_WINDOW_FAILED".to_owned())
 }
 
-fn release_store(app: &AppHandle) {
+fn populate_mini_cache(app: &AppHandle, store: &mut Store) {
+    let reader = app.state::<Reader>();
+    reader.populate_mini_cache_from_store(store);
+}
+
+fn ensure_mini_cache_loaded(app: &AppHandle) {
+    let reader = app.state::<Reader>();
+    if let Ok(mut owner) = reader.store.lock() {
+        if let Some(store) = owner.as_mut() {
+            populate_mini_cache(app, store);
+            return;
+        }
+    }
+    if app
+        .try_state::<crate::mini_cache::MiniCache>()
+        .and_then(|cache| cache.get())
+        .is_some()
+    {
+        return;
+    }
+    if let Ok(dir) = reader.directory_name() {
+        if let Ok(mut temp_store) = Store::new(dir, &reader.roots) {
+            populate_mini_cache(app, &mut temp_store);
+            drop(temp_store);
+            crate::mini_cache::reclaim_process_memory();
+        }
+    }
+}
+
+fn release_store_inner(app: &AppHandle) {
+    let reader = app.state::<Reader>();
+    let Ok(mut owner) = reader.store.lock() else {
+        return;
+    };
+    if !reader.active.load(Ordering::Acquire) {
+        if let Some(store) = owner.as_mut() {
+            populate_mini_cache(app, store);
+        }
+        owner.take();
+        if let Ok(mut statistics) = reader.statistics.lock() {
+            statistics.requests.worker_present = false;
+        }
+        if let Ok(mut slot) = reader.codex_maintenance.lock() {
+            slot.take();
+        }
+        drop(owner);
+        #[cfg(windows)]
+        reader.config.release_window();
+        if let Ok(mut custom) = reader.custom.lock() {
+            *custom = CustomSources::default();
+        }
+        if let Ok(mut scan) = reader.scan_cache.lock() {
+            scan.take();
+        }
+        crate::mini_cache::reclaim_process_memory();
+    }
+}
+
+fn release_store(app: &AppHandle, open_mini_after: bool) {
     let reader = app.state::<Reader>();
     reader.active.store(false, Ordering::Release);
     reader.collection_wake.notify_one();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let reader = app.state::<Reader>();
-        let Ok(mut owner) = reader.store.lock() else {
-            return;
-        };
-        if !reader.active.load(Ordering::Acquire) {
-            owner.take();
-            if let Ok(mut statistics) = reader.statistics.lock() {
-                statistics.requests.worker_present = false;
+        release_store_inner(&app);
+        #[cfg(windows)]
+        {
+            if open_mini_after {
+                ensure_mini_cache_loaded(&app);
+                let reader = app.state::<Reader>();
+                let profile = reader.profile_dir.join("WebView2");
+                let args = browser_arguments(reader.probe);
+                crate::tray_card::open_at_bottom_right(&app, &profile, &args);
             }
-            if let Ok(mut slot) = reader.codex_maintenance.lock() { slot.take(); }
-            drop(owner);
-            #[cfg(windows)]
-            reader.config.release_window();
-            if let Ok(mut custom) = reader.custom.lock() {
-                *custom = CustomSources::default();
-            }
+            let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
         }
+        #[cfg(not(windows))]
+        let _ = open_mini_after;
     });
 }
 
@@ -1579,6 +1664,10 @@ pub(crate) fn prepare_shutdown(app: &AppHandle, _close_update: bool) -> Result<(
         }
         #[cfg(windows)]
         crate::tray_card::close(app);
+        #[cfg(windows)]
+        if let Some(dock) = app.try_state::<crate::dock_bar::DockBar>() {
+            dock.close();
+        }
         #[cfg(windows)]
         if tauri::async_runtime::block_on(reader.installers.close()).is_err() {
             return Err("INSTALL_CLEANUP_UNCONFIRMED");
@@ -1726,10 +1815,65 @@ fn probe_input(app: AppHandle) -> io::Result<()> {
 }
 
 fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> {
+    let mini_cache = app.state::<Reader>().mini_cache.clone();
+    app.manage(mini_cache);
     #[cfg(windows)]
     {
         app.manage(crate::app_bus::AppHooks {
             open_main: Box::new(|app, command| schedule_open_command(app, command)),
+            quit_app: Box::new(|app| schedule_quit(app)),
+            enter_lightweight: Box::new(|app| {
+                let reader = app.state::<Reader>();
+                if reader.probe {
+                    return;
+                }
+                if let Some(window) = app.get_webview_window(MAIN) {
+                    if window.destroy().is_ok() {
+                        release_store(app, false);
+                    }
+                } else {
+                    crate::mini_cache::reclaim_process_memory();
+                    let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
+                }
+            }),
+            sync_dock: Box::new(|app| {
+                if let Some(dock) = app.try_state::<crate::dock_bar::DockBar>() {
+                    dock.update(crate::tray_card::build_dock_snapshot(app));
+                }
+            }),
+            refresh_mini: Box::new(|app| {
+                Box::pin(async move {
+                    let _ = crate::quota_host::refresh_from_mini(&app).await;
+                    let owned = app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let reader = owned.state::<Reader>();
+                        if reader.active.load(Ordering::Acquire) {
+                            let _ = reader.collect_data(false, None);
+                            if let Ok(mut owner) = reader.store.lock() {
+                                if let Some(store) = owner.as_mut() {
+                                    populate_mini_cache(&owned, store);
+                                }
+                            }
+                        } else if let Ok(dir) = reader.directory_name() {
+                            if let Ok(mut temp_store) = Store::new(dir, &reader.roots) {
+                                let salt = temp_store.state["salt"].as_str().map(str::to_owned);
+                                let roots = temp_store.source_roots();
+                                if let Some(salt) = salt {
+                                    if let Ok((stamp, scan)) = reader.scan(&roots, &salt, false) {
+                                        let _ = reader.commit_scan(&mut temp_store, stamp, scan.as_ref());
+                                    }
+                                }
+                                populate_mini_cache(&owned, &mut temp_store);
+                                drop(temp_store);
+                                crate::mini_cache::reclaim_process_memory();
+                            }
+                        }
+                    })
+                    .await;
+                    crate::app_bus::emit_quota_events(&app);
+                    Ok(())
+                })
+            }),
             prepare_shutdown: Box::new(|app, close_update| prepare_shutdown(app, close_update)),
             allow_exit_retry: Box::new(|app| allow_exit_retry(app)),
             import_legacy_usage: Box::new(|app, source| import_legacy_usage(app, source)),
@@ -1771,6 +1915,62 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
             app.manage(crate::single_instance::Listener::empty());
         }
         app.manage(crate::tray_card::TrayCard::default());
+        let dock = if reader.probe {
+            crate::dock_bar::DockBar::disabled()
+        } else {
+            let click_app = app.handle().clone();
+            let open_app = app.handle().clone();
+            let hide_app = app.handle().clone();
+            let quit_app = app.handle().clone();
+            let theme_app = app.handle().clone();
+            crate::dock_bar::DockBar::start(crate::dock_bar::DockCallbacks {
+                on_click: std::sync::Arc::new(move |x, y, w, h| {
+                    let app = click_app.clone();
+                    if app
+                        .get_webview_window(crate::app_bus::TRAY_CARD_WINDOW)
+                        .is_some()
+                    {
+                        crate::tray_card::close(&app);
+                        return;
+                    }
+                    tauri::async_runtime::spawn_blocking(move || {
+                        ensure_mini_cache_loaded(&app);
+                        let reader = app.state::<Reader>();
+                        let anchor = tauri::Rect {
+                            position: tauri::PhysicalPosition::new(x, y).into(),
+                            size: tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32).into(),
+                        };
+                        crate::tray_card::toggle(
+                            &app,
+                            anchor,
+                            &reader.profile_dir.join("WebView2"),
+                            &browser_arguments(reader.probe),
+                        );
+                    });
+                }),
+                on_open_main: std::sync::Arc::new(move || {
+                    crate::tray_card::close(&open_app);
+                    schedule_open(&open_app);
+                }),
+                on_hide_dock: std::sync::Arc::new(move || {
+                    let app = hide_app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = app.state::<crate::desktop_shell::DesktopShell>().set_dock_pins(Vec::new());
+                        crate::app_bus::sync_dock_bar(&app);
+                        let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
+                    });
+                }),
+                on_quit: std::sync::Arc::new(move || {
+                    schedule_quit(&quit_app);
+                }),
+                on_theme_change: std::sync::Arc::new(move || {
+                    crate::app_bus::sync_dock_bar(&theme_app);
+                    crate::tray_card::sync_theme(&theme_app);
+                }),
+            })
+        };
+        app.manage(dock);
+        crate::app_bus::sync_dock_bar(app.handle());
         crate::quota_host::start_timer(app.handle());
         crate::quota_host::start_passive(app.handle());
     }
@@ -1805,7 +2005,15 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
                 #[cfg(windows)]
                 {
                     let app = tray.app_handle().clone();
+                    if app
+                        .get_webview_window(crate::app_bus::TRAY_CARD_WINDOW)
+                        .is_some()
+                    {
+                        crate::tray_card::close(&app);
+                        return;
+                    }
                     tauri::async_runtime::spawn_blocking(move || {
+                        ensure_mini_cache_loaded(&app);
                         let reader = app.state::<Reader>();
                         crate::tray_card::toggle(
                             &app,
@@ -2012,6 +2220,7 @@ pub fn run() -> Result<(), String> {
                 custom_protected,
                 price_sync: price_sync::PriceSync::default(),
                 tasks: TranscriptTasks::new(Duration::from_secs(30)),
+                mini_cache: crate::mini_cache::MiniCache::default(),
                 collection_status: Mutex::default(),
                 scan_cache: Mutex::new(None),
                 snapshot_version: Mutex::default(),
@@ -2130,9 +2339,25 @@ pub fn run() -> Result<(), String> {
             #[cfg(windows)]
             crate::tray_card::tray_rows,
             #[cfg(windows)]
+            crate::tray_card::tray_snapshot,
+            #[cfg(windows)]
             crate::tray_card::tray_size,
             #[cfg(windows)]
             crate::tray_card::tray_open,
+            #[cfg(windows)]
+            crate::tray_card::tray_refresh,
+            #[cfg(windows)]
+            crate::tray_card::tray_set_dock_pins,
+            #[cfg(windows)]
+            crate::tray_card::tray_set_lightweight,
+            #[cfg(windows)]
+            crate::tray_card::tray_set_pinned,
+            #[cfg(windows)]
+            crate::tray_card::tray_set_drawer,
+            #[cfg(windows)]
+            crate::tray_card::tray_widgets_save,
+            #[cfg(windows)]
+            crate::tray_card::tray_quit,
             #[cfg(windows)]
             crate::tray_card::tray_dismiss,
             desktop_take_open_command,
@@ -2260,10 +2485,18 @@ pub fn run() -> Result<(), String> {
                         schedule_quit(window.app_handle());
                         return;
                     }
+                    let app_handle = window.app_handle().clone();
+                    #[cfg(windows)]
+                    let open_mini = app_handle
+                        .state::<crate::desktop_shell::DesktopShell>()
+                        .lightweight_mode()
+                        && !app_handle.state::<Reader>().probe;
+                    #[cfg(not(windows))]
+                    let open_mini = false;
                     if window.destroy().is_err() {
                         eprintln!("READER_WINDOW_FAILED");
                     } else {
-                        release_store(window.app_handle());
+                        release_store(&app_handle, open_mini);
                     }
                 }
             }
@@ -2345,6 +2578,7 @@ mod tests {
             start_in_tray: false,
             probe_reads: Default::default(),
             tasks: TranscriptTasks::new(Duration::from_secs(30)),
+            mini_cache: crate::mini_cache::MiniCache::default(),
         }
     }
 
@@ -2623,5 +2857,53 @@ mod tests {
             persistent_webview_dir(Path::new("C:/AppData/dev.quotadock.reader")),
             Path::new("C:/AppData/dev.quotadock.reader/webview")
         );
+    }
+
+    #[test]
+    fn populate_mini_cache_from_real_store_projects_today_and_recent_sessions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let reader = test_reader(root.path());
+        let mut store = Store::new(reader.directory_name()?, &json!({}))?;
+        let salt = store.state["salt"].as_str().ok_or("salt")?.to_owned();
+        let now_iso = usage_engine::time::iso_from_ms(usage_engine::time::now_ms());
+        let record = usage_engine::normalize::normalize(
+            "codex",
+            &json!({"input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 600}),
+            &json!({"time": now_iso, "model": "gpt-5.4-codex", "id": "mini-r1", "session": "mini-s1", "cwd": "E:/project/helm"}),
+            &salt,
+            "inclusive",
+        )
+        .expect("synthetic codex record normalizes");
+        let mut scan = Scan::new();
+        scan.insert("codex".into(), AgentResult { detected: true, records: vec![record], ..Default::default() });
+        reader.commit_scan(&mut store, "stamp-mini".into(), Some(&scan))?;
+        reader.populate_mini_cache_from_store(&mut store);
+
+        let cached = reader.mini_cache.get().expect("mini cache populated");
+        assert!(cached["todaySessions"].as_u64().unwrap_or(0) >= 1, "local-calendar todaySessions must be >= 1");
+        assert!(cached["allTime"]["sessions"].as_u64().unwrap_or(0) >= 1);
+        let recent = cached["recentSessions"].as_array().expect("recentSessions array");
+        assert_eq!(recent.len(), 1);
+        assert!(!recent[0]["end"].as_str().unwrap_or("").is_empty(), "recent session must carry real end timestamp");
+        let days = recent[0]["days"].as_array().expect("recent session must carry projected days");
+        assert!(!days.is_empty(), "recent session must carry projected days");
+        let day0 = days[0].as_object().expect("day object");
+        for field in [
+            "inputUncached",
+            "output",
+            "cacheRead",
+            "cacheWrite",
+            "pricedTokens",
+            "estimatedCostUsd",
+            "estimatedCostUpperUsd",
+        ] {
+            assert!(day0.contains_key(field), "recent session day must include key {field}");
+        }
+        assert_eq!(day0["inputUncached"], json!(600.0));
+        assert_eq!(day0["output"], json!(300.0));
+        assert_eq!(day0["cacheRead"], json!(600.0));
+        assert_eq!(day0["cacheWrite"], Value::Null);
+        Ok(())
     }
 }

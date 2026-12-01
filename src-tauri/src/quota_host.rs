@@ -1455,6 +1455,10 @@ pub async fn quota_provider_action(
     provider_reply(&host, result)
 }
 
+pub(crate) async fn refresh_from_mini(app: &AppHandle) -> Result<(), String> {
+    refresh_batch(app, false).await
+}
+
 #[tauri::command]
 pub async fn quota_refresh_all(
     window: WebviewWindow,

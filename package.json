@@ -13,6 +13,7 @@
     "lint": "eslint src/m1 src/quota scripts/m1 tests/m1 design/desktop-reference",
     "typecheck:ui": "tsc -p ui/tsconfig.json",
     "build:ui": "vite build --config ui/vite.config.ts",
+    "build:mini": "vite build --config ui/vite.mini.config.ts",
     "verify": "npm run lint && npm run typecheck:ui && npm test",
     "test:ui": "node scripts/m1/usage-ui-test.js",
     "test:projects:ui": "node scripts/m1/stats-projects-ui-test.js",

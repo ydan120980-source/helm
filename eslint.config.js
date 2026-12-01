@@ -11,7 +11,7 @@ module.exports = [
   // Third-party chart distribution stays unchanged and outside application lint.
   { ignores: ['design/desktop-reference/assets/**'] },
   // The React layer is TypeScript checked by tsc (npm run typecheck:ui); its build output is generated.
-  { ignores: ['ui/**', 'design/desktop-reference/ui/**'] },
+  { ignores: ['ui/**', 'design/desktop-reference/ui/**', 'design/desktop-reference/tray/mini-ui.js'] },
 
   js.configs.recommended,
 

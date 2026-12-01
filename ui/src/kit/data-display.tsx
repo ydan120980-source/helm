@@ -78,13 +78,18 @@ const dots: Record<string, string> = {
   copilot: "bg-agent-copilot", cline: "bg-agent-cline", pi: "bg-agent-pi", "continue": "bg-agent-continue", kilo: "bg-agent-kilo", qwen: "bg-agent-qwen", kimi: "bg-agent-kimi", qoder: "bg-agent-qoder",
 };
 const marks = { 16: "h-4 w-4 min-w-4 max-w-none", 20: "h-5 w-5 min-w-5 max-w-none", 24: "h-6 w-6 min-w-6 max-w-none" };
-type CatalogWindow = Window & { agentCatalog?: { agents: Record<string, { name: string; icon: string }>; markTone?: Record<string, string> } };
+type CatalogWindow = Window & {
+  __HELM_ASSET_BASE__?: string;
+  agentCatalog?: { agents: Record<string, { name: string; icon: string }>; markTone?: Record<string, string> };
+};
 export function AgentMark({ agent, variant, size = 20 }: { agent: string; variant: "icon" | "dot"; size?: 16 | 20 | 24 }) {
-  const catalog = (window as CatalogWindow).agentCatalog;
+  const win = window as CatalogWindow;
+  const catalog = win.agentCatalog;
   const meta = catalog?.agents[agent];
   const icon = meta?.icon ?? "ui/layout-grid";
+  const base = win.__HELM_ASSET_BASE__ ?? "";
   return variant === "dot" ? <span className={"inline-flex shrink-0 rounded-full " + marks[size] + " " + (dots[agent] ?? "bg-muted")} role="img" aria-label={meta?.name ?? agent} />
-    : <img width={size} height={size} className={marks[size] + " shrink-0" + (catalog?.markTone?.[agent] ?? "")} src={`assets/${icon}.svg`} alt={meta?.name ?? agent} />;
+    : <img width={size} height={size} className={marks[size] + " shrink-0" + (catalog?.markTone?.[agent] ?? "")} src={`${base}assets/${icon}.svg`} alt={meta?.name ?? agent} />;
 }
 
 type ToastMessage = { id: number; message: string; tone: "neutral" | "warn" } | null;

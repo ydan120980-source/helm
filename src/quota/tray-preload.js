@@ -3,7 +3,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('trayBridge', Object.freeze({
   rows: () => ipcRenderer.invoke('tray:rows'),
-  size: height => ipcRenderer.invoke('tray:size', height),
+  size: (height, width) => ipcRenderer.invoke('tray:size', height, width),
   open: command => ipcRenderer.invoke('tray:open', command),
+  quit: () => ipcRenderer.invoke('tray:quit'),
+  dismiss: () => ipcRenderer.invoke('tray:dismiss'),
   onUpdate: callback => { const listener = () => callback(); ipcRenderer.on('tray:update', listener); return () => ipcRenderer.removeListener('tray:update', listener); },
 }));

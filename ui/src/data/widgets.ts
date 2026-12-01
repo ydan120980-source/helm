@@ -45,4 +45,12 @@ export function changeWidgets(change: (model: WidgetLayoutModel, current: Widget
   try { localStorage.setItem(widgetModel().KEY, widgetModel().serialize(next)); } catch { /* Kept for this session. */ }
   window.dispatchEvent(new Event(EVENT));
 }
+/** Hydrates widget state from an external persistence source (e.g. Rust DesktopShell) without echoing a redundant save. */
+export function hydrateWidgets(saved: WidgetState) {
+  const model = widgetModel();
+  const next = model.parse(model.serialize(saved));
+  state = next;
+  try { localStorage.setItem(model.KEY, model.serialize(next)); } catch { /* Kept for this session. */ }
+  window.dispatchEvent(new CustomEvent(EVENT, { detail: { hydrated: true } }));
+}
 export function useWidgetState(): WidgetState { return useSyncExternalStore(subscribe, read); }

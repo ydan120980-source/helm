@@ -9,7 +9,10 @@ mod desktop_io;
 #[cfg(windows)]
 mod desktop_shell;
 #[cfg(windows)]
+mod dock_bar;
+#[cfg(windows)]
 mod github_host;
+mod mini_cache;
 #[cfg(windows)]
 mod quota_host;
 #[cfg(windows)]
