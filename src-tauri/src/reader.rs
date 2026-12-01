@@ -2870,7 +2870,7 @@ mod tests {
         let record = usage_engine::normalize::normalize(
             "codex",
             &json!({"input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 600}),
-            &json!({"time": now_iso, "model": "gpt-5.4-codex", "id": "mini-r1", "session": "mini-s1", "cwd": "E:/project/helm"}),
+            &json!({"time": now_iso, "model": "gpt-5.4-codex", "id": "mini-r1", "session": "mini-s1", "cwd": "C:/Users/demo/helm"}),
             &salt,
             "inclusive",
         )
