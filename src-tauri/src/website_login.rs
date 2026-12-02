@@ -199,15 +199,20 @@ fn site(adapter: &str) -> Option<Site> {
         ),
         "qoder-cn-web" => (
             "https://qoder.com.cn/account/usage",
-            &["qoder.com.cn", "www.qoder.com.cn"],
+            &["qoder.com.cn", "www.qoder.com.cn", "qoder.cn", "www.qoder.cn"],
             allowed_cookie_names("qoder"),
             &[
                 "qoder.com.cn",
                 "www.qoder.com.cn",
+                "qoder.cn",
+                "www.qoder.cn",
                 "account.aliyun.com",
                 "signin.aliyun.com",
+                "passport.aliyun.com",
+                "login.aliyun.com",
+                "open.weixin.qq.com",
             ],
-            &["qoder.com.cn", "aliyun.com"],
+            &["qoder.com.cn", "qoder.cn", "aliyun.com", "alibabacloud.com", "weixin.qq.com"],
         ),
         _ => return None,
     };

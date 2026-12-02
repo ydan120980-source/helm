@@ -109,7 +109,7 @@ export function IconButton(props: IconButtonProps) {
 }
 
 export function Segmented<T extends string>({ value, onChange, items, size = "default", "aria-label": label }: {
-  value: T; onChange: (value: T) => void; items: { value: T; label: string; icon?: IconComponent; disabled?: boolean }[]; size?: Size; "aria-label": string;
+  value: T; onChange: (value: T) => void; items: { value: T; label: string; count?: string | number; icon?: IconComponent; disabled?: boolean }[]; size?: Size; "aria-label": string;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const hasSelection = items.some(item => item.value === value && !item.disabled);
@@ -121,7 +121,7 @@ export function Segmented<T extends string>({ value, onChange, items, size = "de
       if (isComposing(event) || !["Home", "End"].includes(event.key)) return;
       const enabled = items.filter(item => !item.disabled), item = event.key === "Home" ? enabled[0] : enabled.at(-1);
       if (item) onChange(item.value);
-    }}>{items.map(item => <TabItem key={item.value} value={item.value} label={item.label} icon={item.icon} disabled={item.disabled} />)}</TabsList>
+    }}>{items.map(item => <TabItem key={item.value} value={item.value} label={item.label} count={item.count} icon={item.icon} disabled={item.disabled} />)}</TabsList>
   </Tabs>;
 }
 

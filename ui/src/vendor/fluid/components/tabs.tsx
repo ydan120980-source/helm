@@ -494,12 +494,14 @@ interface TabItemProps
   icon?: IconComponent;
   /** Text label. */
   label: string;
+  /** Optional quiet trailing count badge (kept inside both sizer and visible label so width never shifts). */
+  count?: string | number;
   /** @internal Auto-assigned by TabsList. */
   _index?: number;
 }
 
 const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
-  ({ value, icon: Icon, label, _index = 0, className, onClick, ...props }, ref) => {
+  ({ value, icon: Icon, label, count, _index = 0, className, onClick, ...props }, ref) => {
     const internalRef = useRef<HTMLButtonElement>(null);
     const sizeClasses = useSize();
     const { registerTab, hoveredIndex, selectedValue, setOptimisticIdx } = useTabsList();
@@ -579,15 +581,18 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
           {/* Invisible semibold copy: reserves the bold width up front, so the
               tab doesn't widen when selected and the pills don't jump. */}
           <span
-            className="col-start-1 row-start-1 invisible"
+            className="col-start-1 row-start-1 inline-flex items-center gap-1.5 invisible"
             style={{ fontVariationSettings: fontWeights.semibold }}
             aria-hidden="true"
           >
-            {label}
+            <span>{label}</span>
+            {count !== undefined && count !== "" ? (
+              <span className="font-mono text-micro tabular-nums">{count}</span>
+            ) : null}
           </span>
           <span
             className={cn(
-              "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
+              "col-start-1 row-start-1 inline-flex items-center gap-1.5 transition-[color,font-variation-settings] duration-80",
               isActive ? "text-foreground" : "text-muted-foreground"
             )}
             // Semibold only when selected, via wght + opsz so the width barely
@@ -598,7 +603,17 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
                 : fontWeights.normal,
             }}
           >
-            {label}
+            <span>{label}</span>
+            {count !== undefined && count !== "" ? (
+              <span
+                className={cn(
+                  "font-mono text-micro tabular-nums transition-opacity duration-80",
+                  isSelected ? "opacity-75" : "opacity-65"
+                )}
+              >
+                {count}
+              </span>
+            ) : null}
           </span>
         </span>
       </TabsPrimitive.Trigger>

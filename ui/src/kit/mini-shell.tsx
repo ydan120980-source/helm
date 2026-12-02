@@ -14,12 +14,14 @@ export const MINI_DUAL_WIDTH = 672;
 export function MiniFrame({
   drawerOpen,
   hostExpanded,
+  nativeResize = false,
   onMeasure,
   children,
 }: {
   drawerOpen: boolean;
   hostExpanded?: boolean;
-  onMeasure?: (size: { width: number; height: number }) => void;
+  nativeResize?: boolean;
+  onMeasure?: (size: { width: number; height: number; widthChanged: boolean }) => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -33,25 +35,32 @@ export function MiniFrame({
     if (!el) return;
     const width = expanded ? MINI_DUAL_WIDTH : MINI_SINGLE_WIDTH;
     let rafId = 0;
-    const flush = () => {
+    let heightTimer = 0;
+    const flush = (force = false) => {
       rafId = 0;
       const rect = el.getBoundingClientRect();
       const height = Math.ceil(rect.height || el.offsetHeight);
       if (height <= 0) return;
       const prev = lastSizeRef.current;
-      if (prev && prev.width === width && prev.height === height) return;
+      const widthChanged = prev !== null && prev.width !== width;
+      if (!force && prev && prev.width === width && Math.abs(prev.height - height) <= 1) return;
       lastSizeRef.current = { width, height };
-      measureRef.current?.({ width, height });
+      measureRef.current?.({ width, height, widthChanged });
     };
     const schedule = () => {
-      if (!rafId) rafId = window.requestAnimationFrame(flush);
+      if (heightTimer) window.clearTimeout(heightTimer);
+      heightTimer = window.setTimeout(() => {
+        heightTimer = 0;
+        if (!rafId) rafId = window.requestAnimationFrame(() => flush(false));
+      }, 24);
     };
-    flush();
+    flush(true);
     const observer = new ResizeObserver(schedule);
     observer.observe(el);
     return () => {
       observer.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (heightTimer) window.clearTimeout(heightTimer);
     };
   }, [expanded]);
 
@@ -63,6 +72,7 @@ export function MiniFrame({
         className="mini-frame"
         data-mini-root=""
         data-drawer-open={drawerOpen ? "true" : "false"}
+        data-native-resize={nativeResize ? "true" : "false"}
         aria-label="Helm 小窗"
       >
         {children}
@@ -105,18 +115,41 @@ export function MiniSurface({
   );
 }
 
-/** Leftward expandable DIY widget drawer using critically-damped spring.edge (0 overshoot, 0 overlap). */
+/** Leftward expandable DIY widget drawer: syncs with native HWND glide on Tauri, or spring.edge in browser preview. */
 export function MiniDrawerPanel({
   open,
+  nativeResize = false,
   onExitComplete,
   children,
 }: {
   open: boolean;
+  nativeResize?: boolean;
   onExitComplete?: () => void;
   children: ReactNode;
 }) {
   const { mode, full } = useKitMotion();
   const off = mode === "off";
+  if (nativeResize) {
+    const glide = off ? instant : reducedFade;
+    return (
+      <AnimatePresence initial={false} onExitComplete={onExitComplete}>
+        {open ? (
+          <motion.aside
+            key="mini-drawer"
+            className="mini-drawer-pane mini-drawer-native"
+            aria-label="小组件空间"
+            data-mini-drawer=""
+            initial={off ? false : { opacity: 0.35 }}
+            animate={{ opacity: 1 }}
+            exit={off ? { opacity: 0 } : { opacity: 0.15, transition: glide }}
+            transition={glide}
+          >
+            <div className="mini-drawer-inner">{children}</div>
+          </motion.aside>
+        ) : null}
+      </AnimatePresence>
+    );
+  }
   const enter = off ? instant : full ? spring.edge : reducedFade;
   const exit = off ? instant : full ? spring.edge.exit : reducedFade;
   return (
@@ -147,7 +180,7 @@ export function MiniDrawerPanel({
   );
 }
 
-/** Snappy non-blocking tab content swapper using spring.fast (zero wait-gap flash). */
+/** Snappy non-blocking tab content swapper using spring.fast (never blanks to opacity 0 to avoid flash). */
 export function MiniTabPanel({
   tabKey,
   children,
@@ -163,7 +196,7 @@ export function MiniTabPanel({
       key={tabKey}
       className="flex flex-col gap-3"
       data-mini-tab-panel={tabKey}
-      initial={off ? false : full ? { opacity: 0, y: 3 } : { opacity: 0 }}
+      initial={off ? false : full ? { opacity: 0.9, y: 2 } : { opacity: 0.92 }}
       animate={{ opacity: 1, y: 0 }}
       transition={enter}
     >

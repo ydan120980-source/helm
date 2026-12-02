@@ -203,4 +203,61 @@ fn empty_and_failed_observations_preserve_the_electron_error_contract() {
         parse("qoder-web", json!({ "code": 0, "data": { "resource_packages": too_many_packs } })),
         Err(AdapterError::InvalidResponse)
     );
+
+    // Live Qoder CN/Global nested quota_summary + quota_detail + unlimited (-1) shared pool parity
+    let qoder_live = parse(
+        "qoder-cn-web",
+        json!({
+            "plan_quota": {
+                "quota_summary": { "used_value": 120, "limit_value": 2000, "remaining_value": 1880, "usage_percentage": 6, "unit": "credits" },
+                "quota_detail": []
+            },
+            "resource_package_quota": {
+                "quota_summary": { "used_value": 0, "limit_value": 500, "remaining_value": 500, "usage_percentage": 0 },
+                "quota_detail": [
+                    { "id": "rp-1", "source": "RESOURCE_PACKAGE_SOURCE_BONUS", "status": "ACTIVE", "limit_value": 500, "used_value": 0, "remaining_value": 500, "expires_at": "2027-01-15T00:00:00Z" },
+                    { "id": "rp-2", "source": "RESOURCE_PACKAGE_SOURCE_PURCHASED", "status": "SUSPENDED", "limit_value": 200, "used_value": 50, "remaining_value": 150 }
+                ]
+            },
+            "dedicated_resource_package_quota": {
+                "quota_summary": { "used_value": 50, "limit_value": 300, "remaining_value": 250, "usage_percentage": 17 },
+                "quota_detail": [
+                    { "id": "drp-1", "name": "专属积分包", "status": "ACTIVE", "limit_value": 300, "used_value": 50, "remaining_value": 250, "expires_at": "2027-02-01T00:00:00Z" }
+                ]
+            },
+            "shared_quota": {
+                "quota_summary": { "used_value": 42, "limit_value": -1, "remaining_value": 0, "usage_percentage": 0 },
+                "quota_detail": []
+            }
+        }),
+    )
+    .expect("qoder live nested payload");
+    let live_pools = qoder_live["pools"].as_array().unwrap();
+    assert_eq!(live_pools.len(), 3);
+    assert_eq!(live_pools[0]["id"], "personal");
+    assert_eq!(live_pools[0]["balances"][0]["remaining"], "1880");
+    assert_eq!(live_pools[0]["windows"][0]["remainingPercent"], 94.0);
+    assert_eq!(live_pools[1]["id"], "shared");
+    assert_eq!(live_pools[1]["balances"][0]["availability"], "unlimited");
+    assert!(live_pools[1]["balances"][0]["total"].is_null());
+    assert_eq!(live_pools[1]["balances"][0]["used"], "42");
+    assert_eq!(live_pools[2]["id"], "addon");
+    assert_eq!(live_pools[2]["balances"].as_array().unwrap().len(), 3);
+    assert_eq!(live_pools[2]["balances"][0]["label"], "赠送资源包");
+    assert_eq!(live_pools[2]["balances"][1]["label"], "购买资源包");
+    assert_eq!(live_pools[2]["balances"][1]["availability"], "unavailable");
+    assert_eq!(live_pools[2]["balances"][2]["label"], "专属积分包");
+
+    let qoder_minimal = parse(
+        "qoder-cn-web",
+        json!({
+            "plan_quota": { "quota_summary": { "used_value": 10, "limit_value": 1000, "remaining_value": 990, "usage_percentage": 1 }, "quota_detail": [] },
+            "resource_package_quota": { "quota_summary": { "used_value": 0, "limit_value": 0, "remaining_value": 0, "usage_percentage": 0 }, "quota_detail": [] },
+            "dedicated_resource_package_quota": { "quota_summary": { "used_value": 0, "limit_value": 0, "remaining_value": 0, "usage_percentage": 0 }, "quota_detail": [] },
+            "shared_quota": { "quota_summary": { "used_value": 0, "limit_value": -1, "remaining_value": 0, "usage_percentage": 0 }, "quota_detail": [] }
+        }),
+    )
+    .expect("qoder minimal live nested payload");
+    assert_eq!(qoder_minimal["pools"].as_array().unwrap().len(), 1);
+    assert_eq!(qoder_minimal["pools"][0]["id"], "personal");
 }

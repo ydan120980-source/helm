@@ -29,11 +29,16 @@ body.integrated-titlebar {
   padding: 12px 8px var(--panel-inset);
 }
 
-/* Crisp continuous outer frame: outline masks overflow without outward superellipse shadow bevel,
-   inset hairline draws one clean 1px seam inside the continuous corner. */
+/* Isolate main's stacking context so internal z-10 controls (Segmented tabs, charts) never pierce
+   .panel-frame (z-index: 4) or .summary-panel (z-index: 6 / 30). Portals render outside <main>. */
+.integrated-titlebar main {
+  isolation: isolate;
+}
+
+/* Seamless borderless Apple tonal surface: outline masks overflow to --bg without boxy perimeter seams. */
 .integrated-titlebar .panel-frame {
   border-radius: var(--panel-radius);
-  box-shadow: inset 0 0 0 1px var(--panel-edge);
+  box-shadow: none;
   outline: 100vmax solid var(--bg);
 }
 

@@ -108,13 +108,30 @@ function DetailLine({ row, open, onToggle }: { row: DetailRow; open: boolean; on
   </div>;
 }
 
-/** A row of equal cells, the first on of them filled: a quota window, a share of time. Hatched when the reading is stale. */
+/** Continuous Apple-style rounded-pill precision progress bar: a quota window or share of time. Soft stale capsule when reading is outdated. */
 export function WidgetCells({ count, on, tone, hatched = false, "aria-label": label }: { count: 30 | 40; on: number | null; tone: ChartTone; hatched?: boolean; "aria-label": string }) {
-  const { full } = useKitMotion(), filled = on === null ? 0 : Math.max(0, Math.min(count, Math.round(on)));
-  return <div className="flex h-3 gap-px" role="img" aria-label={label} data-widget-cells={hatched ? "hatched" : "solid"}>
-    {Array.from({ length: count }, (_, index) => <motion.i key={index} className={"min-w-0 flex-1 ff-widget-cell " + (hatched ? "ff-widget-hatch" : index < filled ? chartTone(tone).background : chartTone(tone).background + " opacity-20")}
-      initial={full ? { opacity: 0 } : false} animate={{ opacity: hatched || index < filled ? 1 : 0.2 }} transition={full ? { ...data.enter, delay: staggerDelay(index) / 4 } : instant} />)}
-  </div>;
+  const { full } = useKitMotion();
+  const pct = on === null ? 0 : Math.max(0, Math.min(100, (on / count) * 100));
+  const toneBg = chartTone(tone).background;
+  return (
+    <div
+      className={"ff-quota-bar" + (hatched ? " ff-quota-bar-stale" : "")}
+      role="img"
+      aria-label={label}
+      data-widget-cells={hatched ? "hatched" : "solid"}
+    >
+      {hatched ? (
+        <span className="ff-quota-bar-stale-fill" />
+      ) : pct > 0 ? (
+        <motion.span
+          className={"ff-quota-bar-fill " + toneBg}
+          initial={full ? { width: "0%" } : false}
+          animate={{ width: `${pct.toFixed(2)}%` }}
+          transition={full ? data.update : instant}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 /** Small daily columns beside a figure: a day without a record is a thin mark, never a zero-height gap read as none. */

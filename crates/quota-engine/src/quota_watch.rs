@@ -88,17 +88,24 @@ fn duration(value: &Value) -> Option<&'static str> {
     }
 }
 
+fn normalized_window_label(label: &str) -> Option<&'static str> {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "1h" | "hourly" | "one hour" | "hourly limit" | "hourly limit remaining" => Some("每小时"),
+        "5h" | "five hour" | "five hour limit" | "five hour limit remaining" => Some("5 小时"),
+        "day" | "daily" | "daily limit" | "daily limit remaining" => Some("每天"),
+        "week" | "weekly" | "weekly limit" | "weekly limit remaining" => Some("每周"),
+        "month" | "monthly" | "monthly limit" | "monthly limit remaining" => Some("每月"),
+        _ => None,
+    }
+}
+
 fn name<'a>(item: &'a Value, pool: &'a Value) -> &'a str {
-    let label = item["label"].as_str();
+    let label = item["label"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let cadence = duration(&item["durationMins"]);
-    let terse = label.is_none_or(|label| {
-        label.is_empty()
-            || ["5h", "week", "weekly"]
-                .iter()
-                .any(|option| label.eq_ignore_ascii_case(option))
-    });
-    (if terse { cadence } else { label })
-        .or(label)
+    if let Some(mapped) = label.and_then(normalized_window_label) {
+        return cadence.unwrap_or(mapped);
+    }
+    label
         .or(cadence)
         .or_else(|| pool["label"].as_str())
         .unwrap_or("额度")

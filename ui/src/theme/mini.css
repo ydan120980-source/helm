@@ -7,6 +7,7 @@ html.mini-doc,
 body.mini-doc {
   margin: 0;
   padding: 0;
+  width: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--ui-font);
@@ -21,8 +22,10 @@ body.mini-doc {
   user-select: none;
 }
 
+html.mini-doc.dark,
 body.mini-doc.dark {
   -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
 }
 
 body.mini-doc {
@@ -39,9 +42,15 @@ body.mini-doc {
   background: var(--bg);
   color: var(--foreground);
   width: fit-content;
-  min-width: 368px;
-  max-width: 672px;
+  min-width: min(368px, 100vw);
+  max-width: min(672px, 100vw);
   min-height: 240px;
+}
+
+.mini-frame[data-native-resize="true"] {
+  width: 100vw;
+  min-width: 0;
+  max-width: 100vw;
 }
 
 /* Topbar directly on --bg window chrome (outer buttons flush with 8px panel grid). */
@@ -68,18 +77,6 @@ body.mini-doc {
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--foreground);
-}
-
-.mini-status-pill {
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 6px;
-  corner-shape: var(--corner);
-  background: var(--fill);
-  color: var(--muted-foreground);
-  white-space: nowrap;
 }
 
 .mini-header-actions {
@@ -125,6 +122,14 @@ body.mini-doc {
   flex-direction: column;
 }
 
+.mini-drawer-pane.mini-drawer-native {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 304px;
+  align-items: flex-end;
+}
+
 .mini-drawer-inner {
   width: 296px;
   margin-right: 8px;
@@ -137,7 +142,7 @@ body.mini-doc {
 }
 
 .mini-right-col {
-  width: 352px;
+  width: min(352px, calc(100vw - 16px));
   flex: none;
   display: flex;
   flex-direction: column;
@@ -145,12 +150,12 @@ body.mini-doc {
   min-height: 0;
 }
 
-/* Layer 1: Helm signature inset rounded panel on --bg chrome (16px concentric superellipse, border-box edge never clipped). */
+/* Layer 1: Borderless Apple tonal inset panel on --bg chrome (16px concentric superellipse, zero boxy perimeter line). */
 .mini-panel {
   background: var(--panel);
   border-radius: var(--panel-radius);
   corner-shape: var(--corner);
-  border: 1px solid var(--panel-edge);
+  border: 0;
   box-shadow: none;
   display: flex;
   flex-direction: column;
@@ -343,8 +348,9 @@ body.mini-doc {
   overflow: hidden;
 }
 
+/* 5px outer card pad + 8px Disclosure trigger/content pad = exact 13px text alignment with symmetric 8px hover cushion. */
 .mini-surface-compact {
-  padding: 3px 13px;
+  padding: 3px 5px;
   border-radius: 12px;
   gap: 4px;
 }
@@ -353,20 +359,17 @@ body.mini-doc {
   font-size: 12px;
   color: var(--muted-foreground);
   padding-block: 5px;
+  padding-inline: 8px;
 }
 
 .mini-surface-compact [role="region"] > div {
-  padding-inline: 0;
+  padding-inline: 8px;
+  padding-bottom: 9px;
 }
 
-/* Crisp 11px segmented quota bars matching helm-mini-v4-dualspace. */
+/* Sleek Apple-style continuous rounded-pill quota progress bar inside mini-window. */
 .mini-frame [data-widget-cells] {
-  height: 11px;
-  gap: 1.5px;
-}
-
-.mini-frame [data-widget-cells] i {
-  border-radius: 2px;
+  height: 7px;
 }
 
 /* Stats 2x2 Bento metric tiles (1:1 Original Scheme 2: flat --soft sub-blocks inside ONE Layer-2 card, no 3rd-layer shadow/border). */
@@ -628,18 +631,18 @@ body.mini-doc {
 
 .mini-footer-btn {
   height: 24px;
-  padding-inline: 4px;
+  padding-inline: 2px;
   font-size: 12px;
   font-weight: 500;
   color: var(--foreground);
 }
 
 .mini-footer-actions > .mini-footer-btn:first-child {
-  margin-left: -4px;
+  margin-left: -2px;
 }
 
 .mini-footer-quit {
-  margin-right: -4px;
+  margin-right: -2px;
   color: var(--muted-foreground);
 }
 

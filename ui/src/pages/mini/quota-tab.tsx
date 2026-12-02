@@ -15,6 +15,71 @@ import type { MiniQuotaRow } from "@ui/data/mini-host";
 
 const PRIMARY_VISIBLE_ROWS = 4;
 
+const WINDOW_LABELS: Record<string, string> = {
+  "1h": "每小时",
+  hourly: "每小时",
+  "one hour": "每小时",
+  "hourly limit": "每小时",
+  "hourly limit remaining": "每小时",
+  "5h": "5 小时",
+  "five hour": "5 小时",
+  "five hour limit": "5 小时",
+  "five hour limit remaining": "5 小时",
+  day: "每天",
+  daily: "每天",
+  "daily limit": "每天",
+  "daily limit remaining": "每天",
+  week: "每周",
+  weekly: "每周",
+  "weekly limit": "每周",
+  "weekly limit remaining": "每周",
+  month: "每月",
+  monthly: "每月",
+  "monthly limit": "每月",
+  "monthly limit remaining": "每月",
+};
+
+const UNIT_LABELS: Record<string, string> = {
+  credits: "积分",
+  requests: "次",
+  tokens: "Token",
+};
+
+function localizeWindowLabel(label: string): string {
+  const trimmed = label.trim();
+  return WINDOW_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}
+
+function formatExpiryDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  return d.getMonth() + 1 + " 月 " + d.getDate() + " 日到期";
+}
+
+function formatAmount(value: number, unit: string | null | undefined, currency: string | null | undefined): string {
+  if (unit === "currency") {
+    const fixed = value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return currency === "USD" ? "$" + fixed : fixed;
+  }
+  return Math.abs(value - Math.round(value)) < 0.005
+    ? Math.round(value).toLocaleString("zh-CN")
+    : value.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+}
+
+function cleanGroupAlias(agent: string, agentName: string, alias: string | null | undefined): string | null {
+  const trimmed = alias?.trim() ?? "";
+  if (!trimmed) return null;
+  if (
+    trimmed.toLowerCase() === agentName.trim().toLowerCase() ||
+    trimmed.toLowerCase() === agent.trim().toLowerCase()
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 function formatResetCountdown(iso: string | null | undefined, nowMs: number): string {
   if (!iso) return "";
   const ms = Date.parse(iso) - nowMs;
@@ -58,7 +123,7 @@ function groupConsecutive(rows: MiniQuotaRow[]): AgentGroup[] {
         groupKey: key,
         agent: row.agent,
         agentName: row.agentName,
-        alias: row.alias ?? null,
+        alias: cleanGroupAlias(row.agent, row.agentName, row.alias),
         rows: [row],
       });
     }
@@ -84,15 +149,50 @@ function QuotaRowView({
   const displayPct = measure === "used" ? Math.max(0, Math.round(100 - row.remaining)) : Math.round(row.remaining);
   const word = measure === "used" ? "已用" : "剩余";
   const low = row.fresh && row.remaining <= 20;
-  const noteParts = [formatResetCountdown(row.resetsAt, nowMs), row.fresh ? "" : "读数较旧"].filter(Boolean);
+  const winLabel = localizeWindowLabel(row.window);
+  const poolLabel = row.poolLabel?.trim() || "";
+  const rowTitle = poolLabel
+    ? poolLabel.includes(winLabel) || winLabel === "周期积分" || winLabel === "积分包"
+      ? poolLabel
+      : poolLabel + " · " + winLabel
+    : winLabel;
+  const isBoundedCredit =
+    (row.unit === "credits" || row.unit === "currency" || row.unit === "requests" || row.unit === "tokens") &&
+    row.totalAmount != null &&
+    Number.isFinite(row.totalAmount) &&
+    row.totalAmount > 0 &&
+    row.remainingAmount != null &&
+    Number.isFinite(row.remainingAmount);
+  const unitSuffix =
+    row.unit === "currency"
+      ? row.currency && row.currency !== "USD"
+        ? " " + row.currency
+        : ""
+      : row.unit && UNIT_LABELS[row.unit]
+        ? " " + UNIT_LABELS[row.unit]
+        : "";
+  const shownAmount = isBoundedCredit
+    ? measure === "used"
+      ? row.usedAmount ?? Math.max(0, (row.totalAmount ?? 0) - (row.remainingAmount ?? 0))
+      : (row.remainingAmount ?? 0)
+    : null;
+  const timingNote = formatResetCountdown(row.resetsAt, nowMs) || formatExpiryDate(row.expiresAt);
+  const noteParts = [
+    isBoundedCredit ? word + " " + displayPct + "%" : "",
+    timingNote,
+    row.fresh ? "" : "读数较旧",
+  ].filter(Boolean);
   const eyeLabel = pinned
-    ? "取消在任务栏显示 " + row.agentName + " " + row.window
-    : "在任务栏显示 " + row.agentName + " " + row.window;
+    ? "取消在任务栏显示 " + row.agentName + " " + rowTitle
+    : "在任务栏显示 " + row.agentName + " " + rowTitle;
   const pctClass = low
     ? "font-semibold text-warn-text"
     : row.fresh
       ? "font-semibold text-foreground"
       : "font-medium text-muted-foreground";
+  const rightAria = isBoundedCredit && shownAmount != null && row.totalAmount != null
+    ? word + " " + formatAmount(shownAmount, row.unit, row.currency) + " / " + formatAmount(row.totalAmount, row.unit, row.currency) + unitSuffix + " (" + displayPct + "%)"
+    : word + " " + displayPct + "%";
 
   return (
     <MiniWarnStrip active={low}>
@@ -114,9 +214,23 @@ function QuotaRowView({
           }}
         >
           <div className="flex items-baseline justify-between gap-2 text-caption">
-            <span className="truncate text-muted-foreground">{row.window}</span>
+            <span className="truncate text-muted-foreground" title={rowTitle}>
+              {rowTitle}
+            </span>
             <span className={low ? "shrink-0 tabular-nums text-warn-text" : "shrink-0 tabular-nums text-muted-foreground"}>
-              {word} <b className={pctClass}>{displayPct}%</b>
+              {isBoundedCredit && shownAmount != null && row.totalAmount != null ? (
+                <>
+                  {measure === "used" ? "已用 " : ""}
+                  <b className={pctClass}>{formatAmount(shownAmount, row.unit, row.currency)}</b>
+                  {" / "}
+                  {formatAmount(row.totalAmount, row.unit, row.currency)}
+                  {unitSuffix}
+                </>
+              ) : (
+                <>
+                  {word} <b className={pctClass}>{displayPct}%</b>
+                </>
+              )}
             </span>
           </div>
           <WidgetCells
@@ -124,7 +238,7 @@ function QuotaRowView({
             on={row.fresh ? (displayPct / 100) * 40 : null}
             tone={low ? "warn" : widgetTone("agent", 0, row.agent)}
             hatched={!row.fresh}
-            aria-label={row.agentName + " " + row.window + " " + word + " " + displayPct + "%"}
+            aria-label={row.agentName + " " + rowTitle + " " + rightAria}
           />
           {noteParts.length ? (
             <span className="text-micro tabular-nums text-muted-foreground">{noteParts.join(" · ")}</span>
@@ -236,7 +350,6 @@ export function QuotaTab({
       {extraRows.length ? (
         <MiniSurface className="mini-surface-compact" data-mini-card="quota-more">
           <Disclosure
-            flush
             highlight="trigger"
             summary={
               "其余 " +

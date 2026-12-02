@@ -141,7 +141,7 @@ export function CheckMark({ checked, onChange, label }: { checked: boolean; onCh
   const { full } = useKitMotion();
   return <button type="button" role="checkbox" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} data-check-mark
     className="grid size-5 shrink-0 place-items-center rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-ring">
-    <span className={"ff-widget-cell grid size-4 place-items-center " + (checked ? "bg-foreground text-background" : "bg-muted")}>
+    <span className={"ff-widget-cell grid size-4 place-items-center " + (checked ? "bg-foreground text-background" : "bg-muted ring-1 ring-inset ring-border")}>
       {checked ? <motion.span className="grid place-items-center" initial={full ? { scale: 0.5, opacity: 0 } : false} animate={{ scale: 1, opacity: 1 }} transition={spring.fast}><IconCheck size={12} aria-hidden /></motion.span> : null}
     </span>
   </button>;

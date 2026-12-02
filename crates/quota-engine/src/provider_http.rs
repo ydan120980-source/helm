@@ -326,6 +326,8 @@ fn prepare(
             insert(&mut headers, "referer", "https://cursor.com/dashboard")?;
         }
         "gemini-web" => insert(&mut headers, "referer", "https://gemini.google.com/usage")?,
+        "qoder-web" => insert(&mut headers, "referer", "https://qoder.com/account/usage")?,
+        "qoder-cn-web" => insert(&mut headers, "referer", "https://qoder.com.cn/account/usage")?,
         "gemini-code-assist"
             if context::google_project(project).is_none()
                 && project["discover"] != true

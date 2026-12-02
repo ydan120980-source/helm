@@ -48,21 +48,14 @@ export function MiniApp() {
   }, []);
 
   const drawerOpen = Boolean(snapshot?.drawerOpen);
+  const nativeResize = store.isNativeResize();
   const [drawerMounted, setDrawerMounted] = useState(drawerOpen);
   if (drawerOpen && !drawerMounted) {
     setDrawerMounted(true);
   }
-  const hostExpanded = drawerOpen || drawerMounted;
+  const hostExpanded = nativeResize ? drawerOpen : drawerOpen || drawerMounted;
   const pinned = Boolean(snapshot?.pinned);
   const lightweightMode = snapshot?.lightweightMode ?? true;
-  const statusBadge =
-    lightweightMode && drawerOpen
-      ? "轻量 · 双栏展开"
-      : lightweightMode
-        ? "轻量"
-        : drawerOpen
-          ? "双栏展开"
-          : null;
   const memoryText =
     snapshot?.memoryMb != null
       ? (snapshot.mainOpen ? "主窗口运行中 · 约 " : "主窗口已释放 · 约 ") + snapshot.memoryMb.toFixed(1) + " MB"
@@ -74,8 +67,10 @@ export function MiniApp() {
     <MiniFrame
       drawerOpen={drawerOpen}
       hostExpanded={hostExpanded}
-      onMeasure={({ width, height }) => {
-        void store.reportSize(width, height);
+      nativeResize={nativeResize}
+      onMeasure={({ width, height, widthChanged }) => {
+        const motionOff = document.body.dataset.motion === "off";
+        void store.reportSize(width, height, nativeResize && widthChanged && !motionOff);
       }}
     >
       <header className="mini-header">
@@ -89,7 +84,6 @@ export function MiniApp() {
             onClick={() => store.toggleDrawer()}
           />
           <span className="mini-wordmark">Helm</span>
-          {statusBadge ? <span className="mini-status-pill">{statusBadge}</span> : null}
         </div>
 
         <div className="mini-header-actions">
@@ -117,7 +111,11 @@ export function MiniApp() {
       </header>
 
       <div className="mini-body">
-        <MiniDrawerPanel open={drawerOpen} onExitComplete={() => setDrawerMounted(false)}>
+        <MiniDrawerPanel
+          open={drawerOpen}
+          nativeResize={nativeResize}
+          onExitComplete={() => setDrawerMounted(false)}
+        >
           <WidgetsDrawer
             onOpenPage={category => {
               void store.openMain(CATEGORY_COMMAND[category] ?? "show-overview");

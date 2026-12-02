@@ -3,8 +3,8 @@
 (() => {
   const bars = new Map();
   const replayAfter = 60000;
-  // A solid bar keeps its rounded end while it fills.
-  const clip = (value, solid) => 'inset(0 ' + (100 - value) + '% 0 0' + (solid ? ' round var(--radius-s)' : '') + ')';
+  // Keep smooth rounded pill ends while filling; thick solid bars use --radius-s.
+  const clip = (value, solid) => 'inset(0 ' + (100 - value) + '% 0 0 round ' + (solid ? 'var(--radius-s)' : '999px') + ')';
   function settle(bar, state) {
     state.animation?.cancel(); state.animation = null;
     state.value = state.target; state.layer.style.clipPath = clip(state.target ?? 0, state.solid);

@@ -302,6 +302,53 @@ test('Qoder quota routes (qoder-web & qoder-cn-web) meter separate credit pools,
     data: { resource_packages: Array.from({ length: 65 }, () => ({ total: 10, remaining: 5 })) },
   }, TIME), /PROVIDER_RESPONSE_INVALID/);
 
+  // Nested live Qoder CN/Global response shape: plan_quota.quota_summary + resource_package_quota.quota_detail
+  // + dedicated_resource_package_quota.quota_detail + shared_quota (limit_value: -1 unlimited) + empty zero placeholders
+  const liveNested = fromProvider('qoder-cn-web', {
+    plan_quota: {
+      quota_summary: { used_value: 120, limit_value: 2000, remaining_value: 1880, usage_percentage: 6, unit: 'credits' },
+      quota_detail: [],
+    },
+    resource_package_quota: {
+      quota_summary: { used_value: 0, limit_value: 500, remaining_value: 500, usage_percentage: 0, unit: 'credits' },
+      quota_detail: [
+        { id: 'rp-1', source: 'RESOURCE_PACKAGE_SOURCE_BONUS', status: 'ACTIVE', limit_value: 500, used_value: 0, remaining_value: 500, expires_at: '2027-01-15T00:00:00Z' },
+        { id: 'rp-2', source: 'RESOURCE_PACKAGE_SOURCE_PURCHASED', status: 'SUSPENDED', limit_value: 200, used_value: 50, remaining_value: 150 },
+      ],
+    },
+    dedicated_resource_package_quota: {
+      quota_summary: { used_value: 50, limit_value: 300, remaining_value: 250, usage_percentage: 17 },
+      quota_detail: [
+        { id: 'drp-1', name: '专属积分包', status: 'ACTIVE', limit_value: 300, used_value: 50, remaining_value: 250, expires_at: '2027-02-01T00:00:00Z' },
+      ],
+    },
+    shared_quota: {
+      quota_summary: { used_value: 42, limit_value: -1, remaining_value: 0, usage_percentage: 0 },
+      quota_detail: [],
+    },
+  }, TIME);
+  assert.deepEqual(liveNested.pools.map(p => p.id), ['personal', 'shared', 'addon']);
+  assert.equal(liveNested.pools[0].balances[0].total, '2000');
+  assert.equal(liveNested.pools[0].balances[0].remaining, '1880');
+  assert.equal(liveNested.pools[0].windows[0].remainingPercent, 94);
+  assert.equal(liveNested.pools[1].balances[0].availability, 'unlimited');
+  assert.equal(liveNested.pools[1].balances[0].total, null);
+  assert.equal(liveNested.pools[1].balances[0].used, '42');
+  assert.equal(liveNested.pools[2].balances.length, 3);
+  assert.equal(liveNested.pools[2].balances[0].label, '赠送资源包');
+  assert.equal(liveNested.pools[2].balances[1].label, '购买资源包');
+  assert.equal(liveNested.pools[2].balances[1].availability, 'unavailable');
+  assert.equal(liveNested.pools[2].balances[2].label, '专属积分包');
+
+  // Empty zero-placeholder secondary pools are omitted when plan_quota is present
+  const liveMinimal = fromProvider('qoder-cn-web', {
+    plan_quota: { quota_summary: { used_value: 10, limit_value: 1000, remaining_value: 990, usage_percentage: 1 }, quota_detail: [] },
+    resource_package_quota: { quota_summary: { used_value: 0, limit_value: 0, remaining_value: 0, usage_percentage: 0 }, quota_detail: [] },
+    dedicated_resource_package_quota: { quota_summary: { used_value: 0, limit_value: 0, remaining_value: 0, usage_percentage: 0 }, quota_detail: [] },
+    shared_quota: { quota_summary: { used_value: 0, limit_value: -1, remaining_value: 0, usage_percentage: 0 }, quota_detail: [] },
+  }, TIME);
+  assert.deepEqual(liveMinimal.pools.map(p => p.id), ['personal']);
+
   assert.throws(() => fromProvider('qoder-web', { code: 500, data: {} }, TIME), /PROVIDER_RESPONSE_INVALID/);
   assert.throws(() => fromProvider('qoder-web', { code: 0, data: {} }, TIME), /PROVIDER_QUOTA_UNAVAILABLE/);
 });

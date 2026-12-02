@@ -17,6 +17,7 @@ patchMiniWidgetModel(window.widgetLayoutModel);
 
 const params = new URLSearchParams(window.location.search);
 if (params.get("theme") === "dark") {
+  document.documentElement.classList.add("dark");
   document.body.classList.add("dark");
 }
 const motionParam = params.get("motion");

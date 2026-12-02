@@ -34,7 +34,43 @@ body[data-motion='off'] [data-widget-bg] { transition: none; }
 [data-widget-accent="qwen"] { --widget-accent: var(--agent-qwen); }
 [data-widget-accent="kimi"] { --widget-accent: var(--agent-kimi); }
 [data-widget-accent="qoder"] { --widget-accent: var(--agent-qoder); }
-.ff-widget-hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted-foreground) 45%, transparent) 0 1.5px, transparent 1.5px 4px); }
+.ff-widget-hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted-foreground) 28%, transparent) 0 2px, transparent 2px 5px); }
+/* Sleek Apple-style continuous rounded-pill quota progress bar (replaces chunky vertical segmented ticks). */
+.ff-quota-bar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ff-track);
+  overflow: hidden;
+}
+.ff-quota-bar-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  min-width: 5px;
+  border-radius: var(--radius-pill);
+}
+.ff-quota-bar-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--card) 24%, transparent) 0%, transparent 55%);
+  pointer-events: none;
+}
+.ff-quota-bar-stale {
+  background: var(--ff-track);
+}
+.ff-quota-bar-stale-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted-foreground) 18%, transparent) 0 3px, transparent 3px 7px);
+}
 /* Reading in progress: the dashes on an edge drift slowly (motion "full" only; the component adds the class). */
 .ff-widget-flow { animation: ff-widget-flow 1.2s linear infinite; }
 @keyframes ff-widget-flow { to { stroke-dashoffset: -8; } }

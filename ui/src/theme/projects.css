@@ -941,46 +941,6 @@ button.pj-pill:hover {
   gap: 10px;
   padding: 12px 16px;
 }
-.pj-storage-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--surface-1);
-}
-.pj-storage-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--fs-caption);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out);
-}
-.pj-storage-tab:hover {
-  color: var(--foreground);
-}
-.pj-storage-tab[data-selected="true"] {
-  background: var(--card);
-  color: var(--foreground);
-  font-weight: 600;
-  box-shadow: var(--card-edge);
-}
-.pj-storage-tab-count {
-  font-family: var(--mono-font);
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
 .pj-storage-overview {
   display: flex;
   flex-direction: column;
@@ -1125,16 +1085,9 @@ button.pj-pill:hover {
   }
 }
 .pj-storage-ruler {
-  height: 11px;
+  height: 1px;
   margin: 0 16px;
-  background-image: repeating-linear-gradient(
-    to right,
-    color-mix(in srgb, var(--border) 68%, transparent) 0,
-    color-mix(in srgb, var(--border) 68%, transparent) 1px,
-    transparent 1px,
-    transparent 6px
-  );
-  opacity: 0.72;
+  background: var(--pj-hairline);
 }
 .pj-storage-list-body {
   display: flex;
@@ -1288,12 +1241,12 @@ button.pj-pill:hover {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 0.92; }
 }
-body[data-motion='off'] :is(.pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-tab, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block) {
+body[data-motion='off'] :is(.pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block) {
   transition: none;
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-tab, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block) {
+  :is(.pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block) {
     transition: none;
     animation: none;
   }

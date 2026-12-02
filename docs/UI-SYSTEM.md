@@ -42,20 +42,22 @@ ui/src/pages/                             ← Composition-only pages (zero raw l
   2. Inset rounded page panel (`--panel`, 16px superellipse): `#f5f5f7` (light) / `#18181a` (dark).
   3. Lifted cards (`--card`, `bg-card shadow-card`): `#ffffff` (light) / `#232326` (dark). Never nest a card inside a card; use flat `--soft` / `bg-surface-2 rounded-xl` sub-tiles.
 - **Borderless Smooth Surfaces**:
+  - Main inset page panels (`.panel-frame`) and mini-window panels (`.mini-panel`) separate from `--bg` purely by tonal contrast (`--panel-edge: transparent;`, zero boxy 1px perimeter borders).
   - Cards lift via diffused borderless `--card-edge` shadows rather than harsh 1px wireframes.
   - Shadowed cards must use `overflow: clip`, never `contain: paint` (which clips outer elevation shadows).
   - Continuous Apple corners (`corner-shape: superellipse(1.25)`) apply to panels, cards, controls, tabs, and popovers; pills and circles stay `rounded-full`.
-- **Unified Segmented Controls (`Segmented`, `AgentFilter`, `.range-tabs`, mini-window tabs)**:
-  - Borderless matte recessed track (`bg-track` → `--ff-track`, `--ff-track-edge: none`) + softly floating active thumb (`bg-thumb shadow-thumb` → `--ff-thumb`, `--ff-thumb-shadow`).
+- **Unified Segmented Controls (`Segmented`, `AgentFilter`, `.range-tabs`, mini-window tabs, Projects storage tabs)**:
+  - Borderless matte recessed track (`bg-track` → `--ff-track`, `--ff-track-edge: none`) + softly floating active thumb (`bg-thumb shadow-thumb` → `--ff-thumb`, `--ff-thumb-shadow`). Supports optional quiet tabular `count` badges inside `Segmented` items without width shift.
   - Inside dark dialogs (`body.dark [role="dialog"]`), `--ff-track` darkens (`rgba(0,0,0,.24)`) and `--ff-thumb` lifts (`#46464d`), rebound via `:where([data-ui-root], [data-ui-portal]) [role="dialog"] { --track: var(--ff-track); --thumb: var(--ff-thumb); }` in both `index.css` and `mini-entry.css` so thumb > dialog > track luminance always holds.
 - **Interactive Controls & Visual Distinction**:
   - `Select` / `Combobox`: borderless matte trigger (`bg-track/85 hover:bg-track`), focus ring `--focus-ring`, error state via `ring-1 ring-inset ring-destructive/70` (forwarded via `Select`'s `error` prop).
   - `Switch`: explicit semantic tokens `--switch-on`, `--switch-off`, `--switch-off-disabled`, and `--switch-thumb-shadow` so disabled switches remain clearly legible.
-  - `Badge`: static capsule (`rounded-full`, `--badge-neutral-bg` / `--badge-neutral-text` or amber warning tint) — visually distinct from clickable `secondary` rectangular (`rounded-lg`) buttons.
+  - `Badge`: static borderless capsule (`rounded-full`, zero inset outline) using `--badge-neutral-bg` / `--badge-neutral-text` or `--badge-warn-bg` / `--badge-warn-text` — visually distinct from clickable `secondary` rectangular (`rounded-lg`) buttons.
+  - Quota progress bars (`WidgetCells` / `.quota-segments`): sleek continuous rounded-pill tracks (`--ff-track`) with satin-sheen Agent-toned pill fills and whisper-soft muted diagonal stale capsules (never chunky vertical segmented ticks).
   - Agent marks (`design/desktop-reference/assets/agents/*.svg`): transparent backgrounds only (no opaque sticker boxes).
   - SVG charts & widgets: measure container width natively with `ResizeObserver` (`useMeasuredWidth`); never stretch charts containing text, circles, or rounded strokes with `preserveAspectRatio="none"`.
 - **Dynamic Theme Tokens (`@theme inline`)**:
-  - Always declare theme-varying tokens on `body` / `body.dark` in `tokens.css` (and root scrollbar tokens on `:root` / `:root:has(body.dark)`) and map them inside `@theme inline` so dark-mode overrides resolve dynamically.
+  - Always declare theme-varying tokens on `body` / `body.dark` in `tokens.css` (and root dark ground `--bg` + scrollbar tokens on `:root:has(body.dark)` to prevent resize white flashes) and map them inside `@theme inline` so dark-mode overrides resolve dynamically.
 
 ## 4. Apple Motion & Spring Standard (`ui/src/design/motion.ts`)
 

@@ -105,6 +105,7 @@ export function ProjectsPage() {
   const prevProjectsKeyRef = useRef<string>("");
   const projectCacheRef = useRef(new Map<string, { overview: ProjectOverview | null; git: GitState | null }>());
   const storageCacheRef = useRef(new Map<string, StorageScanResult>());
+  const storageDisplayedKeyRef = useRef<string | null>(null);
 
   const invalidateStorageCache = useCallback((projectId?: string | null) => {
     storageSeqRef.current += 1;
@@ -392,6 +393,7 @@ export function ProjectsPage() {
       const cached = storageCacheRef.current.get(cacheKey);
       if (cached) {
         storageSeqRef.current += 1;
+        storageDisplayedKeyRef.current = cacheKey;
         setStorageLoading(false);
         setStorageResult(cached);
         setStorageError("");
@@ -399,6 +401,12 @@ export function ProjectsPage() {
       }
     }
     const reqSeq = ++storageSeqRef.current;
+    // Clear stale single-project or previous-scope data immediately so switching to 全部项目
+    // never lingers on the old page while scanning.
+    if (storageDisplayedKeyRef.current !== cacheKey) {
+      storageDisplayedKeyRef.current = null;
+      setStorageResult(null);
+    }
     setStorageLoading(true);
     setStorageError("");
     try {
@@ -410,6 +418,7 @@ export function ProjectsPage() {
       setStorageLoading(false);
       if (reply.ok) {
         storageCacheRef.current.set(cacheKey, reply.storage);
+        storageDisplayedKeyRef.current = cacheKey;
         setStorageResult(reply.storage);
       } else {
         const msg = projectErrorMessage(reply.error);

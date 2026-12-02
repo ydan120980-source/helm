@@ -3,9 +3,14 @@
 const trayApi = window.__TAURI__;
 const trayInvoke = (command, args) => trayApi.core.invoke(command, args);
 Object.defineProperty(window, 'trayBridge', { value: Object.freeze({
+  nativeResize: true,
   rows: () => trayInvoke('tray_rows'),
   snapshot: () => trayInvoke('tray_snapshot'),
-  size: (height, width) => trayInvoke('tray_size', width === undefined ? { height } : { height, width }),
+  size: (height, width, animate) => trayInvoke('tray_size', {
+    height,
+    ...(width === undefined ? {} : { width }),
+    ...(animate === undefined ? {} : { animate }),
+  }),
   open: command => trayInvoke('tray_open', { command }),
   refresh: () => trayInvoke('tray_refresh'),
   setDockPins: pins => trayInvoke('tray_set_dock_pins', { pins }),

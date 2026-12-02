@@ -161,7 +161,7 @@
      window ground (--bg); every page sits on one rounded panel inset from the window edge. A page
      may offer a summary column on the panel's right. */
   --panel: #f5f5f7;          /* the page: Apple's grouped background; cards are white on it */
-  --panel-edge: rgba(17, 19, 24, .04);
+  --panel-edge: transparent;
   --panel-radius: 16px;
   --panel-inset: 8px;
   --summary-width: 304px;
@@ -212,6 +212,8 @@
   --scrollbar-thumb-hover: rgba(36, 38, 42, .38);
 }
 :root:has(body.dark) {
+  color-scheme: dark;
+  --bg: #111112;
   --scrollbar-thumb: rgba(255, 255, 255, .18);
   --scrollbar-thumb-hover: rgba(255, 255, 255, .34);
 }
@@ -223,7 +225,7 @@ body.dark {
   --bg: #111112;
   --card: #232326;
   --panel: #18181a;
-  --panel-edge: rgba(255, 255, 255, .05);
+  --panel-edge: transparent;
   --sidebar: #111112;
   --soft: #2c2c2f;
   --line: #333336;
@@ -301,6 +303,8 @@ body {
   --switch-thumb-shadow: 0 1px 3px rgba(17, 19, 24, .22), 0 0 0 0.5px rgba(17, 19, 24, .10);
   --badge-neutral-bg: rgba(17, 19, 24, .045);
   --badge-neutral-text: #505258;
+  --badge-warn-bg: rgba(217, 119, 6, .11);
+  --badge-warn-text: #924e08;
   --cost-muted: var(--muted);
   --cost-input: var(--input);
   --summary-tile-bg: color-mix(in srgb, var(--text) 4%, var(--card));
@@ -336,6 +340,8 @@ body.dark {
   --switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 0 0 0.5px rgba(0, 0, 0, .22);
   --badge-neutral-bg: rgba(255, 255, 255, .07);
   --badge-neutral-text: #c8c8ce;
+  --badge-warn-bg: rgba(251, 191, 36, .15);
+  --badge-warn-text: #f7c96e;
   --cost-muted: var(--muted);
   --cost-input: var(--input);
   --summary-tile-bg: color-mix(in srgb, var(--text) 5.5%, var(--card));

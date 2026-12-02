@@ -86,14 +86,21 @@ test('Tokens and typography enforce Apple optical tracking, dark segmented track
   assert.ok(!/@theme\s*\{/.test(indexCss), 'index.css must use @theme inline so dark-mode overrides on body.dark resolve dynamically');
   assert.ok(indexCss.includes('[role="dialog"]') && indexCss.includes('--track: var(--ff-track);'), 'index.css must rebind --track/--thumb inside [role="dialog"] for dark dialog overrides');
   assert.ok(tokens.includes('--ff-track-edge: none;'), 'segmented track must stay borderless without double-outline clutter');
+  assert.ok(tokens.includes('--panel-edge: transparent;'), 'main and mini panels must stay borderless without boxy perimeter lines');
+  assert.ok(tokens.includes('--badge-warn-bg:') && tokens.includes('--badge-warn-text:'), 'warning badges must define crisp light/dark borderless tokens');
+  assert.ok(/:root:has\(body\.dark\)[^}]*--bg:\s*#111112;/.test(tokens), 'dark root html must inherit dark --bg to prevent white resize flash');
   assert.ok(tokens.includes('--cost-muted: var(--muted);'), 'cost-muted must be defined on body/body.dark');
   assert.ok(tokens.includes('--switch-off-disabled:'), 'disabled switch track must have an explicit contrast token');
 });
 
-test('Fluid controls enforce unified dialog segmented thumbs, reduced motion, select error ring, and critical damping', () => {
+test('Fluid controls enforce unified dialog segmented thumbs, reduced motion, select error ring, borderless badges, and critical damping', () => {
   const tabs = read('ui/src/vendor/fluid/components/tabs.tsx');
   assert.ok(!tabs.includes('surfaceClasses(indicatorLevel)'), 'TabsList must not fall back to heavy surface-6/8 shadows inside dialogs');
   assert.ok(tabs.includes('MotionConfigContext'), 'TabsList must honor in-app reducedMotion from MotionConfigContext');
+  assert.ok(tabs.includes('count?: string | number'), 'TabItem must support quiet trailing count badges for Kit Segmented');
+  const badge = read('ui/src/vendor/fluid/components/badge.tsx');
+  assert.ok(!badge.includes('boxShadow:'), 'solid Badge must stay borderless without boxy inset ring outlines');
+  assert.ok(badge.includes('--badge-warn-bg') && badge.includes('--badge-warn-text'), 'amber Badge must consume dedicated borderless warning tokens');
   const select = read('ui/src/vendor/fluid/components/select.tsx');
   assert.ok(select.includes('ring-destructive'), 'borderless SelectTrigger must render error feedback via ring-destructive');
   const springs = read('ui/src/vendor/fluid/lib/springs.ts');
@@ -101,10 +108,12 @@ test('Fluid controls enforce unified dialog segmented thumbs, reduced motion, se
   assert.ok(/bounce:\s*0\b/.test(moderateBlock), 'spring.moderate must stay critically damped (bounce: 0) per Apple HIG spec');
 });
 
-test('Shell and layout styles prevent shadow clipping, wispy quota weights, broken CSS vars, and motion=off leaks', () => {
+test('Shell and layout styles prevent shadow clipping, perimeter borders, wispy quota weights, broken CSS vars, and motion=off leaks', () => {
   const shell = read('ui/src/theme/shell.css');
   const layout = read('ui/src/theme/app-layout.css');
   assert.ok(!shell.includes('--text-callout'), 'undefined --text-callout must not be referenced in shell.css');
+  assert.ok(!shell.includes('inset 0 0 0 1px var(--panel-edge)'), 'main .panel-frame must stay borderless without boxy perimeter line');
+  assert.ok(shell.includes('isolation: isolate;'), 'integrated-titlebar main must isolate its stacking context so internal z-10 controls never pierce .summary-panel');
   assert.ok(shell.includes("body[data-motion='off'] .sidebar-resizer::after"), 'sidebar-resizer::after must be outside :is() under motion=off');
   assert.ok(shell.includes("body[data-motion='off'] *"), 'shell.css must globally disable CSS transitions under body[data-motion=off]');
   assert.ok(shell.includes('[data-widget-bg]'), '[data-widget-bg] motion=off rule must live in unscoped shell.css');
@@ -116,9 +125,12 @@ test('Shell and layout styles prevent shadow clipping, wispy quota weights, brok
   assert.ok(!/font-weight:\s*300\b/.test(figureBlock), '.quota-figure must not use wispy font-weight: 300');
 });
 
-test('Widget SVG charts measure native width instead of distorting with preserveAspectRatio="none"', () => {
+test('Widget SVG charts measure native width and quota bars render continuous rounded pills', () => {
   const widgets = read('ui/src/kit/widgets.tsx');
   assert.ok(!widgets.includes('preserveAspectRatio="none"'), 'widgets.tsx must not stretch SVGs with preserveAspectRatio="none"');
+  assert.ok(widgets.includes('ff-quota-bar') && !widgets.includes('Array.from({ length: count }'), 'WidgetCells must render a sleek continuous rounded pill bar rather than chunky vertical ticks');
+  const storageTab = read('ui/src/pages/projects/storage-tab.tsx');
+  assert.ok(!storageTab.includes('pj-storage-tabs'), 'Projects storage-tab must reuse @ui/kit Segmented with spring motion');
 });
 
 test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay synchronized', () => {
@@ -134,6 +146,8 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   const miniCss = read('ui/src/theme/mini.css');
   assert.ok(miniCss.includes('font-weight: 440') && miniCss.includes('-webkit-font-smoothing: auto'), 'mini.css must use crisp Windows ClearType base typography');
   assert.ok(!miniCss.includes('optimizeLegibility'), 'mini.css must not force text-rendering: optimizeLegibility');
+  assert.ok(!miniCss.includes('.mini-status-pill'), 'mini.css must not retain removed .mini-status-pill badge');
+  assert.ok(!miniCss.includes('border: 1px solid var(--panel-edge)'), '.mini-panel must remain borderless');
   assert.ok(miniCss.includes('--mini-seg-track: var(--ff-track);') && miniCss.includes('--mini-seg-thumb: var(--ff-thumb);'), 'mini.css segmented controls must consume unified --ff-track/--ff-thumb tokens');
   assert.ok(miniCss.includes('body[data-motion="off"] *'), 'mini.css must disable all transitions under body[data-motion="off"]');
 

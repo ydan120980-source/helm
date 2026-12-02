@@ -71,12 +71,14 @@ function clock(value, now = Date.now()) {
     const days = Math.floor((date - today) / DAY);
     return days === 0 ? '今天 ' + time : days === 1 ? '明天 ' + time : days > 1 && days < 7 ? WEEKDAYS[date.getDay()] + ' ' + time : date.getMonth() + 1 + ' 月 ' + date.getDate() + ' 日';
   }
+const SPAN_LABELS = { '1h': '每小时', hourly: '每小时', 'hourly limit remaining': '每小时', '5h': '5 小时', 'five hour limit remaining': '5 小时', day: '每天', daily: '每天', 'daily limit remaining': '每天', week: '每周', weekly: '每周', 'weekly limit remaining': '每周', month: '每月', monthly: '每月', 'monthly limit remaining': '每月' };
 function windowLabel(window, pool, index, pools = 1) {
     const span = duration(window.durationMins), prefix = index > 0 || pools > 1 ? short(pool.label) : '';
     // A window with a name of its own (a model, 高级请求) says it; one that only describes its span ("7 天订阅窗口") says the span.
-    const own = short(window.label).replace(/\s*周窗口$/, '');
+    const rawOwn = short(window.label).replace(/\s*周窗口$/, '');
+    const own = SPAN_LABELS[rawOwn.toLowerCase()] || rawOwn;
     if (own && !/小时|每[周天月]|\d\s*天|窗口/.test(own) && pools <= 1) return own;
-    const base = span || (pool.modelIds?.length ? pool.modelIds.join(' · ') : '') || short(window.label) || short(pool.label) || '额度';
+    const base = span || (pool.modelIds?.length ? pool.modelIds.join(' · ') : '') || own || short(pool.label) || '额度';
     return span && prefix ? prefix + ' · ' + span : base;
   }
 function fromV1(quota, plan) {

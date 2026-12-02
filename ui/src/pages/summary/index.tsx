@@ -26,7 +26,7 @@ const md = (day: string) => Number(day.slice(5, 7)) + " 月 " + Number(day.slice
 const byAgent = (rows: UsageRow[]) => [...new Set(rows.map(row => row.agent))].map(agent => { const own = rows.filter(row => row.agent === agent); return { agent, tokens: tokens(own), cost: cost(own) }; });
 
 function Frame({ title, sub, action, children }: { title: string; sub?: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="flex min-h-full flex-1 flex-col gap-5 p-4" data-summary-card>
+  return <section className="flex min-h-full flex-1 flex-col gap-5 p-4 pb-6" data-summary-card>
     <header className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-baseline gap-2">
         <h2 className="shrink-0 text-subtitle font-semibold text-foreground">{title}</h2>
@@ -632,7 +632,7 @@ function QuotaSummary() {
           </div>
         </Part>
       ) : null}
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.quotaUi?.refreshAll(); }}>
           {"刷新额度"}
         </Button>
@@ -640,7 +640,7 @@ function QuotaSummary() {
           {"导出"}
         </Button>
         {canSync ? (
-          <Button variant="ghost" size="compact" leadingIcon={IconCloudUpload} onClick={() => { void githubActions.syncNow(); }}>
+          <Button variant="secondary" size="compact" leadingIcon={IconCloudUpload} onClick={() => { void githubActions.syncNow(); }}>
             {githubState.sync.status === "syncing" ? "同步中…" : "同步"}
           </Button>
         ) : null}
@@ -672,7 +672,7 @@ function SessionsSummary() {
     <Part title="最近会话">{view.recent.length ? <div className="flex flex-col gap-0.5">{view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={row.session.models[0] ?? "模型未记录"} detailTail={short(row.tokens) + " Token"} value={money(row.cost)} onClick={() => openSummarySession(row.session)} />)}</div> : <Note>还没有会话</Note>}</Part>
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconSearch} onClick={() => { window.dispatchEvent(new Event("quick-switch")); }}>
           {"快速切换"}
         </Button>
@@ -707,7 +707,7 @@ function SourcesSummary() {
     }) : <Note>还没有来源</Note>}</Part>
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); void window.sourcesHost?.load(true); }}>
           {"重新采集"}
         </Button>
@@ -741,7 +741,7 @@ function ProjectsSummary() {
     </Part> : <Note>可在项目页按自然周期设置预算提醒</Note>}
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2" data-summary-dock-actions>
+      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconFolder} onClick={() => showView("projects")}>
           {"打开项目页"}
         </Button>

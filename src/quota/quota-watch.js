@@ -8,12 +8,25 @@ const { agents } = require('../m1/agent-catalog');
 // A service may report one reset a little differently from read to read.
 const SOON_MS = 10 * 60000, SAME_RESET_MS = 30 * 60000, QUIET_STATES = new Set(['disabled', 'unlimited', 'unavailable']), DEFAULTS = Object.freeze({ enabled: true, low: 20, reset: true }), LOWS = [10, 20, 30];
 const DURATIONS = { 60: '每小时', 300: '5 小时', 1440: '每天', 10080: '每周', 43200: '每月' };
+const WINDOW_ALIASES = {
+  '1h': '每小时', hourly: '每小时', 'one hour': '每小时', 'hourly limit': '每小时', 'hourly limit remaining': '每小时',
+  '5h': '5 小时', 'five hour': '5 小时', 'five hour limit': '5 小时', 'five hour limit remaining': '5 小时',
+  day: '每天', daily: '每天', 'daily limit': '每天', 'daily limit remaining': '每天',
+  week: '每周', weekly: '每周', 'weekly limit': '每周', 'weekly limit remaining': '每周',
+  month: '每月', monthly: '每月', 'monthly limit': '每月', 'monthly limit remaining': '每月',
+};
 function percentOf(item) {
   if (Number.isFinite(item.remainingPercent)) return item.remainingPercent;
   const remaining = Number(item.remaining), total = Number(item.total);
   return item.remaining !== null && item.total !== null && Number.isFinite(remaining) && Number.isFinite(total) && total > 0 ? Math.max(0, Math.min(100, remaining / total * 100)) : null;
 }
-const nameOf = (item, pool) => (item.durationMins && DURATIONS[item.durationMins] && (!item.label || /^(?:5h|week|weekly)$/i.test(item.label)) ? DURATIONS[item.durationMins] : null) ?? item.label ?? DURATIONS[item.durationMins] ?? pool.label ?? '额度';
+function nameOf(item, pool) {
+  const raw = typeof item.label === 'string' ? item.label.trim() : '';
+  const cadence = item.durationMins ? DURATIONS[item.durationMins] ?? null : null;
+  const mapped = raw ? WINDOW_ALIASES[raw.toLowerCase()] ?? null : null;
+  if (mapped) return cadence ?? mapped;
+  return (raw || null) ?? cadence ?? pool.label ?? '额度';
+}
 // Every window of every connection that reports how much is left, tightest first. A balance has no limit to fall towards, so
 // it is not here; a value the service did not report never counts as nothing left.
 function windowRows(accounts) {

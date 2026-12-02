@@ -15,6 +15,7 @@ import {
   IconButton,
   Marquee,
   SearchField,
+  Segmented,
   Sheet,
   StackBar,
   formatBytes,
@@ -117,6 +118,17 @@ export function StorageTab({
   const bridge = getProjectBridge();
   const storageSupported = Boolean(bridge?.storageInspect && bridge?.storageClean);
 
+  // Only show scan results matching the active scope so switching between single project and 全部项目
+  // immediately transitions into a clean scanning state instead of lingering on stale data.
+  const activeStorage = useMemo(() => {
+    if (!storage) return null;
+    if (storage.scope !== scope) return null;
+    if (scope === "project" && project && storage.groups.length > 0 && storage.groups.some(g => g.projectId !== project.id)) {
+      return null;
+    }
+    return storage;
+  }, [storage, scope, project]);
+
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -129,12 +141,12 @@ export function StorageTab({
   }, [project?.id, scope]);
 
   useEffect(() => {
-    if (!storage) {
+    if (!activeStorage) {
       setSelectedIds(new Set());
       return;
     }
     const valid = new Set<string>();
-    for (const g of storage.groups) {
+    for (const g of activeStorage.groups) {
       for (const a of g.artifacts) {
         if (!a.inUse) valid.add(a.id);
       }
@@ -146,12 +158,12 @@ export function StorageTab({
       }
       return next.size === prev.size ? prev : next;
     });
-  }, [storage]);
+  }, [activeStorage]);
 
   const scopedGroups = useMemo(() => {
-    if (!storage) return [];
-    return storage.groups.filter(g => !focusWorktreeId || g.worktreeId === focusWorktreeId);
-  }, [storage, focusWorktreeId]);
+    if (!activeStorage) return [];
+    return activeStorage.groups.filter(g => !focusWorktreeId || g.worktreeId === focusWorktreeId);
+  }, [activeStorage, focusWorktreeId]);
 
   const scopedArtifacts = useMemo(
     () => scopedGroups.flatMap(g => g.artifacts),
@@ -219,8 +231,8 @@ export function StorageTab({
 
   const artifactIndex = useMemo(() => {
     const map = new Map<string, { artifact: ArtifactEntry; projectName: string; worktreeName: string }>();
-    if (!storage) return map;
-    for (const group of storage.groups) {
+    if (!activeStorage) return map;
+    for (const group of activeStorage.groups) {
       for (const artifact of group.artifacts) {
         map.set(artifact.id, {
           artifact,
@@ -230,13 +242,13 @@ export function StorageTab({
       }
     }
     return map;
-  }, [storage]);
+  }, [activeStorage]);
 
   const focusedGroupName = useMemo(() => {
-    if (!focusWorktreeId || !storage) return null;
-    const hit = storage.groups.find(g => g.worktreeId === focusWorktreeId);
+    if (!focusWorktreeId || !activeStorage) return null;
+    const hit = activeStorage.groups.find(g => g.worktreeId === focusWorktreeId);
     return hit ? (scope === "all" ? `${hit.projectName} / ${hit.worktreeName}` : hit.worktreeName) : null;
-  }, [focusWorktreeId, storage, scope]);
+  }, [focusWorktreeId, activeStorage, scope]);
 
   const visibleGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -383,6 +395,7 @@ export function StorageTab({
   const totalHero = splitNumberParts(totalParts.num);
   const hasSelection = selectedEntries.length > 0;
   const canQuickPreviewStale = !hasSelection && staleVisibleIds.length > 0;
+  const isScanning = !activeStorage && (loading || (!error && (scope === "all" || Boolean(project))));
 
   return (
     <div className="pj-pane" data-projects-storage>
@@ -447,60 +460,18 @@ export function StorageTab({
             </Banner>
           ) : null}
 
-          {loading && !storage ? (
-            <section className="pj-storage-panel" aria-label="产物空间概览">
-              <div className="pj-storage-panel-bar">
-                <div className="pj-storage-tabs" role="tablist" aria-label="切换空间扫描范围">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={scope === "project"}
-                    data-selected={scope === "project" || undefined}
-                    className="pj-storage-tab"
-                    onClick={() => {
-                      onClearFocusWorktree();
-                      onScopeChange("project");
-                    }}
-                  >
-                    <span>{project ? project.name : "当前项目"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={scope === "all"}
-                    data-selected={scope === "all" || undefined}
-                    className="pj-storage-tab"
-                    onClick={() => {
-                      onClearFocusWorktree();
-                      onScopeChange("all");
-                    }}
-                  >
-                    <span>{"全部项目"}</span>
-                    <span className="pj-storage-tab-count">{projectCount}</span>
-                  </button>
-                </div>
-                <span className="text-micro text-muted-foreground">{"正在扫描…"}</span>
-              </div>
-              <div className="pj-storage-skeleton" aria-busy="true" aria-label="正在扫描构建产物">
-                <div className="pj-storage-skeleton-bar" />
-                <div className="pj-storage-skeleton-grid">
-                  <div className="pj-storage-skeleton-block" />
-                  <div className="pj-storage-skeleton-block" />
-                </div>
-              </div>
-            </section>
-          ) : storage ? (
-            <>
-              {/* Panel 1: Single white editorial overview card — split-tone hero, proportional bar, hairline 3-col dot metrics */}
-              <section className="pj-storage-panel" aria-label="产物空间概览">
-                <div className="pj-storage-overview">
-                  <div className="pj-storage-overview-top">
-                    <div className="pj-storage-hero-left">
+          {/* Panel 1: Persistent overview card so scope Segmented keeps continuous Kit spring motion across scan transitions */}
+          <section className="pj-storage-panel" aria-label="产物空间概览">
+            <div className="pj-storage-overview">
+              <div className="pj-storage-overview-top">
+                <div className="pj-storage-hero-left">
+                  {activeStorage ? (
+                    <>
                       <div className="pj-storage-eyebrow">
                         <span>
                           {focusedGroupName
                             ? `${focusedGroupName} 产物总计`
-                            : `产物总计 · ${storage.scannedProjects} 个项目 · ${storage.scannedWorktrees} 个副本`}
+                            : `产物总计 · ${activeStorage.scannedProjects} 个项目 · ${activeStorage.scannedWorktrees} 个副本`}
                         </span>
                         {focusedGroupName ? (
                           <button
@@ -527,44 +498,63 @@ export function StorageTab({
                           {totalParts.unit + (scopedTruncated ? "+" : "")}
                         </span>
                       </div>
+                    </>
+                  ) : isScanning ? (
+                    <div className="flex flex-col gap-1.5" data-storage-scanning="">
+                      <span className="text-caption font-medium text-foreground">
+                        {scope === "all"
+                          ? `正在扫描全部 ${projectCount} 个项目…`
+                          : `正在扫描 ${project ? project.name : "当前项目"}…`}
+                      </span>
+                      <span className="text-micro text-muted-foreground">
+                        {"盘点编译产物、依赖目录与并行工作副本占用，请稍候"}
+                      </span>
                     </div>
+                  ) : (
+                    <div className="pj-storage-eyebrow">
+                      <span>{scope === "all" ? `全部项目 · ${projectCount} 个` : project ? project.name : "当前项目"}</span>
+                    </div>
+                  )}
+                </div>
 
-                    <div className="pj-storage-hero-right">
-                      <div className="pj-storage-tabs" role="tablist" aria-label="切换空间扫描范围">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={scope === "project"}
-                          data-selected={scope === "project" || undefined}
-                          className="pj-storage-tab"
-                          onClick={() => {
-                            onClearFocusWorktree();
-                            onScopeChange("project");
-                          }}
-                        >
-                          <span>{project ? project.name : "当前项目"}</span>
-                          {scope === "project" ? (
-                            <span className="pj-storage-tab-count">{storage.scannedWorktrees + " 副本"}</span>
-                          ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={scope === "all"}
-                          data-selected={scope === "all" || undefined}
-                          className="pj-storage-tab"
-                          onClick={() => {
-                            onClearFocusWorktree();
-                            onScopeChange("all");
-                          }}
-                        >
-                          <span>{"全部项目"}</span>
-                          <span className="pj-storage-tab-count">{projectCount}</span>
-                        </button>
-                      </div>
-                    </div>
+                <div className="pj-storage-hero-right" data-storage-scope-switch="">
+                  <Segmented
+                    size="compact"
+                    value={scope}
+                    onChange={next => {
+                      onClearFocusWorktree();
+                      onScopeChange(next);
+                    }}
+                    aria-label="切换空间扫描范围"
+                    items={[
+                      {
+                        value: "project",
+                        label: project ? project.name : "当前项目",
+                        count:
+                          activeStorage && scope === "project"
+                            ? activeStorage.scannedWorktrees + " 副本"
+                            : undefined,
+                      },
+                      {
+                        value: "all",
+                        label: "全部项目",
+                        count: projectCount,
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {isScanning ? (
+                <div className="pj-storage-skeleton" aria-busy="true" aria-label="正在扫描构建产物">
+                  <div className="pj-storage-skeleton-bar" />
+                  <div className="pj-storage-skeleton-grid">
+                    <div className="pj-storage-skeleton-block" />
+                    <div className="pj-storage-skeleton-block" />
                   </div>
-
+                </div>
+              ) : activeStorage ? (
+                <>
                   {compositionSegments.length > 0 ? (
                     <div className="pj-storage-bar-block">
                       <StackBar
@@ -679,38 +669,46 @@ export function StorageTab({
                       </div>
                     )}
                   </div>
+                </>
+              ) : scope === "project" && !project ? (
+                <div className="py-4">
+                  <EmptyState message="请先添加或选择一个本地项目，再扫描项目与并行工作副本内的构建产物。" />
                 </div>
-              </section>
+              ) : (
+                <div className="py-4">
+                  <EmptyState
+                    message="点击「开始扫描」按需盘点当前项目及并行工作副本的构建产物占用。"
+                    action={
+                      <Button variant="primary" size="compact" leadingIcon={IconRefresh} onClick={onRefresh}>
+                        {"开始扫描"}
+                      </Button>
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </section>
 
-              {/* Panel 2: Unified Category Tabs + Ruler Divider + Flat Grouped List (Image 3 rhythm) */}
+          {activeStorage ? (
+            <>
+              {/* Panel 2: Unified Kit Segmented Category Switch + Clean Hairline + Flat Grouped List */}
               <section className="pj-storage-panel" aria-label="产物目录清单">
                 <div className="pj-storage-panel-bar">
-                  <div className="pj-storage-tabs" role="tablist" aria-label="按产物类别筛选">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={categoryFilter === "all"}
-                      data-selected={categoryFilter === "all" || undefined}
-                      className="pj-storage-tab"
-                      onClick={() => setCategoryFilter("all")}
-                    >
-                      <span>{"全部"}</span>
-                      <span className="pj-storage-tab-count">{scopedArtifacts.length}</span>
-                    </button>
-                    {CATEGORY_ORDER.map(cat => (
-                      <button
-                        key={cat}
-                        type="button"
-                        role="tab"
-                        aria-selected={categoryFilter === cat}
-                        data-selected={categoryFilter === cat || undefined}
-                        className="pj-storage-tab"
-                        onClick={() => setCategoryFilter(cat)}
-                      >
-                        <span>{CATEGORY_LABELS[cat]}</span>
-                        <span className="pj-storage-tab-count">{scopedStats.byCategoryCount[cat]}</span>
-                      </button>
-                    ))}
+                  <div data-storage-category-switch="">
+                    <Segmented
+                      size="compact"
+                      value={categoryFilter}
+                      onChange={setCategoryFilter}
+                      aria-label="按产物类别筛选"
+                      items={[
+                        { value: "all", label: "全部", count: scopedArtifacts.length },
+                        ...CATEGORY_ORDER.map(cat => ({
+                          value: cat,
+                          label: CATEGORY_LABELS[cat],
+                          count: scopedStats.byCategoryCount[cat],
+                        })),
+                      ]}
+                    />
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -888,13 +886,13 @@ export function StorageTab({
               </section>
 
               {/* Footer Metadata Strip: Read-only Local Shared Caches */}
-              {storage.sharedCaches.length > 0 ? (
+              {activeStorage.sharedCaches.length > 0 ? (
                 <footer className="pj-storage-caches" aria-label="本机公共缓存只读监测">
                   <span className="text-micro font-semibold text-muted-foreground">
                     {"本机公共缓存 · 只读"}
                   </span>
                   <div className="pj-storage-cache-strip">
-                    {storage.sharedCaches.map(cache => (
+                    {activeStorage.sharedCaches.map(cache => (
                       <div
                         key={cache.id}
                         className="pj-storage-cache-cell"
@@ -919,22 +917,7 @@ export function StorageTab({
                 </footer>
               ) : null}
             </>
-          ) : scope === "project" && !project ? (
-            <div className="pj-storage-panel p-8">
-              <EmptyState message="请先添加或选择一个本地项目，再扫描项目与并行工作副本内的构建产物。" />
-            </div>
-          ) : (
-            <div className="pj-storage-panel p-8">
-              <EmptyState
-                message="点击「重新扫描」按需盘点当前项目及并行工作副本的构建产物占用。"
-                action={
-                  <Button variant="primary" size="compact" leadingIcon={IconRefresh} onClick={onRefresh}>
-                    {"开始扫描"}
-                  </Button>
-                }
-              />
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
 

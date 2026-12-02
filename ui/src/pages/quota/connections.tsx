@@ -130,7 +130,7 @@ export function ProviderConnection({ host, selection, onClose }: { host: QuotaHo
             <p className="text-caption text-muted-foreground">客户端复用仅读取已核对的本人凭据，网站登录仅打开 Chrome，不自动读取浏览器会话。验证后以 Windows 系统加密保存，可随时移除；非公开接口可能变更。</p>
           </div> : null}
           <p className="text-caption text-muted-foreground">额度请求只发送到所选服务的固定接口；网站登录在日常 Chrome 标签页中完成，随后手动提供本站凭据，仅在你选择复用登录时读取已核对的客户端凭据，不调用模型。备注不是服务端已验证的账号身份。</p>
-          <p role="alert" className="text-caption text-muted-foreground" data-provider-connect-error>{error}</p>
+          <p role="alert" className={error && !error.startsWith("正在") ? "text-caption font-medium text-destructive" : "text-caption text-muted-foreground"} data-provider-connect-error>{error}</p>
         </div>
       </Form>
     </div>

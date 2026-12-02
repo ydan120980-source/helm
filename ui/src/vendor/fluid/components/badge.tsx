@@ -107,17 +107,18 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
     const isSolid = variant === "solid";
     const dotSize = size === "compact" ? 6 : 7;
 
-    // 14% of the hue mixed into the card surface with a whisper-subtle inner tint
-    // ring for semantic colors; neutral gray uses quiet capsule tokens
-    // (--badge-neutral-bg / --badge-neutral-text) distinct from interactive buttons.
+    // Borderless Apple-style semantic tint capsules (no boxy inset outline):
+    // neutral gray uses --badge-neutral-*, amber warning uses --badge-warn-*,
+    // and other accents blend softly into --card.
     const colorStyle = isSolid
       ? color === "gray"
         ? { backgroundColor: "var(--badge-neutral-bg)", color: "var(--badge-neutral-text)" }
-        : {
-            color: "var(--foreground)",
-            backgroundColor: `color-mix(in srgb, ${colorValue} 14%, var(--card))`,
-            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${colorValue} 24%, transparent)`,
-          }
+        : color === "amber"
+          ? { backgroundColor: "var(--badge-warn-bg)", color: "var(--badge-warn-text)" }
+          : {
+              color: "var(--foreground)",
+              backgroundColor: `color-mix(in srgb, ${colorValue} 13%, var(--card))`,
+            }
       : {};
 
     // The dot carries the full-strength hex. Gray uses the theme's muted text

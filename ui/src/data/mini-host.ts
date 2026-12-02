@@ -10,9 +10,16 @@ export interface MiniQuotaRow {
   agent: string;
   agentName: string;
   alias?: string | null;
+  poolLabel?: string | null;
   window: string;
+  unit?: string | null;
+  currency?: string | null;
   remaining: number;
+  remainingAmount?: number | null;
+  totalAmount?: number | null;
+  usedAmount?: number | null;
   resetsAt?: string | null;
+  expiresAt?: string | null;
   fresh: boolean;
   fetchedAt?: string | null;
 }
@@ -79,9 +86,10 @@ export interface MiniSnapshot {
 }
 
 export interface TrayBridgeApi {
+  nativeResize?: boolean;
   rows(): Promise<{ rows: MiniQuotaRow[]; more: number }>;
   snapshot?(): Promise<MiniSnapshot>;
-  size(height: number, width?: number): Promise<boolean>;
+  size(height: number, width?: number, animate?: boolean): Promise<boolean>;
   open(command?: string | null): Promise<boolean>;
   refresh?(): Promise<MiniSnapshot>;
   setDockPins?(pins: string[]): Promise<string[]>;
@@ -213,7 +221,23 @@ function buildPreviewFixture(): MiniSnapshot {
       { key: "cx/main/5h", account: "cx", agent: "codex", agentName: "Codex", alias: null, window: "5 小时", remaining: 36, resetsAt: iso(134 * 60000), fresh: true, fetchedAt: iso(-60000) },
       { key: "cx/main/weekly", account: "cx", agent: "codex", agentName: "Codex", alias: null, window: "每周", remaining: 62, resetsAt: iso(90 * 3600000), fresh: true, fetchedAt: iso(-60000) },
       { key: "cu/main/weekly", account: "cu", agent: "cursor", agentName: "Cursor", alias: null, window: "每周统一额度", remaining: 99, resetsAt: iso(72 * 3600000), fresh: true, fetchedAt: iso(-60000) },
-      { key: "wb/main/cycle", account: "wb", agent: "workbuddy", agentName: "WorkBuddy", alias: null, window: "周期积分", remaining: 88, resetsAt: iso(18 * 3600000), fresh: true, fetchedAt: iso(-60000) },
+      {
+        key: "wb/main/cycle",
+        account: "wb",
+        agent: "workbuddy",
+        agentName: "WorkBuddy",
+        alias: null,
+        poolLabel: "个人月度包",
+        window: "周期积分",
+        unit: "credits",
+        remaining: 88,
+        remainingAmount: 1056,
+        totalAmount: 1200,
+        usedAmount: 144,
+        resetsAt: iso(18 * 3600000),
+        fresh: true,
+        fetchedAt: iso(-60000),
+      },
       { key: "cl/main/weekly", account: "cl", agent: "claude", agentName: "Claude Code", alias: null, window: "每周", remaining: 58, resetsAt: iso(105 * 3600000), fresh: true, fetchedAt: iso(-60000) },
     ],
     usage: {
@@ -636,6 +660,7 @@ class MiniStore {
       next = buildPreviewFixture();
     }
     this.snap = next;
+    document.documentElement.classList.toggle("dark", next.theme === "dark");
     document.body.classList.toggle("dark", next.theme === "dark");
     this.syncWidgetGlobals();
     this.emit();
@@ -711,9 +736,13 @@ class MiniStore {
     }
   }
 
-  async reportSize(width: number, height: number) {
+  isNativeResize(): boolean {
+    return Boolean(window.trayBridge?.nativeResize);
+  }
+
+  async reportSize(width: number, height: number, animate?: boolean) {
     if (window.trayBridge?.size) {
-      await window.trayBridge.size(height, width);
+      await window.trayBridge.size(height, width, animate);
     }
   }
 

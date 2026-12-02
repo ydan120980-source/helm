@@ -131,15 +131,17 @@ async function settle(page, ms = 360) {
         switchInsetDelta: Math.abs(switchLeft - (panelLeft + 4)),
         imgsBroken,
         overflow,
+        statusPillCount: document.querySelectorAll('.mini-status-pill').length,
         ramText: document.querySelector('[data-mini-ram]')?.textContent?.trim() || '',
       };
     });
 
     assert.equal(lightAudit.width, 368, 'Single-column mini-window width must be 368px');
+    assert.equal(lightAudit.statusPillCount, 0, 'Mini-window header must not render redundant 轻量/双栏 status pill');
     assert.equal(lightAudit.bodyBg, lightAudit.frameBg, 'Window chrome ground (--bg) must match body directly');
     assert.notEqual(lightAudit.panelBg, lightAudit.frameBg, 'Layer 1 inset panel (--panel) must lift subtly from --bg chrome');
     assert.equal(lightAudit.panelRadius, '16px', 'Layer 1 inset panel must use unified 16px --panel-radius');
-    assert.equal(lightAudit.panelBorder, '1px', 'Layer 1 panel must use border-box 1px border so ancestors never clip it');
+    assert.equal(lightAudit.panelBorder, '0px', 'Layer 1 panel must stay borderless via clean Apple tonal separation');
     assert.equal(lightAudit.panelShadow, 'none', 'Layer 1 panel must not rely on outward clippable box-shadow');
     assert.ok(lightAudit.panelScrollOverflow <= 1, 'Default single-column Quota must not overflow vertically: ' + lightAudit.panelScrollOverflow);
     assert.ok(lightAudit.lastCardBottomGap >= 12, 'Bottom card must keep >=12px clearance for full drop shadow: ' + lightAudit.lastCardBottomGap);
@@ -174,10 +176,13 @@ async function settle(page, ms = 360) {
       const primaryRowLeft = document.querySelector('[data-mini-card="quota-primary"] [data-tray-row]')?.getBoundingClientRect().left ?? 0;
       const moreRowLeft = moreCard?.querySelector('[data-tray-row]')?.getBoundingClientRect().left ?? 0;
       const tintLayers = [...(moreCard?.querySelectorAll('.bg-accent\\/20') ?? [])].map(el => Math.round(el.getBoundingClientRect().height));
-      return { rowLeftDelta: Math.abs(moreRowLeft - primaryRowLeft), tintLayers };
+      const wbText = moreCard?.querySelector('[data-tray-row="workbuddy"]')?.textContent || '';
+      return { rowLeftDelta: Math.abs(moreRowLeft - primaryRowLeft), tintLayers, wbText };
     });
     assert.deepEqual(disclosureAudit.tintLayers, [], 'Expanded quota-more Disclosure must not create a 3rd-layer grey box');
     assert.ok(disclosureAudit.rowLeftDelta <= 0.5, 'Expanded quota rows must align horizontally with primary rows (delta=' + disclosureAudit.rowLeftDelta + ')');
+    assert.match(disclosureAudit.wbText, /1,056\s*\/\s*1,200\s*积分/, 'Credit-based WorkBuddy row must show concrete remaining/total credits');
+    assert.match(disclosureAudit.wbText, /剩余\s*88%/, 'Credit-based WorkBuddy row must also show percentage in subline');
     await page.locator('[data-mini-card="quota-more"] button[aria-expanded]').click();
     await settle(page, 220);
 
@@ -371,7 +376,7 @@ async function settle(page, ms = 360) {
     });
     assert.equal(dualAudit.width, 672, 'Expanded dual-column width must be 672px');
     assert.ok(dualAudit.drawerWidth >= 300, 'Left DIY drawer opened cleanly: ' + dualAudit.drawerWidth);
-    assert.equal(dualAudit.drawerPanelBorder, '1px', 'Left drawer panel must keep unclipped 1px border-box border');
+    assert.equal(dualAudit.drawerPanelBorder, '0px', 'Left drawer panel must stay borderless matching right panel');
     assert.equal(dualAudit.drawerPanelRadius, '16px', 'Left drawer panel must match right panel 16px corners');
     assert.ok(dualAudit.drawerScrollOverflow <= 1, 'Default 3 DIY widgets must fit unclipped with zero scroll: ' + dualAudit.drawerScrollOverflow);
     assert.ok(dualAudit.firstTopGap >= 5, 'First widget card must clear scroll top edge cleanly: ' + dualAudit.firstTopGap);

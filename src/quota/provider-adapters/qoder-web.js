@@ -23,6 +23,49 @@ function resetIso(value) {
 
 const MAX_ADDON_PACKAGES = 64;
 
+function isUnlimitedLimit(value) {
+  return (typeof value === 'number' && Number.isFinite(value) && value === -1)
+    || (typeof value === 'string' && value.trim() === '-1');
+}
+
+function isZeroValue(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'number') return value === 0;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 && Number(trimmed) === 0;
+  }
+  return false;
+}
+
+function unwrapSummary(block) {
+  const summary = pickObject(block, ['quota_summary', 'quotaSummary', 'summary']);
+  return summary ? { summary, wrapped: true } : { summary: block, wrapped: false };
+}
+
+function detailList(block) {
+  return pick(block, ['quota_detail', 'quotaDetail', 'details', 'packages', 'items']);
+}
+
+const SOURCE_LABELS = {
+  RESOURCE_PACKAGE_SOURCE_PURCHASED: '购买资源包',
+  PURCHASED: '购买资源包',
+  RESOURCE_PACKAGE_SOURCE_BONUS: '赠送资源包',
+  BONUS: '赠送资源包',
+  RESOURCE_PACKAGE_SOURCE_TRIAL: '试用资源包',
+  TRIAL: '试用资源包',
+  RESOURCE_PACKAGE_SOURCE_CARRY_OVER: '结转资源包',
+  CARRY_OVER: '结转资源包',
+  RESOURCE_PACKAGE_SOURCE_REFUND: '退还资源包',
+  REFUND: '退还资源包',
+};
+
+function sourceLabel(entry) {
+  const raw = pick(entry, ['source', 'package_source', 'packageSource']);
+  if (typeof raw !== 'string') return null;
+  return SOURCE_LABELS[raw.trim().toUpperCase()] ?? null;
+}
+
 function pick(obj, keys) {
   for (const key of keys) {
     if (obj[key] !== undefined && obj[key] !== null) return obj[key];
@@ -38,46 +81,67 @@ function pickObject(obj, keys) {
 }
 
 function statusAvailability(block) {
-  if (typeof block.status !== 'string') return null;
+  if (typeof block?.status !== 'string') return null;
   const status = block.status.trim().toLowerCase();
-  if (status === 'expired' || status === 'disabled' || status === 'unavailable') return 'unavailable';
+  if (status === 'expired' || status === 'disabled' || status === 'unavailable' || status === 'suspended') return 'unavailable';
   if (status === 'active' || status === 'available') return 'available';
   return null;
 }
 
-function buildBalance(id, label, kind, block, expiresAt) {
-  const totalRaw = pick(block, ['limit_value', 'limitValue', 'limit', 'total', 'total_value', 'totalValue']);
+function buildBalance(id, label, kind, block, parent, expiresAt) {
+  const totalRaw = pick(block, ['limit_value', 'limitValue', 'limit', 'total', 'total_value', 'totalValue', 'cap']);
+  const unlimited = isUnlimitedLimit(totalRaw);
+  const totalEffective = unlimited ? undefined : totalRaw;
   const usedRaw = pick(block, ['used_value', 'usedValue', 'used']);
-  const remRaw = pick(block, ['remaining_value', 'remainingValue', 'remaining', 'available', 'available_value', 'availableValue']);
-  if (totalRaw !== undefined && amount(totalRaw) === null) fail();
+  const remRaw = unlimited ? undefined : pick(block, ['remaining_value', 'remainingValue', 'remaining', 'available', 'available_value', 'availableValue']);
+  if (totalEffective !== undefined && amount(totalEffective) === null) fail();
   if (usedRaw !== undefined && amount(usedRaw) === null) fail();
   if (remRaw !== undefined && amount(remRaw) === null) fail();
-  if (totalRaw === undefined && usedRaw === undefined && remRaw === undefined) return null;
-  const availability = statusAvailability(block);
+  if (totalEffective === undefined && usedRaw === undefined && remRaw === undefined && !unlimited) return null;
+  const availability = statusAvailability(block) ?? (parent ? statusAvailability(parent) : null) ?? (unlimited ? 'unlimited' : null);
   return {
     id,
     label,
     unit: 'credits',
     kind,
-    ...(totalRaw !== undefined ? { total: totalRaw } : {}),
+    ...(totalEffective !== undefined ? { total: totalEffective } : {}),
     ...(usedRaw !== undefined ? { used: usedRaw } : {}),
-    ...(remRaw !== undefined ? { remaining: remRaw } : { remainingMode: totalRaw !== undefined && usedRaw !== undefined ? 'total-minus-used' : 'reported-only' }),
+    ...(remRaw !== undefined ? { remaining: remRaw } : { remainingMode: totalEffective !== undefined && usedRaw !== undefined ? 'total-minus-used' : 'reported-only' }),
     ...(expiresAt ? { expiresAt } : {}),
     ...(availability ? { availability } : {}),
   };
 }
 
-function parsePool(id, label, block, body, role) {
+function isZeroPlaceholder(summary, wrapped) {
+  if (!wrapped) return false;
+  const totalRaw = pick(summary, ['limit_value', 'limitValue', 'limit', 'total', 'total_value', 'totalValue', 'cap']);
+  const usedRaw = pick(summary, ['used_value', 'usedValue', 'used']);
+  const remRaw = pick(summary, ['remaining_value', 'remainingValue', 'remaining', 'available', 'available_value', 'availableValue']);
+  const pctRaw = pick(summary, ['usage_percentage', 'usagePercentage', 'used_percent', 'usedPercent', 'percentage']);
+  return (isZeroValue(totalRaw) || isUnlimitedLimit(totalRaw)) && isZeroValue(usedRaw) && isZeroValue(remRaw) && isZeroValue(pctRaw);
+}
+
+function parsePool(id, label, block, body, role, skipZeroPlaceholder = false) {
   if (!record(block)) return null;
+  const { summary, wrapped } = unwrapSummary(block);
+  if (skipZeroPlaceholder && isZeroPlaceholder(summary, wrapped)) return null;
   const isAddon = id === 'addon';
-  const pctRaw = pick(block, ['usage_percentage', 'usagePercentage', 'used_percent', 'usedPercent', 'percentage']);
+  const totalRaw = pick(summary, ['limit_value', 'limitValue', 'limit', 'total', 'total_value', 'totalValue', 'cap']);
+  const unlimited = isUnlimitedLimit(totalRaw);
+  const pctRaw = unlimited
+    ? undefined
+    : pick(summary, ['usage_percentage', 'usagePercentage', 'used_percent', 'usedPercent', 'percentage'])
+      ?? (wrapped ? pick(block, ['usage_percentage', 'usagePercentage', 'used_percent', 'usedPercent', 'percentage']) : undefined);
   if (pctRaw !== undefined && percent(pctRaw) === null) fail();
   const timeRaw = isAddon
-    ? pick(block, ['expires_at', 'expiresAt', 'expire_at', 'expireAt', 'valid_until', 'validUntil', 'end_time', 'endTime'])
-    : pick(block, ['next_reset_at', 'nextResetAt', 'reset_at', 'resetAt', 'expires_at', 'expiresAt']) ?? pick(body, ['next_reset_at', 'nextResetAt']);
+    ? pick(summary, ['expires_at', 'expiresAt', 'expire_at', 'expireAt', 'valid_until', 'validUntil', 'end_time', 'endTime'])
+      ?? (wrapped ? pick(block, ['expires_at', 'expiresAt', 'expire_at', 'expireAt', 'valid_until', 'validUntil', 'end_time', 'endTime']) : undefined)
+    : pick(summary, ['next_reset_at', 'nextResetAt', 'reset_at', 'resetAt', 'expires_at', 'expiresAt'])
+      ?? (wrapped ? pick(block, ['next_reset_at', 'nextResetAt', 'reset_at', 'resetAt', 'expires_at', 'expiresAt']) : undefined)
+      ?? pick(body, ['next_reset_at', 'nextResetAt']);
   const timeIso = resetIso(timeRaw);
   const balKind = id === 'shared' ? 'promotional' : isAddon ? 'purchased' : 'subscription';
-  const balance = buildBalance('credits', label, balKind, block, timeIso);
+  const balance = buildBalance('credits', label, balKind, summary, wrapped ? block : null, timeIso);
   const balances = balance ? [balance] : [];
   const windows = [];
   if (pctRaw !== undefined && (!isAddon || balances.length === 0)) {
@@ -87,12 +151,18 @@ function parsePool(id, label, block, body, role) {
   return { id, label, scope: id === 'shared' ? 'workspace' : 'account', windows, balances };
 }
 
-function parseAddonPackages(rawList) {
-  if (rawList === undefined || rawList === null) return null;
-  if (!Array.isArray(rawList) || rawList.length > MAX_ADDON_PACKAGES) fail();
+function collectEntries(rawList, out) {
+  if (rawList === undefined || rawList === null) return;
+  if (!Array.isArray(rawList) || rawList.length > MAX_ADDON_PACKAGES || out.length + rawList.length > MAX_ADDON_PACKAGES) fail();
+  out.push(...rawList);
+}
+
+function parseAddonEntries(entries) {
+  if (!entries.length) return null;
+  if (entries.length > MAX_ADDON_PACKAGES) fail();
   const balances = [];
-  for (let i = 0; i < rawList.length; i++) {
-    const entry = rawList[i];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
     if (!record(entry)) fail();
     const pctRaw = pick(entry, ['usage_percentage', 'usagePercentage', 'used_percent', 'usedPercent', 'percentage']);
     if (pctRaw !== undefined && percent(pctRaw) === null) fail();
@@ -101,8 +171,8 @@ function parseAddonPackages(rawList) {
     const nameRaw = pick(entry, ['name', 'package_name', 'packageName', 'title', 'label']);
     const itemLabel = typeof nameRaw === 'string' && nameRaw.trim()
       ? nameRaw.trim()
-      : rawList.length === 1 ? '资源包' : '资源包 ' + (i + 1);
-    const balance = buildBalance('pack-' + (i + 1), itemLabel, 'purchased', entry, expIso);
+      : sourceLabel(entry) ?? (entries.length === 1 ? '资源包' : '资源包 ' + (i + 1));
+    const balance = buildBalance('pack-' + (i + 1), itemLabel, 'purchased', entry, null, expIso);
     if (balance) balances.push(balance);
   }
   if (!balances.length) return null;
@@ -120,6 +190,9 @@ function parse(raw) {
     'resource_package', 'resourcePackage', 'resource_pack', 'resourcePack',
     'resource_package_quota', 'resourcePackageQuota', 'extra_quota', 'extraQuota',
   ]);
+  const dedicatedAddonObj = pickObject(body, [
+    'dedicated_resource_package_quota', 'dedicatedResourcePackageQuota',
+  ]);
   const addonList = pick(body, [
     'resource_packages', 'resourcePackages',
     'add_on_packages', 'addOnPackages', 'addon_packages', 'addonPackages',
@@ -131,14 +204,22 @@ function parse(raw) {
     'plan_quota', 'planQuota',
     'quota_summary', 'quotaSummary',
     'total_quota', 'totalQuota',
-  ]) ?? (!shared && !addonObj && addonList === undefined ? body : null);
+  ]) ?? (!shared && !addonObj && !dedicatedAddonObj && addonList === undefined ? body : null);
   const pools = [];
-  const p = parsePool('personal', '个人积分池', personal, body, 'primary');
+  const p = parsePool('personal', '个人积分池', personal, body, 'primary', false);
   if (p) pools.push(p);
-  const s = parsePool('shared', '共享积分池', shared, body, p ? 'secondary' : 'primary');
+  const s = parsePool('shared', '共享积分池', shared, body, p ? 'secondary' : 'primary', Boolean(p));
   if (s) pools.push(s);
   const addonRole = p || s ? 'secondary' : 'primary';
-  const a = parsePool('addon', '资源包', addonObj, body, addonRole) || parseAddonPackages(addonList);
+  const detailEntries = [];
+  if (addonObj) collectEntries(detailList(addonObj), detailEntries);
+  if (dedicatedAddonObj) collectEntries(detailList(dedicatedAddonObj), detailEntries);
+  collectEntries(addonList, detailEntries);
+  const skipEmptyAddon = Boolean(p || s);
+  const a = detailEntries.length
+    ? parseAddonEntries(detailEntries)
+    : parsePool('addon', '资源包', addonObj, body, addonRole, skipEmptyAddon)
+      || parsePool('addon', '资源包', dedicatedAddonObj, body, addonRole, skipEmptyAddon);
   if (a) pools.push(a);
   return { pools, plan, incomplete: true, entitlementState: 'unknown', validUntil: null };
 }

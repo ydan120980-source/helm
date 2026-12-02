@@ -1131,11 +1131,66 @@ fn qoder_pick_object<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a Value> {
         .find_map(|key| obj.get(*key).filter(|v| v.is_object()))
 }
 
+fn qoder_is_unlimited_limit(value: &Value) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|n| n.is_finite() && (n + 1.0).abs() < f64::EPSILON)
+        || value
+            .as_str()
+            .is_some_and(|s| s.trim() == "-1")
+}
+
+fn qoder_is_zero_value(value: Option<&Value>) -> bool {
+    match value {
+        None => true,
+        Some(v) => v
+            .as_f64()
+            .is_some_and(|n| n == 0.0)
+            || v.as_str().is_some_and(|s| {
+                s.trim()
+                    .parse::<f64>()
+                    .is_ok_and(|n| n == 0.0)
+            }),
+    }
+}
+
+fn qoder_unwrap_summary<'a>(block: &'a Value) -> (&'a Value, bool) {
+    if let Some(summary) =
+        qoder_pick_object(block, &["quota_summary", "quotaSummary", "summary"])
+    {
+        (summary, true)
+    } else {
+        (block, false)
+    }
+}
+
+fn qoder_detail_list<'a>(block: &'a Value) -> Option<&'a Value> {
+    qoder_pick(
+        block,
+        &["quota_detail", "quotaDetail", "details", "packages", "items"],
+    )
+}
+
+fn qoder_source_label(entry: &Value) -> Option<&'static str> {
+    let source = qoder_pick(entry, &["source", "package_source", "packageSource"])
+        .and_then(Value::as_str)?
+        .trim();
+    match source.to_ascii_uppercase().as_str() {
+        "RESOURCE_PACKAGE_SOURCE_PURCHASED" | "PURCHASED" => Some("购买资源包"),
+        "RESOURCE_PACKAGE_SOURCE_BONUS" | "BONUS" => Some("赠送资源包"),
+        "RESOURCE_PACKAGE_SOURCE_TRIAL" | "TRIAL" => Some("试用资源包"),
+        "RESOURCE_PACKAGE_SOURCE_CARRY_OVER" | "CARRY_OVER" => Some("结转资源包"),
+        "RESOURCE_PACKAGE_SOURCE_REFUND" | "REFUND" => Some("退还资源包"),
+        _ => None,
+    }
+}
+
 fn qoder_status_availability(block: &Value) -> Option<&'static str> {
     let status = block.get("status").and_then(Value::as_str)?.trim();
     if status.eq_ignore_ascii_case("expired")
         || status.eq_ignore_ascii_case("disabled")
         || status.eq_ignore_ascii_case("unavailable")
+        || status.eq_ignore_ascii_case("suspended")
     {
         Some("unavailable")
     } else if status.eq_ignore_ascii_case("active") || status.eq_ignore_ascii_case("available") {
@@ -1150,25 +1205,40 @@ fn qoder_build_balance(
     label: &str,
     bal_kind: &str,
     block: &Value,
+    parent: Option<&Value>,
     expires_at: Option<&str>,
 ) -> Result<Option<Value>, AdapterError> {
     let total_raw = qoder_pick(
         block,
-        &["limit_value", "limitValue", "limit", "total", "total_value", "totalValue"],
-    );
-    let used_raw = qoder_pick(block, &["used_value", "usedValue", "used"]);
-    let rem_raw = qoder_pick(
-        block,
         &[
-            "remaining_value",
-            "remainingValue",
-            "remaining",
-            "available",
-            "available_value",
-            "availableValue",
+            "limit_value",
+            "limitValue",
+            "limit",
+            "total",
+            "total_value",
+            "totalValue",
+            "cap",
         ],
     );
-    if let Some(v) = total_raw {
+    let unlimited = total_raw.is_some_and(qoder_is_unlimited_limit);
+    let total_effective = if unlimited { None } else { total_raw };
+    let used_raw = qoder_pick(block, &["used_value", "usedValue", "used"]);
+    let rem_raw = if unlimited {
+        None
+    } else {
+        qoder_pick(
+            block,
+            &[
+                "remaining_value",
+                "remainingValue",
+                "remaining",
+                "available",
+                "available_value",
+                "availableValue",
+            ],
+        )
+    };
+    if let Some(v) = total_effective {
         amount(v).ok_or(InvalidResponse)?;
     }
     if let Some(v) = used_raw {
@@ -1177,7 +1247,7 @@ fn qoder_build_balance(
     if let Some(v) = rem_raw {
         amount(v).ok_or(InvalidResponse)?;
     }
-    if total_raw.is_none() && used_raw.is_none() && rem_raw.is_none() {
+    if total_effective.is_none() && used_raw.is_none() && rem_raw.is_none() && !unlimited {
         return Ok(None);
     }
     let mut bal = serde_json::Map::new();
@@ -1185,7 +1255,7 @@ fn qoder_build_balance(
     bal.insert("label".into(), json!(label));
     bal.insert("unit".into(), json!("credits"));
     bal.insert("kind".into(), json!(bal_kind));
-    if let Some(v) = total_raw {
+    if let Some(v) = total_effective {
         bal.insert("total".into(), v.clone());
     }
     if let Some(v) = used_raw {
@@ -1196,7 +1266,7 @@ fn qoder_build_balance(
     } else {
         bal.insert(
             "remainingMode".into(),
-            json!(if total_raw.is_some() && used_raw.is_some() {
+            json!(if total_effective.is_some() && used_raw.is_some() {
                 "total-minus-used"
             } else {
                 "reported-only"
@@ -1206,23 +1276,45 @@ fn qoder_build_balance(
     if let Some(at) = expires_at {
         bal.insert("expiresAt".into(), json!(at));
     }
-    if let Some(availability) = qoder_status_availability(block) {
+    let availability = qoder_status_availability(block)
+        .or_else(|| parent.and_then(qoder_status_availability))
+        .or(if unlimited { Some("unlimited") } else { None });
+    if let Some(availability) = availability {
         bal.insert("availability".into(), json!(availability));
     }
     Ok(Some(Value::Object(bal)))
 }
 
-fn qoder_parse_pool(
-    kind: QoderPoolKind,
-    block: Option<&Value>,
-    body: &Value,
-    role: &str,
-) -> Result<Option<Value>, AdapterError> {
-    let Some(block) = block.filter(|v| v.is_object()) else {
-        return Ok(None);
-    };
+fn qoder_is_zero_placeholder(summary: &Value, wrapped: bool) -> bool {
+    if !wrapped {
+        return false;
+    }
+    let total_raw = qoder_pick(
+        summary,
+        &[
+            "limit_value",
+            "limitValue",
+            "limit",
+            "total",
+            "total_value",
+            "totalValue",
+            "cap",
+        ],
+    );
+    let used_raw = qoder_pick(summary, &["used_value", "usedValue", "used"]);
+    let rem_raw = qoder_pick(
+        summary,
+        &[
+            "remaining_value",
+            "remainingValue",
+            "remaining",
+            "available",
+            "available_value",
+            "availableValue",
+        ],
+    );
     let pct_raw = qoder_pick(
-        block,
+        summary,
         &[
             "usage_percentage",
             "usagePercentage",
@@ -1231,12 +1323,75 @@ fn qoder_parse_pool(
             "percentage",
         ],
     );
+    (qoder_is_zero_value(total_raw) || total_raw.is_some_and(qoder_is_unlimited_limit))
+        && qoder_is_zero_value(used_raw)
+        && qoder_is_zero_value(rem_raw)
+        && qoder_is_zero_value(pct_raw)
+}
+
+fn qoder_parse_pool(
+    kind: QoderPoolKind,
+    block: Option<&Value>,
+    body: &Value,
+    role: &str,
+    skip_zero_placeholder: bool,
+) -> Result<Option<Value>, AdapterError> {
+    let Some(block) = block.filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let (summary, wrapped) = qoder_unwrap_summary(block);
+    if skip_zero_placeholder && qoder_is_zero_placeholder(summary, wrapped) {
+        return Ok(None);
+    }
+    let total_raw = qoder_pick(
+        summary,
+        &[
+            "limit_value",
+            "limitValue",
+            "limit",
+            "total",
+            "total_value",
+            "totalValue",
+            "cap",
+        ],
+    );
+    let unlimited = total_raw.is_some_and(qoder_is_unlimited_limit);
+    let pct_raw = if unlimited {
+        None
+    } else {
+        qoder_pick(
+            summary,
+            &[
+                "usage_percentage",
+                "usagePercentage",
+                "used_percent",
+                "usedPercent",
+                "percentage",
+            ],
+        )
+        .or_else(|| {
+            if wrapped {
+                qoder_pick(
+                    block,
+                    &[
+                        "usage_percentage",
+                        "usagePercentage",
+                        "used_percent",
+                        "usedPercent",
+                        "percentage",
+                    ],
+                )
+            } else {
+                None
+            }
+        })
+    };
     if let Some(v) = pct_raw {
         percent(v)?;
     }
     let time_raw = if kind == QoderPoolKind::Addon {
         qoder_pick(
-            block,
+            summary,
             &[
                 "expires_at",
                 "expiresAt",
@@ -1248,9 +1403,28 @@ fn qoder_parse_pool(
                 "endTime",
             ],
         )
+        .or_else(|| {
+            if wrapped {
+                qoder_pick(
+                    block,
+                    &[
+                        "expires_at",
+                        "expiresAt",
+                        "expire_at",
+                        "expireAt",
+                        "valid_until",
+                        "validUntil",
+                        "end_time",
+                        "endTime",
+                    ],
+                )
+            } else {
+                None
+            }
+        })
     } else {
         qoder_pick(
-            block,
+            summary,
             &[
                 "next_reset_at",
                 "nextResetAt",
@@ -1260,6 +1434,23 @@ fn qoder_parse_pool(
                 "expiresAt",
             ],
         )
+        .or_else(|| {
+            if wrapped {
+                qoder_pick(
+                    block,
+                    &[
+                        "next_reset_at",
+                        "nextResetAt",
+                        "reset_at",
+                        "resetAt",
+                        "expires_at",
+                        "expiresAt",
+                    ],
+                )
+            } else {
+                None
+            }
+        })
         .or_else(|| qoder_pick(body, &["next_reset_at", "nextResetAt"]))
     };
     let time_iso = time_raw.and_then(qoder_reset_iso);
@@ -1269,7 +1460,8 @@ fn qoder_parse_pool(
         "credits",
         label,
         kind.balance_kind(),
-        block,
+        summary,
+        if wrapped { Some(block) } else { None },
         time_iso.as_deref(),
     )? {
         balances.push(bal);
@@ -1300,11 +1492,13 @@ fn qoder_parse_pool(
     )))
 }
 
-fn qoder_parse_addon_packages(raw_list: Option<&Value>) -> Result<Option<Value>, AdapterError> {
-    let Some(raw_list) = raw_list else {
+fn qoder_parse_addon_entries(entries: &[&Value]) -> Result<Option<Value>, AdapterError> {
+    if entries.is_empty() {
         return Ok(None);
-    };
-    let entries = list(raw_list, QODER_MAX_ADDON_PACKAGES)?;
+    }
+    if entries.len() > QODER_MAX_ADDON_PACKAGES {
+        return Err(InvalidResponse);
+    }
     let mut balances = Vec::new();
     for (idx, entry) in entries.iter().enumerate() {
         if !entry.is_object() {
@@ -1345,6 +1539,7 @@ fn qoder_parse_addon_packages(raw_list: Option<&Value>) -> Result<Option<Value>,
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| qoder_source_label(entry))
             .unwrap_or(&fallback_label);
         let item_id = format!("pack-{}", idx + 1);
         if let Some(bal) = qoder_build_balance(
@@ -1352,6 +1547,7 @@ fn qoder_parse_addon_packages(raw_list: Option<&Value>) -> Result<Option<Value>,
             item_label,
             QoderPoolKind::Addon.balance_kind(),
             entry,
+            None,
             exp_iso.as_deref(),
         )? {
             balances.push(bal);
@@ -1367,6 +1563,18 @@ fn qoder_parse_addon_packages(raw_list: Option<&Value>) -> Result<Option<Value>,
         Vec::new(),
         balances,
     )))
+}
+
+fn qoder_collect_entries<'a>(raw_list: Option<&'a Value>, out: &mut Vec<&'a Value>) -> Result<(), AdapterError> {
+    let Some(raw_list) = raw_list else {
+        return Ok(());
+    };
+    let items = list(raw_list, QODER_MAX_ADDON_PACKAGES)?;
+    if out.len() + items.len() > QODER_MAX_ADDON_PACKAGES {
+        return Err(InvalidResponse);
+    }
+    out.extend(items.iter());
+    Ok(())
 }
 
 pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
@@ -1412,6 +1620,13 @@ pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
             "extraQuota",
         ],
     );
+    let dedicated_addon_obj = qoder_pick_object(
+        body,
+        &[
+            "dedicated_resource_package_quota",
+            "dedicatedResourcePackageQuota",
+        ],
+    );
     let addon_list = qoder_pick(
         body,
         &[
@@ -1443,7 +1658,11 @@ pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
         ],
     )
     .or_else(|| {
-        if shared.is_none() && addon_obj.is_none() && addon_list.is_none() {
+        if shared.is_none()
+            && addon_obj.is_none()
+            && dedicated_addon_obj.is_none()
+            && addon_list.is_none()
+        {
             Some(body)
         } else {
             None
@@ -1451,7 +1670,7 @@ pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
     });
     let mut pools = Vec::new();
     let has_personal = if let Some(p) =
-        qoder_parse_pool(QoderPoolKind::Personal, personal, body, "primary")?
+        qoder_parse_pool(QoderPoolKind::Personal, personal, body, "primary", false)?
     {
         pools.push(p);
         true
@@ -1463,6 +1682,7 @@ pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
         shared,
         body,
         if has_personal { "secondary" } else { "primary" },
+        has_personal,
     )? {
         pools.push(s);
         true
@@ -1474,9 +1694,28 @@ pub(super) fn qoder_web(raw: &Value) -> Parsed<'_> {
     } else {
         "primary"
     };
-    let addon = match qoder_parse_pool(QoderPoolKind::Addon, addon_obj, body, addon_role)? {
-        Some(pool) => Some(pool),
-        None => qoder_parse_addon_packages(addon_list)?,
+    let mut detail_entries = Vec::new();
+    if let Some(obj) = addon_obj {
+        qoder_collect_entries(qoder_detail_list(obj), &mut detail_entries)?;
+    }
+    if let Some(obj) = dedicated_addon_obj {
+        qoder_collect_entries(qoder_detail_list(obj), &mut detail_entries)?;
+    }
+    qoder_collect_entries(addon_list, &mut detail_entries)?;
+    let addon = if !detail_entries.is_empty() {
+        qoder_parse_addon_entries(&detail_entries)?
+    } else {
+        let skip_empty = has_personal || has_shared;
+        match qoder_parse_pool(QoderPoolKind::Addon, addon_obj, body, addon_role, skip_empty)? {
+            Some(pool) => Some(pool),
+            None => qoder_parse_pool(
+                QoderPoolKind::Addon,
+                dedicated_addon_obj,
+                body,
+                addon_role,
+                skip_empty,
+            )?,
+        }
     };
     if let Some(a) = addon {
         pools.push(a);
