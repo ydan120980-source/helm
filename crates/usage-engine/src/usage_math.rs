@@ -1,22 +1,89 @@
 use crate::time::{iso_from_ms, parse_iso};
-use chrono::TimeZone;
+use chrono::{Datelike, Offset, TimeZone, Timelike};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const AVERAGE_MIN: usize = 7;
 
-fn tz(timezone: &str) -> chrono_tz::Tz {
+pub(crate) fn parse_tz(timezone: &str) -> chrono_tz::Tz {
     timezone.parse().unwrap_or(chrono_tz::UTC)
 }
 
+#[inline]
+pub(crate) fn local_day_and_hour_tz(zone: chrono_tz::Tz, time_ms: i64) -> (String, u32) {
+    let dt = chrono::DateTime::from_timestamp_millis(time_ms)
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap());
+    let local = zone.from_utc_datetime(&dt.naive_utc());
+    (
+        format!("{:04}-{:02}-{:02}", local.year(), local.month(), local.day()),
+        local.hour(),
+    )
+}
+
 pub fn local_day(timezone: &str, time_ms: i64) -> String {
-    let dt = chrono::DateTime::from_timestamp_millis(time_ms).unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap());
-    tz(timezone).from_utc_datetime(&dt.naive_utc()).format("%Y-%m-%d").to_string()
+    local_day_and_hour_tz(parse_tz(timezone), time_ms).0
 }
 
 pub fn hour_of(timezone: &str, time_ms: i64) -> u32 {
-    let dt = chrono::DateTime::from_timestamp_millis(time_ms).unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap());
-    tz(timezone).from_utc_datetime(&dt.naive_utc()).format("%H").to_string().parse().unwrap_or(0)
+    local_day_and_hour_tz(parse_tz(timezone), time_ms).1
+}
+
+/// Computes a UTC millisecond window `[start_ms, end_ms)` covering all timestamps
+/// whose local calendar date in `timezone` falls within `[from_day, to_day]` inclusive.
+/// Returns `(start_ms, end_ms, exact)`: when `exact` is true, every timestamp in
+/// `[start_ms, end_ms)` has local date in `[from_day, to_day]` with no boundary DST
+/// ambiguity; when `exact` is false (a DST offset transition occurs near a boundary),
+/// the returned range is a guaranteed superset so callers should verify `local_day`.
+pub fn local_day_range_ms(timezone: &str, from_day: &str, to_day: &str) -> Option<(i64, i64, bool)> {
+    let zone = parse_tz(timezone);
+    let start_naive = chrono::NaiveDate::parse_from_str(from_day, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?;
+    let end_date = chrono::NaiveDate::parse_from_str(to_day, "%Y-%m-%d").ok()?.succ_opt()?;
+    let end_naive = end_date.and_hms_opt(0, 0, 0)?;
+
+    let resolve_start = |naive: chrono::NaiveDateTime| -> (i64, bool) {
+        match zone.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => (dt.timestamp_millis(), true),
+            chrono::LocalResult::Ambiguous(earliest, _) => (earliest.timestamp_millis(), false),
+            chrono::LocalResult::None => {
+                // Midnight skipped by spring-forward; use conservative UTC-18h bound.
+                (naive.and_utc().timestamp_millis().saturating_sub(18 * 3_600_000), false)
+            }
+        }
+    };
+    let resolve_end = |naive: chrono::NaiveDateTime| -> (i64, bool) {
+        match zone.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => (dt.timestamp_millis(), true),
+            chrono::LocalResult::Ambiguous(_, latest) => (latest.timestamp_millis(), false),
+            chrono::LocalResult::None => {
+                (naive.and_utc().timestamp_millis().saturating_add(18 * 3_600_000), false)
+            }
+        }
+    };
+
+    let (mut start_ms, start_exact) = resolve_start(start_naive);
+    let (mut end_ms, end_exact) = resolve_end(end_naive);
+
+    let offset_at = |ms: i64| -> i32 {
+        let dt = chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap());
+        zone.from_utc_datetime(&dt.naive_utc()).offset().fix().local_minus_utc()
+    };
+    // Check whether UTC offset changes near start or end boundaries (±24h).
+    let start_stable = start_exact
+        && offset_at(start_ms.saturating_sub(86_400_000)) == offset_at(start_ms)
+        && offset_at(start_ms) == offset_at(start_ms.saturating_add(86_400_000));
+    let end_stable = end_exact
+        && offset_at(end_ms.saturating_sub(86_400_000)) == offset_at(end_ms)
+        && offset_at(end_ms) == offset_at(end_ms.saturating_add(86_400_000));
+
+    let exact = start_stable && end_stable;
+    if !start_stable {
+        start_ms = start_ms.saturating_sub(3 * 3_600_000);
+    }
+    if !end_stable {
+        end_ms = end_ms.saturating_add(3 * 3_600_000);
+    }
+    Some((start_ms, end_ms, exact))
 }
 
 pub fn shift(date: &str, days: i64) -> String {

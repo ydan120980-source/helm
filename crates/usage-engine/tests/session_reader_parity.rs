@@ -276,9 +276,11 @@ fn saved_session_projection_and_packed_bytes_match_js() {
     )
     .expect("synthetic store");
     compare("projection", |args| {
+        let mut patch = serde_json::Map::new();
         for field in ["records", "duplicateIds", "sessions", "sequence"] {
-            store.state[field] = args[0][field].clone();
+            patch.insert(field.to_owned(), args[0][field].clone());
         }
+        store.replace_state_for_test(&serde_json::Value::Object(patch))?;
         let list = store.session_list(&args[1])?;
         let wire = store.session_list_packed(&args[1])?;
         let decoded = session_list_codec::unpack(wire.schema_version, &wire.session_bytes)

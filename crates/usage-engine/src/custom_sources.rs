@@ -279,9 +279,9 @@ impl CustomSources {
         }
         let next = records(&result["records"]);
         let (added, removed, replaced, old_count) = {
-            let old: HashMap<_, _> = store
-                .record_refs()
-                .filter(|row| row["agent"] == id)
+            let old_rows = store.db().active_record_values_by_agent(&id)?;
+            let old: HashMap<_, _> = old_rows
+                .iter()
                 .filter_map(|row| row["id"].as_str().map(|key| (key, row)))
                 .collect();
             let next_ids: HashMap<_, _> = next

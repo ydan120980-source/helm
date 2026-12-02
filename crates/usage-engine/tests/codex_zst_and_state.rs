@@ -180,12 +180,10 @@ fn retained_codex_detailed_records_suppress_state_db_after_rollout_removal() {
     let mut store2 = Store::new(usage_str, &roots).unwrap();
     let scan2 = scan_sources(&roots, &salt, &mut policy::Audit::new(), ScanOptions { cache: None, prepared: None });
     store2.ingest(&scan2, &json!({"status": "passed"})).unwrap();
-    let codex_recs: Vec<_> = store2.state["records"]
-        .as_object()
-        .unwrap()
-        .values()
-        .filter(|r| r["agent"] == "codex")
-        .collect();
+    let codex_recs: Vec<_> = store2
+        .db()
+        .all_record_values_by_agent("codex")
+        .unwrap();
     assert_eq!(codex_recs.len(), 1);
     assert_eq!(codex_recs[0]["accountingKind"].as_str(), Some("token-usage-record"));
     assert_eq!(codex_recs[0]["totalTokens"].as_i64(), Some(300));

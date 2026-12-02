@@ -6,7 +6,7 @@ use crate::{
     },
     desktop_shell::DesktopShell,
     dock_bar::{DockItem, DockSnapshot},
-    mini_cache::{process_memory_mb, reclaim_process_memory, MiniCache},
+    mini_cache::{host_process_memory_mb, process_memory_mb, reclaim_process_memory, MiniCache},
     quota_host::QuotaHost,
 };
 use quota_engine::quota_watch::window_rows;
@@ -515,6 +515,7 @@ pub fn tray_snapshot(window: WebviewWindow) -> Result<Value, String> {
         "drawerOpen": drawer_open,
         "widgets": widgets,
         "memoryMb": process_memory_mb(),
+        "hostMemoryMb": host_process_memory_mb(),
         "theme": if dark { "dark" } else { "light" },
         "mainOpen": app.get_webview_window(MAIN_WINDOW).is_some(),
     }))

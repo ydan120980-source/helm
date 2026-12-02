@@ -1,21 +1,41 @@
 use crate::agent_catalog::custom_id;
 use crate::model_aliases::{keyword_key, keyword_signatures, signature};
-use crate::pricing::{cache_write_1h_rate, effective_rates, evaluate, lower_bound, service_tier_multiplier, Eval};
+use crate::pricing::{
+    cache_write_1h_rate_view, effective_rates_view, evaluate_view, lower_bound_view,
+    service_tier_multiplier_view, Eval, RecordView,
+};
 use crate::runtime_catalog;
 use crate::usage_projection::FullEstimate;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const UNVERIFIED: [&str; 2] = ["reference-unverified", "official-thirdparty-unverified"];
 const NO_FLOOR: [&str; 3] = ["conflict", "invalid-cache", "invalid-reasoning"];
 
+struct ResolvedPrice {
+    rates: Option<Value>,
+    merged_rates: Option<Value>,
+    is_manual: bool,
+    is_fallback: bool,
+    has_tiers: bool,
+    r_in: f64,
+    r_out: f64,
+    r_cr: f64,
+    r_cw: f64,
+    raw: Value,
+}
+
 #[derive(Clone)]
 pub struct Pricing {
-    pub overrides: Value,
-    pub model_catalog: Value,
-    pub billing: Value,
-    case_catalog: Option<HashMap<String, Option<String>>>,
+    pub overrides: Arc<Value>,
+    pub model_catalog: Arc<Value>,
+    pub billing: Arc<Value>,
+    case_catalog: Option<Arc<HashMap<String, Option<String>>>>,
     kw_cache: HashMap<(String, String, bool, bool), Option<String>>,
+    resolved_cache: HashMap<(String, String, String, bool, bool), Arc<ResolvedPrice>>,
+    multiplier_cache: Arc<HashMap<String, f64>>,
+    partial_lower_bound: bool,
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -72,12 +92,46 @@ fn official_rank(target: &str) -> usize {
 
 impl Pricing {
     pub fn new(overrides: Value, model_catalog: Value, billing: Value) -> Self {
-        Pricing { overrides, model_catalog, billing, case_catalog: None, kw_cache: HashMap::new() }
+        Self::from_shared(
+            Arc::new(overrides),
+            Arc::new(model_catalog),
+            Arc::new(billing),
+        )
     }
 
-    fn resolve_keyword_target(&mut self, record: &Value) -> Option<Value> {
-        let model = record.get("model").and_then(|v| v.as_str()).unwrap_or("");
-        let provider = record.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+    pub fn from_shared(
+        overrides: Arc<Value>,
+        model_catalog: Arc<Value>,
+        billing: Arc<Value>,
+    ) -> Self {
+        let partial_lower_bound = truthy(billing.get("partialLowerBound"));
+        let mut multiplier_cache = HashMap::new();
+        if let Some(defaults) = billing.get("defaults").and_then(|d| d.as_object()) {
+            for (agent, entry) in defaults {
+                if let Some(m) = entry.get("multiplier").and_then(|v| v.as_f64()) {
+                    multiplier_cache.insert(agent.clone(), m);
+                }
+            }
+        }
+        Pricing {
+            overrides,
+            model_catalog,
+            billing,
+            case_catalog: None,
+            kw_cache: HashMap::new(),
+            resolved_cache: HashMap::new(),
+            multiplier_cache: Arc::new(multiplier_cache),
+            partial_lower_bound,
+        }
+    }
+
+    fn resolve_keyword_target_parts(
+        &mut self,
+        provider: &str,
+        model: &str,
+        need_read: bool,
+        need_write: bool,
+    ) -> Option<Value> {
         let lower = model.to_ascii_lowercase();
         if model.is_empty() || lower == "unknown" {
             return None;
@@ -91,8 +145,6 @@ impl Pricing {
         if kws.is_empty() {
             return None;
         }
-        let need_read = record.get("cacheRead").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0;
-        let need_write = record.get("cacheWrite").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0;
         let cache_key = (model.to_string(), provider.to_string(), need_read, need_write);
         if let Some(cached) = self.kw_cache.get(&cache_key) {
             return cached.as_deref().and_then(|chosen| {
@@ -184,10 +236,14 @@ impl Pricing {
         None
     }
 
-    fn resolve_own(&mut self, record: &Value) -> Value {
-        let provider = record.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-        let model = record.get("model").and_then(|v| v.as_str()).unwrap_or("");
-        let agent = record.get("agent").and_then(|v| v.as_str()).unwrap_or("");
+    fn resolve_own_parts(
+        &mut self,
+        agent: &str,
+        provider: &str,
+        model: &str,
+        need_read: bool,
+        need_write: bool,
+    ) -> Value {
         let key = format!("{provider}/{model}");
         let defaults = self.billing.get("defaults").and_then(|d| d.get(agent));
         if let Some(override_rates) = self.overrides.get(&key).filter(|v| v.is_object()) {
@@ -226,7 +282,7 @@ impl Pricing {
                         let lower_id = id.to_ascii_lowercase();
                         case_map.entry(lower_id).and_modify(|e| *e = None).or_insert(Some(id.clone()));
                     }
-                    self.case_catalog = Some(case_map);
+                    self.case_catalog = Some(Arc::new(case_map));
                 }
                 let looked = self.case_catalog.as_ref().unwrap().get(&candidate_key.to_ascii_lowercase()).cloned().flatten();
                 candidate = Some(looked.unwrap_or_else(|| candidate_key.clone()));
@@ -238,7 +294,7 @@ impl Pricing {
                 json!({"rates": rates, "origin": "model-id", "target": candidate})
             }
             _ => {
-                if let Some(found) = self.resolve_keyword_target(record) {
+                if let Some(found) = self.resolve_keyword_target_parts(provider, model, need_read, need_write) {
                     return found;
                 }
                 let own = self.model_catalog.get(&key);
@@ -247,107 +303,232 @@ impl Pricing {
         }
     }
 
-    pub fn resolve_price(&mut self, record: &Value) -> Value {
-        let own = self.resolve_own(record);
+    fn resolve_cached_view(&mut self, record: &RecordView<'_>) -> Arc<ResolvedPrice> {
+        let need_read = record.cache_read.unwrap_or(0.0) > 0.0;
+        let need_write = record.cache_write.unwrap_or(0.0) > 0.0;
+        let cache_key = (
+            record.agent.to_owned(),
+            record.provider.to_owned(),
+            record.model.to_owned(),
+            need_read,
+            need_write,
+        );
+        if let Some(cached) = self.resolved_cache.get(&cache_key) {
+            return Arc::clone(cached);
+        }
+        let own = self.resolve_own_parts(record.agent, record.provider, record.model, need_read, need_write);
         let fallback = self.billing.get("fallback").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
         let own_rates = own.get("rates").filter(|v| v.is_object());
         let own_verified = own_rates.map(|r| !UNVERIFIED.contains(&r.get("provenance").and_then(|p| p.as_str()).unwrap_or(""))).unwrap_or(false);
-        let Some(fallback) = fallback else { return own };
-        if own_rates.is_some() && own_verified {
-            return own;
-        }
-        let rates = match self.overrides.get(fallback).filter(|v| v.is_object()) {
-            Some(override_rates) => with_manual(override_rates),
-            None => self.model_catalog.get(fallback).cloned().unwrap_or(Value::Null),
-        };
-        if rates.is_object() {
-            json!({"rates": rates, "origin": "fallback", "target": fallback})
+        let raw = if let Some(fallback) = fallback {
+            if own_rates.is_some() && own_verified {
+                own
+            } else {
+                let rates = match self.overrides.get(fallback).filter(|v| v.is_object()) {
+                    Some(override_rates) => with_manual(override_rates),
+                    None => self.model_catalog.get(fallback).cloned().unwrap_or(Value::Null),
+                };
+                if rates.is_object() {
+                    json!({"rates": rates, "origin": "fallback", "target": fallback})
+                } else {
+                    own
+                }
+            }
         } else {
             own
-        }
+        };
+        let rates = raw.get("rates").filter(|v| v.is_object()).cloned();
+        let is_manual = rates
+            .as_ref()
+            .and_then(|r| r.get("provenance"))
+            .and_then(|v| v.as_str())
+            == Some("manual");
+        let is_fallback = raw.get("origin").and_then(|v| v.as_str()) == Some("fallback");
+        let has_tiers = !is_manual
+            && rates.as_ref().is_some_and(|r| {
+                r.get("contextTiers")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|t| !t.is_empty())
+                    || r.get("longContext").is_some_and(Value::is_object)
+            });
+        let extract_rate = |field: &str| {
+            rates
+                .as_ref()
+                .and_then(|r| r.get(field))
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0)
+        };
+        let r_in = extract_rate("inputUncached");
+        let r_out = extract_rate("output");
+        let r_cr = extract_rate("cacheRead");
+        let r_cw = extract_rate("cacheWrite");
+        let merged_rates = rates.as_ref().map(|r| {
+            let mut merged = r.as_object().cloned().unwrap_or_default();
+            let billing_provider = raw
+                .get("target")
+                .and_then(|t| t.as_str())
+                .and_then(|t| t.split('/').next())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| record.provider.to_owned());
+            merged.insert("billingProvider".into(), json!(billing_provider));
+            Value::Object(merged)
+        });
+        let entry = Arc::new(ResolvedPrice {
+            rates,
+            merged_rates,
+            is_manual,
+            is_fallback,
+            has_tiers,
+            r_in,
+            r_out,
+            r_cr,
+            r_cw,
+            raw,
+        });
+        self.resolved_cache.insert(cache_key, Arc::clone(&entry));
+        entry
     }
 
-    pub fn estimate(&mut self, record: &Value) -> Value {
-        let resolved = self.resolve_price(record);
-        let rates = resolved.get("rates").filter(|v| v.is_object());
-        let mut estimate = match rates {
-            Some(rates) => {
-                let mut merged = rates.as_object().cloned().unwrap_or_default();
-                let billing_provider = resolved.get("target").and_then(|t| t.as_str()).and_then(|t| t.split('/').next()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| record.get("provider").and_then(|p| p.as_str()).unwrap_or("").to_string());
-                merged.insert("billingProvider".into(), json!(billing_provider));
-                evaluate(record, &json!({}), Some(&Value::Object(merged))).to_value()
-            }
-            None => json!({"reason": "model-unpriced", "lower": null, "upper": null}),
+    pub fn resolve_price(&mut self, record: &Value) -> Value {
+        self.resolve_cached_view(&RecordView::from_value(record)).raw.clone()
+    }
+
+    pub fn estimate_view(&mut self, record: &RecordView<'_>) -> FullEstimate {
+        let resolved = self.resolve_cached_view(record);
+        let empty = Value::Object(Map::new());
+        let mut eval = match &resolved.merged_rates {
+            Some(merged) => evaluate_view(record, &empty, Some(merged)),
+            None => Eval {
+                reason: "model-unpriced".to_owned(),
+                lower: None,
+                upper: None,
+                cause: None,
+            },
         };
-        let cause = estimate.get("cause").and_then(|v| v.as_str()).map(|s| s.to_string());
-        if truthy(self.billing.get("partialLowerBound")) && estimate.get("reason").and_then(|v| v.as_str()) == Some("usage-incomplete") && !NO_FLOOR.contains(&cause.as_deref().unwrap_or("")) {
-            if let Some(rates) = rates {
-                if let Some(floor) = lower_bound(record, rates) {
-                    estimate = json!({"lower": floor, "upper": floor, "reason": "usage-lower-bound", "cause": cause, "lowerBound": true});
+        let mut is_lower_bound = false;
+        if self.partial_lower_bound
+            && eval.reason == "usage-incomplete"
+            && !NO_FLOOR.contains(&eval.cause.as_deref().unwrap_or(""))
+        {
+            if let Some(rates) = &resolved.rates {
+                if let Some(floor) = lower_bound_view(record, rates) {
+                    eval.lower = Some(floor);
+                    eval.upper = Some(floor);
+                    eval.reason = "usage-lower-bound".to_owned();
+                    is_lower_bound = true;
                 }
             }
         }
-        if resolved.get("origin").and_then(|v| v.as_str()) == Some("fallback") && !estimate.get("lower").map(|v| v.is_null()).unwrap_or(true) {
-            estimate.as_object_mut().unwrap().insert("fallback".into(), json!(true));
-        }
-        let multiplier = self
-            .billing
-            .get("defaults")
-            .and_then(|d| d.get(record.get("agent").and_then(|a| a.as_str()).unwrap_or("")))
-            .and_then(|d| d.get("multiplier"))
-            .and_then(|m| m.as_f64())
-            .unwrap_or(1.0);
-        if !estimate.get("lower").map(|v| v.is_null()).unwrap_or(true) {
-            let lower = estimate["lower"].as_f64().unwrap() * multiplier;
-            let upper = estimate["upper"].as_f64().unwrap() * multiplier;
-            let object = estimate.as_object_mut().unwrap();
-            object.insert("lower".into(), json!(lower));
-            object.insert("upper".into(), json!(upper));
-            let base_rates = rates.unwrap();
-            let is_manual = base_rates.get("provenance").and_then(|v| v.as_str()) == Some("manual");
-            let eff_rates = effective_rates(record, base_rates, is_manual);
-            let rate = |field: &str| eff_rates.get(field).and_then(|v| v.as_f64()).filter(|n| n.is_finite()).unwrap_or(0.0);
-            let fields = ["inputUncached", "output", "cacheRead", "cacheWrite"];
-            let write_1h = record
-                .get("cacheWrite1h")
-                .and_then(|v| v.as_i64())
-                .filter(|&v| v > 0)
-                .map(|v| {
-                    let cw = record.get("cacheWrite").and_then(|c| c.as_f64()).unwrap_or(0.0);
-                    (v as f64).min(cw)
-                })
-                .unwrap_or(0.0);
-            let write_5m = record.get("cacheWrite").and_then(|v| v.as_f64()).unwrap_or(0.0) - write_1h;
-            let rate_1h = if write_1h > 0.0 {
-                cache_write_1h_rate(record, &eff_rates, is_manual)
-                    .filter(|n| n.is_finite())
-                    .unwrap_or_else(|| rate("cacheWrite"))
+        let multiplier = self.multiplier_cache.get(record.agent).copied().unwrap_or(1.0);
+        let mut parts_arr = [0.0f64; 4];
+        let mut savings = 0.0f64;
+        if let Some(raw_lower) = eval.lower {
+            let lower = raw_lower * multiplier;
+            let upper = eval.upper.unwrap_or(raw_lower) * multiplier;
+            eval.lower = Some(lower);
+            eval.upper = Some(upper);
+            let base_rates = resolved.rates.as_ref().unwrap();
+            let is_manual = resolved.is_manual;
+            let owned_eff;
+            let (eff_rates, r_in, r_out, r_cr, r_cw) = if resolved.has_tiers {
+                owned_eff = effective_rates_view(record, base_rates, is_manual);
+                let rate = |field: &str| {
+                    owned_eff
+                        .get(field)
+                        .and_then(|v| v.as_f64())
+                        .filter(|n| n.is_finite())
+                        .unwrap_or(0.0)
+                };
+                (
+                    &owned_eff,
+                    rate("inputUncached"),
+                    rate("output"),
+                    rate("cacheRead"),
+                    rate("cacheWrite"),
+                )
             } else {
-                rate("cacheWrite")
+                (
+                    base_rates,
+                    resolved.r_in,
+                    resolved.r_out,
+                    resolved.r_cr,
+                    resolved.r_cw,
+                )
             };
-            let cw_cost = write_5m * rate("cacheWrite") + write_1h * rate_1h;
-            let weights: Vec<f64> = fields
-                .iter()
-                .map(|f| {
-                    if *f == "cacheWrite" {
-                        cw_cost
-                    } else {
-                        record.get(*f).and_then(|v| v.as_f64()).unwrap_or(0.0) * rate(f)
-                    }
-                })
-                .collect();
-            let weight: f64 = weights.iter().sum();
-            let parts: Map<String, Value> = fields
-                .iter()
-                .zip(weights.iter())
-                .map(|(f, w)| (f.to_string(), json!(if weight > 0.0 { lower * w / weight } else { 0.0 })))
-                .collect();
-            object.insert("parts".into(), Value::Object(parts));
-            let cr_save = record.get("cacheRead").and_then(|v| v.as_f64()).unwrap_or(0.0) * (rate("inputUncached") - rate("cacheRead")).max(0.0);
-            let cw_premium = (cw_cost - record.get("cacheWrite").and_then(|v| v.as_f64()).unwrap_or(0.0) * rate("inputUncached")).max(0.0);
-            let tier_mult = service_tier_multiplier(record, Some(base_rates), is_manual);
-            let savings = (cr_save - cw_premium) * multiplier * tier_mult;
-            object.insert("savings".into(), json!(savings));
+            let cw_tokens = record.cache_write.unwrap_or(0.0);
+            let write_1h = record
+                .cache_write_1h
+                .filter(|&v| v > 0)
+                .map(|v| (v as f64).min(cw_tokens))
+                .unwrap_or(0.0);
+            let write_5m = cw_tokens - write_1h;
+            let rate_1h = if write_1h > 0.0 {
+                cache_write_1h_rate_view(record, eff_rates, is_manual)
+                    .filter(|n| n.is_finite())
+                    .unwrap_or(r_cw)
+            } else {
+                r_cw
+            };
+            let cw_cost = write_5m * r_cw + write_1h * rate_1h;
+            let w0 = record.input_uncached.unwrap_or(0.0) * r_in;
+            let w1 = record.output.unwrap_or(0.0) * r_out;
+            let w2 = record.cache_read.unwrap_or(0.0) * r_cr;
+            let w3 = cw_cost;
+            let weight = w0 + w1 + w2 + w3;
+            if weight > 0.0 {
+                parts_arr = [
+                    lower * w0 / weight,
+                    lower * w1 / weight,
+                    lower * w2 / weight,
+                    lower * w3 / weight,
+                ];
+            }
+            let cr_save = record.cache_read.unwrap_or(0.0) * (r_in - r_cr).max(0.0);
+            let cw_premium = (cw_cost - cw_tokens * r_in).max(0.0);
+            let tier_mult = service_tier_multiplier_view(record, Some(base_rates), is_manual);
+            savings = (cr_save - cw_premium) * multiplier * tier_mult;
+        }
+        FullEstimate {
+            eval,
+            parts: parts_arr,
+            savings,
+            lower_bound: is_lower_bound,
+        }
+    }
+
+    pub fn estimate_compact(&mut self, record: &crate::ledger_db::CompactRecord) -> FullEstimate {
+        self.estimate_view(&RecordView::from_compact(record))
+    }
+
+    pub fn estimate_full(&mut self, record: &Value) -> FullEstimate {
+        self.estimate_view(&RecordView::from_value(record))
+    }
+
+    pub fn estimate(&mut self, record: &Value) -> Value {
+        let view = RecordView::from_value(record);
+        let resolved = self.resolve_cached_view(&view);
+        let full = self.estimate_view(&view);
+        let mut estimate = full.eval.to_value();
+        let object = estimate.as_object_mut().unwrap();
+        if full.lower_bound {
+            object.insert("lowerBound".into(), json!(true));
+        }
+        if resolved.is_fallback && full.eval.lower.is_some() {
+            object.insert("fallback".into(), json!(true));
+        }
+        if full.eval.lower.is_some() {
+            object.insert(
+                "parts".into(),
+                json!({
+                    "inputUncached": full.parts[0],
+                    "output": full.parts[1],
+                    "cacheRead": full.parts[2],
+                    "cacheWrite": full.parts[3],
+                }),
+            );
+            object.insert("savings".into(), json!(full.savings));
         }
         estimate
     }

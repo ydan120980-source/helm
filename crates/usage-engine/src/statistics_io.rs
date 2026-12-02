@@ -22,6 +22,62 @@ pub fn read_statistics(file: &Path, chunk_size: usize, threshold: u64) -> Result
     scan(Box::new(handle), chunk_size)
 }
 
+pub enum StreamedStatistics {
+    Object {
+        meta: Map<String, Value>,
+        records_was_object: bool,
+    },
+    NonObject(Value),
+}
+
+/// Streams `statistics.json`, invoking `on_record(id, record)` for every entry inside
+/// the top-level `"records"` object so large ledgers migrate into SQLite with O(1) RAM.
+/// Preserves exact I/O vs corrupt JSON error codes identical to `read_statistics`.
+pub fn stream_statistics<F>(
+    file: &Path,
+    chunk_size: usize,
+    mut on_record: F,
+) -> Result<StreamedStatistics, String>
+where
+    F: FnMut(String, Value) -> Result<(), String>,
+{
+    if chunk_size < 1 || chunk_size > 1_048_576 {
+        return Err("INVALID_JSON_CHUNK_SIZE".to_string());
+    }
+    let handle = File::open(file).map_err(|e| io_code(&e))?;
+    let mut scanner = Scanner {
+        handle: Box::new(handle),
+        chunk_size,
+        chunk: String::new(),
+        offset: 0,
+        ended: false,
+        pending: Vec::new(),
+        failure: None,
+    };
+    let parsed = (|| -> Result<StreamedStatistics, String> {
+        scanner.whitespace();
+        let out = if scanner.peek() == Some('{') {
+            let mut records_was_object = false;
+            let meta = scanner.stream_root_object(&mut records_was_object, &mut on_record)?;
+            StreamedStatistics::Object {
+                meta,
+                records_was_object,
+            }
+        } else {
+            StreamedStatistics::NonObject(scanner.token(false)?)
+        };
+        scanner.whitespace();
+        if scanner.peek().is_some() {
+            return Err(INVALID.to_string());
+        }
+        Ok(out)
+    })();
+    match scanner.failure {
+        Some(code) => Err(code),
+        None => parsed,
+    }
+}
+
 fn scan(handle: Box<dyn Read>, chunk_size: usize) -> Result<Value, String> {
     let mut scanner = Scanner { handle, chunk_size, chunk: String::new(), offset: 0, ended: false, pending: Vec::new(), failure: None };
     let parsed = (|| {
@@ -176,6 +232,76 @@ impl Scanner {
         }
         parts.push_str(&self.chunk[start..self.offset]);
         serde_json::from_str(&parts).map_err(|_| INVALID.to_string())
+    }
+
+    fn stream_root_object<F>(
+        &mut self,
+        records_was_object: &mut bool,
+        on_record: &mut F,
+    ) -> Result<Map<String, Value>, String>
+    where
+        F: FnMut(String, Value) -> Result<(), String>,
+    {
+        self.require_char('{')?;
+        let mut result = Map::new();
+        self.whitespace();
+        if self.peek() == Some('}') {
+            self.offset += 1;
+            return Ok(result);
+        }
+        loop {
+            let key = match self.token(true)? {
+                Value::String(text) => text,
+                _ => return Err(INVALID.to_string()),
+            };
+            self.require_char(':')?;
+            self.whitespace();
+            if key == "records" && self.peek() == Some('{') {
+                *records_was_object = true;
+                self.stream_record_map(on_record)?;
+                result.insert(key, Value::Object(Map::new()));
+            } else {
+                let value = self.token(false)?;
+                if key == "records" {
+                    *records_was_object = false;
+                }
+                result.insert(key, value);
+            }
+            self.whitespace();
+            if self.peek() == Some('}') {
+                self.offset += 1;
+                return Ok(result);
+            }
+            self.require_char(',')?;
+        }
+    }
+
+    fn stream_record_map<F>(&mut self, on_record: &mut F) -> Result<(), String>
+    where
+        F: FnMut(String, Value) -> Result<(), String>,
+    {
+        self.require_char('{')?;
+        self.whitespace();
+        if self.peek() == Some('}') {
+            self.offset += 1;
+            return Ok(());
+        }
+        loop {
+            let key = match self.token(true)? {
+                Value::String(text) => text,
+                _ => return Err(INVALID.to_string()),
+            };
+            self.require_char(':')?;
+            self.whitespace();
+            let value = self.token(false)?;
+            on_record(key, value)?;
+            self.whitespace();
+            if self.peek() == Some('}') {
+                self.offset += 1;
+                return Ok(());
+            }
+            self.require_char(',')?;
+        }
     }
 
     fn object(&mut self, root: bool) -> Result<Map<String, Value>, String> {

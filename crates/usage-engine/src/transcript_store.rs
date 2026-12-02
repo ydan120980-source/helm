@@ -88,7 +88,7 @@ impl Store {
         if !valid_key(key) {
             return Err(ReaderError::NotFound);
         }
-        let identity = &self.state["sessions"][key];
+        let identity = self.get_session(key).ok_or(ReaderError::NotFound)?;
         let id = identity["id"]
             .as_str()
             .filter(|id| valid_id(id))
@@ -128,8 +128,13 @@ impl Store {
         &self,
         request: FileHistoryRequest,
     ) -> Result<TranscriptScan, ReaderError> {
-        let session = &self.state["sessions"][&request.key];
-        if !valid_key(&request.key) || !session["id"].as_str().is_some_and(|id| !id.is_empty()) {
+        if !valid_key(&request.key) {
+            return Err(ReaderError::NotFound);
+        }
+        let session = self
+            .get_session(&request.key)
+            .ok_or(ReaderError::NotFound)?;
+        if !session["id"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err(ReaderError::NotFound);
         }
         if !transcript::sweep::allowed_text(&request.path, 1000) {
@@ -162,34 +167,36 @@ impl Store {
         excluded: Option<&str>,
         offset: usize,
     ) -> TranscriptScan {
-        let mut references = IndexMap::<&str, (&str, &str)>::new();
-        for record in self.record_refs() {
-            let Some(key) = record["sessionKey"].as_str().filter(|key| valid_key(key)) else {
+        let mut references = IndexMap::<String, (String, String)>::new();
+        for (key, agent, end) in self.db().active_session_latest_timestamps().unwrap_or_default() {
+            if !valid_key(&key) || agent.is_empty() || end.is_empty() {
                 continue;
-            };
-            if let Some((agent, end)) = reference(record, "timestamp") {
-                let current = references.entry(key).or_insert((agent, end));
-                current.1 = current.1.max(end);
+            }
+            let current = references.entry(key).or_insert((agent, end.clone()));
+            if end > current.1 {
+                current.1 = end;
             }
         }
-        let saved = &self.state["sessions"];
-        for (key, value) in saved.as_object().into_iter().flatten() {
+        let saved = self.db().all_sessions().unwrap_or_default();
+        for (key, value) in &saved {
             if valid_key(key) {
-                if let Some(reference) = reference(value, "at") {
-                    references.entry(key).or_insert(reference);
+                if let Some((agent, end)) = reference(value, "at") {
+                    references
+                        .entry(key.clone())
+                        .or_insert_with(|| (agent.to_owned(), end.to_owned()));
                 }
             }
         }
         let mut entries: Vec<_> = references
             .into_iter()
             .filter_map(|(key, (agent, end))| {
-                if excluded == Some(key)
+                if excluded == Some(key.as_str())
                     || (wanted_agent != "all" && wanted_agent != agent)
-                    || Format::parse(agent).is_err()
+                    || Format::parse(&agent).is_err()
                 {
                     return None;
                 }
-                let meta = &saved[key];
+                let meta = saved.get(&key)?;
                 let id = meta["id"].as_str().filter(|id| !id.is_empty())?;
                 let cwd = meta["cwd"]
                     .as_str()
@@ -197,12 +204,12 @@ impl Store {
                     .map(str::to_owned);
                 Some(Candidate {
                     entry: transcript::sweep::Entry {
-                        key: key.to_owned(),
-                        agent: agent.to_owned(),
+                        key,
+                        agent,
                         id: id.to_owned(),
                         cwd,
                     },
-                    end: end.to_owned(),
+                    end,
                 })
             })
             .collect();

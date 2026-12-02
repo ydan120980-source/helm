@@ -25,7 +25,7 @@ fn pricing_projects_the_observed_models_of_a_large_ledger() -> Result<(), Box<dy
             records.insert(id, row);
         }
     }
-    store.state["records"] = Value::Object(records);
+    store.replace_state_for_test(&json!({"records": Value::Object(records)}))?;
     let started = std::time::Instant::now();
     let pricing = store.pricing(None)?;
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
@@ -144,7 +144,7 @@ fn free_zero_dollar_models_price_cache_and_antigravity_aliases_disambiguate() {
         json!({"inputUncached": 5e-6, "output": 1.5e-5, "cacheRead": 5e-7, "cacheWrite": 0.0, "provenance": "models-dev"}),
     );
     let r = normalize("codex", &json!({"total_tokens": 100, "input_tokens": 80, "output_tokens": 20, "cached_input_tokens": 0, "cache_creation_input_tokens": 0, "reasoning_output_tokens": 0}), &json!({"time": "2026-11-20T01:00:00Z", "model": "shared-sol", "id": "r1", "session": "s1"}), "salt", "inclusive").unwrap();
-    store.state["records"] = json!({"id1": r});
+    store.replace_state_for_test(&json!({"records": {"id1": r}})).unwrap();
     let plan = store.price_plan(&json!({"auto": true})).unwrap();
     assert_eq!(plan["matched"][0]["target"], json!("openai/shared-sol"));
 }
@@ -175,7 +175,7 @@ fn legacy_import_migrates_read_only_and_rejects_overlap_and_links() {
 
     let store = Store::new(tgt.to_str().unwrap(), &json!({})).unwrap();
     assert_eq!(store.state["salt"], json!("electron-salt"));
-    assert_eq!(store.state["records"].as_object().unwrap().len(), 1);
+    assert_eq!(store.record_count(), 1);
 }
 
 #[test]

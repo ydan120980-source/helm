@@ -47,9 +47,8 @@ impl Store {
             .map(|record| {
                 let old = record["id"]
                     .as_str()
-                    .and_then(|id| self.state["records"].get(id));
+                    .and_then(|id| self.db.get_record_payload(id));
                 old.filter(|old| old["quality"] == "measured" && record["quality"] != "measured")
-                    .cloned()
                     .unwrap_or(record)
             })
             .collect();
@@ -57,15 +56,9 @@ impl Store {
             .iter()
             .filter_map(|record| record["sessionKey"].as_str())
             .collect();
-        let previous: Vec<_> = self.state["records"]
-            .as_object()
-            .into_iter()
-            .flat_map(Map::values)
-            .filter(|record| record["agent"] == "codex")
-            .collect();
+        let previous = self.db.all_record_values_by_agent("codex")?;
         let retained: Vec<_> = previous
             .iter()
-            .copied()
             .filter(|record| {
                 !record["sessionKey"]
                     .as_str()
@@ -101,44 +94,47 @@ impl Store {
         if !candidate.matches(self, id) {
             return Err("MAINTENANCE_STALE".to_owned());
         }
-        let mut next = self.state.clone();
-        let mut records = Map::new();
-        let previous = self.state["records"]
-            .as_object()
-            .into_iter()
-            .flat_map(Map::values)
-            .filter(|record| record["agent"] != "codex");
-        for record in previous
-            .chain(&candidate.retained)
-            .chain(&candidate.rebuilt)
-        {
-            let id = record["id"].as_str().ok_or("MAINTENANCE_INCOMPLETE")?;
-            records.insert(id.to_owned(), record.clone());
+        for record in candidate.retained.iter().chain(&candidate.rebuilt) {
+            if record["id"].as_str().is_none() {
+                return Err("MAINTENANCE_INCOMPLETE".to_owned());
+            }
         }
-        let status = &mut next["statuses"]["codex"];
+        let mut status = self
+            .state
+            .get("statuses")
+            .and_then(|s| s.get("codex"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         status["observedRecords"] = json!(candidate.rebuilt.len());
         status["parserVersion"] = json!("m1-projection/2 + tokscale/4.17.0");
         status["nativeVerification"] = json!("not-run-maintenance-preview");
         status["realSampleVerified"] = Value::Bool(false);
         status["status"] = json!("unverified");
         let now = iso_from_ms(now_ms());
-        let sequence = next["sequence"]
+        let sequence = self.state["sequence"]
             .as_u64()
             .and_then(|number| number.checked_add(1))
             .ok_or("MAINTENANCE_INCOMPLETE")?;
-        next["records"] = Value::Object(records);
-        next["sequence"] = json!(sequence);
-        next["updatedAt"] = json!(now);
         let directory = Path::new(&self.dir);
         let backup = directory.join("backups").join(format!(
             "statistics-before-codex-{}.json",
             now.replace(':', "-")
         ));
-        atomic(&backup, &self.state, true).map_err(|_| "LOCAL_STORAGE_INVALID")?;
-        atomic(&directory.join("statistics.json"), &next, true)
-            .map_err(|_| "LOCAL_STORAGE_INVALID")?;
-        self.state = next;
+        self.db.write_full_json_backup(&backup, &self.state)?;
+        self.db.replace_agent_records_for_maintenance(
+            "codex",
+            &candidate.retained,
+            &candidate.rebuilt,
+            &status,
+            sequence as i64,
+            &now,
+            &mut self.next_seq_order,
+        )?;
+        self.state["statuses"]["codex"] = status;
+        self.state["sequence"] = json!(sequence);
+        self.state["updatedAt"] = json!(now);
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
         self.persisted_digest = None;
         Ok(())

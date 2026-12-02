@@ -59,6 +59,18 @@ impl OperationMetrics {
         result
     }
 
+    pub fn record_ms(&mut self, name: &str, elapsed: f64, failed: bool) {
+        if let Some(row) = self.stages.get_mut(name) {
+            row.count += 1;
+            if failed {
+                row.failed += 1;
+            }
+            row.last_ms = elapsed;
+            row.total_ms += elapsed;
+            row.max_ms = row.max_ms.max(elapsed);
+        }
+    }
+
     pub fn state(&self) -> Value {
         let mut stages = Map::new();
         for name in &self.stage_order {

@@ -91,18 +91,89 @@ fn unpriced(reason: &str) -> Eval {
     Eval { reason: reason.to_string(), lower: None, upper: None, cause: None }
 }
 
-fn quality_cause(record: &Value) -> String {
-    if record.get("usageConflict").map(crate::normalize::truthy).unwrap_or(false) {
+/// Zero-allocation stack view of the fields needed for pricing evaluation,
+/// shared by both `&serde_json::Value` and `&ledger_db::CompactRecord` (SSOT).
+pub struct RecordView<'a> {
+    pub agent: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub quality: &'a str,
+    pub usage_conflict: bool,
+    pub input_uncached: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub reasoning: Option<f64>,
+    pub request_input_tokens: Option<f64>,
+    pub cache_write_1h: Option<i64>,
+    pub service_tier: Option<&'a str>,
+}
+
+impl<'a> RecordView<'a> {
+    pub fn from_value(record: &'a Value) -> Self {
+        Self {
+            agent: record.get("agent").and_then(Value::as_str).unwrap_or(""),
+            provider: record.get("provider").and_then(Value::as_str).unwrap_or(""),
+            model: record.get("model").and_then(Value::as_str).unwrap_or(""),
+            quality: record.get("quality").and_then(Value::as_str).unwrap_or(""),
+            usage_conflict: record.get("usageConflict").map(crate::normalize::truthy).unwrap_or(false),
+            input_uncached: num(record, "inputUncached"),
+            output: num(record, "output"),
+            cache_read: num(record, "cacheRead"),
+            cache_write: num(record, "cacheWrite"),
+            reasoning: num(record, "reasoning"),
+            request_input_tokens: num(record, "requestInputTokens"),
+            cache_write_1h: record.get("cacheWrite1h").and_then(Value::as_i64),
+            service_tier: record.get("serviceTier").and_then(Value::as_str),
+        }
+    }
+
+    pub fn from_compact(r: &'a crate::ledger_db::CompactRecord) -> Self {
+        Self {
+            agent: &r.agent,
+            provider: &r.provider,
+            model: &r.model,
+            quality: &r.quality,
+            usage_conflict: r.usage_conflict,
+            input_uncached: r.input_uncached,
+            output: r.output,
+            cache_read: r.cache_read,
+            cache_write: r.cache_write,
+            reasoning: r.reasoning,
+            request_input_tokens: r.request_input_tokens,
+            cache_write_1h: r.cache_write_1h,
+            service_tier: r.service_tier.as_deref(),
+        }
+    }
+
+    #[inline]
+    fn field_count(&self, field: &str) -> Option<f64> {
+        match field {
+            "inputUncached" => self.input_uncached,
+            "output" => self.output,
+            "cacheRead" => self.cache_read,
+            "cacheWrite" => self.cache_write,
+            "reasoning" => self.reasoning,
+            _ => None,
+        }
+    }
+}
+
+fn quality_cause_view(record: &RecordView<'_>) -> String {
+    if record.usage_conflict {
         return "conflict".to_string();
     }
-    let quality = record.get("quality").and_then(|v| v.as_str()).unwrap_or("");
-    if quality != "partial" {
-        return if quality.is_empty() { "partial".to_string() } else { quality.to_string() };
+    if record.quality != "partial" {
+        return if record.quality.is_empty() { "partial".to_string() } else { record.quality.to_string() };
     }
-    for field in ["inputUncached", "output", "reasoning"] {
-        if record.get(field).map(|v| v.is_null()).unwrap_or(true) {
-            return format!("missing-{field}");
-        }
+    if record.input_uncached.is_none() {
+        return "missing-inputUncached".to_string();
+    }
+    if record.output.is_none() {
+        return "missing-output".to_string();
+    }
+    if record.reasoning.is_none() {
+        return "missing-reasoning".to_string();
     }
     "partial".to_string()
 }
@@ -153,7 +224,7 @@ fn service_tier_base_model(model: Option<&str>) -> String {
     strip_date_suffix(tail).to_string()
 }
 
-pub fn cache_write_1h_rate(record: &Value, rates: &Value, is_manual: bool) -> Option<f64> {
+pub fn cache_write_1h_rate_view(record: &RecordView<'_>, rates: &Value, is_manual: bool) -> Option<f64> {
     if is_manual {
         return rate_number(rates.get("cacheWrite"));
     }
@@ -167,10 +238,8 @@ pub fn cache_write_1h_rate(record: &Value, rates: &Value, is_manual: bool) -> Op
         .get("billingProvider")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| record.get("provider").and_then(|v| v.as_str()))
-        .unwrap_or("");
-    let model = record.get("model").and_then(|v| v.as_str()).unwrap_or("");
-    let is_claude = model.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("claude-"));
+        .unwrap_or(record.provider);
+    let is_claude = record.model.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("claude-"));
     if vendor == "anthropic" || is_claude {
         if let Some(inp) = rate_number(rates.get("inputUncached")) {
             return Some(inp * 2.0);
@@ -179,14 +248,18 @@ pub fn cache_write_1h_rate(record: &Value, rates: &Value, is_manual: bool) -> Op
     rate_number(rates.get("cacheWrite"))
 }
 
-pub fn service_tier_multiplier(record: &Value, rates: Option<&Value>, is_manual: bool) -> f64 {
+pub fn cache_write_1h_rate(record: &Value, rates: &Value, is_manual: bool) -> Option<f64> {
+    cache_write_1h_rate_view(&RecordView::from_value(record), rates, is_manual)
+}
+
+pub fn service_tier_multiplier_view(record: &RecordView<'_>, rates: Option<&Value>, is_manual: bool) -> f64 {
     if is_manual {
         return 1.0;
     }
-    let Some(tier) = record.get("serviceTier").and_then(|v| v.as_str()).filter(|s| !s.is_empty() && *s != "standard") else {
+    let Some(tier) = record.service_tier.filter(|s| !s.is_empty() && *s != "standard") else {
         return 1.0;
     };
-    let base = service_tier_base_model(record.get("model").and_then(|v| v.as_str()));
+    let base = service_tier_base_model(if record.model.is_empty() { None } else { Some(record.model) });
     let tiers = &crate::model_rules::rules().service_tier_multipliers;
     match tier {
         "fast" => {
@@ -227,11 +300,15 @@ pub fn service_tier_multiplier(record: &Value, rates: Option<&Value>, is_manual:
     }
 }
 
-pub fn effective_rates(record: &Value, rates: &Value, is_manual: bool) -> Value {
+pub fn service_tier_multiplier(record: &Value, rates: Option<&Value>, is_manual: bool) -> f64 {
+    service_tier_multiplier_view(&RecordView::from_value(record), rates, is_manual)
+}
+
+pub fn effective_rates_view(record: &RecordView<'_>, rates: &Value, is_manual: bool) -> Value {
     if is_manual {
         return rates.clone();
     }
-    let request_input = num(record, "requestInputTokens");
+    let request_input = record.request_input_tokens;
     let tiers = rates.get("contextTiers").and_then(|v| v.as_array());
     if let Some(tiers) = tiers.filter(|t| !t.is_empty()) {
         if let Some(request) = request_input {
@@ -250,32 +327,40 @@ pub fn effective_rates(record: &Value, rates: &Value, is_manual: bool) -> Value 
     rates.clone()
 }
 
-fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) -> Eval {
-    let key = format!("{}/{}", record.get("provider").and_then(|v| v.as_str()).unwrap_or(""), record.get("model").and_then(|v| v.as_str()).unwrap_or(""));
-    let manual = overrides.get(&key).filter(|v| crate::normalize::truthy(v));
-    let rates = resolved
-        .or(manual)
-        .or_else(|| catalog().get("models").and_then(|m| m.get(&key)));
+pub fn effective_rates(record: &Value, rates: &Value, is_manual: bool) -> Value {
+    effective_rates_view(&RecordView::from_value(record), rates, is_manual)
+}
+
+fn evaluate_base_view(record: &RecordView<'_>, overrides: &Value, resolved: Option<&Value>) -> Eval {
+    let manual = if overrides.as_object().is_some_and(|m| !m.is_empty()) {
+        let key = format!("{}/{}", record.provider, record.model);
+        overrides.get(&key).filter(|v| crate::normalize::truthy(v))
+    } else {
+        None
+    };
+    let rates = resolved.or(manual).or_else(|| {
+        let key = format!("{}/{}", record.provider, record.model);
+        catalog().get("models").and_then(|m| m.get(&key))
+    });
     let Some(rates) = rates else { return unpriced("model-unpriced") };
     let is_manual = manual.is_some() || rates.get("provenance").and_then(|v| v.as_str()) == Some("manual");
     let provenance = rates.get("provenance").and_then(|v| v.as_str()).unwrap_or("");
     if manual.is_none() && UNVERIFIED.contains(&provenance) {
         return unpriced("price-unverified");
     }
-    let quality = record.get("quality").and_then(|v| v.as_str()).unwrap_or("");
-    if quality != "measured" || record.get("usageConflict").map(crate::normalize::truthy).unwrap_or(false) {
-        return incomplete(&quality_cause(record));
+    if record.quality != "measured" || record.usage_conflict {
+        return incomplete(&quality_cause_view(record));
     }
-    let tiers: Vec<Value> = if is_manual {
-        Vec::new()
+    let tiers_slice = if is_manual {
+        None
     } else {
-        rates.get("contextTiers").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        rates.get("contextTiers").and_then(|v| v.as_array()).filter(|t| !t.is_empty())
     };
-    let request_input = num(record, "requestInputTokens");
-    if !tiers.is_empty() {
+    let request_input = record.request_input_tokens;
+    if let Some(tiers) = tiers_slice {
         if let Some(request) = request_input {
             if let Some(tier) = tiers.iter().rev().find(|t| t.get("threshold").and_then(|v| v.as_f64()).map(|threshold| request > threshold).unwrap_or(false)) {
-                let value = evaluate_base(record, overrides, Some(&merged_rates(rates, tier.get("rates").unwrap_or(&Value::Null), true)));
+                let value = evaluate_base_view(record, overrides, Some(&merged_rates(rates, tier.get("rates").unwrap_or(&Value::Null), true)));
                 return Eval { reason: if value.reason == "exact" { "long-context".to_string() } else { value.reason }, ..value };
             }
         }
@@ -289,22 +374,19 @@ fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) ->
         && rate_number(rates.get("cacheRead")).unwrap_or(0.0) == 0.0
         && rate_number(rates.get("cacheWrite")).unwrap_or(0.0) == 0.0;
     for field in FIELDS {
-        let mut count = num(record, field);
+        let mut count = record.field_count(field);
         let mut rate = rate_number(rates.get(field));
         if free_model && (field == "cacheRead" || field == "cacheWrite") && rate.is_none() {
             rate = Some(0.0);
         }
         if count.is_none() {
             let billing_provider = rates.get("billingProvider").and_then(|v| v.as_str()).unwrap_or("");
-            let provider = record.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-            let model = record.get("model").and_then(|v| v.as_str()).unwrap_or("");
             let write_free = ["openai", "deepseek", "google"].contains(&billing_provider)
-                || ["openai", "deepseek", "google"].contains(&provider)
-                || model.contains("deepseek")
-                || model.contains("gemini");
-            let agent = record.get("agent").and_then(|v| v.as_str()).unwrap_or("");
-            let write_in_input = (agent == "codex" && write_free)
-                || (agent == "antigravity" && (write_free || billing_provider == "anthropic" || provider == "anthropic"));
+                || ["openai", "deepseek", "google"].contains(&record.provider)
+                || record.model.contains("deepseek")
+                || record.model.contains("gemini");
+            let write_in_input = (record.agent == "codex" && write_free)
+                || (record.agent == "antigravity" && (write_free || billing_provider == "anthropic" || record.provider == "anthropic"));
             if field == "cacheWrite" && rate == Some(0.0) {
                 count = Some(0.0);
             } else if field == "cacheWrite" && write_in_input {
@@ -332,9 +414,8 @@ fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) ->
         if field == "output" {
             if let Some(reasoning_rate) = reasoning_rate {
                 if rate != Some(reasoning_rate) {
-                    // JS coerces a null output rate to 0 inside these expressions.
                     let rate = rate.unwrap_or(0.0);
-                    match num(record, "reasoning") {
+                    match record.reasoning {
                         None => {
                             lower += count * rate.min(reasoning_rate);
                             upper += count * rate.max(reasoning_rate);
@@ -353,10 +434,10 @@ fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) ->
             }
         }
         if field == "cacheWrite" && count > 0.0 {
-            if let Some(write_1h_raw) = record.get("cacheWrite1h").and_then(|v| v.as_i64()).filter(|&v| v > 0) {
+            if let Some(write_1h_raw) = record.cache_write_1h.filter(|&v| v > 0) {
                 let write_1h = count.min(write_1h_raw as f64);
                 let write_5m = count - write_1h;
-                let Some(rate_1h) = cache_write_1h_rate(record, rates, is_manual) else {
+                let Some(rate_1h) = cache_write_1h_rate_view(record, rates, is_manual) else {
                     return unpriced("rate-missing");
                 };
                 let cost = write_5m * rate.unwrap_or(0.0) + write_1h * rate_1h;
@@ -369,36 +450,38 @@ fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) ->
         upper += count * rate.unwrap_or(0.0);
     }
     if bounded {
-        let difference = num(record, "inputUncached").unwrap_or(0.0) * (rate_number(rates.get("cacheWrite")).unwrap_or(0.0) - rate_number(rates.get("inputUncached")).unwrap_or(0.0));
+        let difference = record.input_uncached.unwrap_or(0.0) * (rate_number(rates.get("cacheWrite")).unwrap_or(0.0) - rate_number(rates.get("inputUncached")).unwrap_or(0.0));
         if difference > 0.0 {
             upper += difference;
         }
     }
-    if !tiers.is_empty() && request_input.is_none() {
-        let estimates: Vec<Eval> = tiers
-            .iter()
-            .map(|t| evaluate_base(record, overrides, Some(&merged_rates(rates, t.get("rates").unwrap_or(&Value::Null), true))))
-            .collect();
-        if estimates.iter().any(|v| v.lower.is_none()) {
-            return unpriced("rate-missing");
+    if let Some(tiers) = tiers_slice {
+        if request_input.is_none() {
+            let estimates: Vec<Eval> = tiers
+                .iter()
+                .map(|t| evaluate_base_view(record, overrides, Some(&merged_rates(rates, t.get("rates").unwrap_or(&Value::Null), true))))
+                .collect();
+            if estimates.iter().any(|v| v.lower.is_none()) {
+                return unpriced("rate-missing");
+            }
+            let mut low = lower;
+            let mut high = upper;
+            for estimate in &estimates {
+                low = low.min(estimate.lower.unwrap());
+                high = high.max(estimate.upper.unwrap());
+            }
+            return Eval { reason: "context-unreported".to_string(), lower: Some(low), upper: Some(high), cause: None };
         }
-        let mut low = lower;
-        let mut high = upper;
-        for estimate in &estimates {
-            low = low.min(estimate.lower.unwrap());
-            high = high.max(estimate.upper.unwrap());
-        }
-        return Eval { reason: "context-unreported".to_string(), lower: Some(low), upper: Some(high), cause: None };
     }
-    let long = if is_manual || !tiers.is_empty() { None } else { rates.get("longContext").filter(|v| v.is_object()) };
+    let long = if is_manual || tiers_slice.is_some() { None } else { rates.get("longContext").filter(|v| v.is_object()) };
     if let Some(long) = long {
         let threshold = rate_number(rates.get("longContextThreshold")).filter(|t| *t != 0.0).unwrap_or(272_000.0);
         if request_input.map(|r| r > threshold).unwrap_or(false) {
-            let old = evaluate_base(record, overrides, Some(&merged_rates(rates, long, true)));
+            let old = evaluate_base_view(record, overrides, Some(&merged_rates(rates, long, true)));
             return Eval { reason: if old.reason == "exact" { "long-context".to_string() } else { old.reason }, ..old };
         }
         if request_input.is_none() {
-            let high = evaluate_base(record, overrides, Some(&merged_rates(rates, long, true)));
+            let high = evaluate_base_view(record, overrides, Some(&merged_rates(rates, long, true)));
             if high.lower.is_none() {
                 return high;
             }
@@ -423,22 +506,23 @@ fn evaluate_base(record: &Value, overrides: &Value, resolved: Option<&Value>) ->
     }
 }
 
-pub fn evaluate(record: &Value, overrides: &Value, resolved: Option<&Value>) -> Eval {
-    let result = evaluate_base(record, overrides, resolved);
+pub fn evaluate_view(record: &RecordView<'_>, overrides: &Value, resolved: Option<&Value>) -> Eval {
+    let result = evaluate_base_view(record, overrides, resolved);
     if result.lower.is_none() {
         return result;
     }
-    let key = format!(
-        "{}/{}",
-        record.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
-        record.get("model").and_then(|v| v.as_str()).unwrap_or("")
-    );
-    let manual = overrides.get(&key).filter(|v| crate::normalize::truthy(v));
-    let rates = resolved
-        .or(manual)
-        .or_else(|| catalog().get("models").and_then(|m| m.get(&key)));
+    let manual = if overrides.as_object().is_some_and(|m| !m.is_empty()) {
+        let key = format!("{}/{}", record.provider, record.model);
+        overrides.get(&key).filter(|v| crate::normalize::truthy(v))
+    } else {
+        None
+    };
+    let rates = resolved.or(manual).or_else(|| {
+        let key = format!("{}/{}", record.provider, record.model);
+        catalog().get("models").and_then(|m| m.get(&key))
+    });
     let is_manual = manual.is_some() || rates.and_then(|r| r.get("provenance")).and_then(|v| v.as_str()) == Some("manual");
-    let mult = service_tier_multiplier(record, rates, is_manual);
+    let mult = service_tier_multiplier_view(record, rates, is_manual);
     if mult == 1.0 {
         return result;
     }
@@ -449,20 +533,24 @@ pub fn evaluate(record: &Value, overrides: &Value, resolved: Option<&Value>) -> 
     }
 }
 
-pub fn lower_bound(record: &Value, rates: &Value) -> Option<f64> {
+pub fn evaluate(record: &Value, overrides: &Value, resolved: Option<&Value>) -> Eval {
+    evaluate_view(&RecordView::from_value(record), overrides, resolved)
+}
+
+pub fn lower_bound_view(record: &RecordView<'_>, rates: &Value) -> Option<f64> {
     let mut total = 0.0;
     let mut any = false;
     let is_manual = rates.get("provenance").and_then(|v| v.as_str()) == Some("manual");
     for field in FIELDS {
-        let count = num(record, field);
+        let count = record.field_count(field);
         let rate = rate_number(rates.get(field));
         if field == "cacheWrite" {
             if let (Some(count), Some(rate)) = (count, rate) {
                 if count > 0.0 {
-                    if let Some(write_1h_raw) = record.get("cacheWrite1h").and_then(|v| v.as_i64()).filter(|&v| v > 0) {
+                    if let Some(write_1h_raw) = record.cache_write_1h.filter(|&v| v > 0) {
                         let write_1h = count.min(write_1h_raw as f64);
                         let write_5m = count - write_1h;
-                        let rate_1h = cache_write_1h_rate(record, rates, is_manual).unwrap_or(rate);
+                        let rate_1h = cache_write_1h_rate_view(record, rates, is_manual).unwrap_or(rate);
                         total += write_5m * rate + write_1h * rate_1h;
                         any = true;
                         continue;
@@ -480,7 +568,11 @@ pub fn lower_bound(record: &Value, rates: &Value) -> Option<f64> {
     if !any {
         return None;
     }
-    Some(total * service_tier_multiplier(record, Some(rates), is_manual))
+    Some(total * service_tier_multiplier_view(record, Some(rates), is_manual))
+}
+
+pub fn lower_bound(record: &Value, rates: &Value) -> Option<f64> {
+    lower_bound_view(&RecordView::from_value(record), rates)
 }
 
 pub fn price(record: &Value, overrides: &Value) -> Option<f64> {

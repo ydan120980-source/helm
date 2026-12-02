@@ -1,5 +1,6 @@
 use crate::js_json::stringify;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 const INVALID: &str = "INVALID_USAGE_TRANSPORT";
 const DIMENSIONS: [&str; 5] = ["date", "agent", "entry", "provider", "model"];
@@ -41,87 +42,129 @@ fn vector_to_map(keys: &[Value], vector: &Value) -> Value {
 }
 
 pub fn pack_rows(rows: &[Value]) -> Value {
-    let columns: Vec<String> = rows.first().and_then(|r| r.as_object()).map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    let mut layouts: Vec<Value> = Vec::new();
+    let columns: Vec<String> = rows
+        .first()
+        .and_then(|r| r.as_object())
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let row_count = rows.len();
+    let mut layouts: Vec<Value> = Vec::with_capacity(columns.len());
+    enum ColPacked {
+        None,
+        Dict(Vec<usize>),
+        MapDict(Vec<Option<usize>>),
+        MapRaw { keys: Vec<String> },
+    }
+    let mut col_packed: Vec<ColPacked> = Vec::with_capacity(columns.len());
     for key in &columns {
         if DIMENSIONS.contains(&key.as_str()) {
             let mut values: Vec<Value> = Vec::new();
+            let mut str_lookup: HashMap<&str, usize> = HashMap::new();
+            let mut other_lookup: HashMap<String, usize> = HashMap::new();
+            let mut indices: Vec<usize> = Vec::with_capacity(row_count);
             for row in rows {
-                let v = row.get(key).cloned().unwrap_or(Value::Null);
-                if !values.contains(&v) {
-                    values.push(v);
-                }
+                let v = row.get(key).unwrap_or(&Value::Null);
+                let idx = if let Some(s) = v.as_str() {
+                    if let Some(&i) = str_lookup.get(s) {
+                        i
+                    } else {
+                        let i = values.len();
+                        str_lookup.insert(s, i);
+                        values.push(v.clone());
+                        i
+                    }
+                } else {
+                    let sig = stringify(v);
+                    if let Some(&i) = other_lookup.get(&sig) {
+                        i
+                    } else {
+                        let i = values.len();
+                        other_lookup.insert(sig, i);
+                        values.push(v.clone());
+                        i
+                    }
+                };
+                indices.push(idx);
             }
             layouts.push(json!({"kind": "dictionary", "values": values}));
+            col_packed.push(ColPacked::Dict(indices));
         } else if MAPS.contains(&key.as_str()) {
             let mut keys: Vec<String> = Vec::new();
+            let mut key_seen: HashMap<&str, ()> = HashMap::new();
             for row in rows {
                 if let Some(map) = row.get(key).and_then(|v| v.as_object()) {
                     for name in map.keys() {
-                        if !keys.contains(name) {
+                        if !key_seen.contains_key(name.as_str()) {
+                            key_seen.insert(name.as_str(), ());
                             keys.push(name.clone());
                         }
                     }
                 }
             }
             let mut values: Vec<Value> = Vec::new();
-            let mut seen: Vec<String> = Vec::new();
+            let mut lookup: HashMap<String, usize> = HashMap::new();
+            let mut indices: Vec<Option<usize>> = Vec::with_capacity(row_count);
             let mut overflow = false;
             for row in rows {
                 let cell = row.get(key);
-                if cell == Some(&Value::Null) {
+                if cell.is_none() || cell == Some(&Value::Null) {
+                    indices.push(None);
                     continue;
                 }
                 let vector = vector_of(cell, &keys);
-                let signature = stringify(&Value::Array(vector.clone()));
-                if !seen.contains(&signature) {
-                    seen.push(signature);
-                    values.push(Value::Array(vector));
+                let arr = Value::Array(vector);
+                let signature = stringify(&arr);
+                let idx = if let Some(&i) = lookup.get(&signature) {
+                    i
+                } else {
+                    let i = values.len();
+                    lookup.insert(signature, i);
+                    values.push(arr);
                     if values.len() > 128 {
                         overflow = true;
                         break;
                     }
-                }
+                    i
+                };
+                indices.push(Some(idx));
             }
             if overflow {
                 layouts.push(json!({"kind": "map", "keys": keys}));
+                col_packed.push(ColPacked::MapRaw { keys });
             } else {
                 layouts.push(json!({"kind": "map", "keys": keys, "values": values}));
+                col_packed.push(ColPacked::MapDict(indices));
             }
         } else {
             layouts.push(Value::Null);
+            col_packed.push(ColPacked::None);
         }
     }
     let packed_rows: Vec<Value> = rows
         .iter()
-        .map(|row| {
-            Value::Array(
-                columns
-                    .iter()
-                    .enumerate()
-                    .map(|(i, key)| {
-                        let layout = &layouts[i];
-                        let v = row.get(key).cloned().unwrap_or(Value::Null);
-                        let kind = layout.get("kind").and_then(|k| k.as_str());
-                        if kind == Some("dictionary") {
-                            let values = layout.get("values").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-                            json!(values.iter().position(|x| *x == v))
-                        } else if kind == Some("map") && !v.is_null() {
-                            let keys: Vec<String> = layout.get("keys").and_then(|x| x.as_array()).cloned().unwrap_or_default().iter().map(|k| k.as_str().unwrap_or_default().to_string()).collect();
-                            let vector = vector_of(Some(&v), &keys);
-                            match layout.get("values").and_then(|x| x.as_array()) {
-                                Some(values) => {
-                                    let signature = stringify(&Value::Array(vector.clone()));
-                                    json!(values.iter().position(|x| stringify(x) == signature))
-                                }
-                                None => Value::Array(vector),
-                            }
+        .enumerate()
+        .map(|(row_idx, row)| {
+            let mut cells = Vec::with_capacity(columns.len());
+            for (col_idx, key) in columns.iter().enumerate() {
+                let cell = match &col_packed[col_idx] {
+                    ColPacked::Dict(indices) => json!(indices[row_idx]),
+                    ColPacked::MapDict(indices) => match indices[row_idx] {
+                        Some(idx) => json!(idx),
+                        None => Value::Null,
+                    },
+                    ColPacked::MapRaw { keys } => {
+                        let v = row.get(key).unwrap_or(&Value::Null);
+                        if v.is_null() {
+                            Value::Null
                         } else {
-                            v
+                            Value::Array(vector_of(Some(v), keys))
                         }
-                    })
-                    .collect(),
-            )
+                    }
+                    ColPacked::None => row.get(key).cloned().unwrap_or(Value::Null),
+                };
+                cells.push(cell);
+            }
+            Value::Array(cells)
         })
         .collect();
     json!({"columns": columns, "layouts": layouts, "rows": packed_rows})
@@ -180,16 +223,22 @@ pub fn unpack_rows(packed: &Value) -> Result<Vec<Value>, String> {
 }
 
 pub fn pack(snapshot: &Value) -> Value {
-    let mut header = snapshot.as_object().cloned().unwrap_or_default();
-    header.remove("daily");
-    header.remove("hourly");
-    let daily = snapshot.get("daily").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let hourly = snapshot.get("hourly").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut header = Map::new();
+    if let Some(obj) = snapshot.as_object() {
+        for (k, v) in obj {
+            if k != "daily" && k != "hourly" {
+                header.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let empty: &[Value] = &[];
+    let daily = snapshot.get("daily").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(empty);
+    let hourly = snapshot.get("hourly").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(empty);
     json!({
         "codec": "LocalUsageColumnsV1",
         "header": header,
-        "daily": pack_rows(&daily),
-        "hourly": pack_rows(&hourly)
+        "daily": pack_rows(daily),
+        "hourly": pack_rows(hourly)
     })
 }
 

@@ -1,35 +1,39 @@
-// The ledger owner: startup recovery, collection transactions, snapshot
-// projection, the pricing surface and the workbench views. Session-list and
-// transcript reading land in M2.
+// The ledger owner: startup recovery, SQLite-backed collection transactions,
+// cached/incremental snapshot projection, indexed request-log & pricing queries,
+// and workbench views.
+use crate::agent_catalog;
+use crate::aggregate::BucketAcc;
 use crate::batch1_sources::copilot_intervals;
-use crate::extended_sources::csv_identity;
 use crate::js_json::{stringify, write_statistics};
 use crate::jsonl_adapter::valid_saved;
+use crate::ledger_db::{
+    delete_record_tx, remove_duplicate_tx, set_duplicate_tx, set_meta_tx, upsert_record_tx,
+    upsert_session_tx, upsert_status_tx, CompactRecord, LedgerDb, DB_FILE, LEGACY_JSON_FILE,
+};
 use crate::ledger_view::reconcile;
 use crate::model_aliases;
-use crate::normalize::{digest, parse_ts_ms};
-use serde::Serialize;
+use crate::normalize::parse_ts_ms;
 use crate::operation_metrics::OperationMetrics;
 use crate::pathx as path;
 use crate::policy::{local_path, sources};
 use crate::pricing::{self, evaluate, is_identifier, validate, Eval, FIELDS};
 use crate::pricing_labels::FIXABLE;
 use crate::runtime_catalog;
-use crate::agent_catalog;
 use crate::sessions::resume_command;
 use crate::source_scope as scope;
 use crate::sources::Scan;
 use crate::store_io::{atomic, load, quarantine_file, Recovery};
 use crate::time::{iso_from_ms, now_ms};
-use crate::usage_math::local_day;
-use crate::usage_projection::{project_usage_with_calendar, Calendar, FullEstimate, ProjectionOptions};
-use crate::usage_projection_incremental::{project_incremental, Prior};
+use crate::usage_math::{local_day, local_day_range_ms};
+use crate::usage_projection::{assemble_snapshot, semantics, Calendar};
 use crate::usage_snapshot::{keep_identity, select_usage_snapshot, CONFLICT};
 use crate::valuation::{self, Pricing};
 use crate::workbench;
+use indexmap::IndexMap;
+use rusqlite::OptionalExtension;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -44,21 +48,49 @@ pub(crate) fn uuid_v4() -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 fn fresh_state() -> Value {
-    let salt: String = rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect();
-    json!({"version": 1, "deviceId": uuid_v4(), "salt": salt, "sequence": 0, "records": {}, "statuses": {}})
+    let salt: String = rand::random::<[u8; 32]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    json!({
+        "version": 1,
+        "deviceId": uuid_v4(),
+        "salt": salt,
+        "sequence": 0,
+        "updatedAt": null,
+        "records": {},
+        "duplicateIds": {},
+        "sessions": {},
+        "statuses": {}
+    })
 }
 
 fn valid_state(state: &Value) -> bool {
     state.get("version").and_then(|v| v.as_i64()) == Some(1)
-        && state.get("deviceId").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+        && state
+            .get("deviceId")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
         && state.get("salt").map(|v| v.is_string()).unwrap_or(false)
         && state.get("records").map(|v| v.is_object()).unwrap_or(false)
         && state.get("statuses").map(|v| v.is_object()).unwrap_or(false)
-        && state.get("sequence").and_then(|v| v.as_i64()).map(|s| s.abs() <= 9_007_199_254_740_991).unwrap_or(false)
+        && state
+            .get("sequence")
+            .and_then(|v| v.as_i64())
+            .map(|s| s.abs() <= 9_007_199_254_740_991)
+            .unwrap_or(false)
         && valid_saved(state.get("customSources"))
 }
 
@@ -69,7 +101,11 @@ fn recovery_value(recovery: &Recovery) -> Value {
 fn sha256_text(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
-    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[path = "codex_maintenance.rs"]
@@ -80,17 +116,94 @@ fn default_billing() -> Value {
     json!({"autoSync": true, "defaults": {}, "mappings": {}})
 }
 
-fn checked_catalog(billing: &Value, overrides: &Value, previous: &Value, catalog: &Value) -> Result<(Value, Value), String> {
+fn checked_catalog(
+    billing: &Value,
+    overrides: &Value,
+    previous: &Value,
+    catalog: &Value,
+) -> Result<(Value, Value), String> {
     let verified = runtime_catalog::verify(catalog)?;
     let models = runtime_catalog::merged(Some(&verified));
     valuation::check_price_references(billing, (overrides, previous), (overrides, &models))?;
     Ok((verified, models))
 }
 
+fn durable_status_signature(status: Option<&Value>) -> String {
+    let Some(obj) = status.and_then(Value::as_object) else {
+        return String::new();
+    };
+    let mut durable = obj.clone();
+    durable.remove("lastAttempt");
+    durable.remove("lastSuccess");
+    durable.remove("durationMs");
+    stringify(&Value::Object(durable))
+}
+
+fn is_stale_workbuddy_pair(old: &Value, record: &Value) -> bool {
+    !truthy(record.get("usageConflict"))
+        && old.get("agent").and_then(Value::as_str) == Some("workbuddy")
+        && old.get("totalTokens") == record.get("totalTokens")
+        && (truthy(old.get("usageConflict"))
+            || old.get("quality").and_then(Value::as_str) == Some("invalid-reasoning")
+            || (old.get("cacheRead").and_then(Value::as_i64) == Some(0)
+                && record
+                    .get("cacheRead")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|c| c > 0)
+                && old.get("inputUncached").and_then(Value::as_i64)
+                    == record
+                        .get("inputUncached")
+                        .and_then(Value::as_i64)
+                        .and_then(|iu| {
+                            record
+                                .get("cacheRead")
+                                .and_then(Value::as_i64)
+                                .map(|cr| iu + cr)
+                        })))
+}
+
 #[derive(Clone)]
+struct DirtyBucket {
+    ts_ms: Option<i64>,
+    agent: String,
+    entry: String,
+    provider: String,
+    model: String,
+}
+
+impl DirtyBucket {
+    fn from_value(record: &Value) -> Self {
+        Self {
+            ts_ms: parse_ts_ms(record.get("timestamp")),
+            agent: record
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            entry: record
+                .get("entry")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            provider: record
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            model: record
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        }
+    }
+}
+
 pub struct Store {
     pub dir: String,
     pub recovered: Vec<Recovery>,
+    /// Lightweight ledger metadata (`version`, `deviceId`, `salt`, `sequence`, `updatedAt`,
+    /// `statuses`, `customSources`). Records, duplicates and sessions live in `db` (`statistics.db`).
     pub state: Value,
     pub defaults: Value,
     pub settings: Value,
@@ -104,32 +217,23 @@ pub struct Store {
     pub model_catalog: Value,
     pub model_catalog_hash: String,
     pub persisted_digest: Option<String>,
+    overrides_hash: String,
+    billing_hash: String,
+    db: LedgerDb,
+    next_seq_order: i64,
     metrics: OperationMetrics,
     snapshot_cache: Option<Value>,
-    projection_basis: Option<(i64, String, String)>,
+    projection_basis: Option<(i64, String, String, String)>,
     projection_calendar: Option<Calendar>,
-    collection_previous: Option<(Value, Value)>,
     pricing_core: Option<(String, Pricing)>,
-    staging: bool,
-    writes: Vec<(String, Option<Value>)>,
 }
 
 #[derive(Clone)]
 pub struct WorkbenchCache {
-    snapshot: String,
+    snapshot_key: String,
     settings: String,
     scope: String,
     views: Map<String, Value>,
-}
-
-pub struct Batch {
-    draft: Store,
-    writes: Vec<(String, Option<Value>)>,
-    ledger: String,
-    digest: String,
-    changed: bool,
-    scan: Option<Scan>,
-    snapshot: Option<Value>,
 }
 
 fn refresh_interval_ms(value: &Value) -> Option<u64> {
@@ -141,141 +245,207 @@ fn refresh_interval_ms(value: &Value) -> Option<u64> {
 
 impl Store {
     pub fn new(dir: &str, defaults: &Value) -> Result<Store, String> {
-        let mut store = Store {
-            dir: dir.to_string(),
-            recovered: Vec::new(),
-            state: Value::Null,
-            defaults: defaults.clone(),
-            settings: json!({}),
-            validation: json!({}),
-            overrides: json!({}),
-            billing: json!({}),
-            workbench_settings: workbench::empty_settings(),
-            workbench_cache: None,
-            remote_catalog: None,
-            downloaded_catalog: false,
-            model_catalog: json!({}),
-            model_catalog_hash: String::new(),
-            persisted_digest: None,
-            metrics: OperationMetrics::new(&["clone", "digest", "persist", "projection"], &["snapshotHit", "initial", "ledger", "timezone", "day", "invalidated"]),
-            snapshot_cache: None,
-            projection_basis: None,
-            projection_calendar: None,
-            collection_previous: None,
-            pricing_core: None,
-            staging: false,
-            writes: Vec::new(),
+        let mut recovered = Vec::new();
+        Self::check_roots_for_dir(dir, defaults)?;
+
+        let saved = load(
+            Path::new(&path::join(&[dir, "preferences.json"])),
+            json!({"enabled": true}),
+            Some(&mut recovered),
+            false,
+        )?;
+        let saved = if saved.is_object() {
+            saved
+        } else {
+            json!({"enabled": true})
         };
-        store.check_roots(defaults)?;
-        let statistics = path::join(&[dir, "statistics.json"]);
-        store.state = load(Path::new(&statistics), fresh_state(), Some(&mut store.recovered), true)?;
-        let saved = load(Path::new(&path::join(&[dir, "preferences.json"])), json!({"enabled": true}), Some(&mut store.recovered), false)?;
-        let saved = if saved.is_object() { saved } else { json!({"enabled": true}) };
         let saved_roots = saved.get("roots").cloned();
         let saved_scope = saved.get("sources").cloned();
-        let mut settings = saved.as_object().cloned().unwrap_or_default();
-        settings.remove("roots");
-        settings.remove("sources");
-        let sources_scope = scope::sanitize(saved_scope.as_ref()).or_else(|| scope::migrate(saved_roots.as_ref(), defaults)).unwrap_or_else(scope::empty);
-        settings.insert("sources".into(), sources_scope);
-        store.settings = Value::Object(settings);
-        store.check_roots(&store.source_roots())?;
-        store.validation = load(Path::new(&path::join(&[dir, "validation.json"])), json!({}), Some(&mut store.recovered), false)?;
-        store.overrides = load(Path::new(&path::join(&[dir, "pricing.json"])), json!({}), Some(&mut store.recovered), false)?;
-        store.billing = load(Path::new(&path::join(&[dir, "billing.json"])), default_billing(), Some(&mut store.recovered), false)?;
+        let mut settings_map = saved.as_object().cloned().unwrap_or_default();
+        settings_map.remove("roots");
+        settings_map.remove("sources");
+        let sources_scope = scope::sanitize(saved_scope.as_ref())
+            .or_else(|| scope::migrate(saved_roots.as_ref(), defaults))
+            .unwrap_or_else(scope::empty);
+        settings_map.insert("sources".into(), sources_scope);
+        let settings = Value::Object(settings_map);
+        Self::check_roots_for_dir(dir, &scope::effective(&settings["sources"], defaults))?;
+
+        let validation = load(
+            Path::new(&path::join(&[dir, "validation.json"])),
+            json!({}),
+            Some(&mut recovered),
+            false,
+        )?;
+        let overrides = load(
+            Path::new(&path::join(&[dir, "pricing.json"])),
+            json!({}),
+            Some(&mut recovered),
+            false,
+        )?;
+        let billing = load(
+            Path::new(&path::join(&[dir, "billing.json"])),
+            default_billing(),
+            Some(&mut recovered),
+            false,
+        )?;
         let workbench_file = path::join(&[dir, "workbench.json"]);
-        let loaded = load(Path::new(&workbench_file), workbench::empty_settings(), Some(&mut store.recovered), false)?;
-        match workbench::settings(&loaded) {
-            Ok(settings) => store.workbench_settings = settings,
+        let loaded_wb = load(
+            Path::new(&workbench_file),
+            workbench::empty_settings(),
+            Some(&mut recovered),
+            false,
+        )?;
+        let workbench_settings = match workbench::settings(&loaded_wb) {
+            Ok(settings) => settings,
             Err(_) => {
                 let recovery = quarantine_file(Path::new(&workbench_file), "LOCAL_STORAGE_INVALID");
                 let quarantined = recovery.quarantined.is_some();
-                store.recovered.push(recovery);
+                recovered.push(recovery);
                 if !quarantined {
                     return Err("LOCAL_STORAGE_INVALID".to_string());
                 }
-                store.workbench_settings = workbench::empty_settings();
+                workbench::empty_settings()
             }
-        }
-        let saved_catalog = load(Path::new(&path::join(&[dir, "model-pricing.json"])), Value::Null, Some(&mut store.recovered), false)?;
-        let verified = if truthy(Some(&saved_catalog)) {
-            runtime_catalog::verify(&saved_catalog)
-        } else {
-            runtime_catalog::verify(&runtime_catalog::embedded())
         };
-        match verified {
-            Ok(remote) => {
-                store.remote_catalog = Some(remote);
-                store.downloaded_catalog = truthy(Some(&saved_catalog));
-            }
-            Err(_) => {
-                store.remote_catalog = Some(runtime_catalog::verify(&runtime_catalog::embedded()).expect("embedded catalog verifies"));
-            }
-        }
-        store.model_catalog = runtime_catalog::merged(store.remote_catalog.as_ref());
-        store.model_catalog_hash = runtime_catalog::hash(&store.model_catalog);
-        if !valid_state(&store.state) {
-            let recovery = quarantine_file(Path::new(&statistics), "LOCAL_STORAGE_INVALID");
-            let quarantined = recovery.quarantined.is_some();
-            store.recovered.push(recovery);
-            if !quarantined {
-                return Err("LOCAL_STORAGE_INVALID".to_string());
-            }
-            store.state = fresh_state();
-        }
-        let needs_save = !Path::new(&statistics).exists() || store.state.get("duplicateIds").map(|v| v.is_null()).unwrap_or(true) || store.state.get("sessions").map(|v| v.is_null()).unwrap_or(true);
-        if store.state.get("duplicateIds").map(|v| v.is_null()).unwrap_or(true) {
-            store.state["duplicateIds"] = json!({});
-        }
-        if store.state.get("sessions").map(|v| v.is_null()).unwrap_or(true) {
-            store.state["sessions"] = json!({});
-        }
-        // shareSavedStrings is a V8 string-interning optimization with no
-        // observable effect; Rust values are already immutable snapshots.
-        let mut migrated = false;
-        let backup_dir = dir.to_string();
-        reconcile(
-            &mut store.state,
-            &mut |state: &Value| {
-                if !migrated {
-                    let file = path::join(&[&backup_dir, "backups", &format!("statistics-before-dedupe-{}.json", state["sequence"].as_i64().unwrap_or(0))]);
-                    let _ = atomic(Path::new(&file), state, false);
-                    migrated = true;
+        let saved_catalog = load(
+            Path::new(&path::join(&[dir, "model-pricing.json"])),
+            Value::Null,
+            Some(&mut recovered),
+            false,
+        )?;
+        let (remote_catalog, downloaded_catalog, model_catalog, model_catalog_hash) =
+            if truthy(Some(&saved_catalog)) {
+                match runtime_catalog::verify(&saved_catalog) {
+                    Ok(remote) => {
+                        let merged = runtime_catalog::merged(Some(&remote));
+                        let hash = runtime_catalog::hash(&merged);
+                        (Some(remote), true, merged, hash)
+                    }
+                    Err(_) => {
+                        let bundle = runtime_catalog::embedded_bundle();
+                        (
+                            Some(bundle.verified.clone()),
+                            false,
+                            bundle.merged.clone(),
+                            bundle.merged_hash.clone(),
+                        )
+                    }
                 }
-            },
-            &crate::policy::labels(),
-        );
-        let mut exports: HashMap<String, i64> = HashMap::new();
-        let ids: Vec<String> = store.state["records"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-        for id in ids {
-            let record = &store.state["records"][&id];
-            if record.get("agent").and_then(|v| v.as_str()) == Some("cursor") && record.get("entry").and_then(|v| v.as_str()) == Some("export") && record.get("csvIdentity").is_none() {
-                if !migrated {
-                    let file = path::join(&[dir, "backups", &format!("statistics-before-dedupe-{}.json", store.state["sequence"].as_i64().unwrap_or(0))]);
-                    let _ = atomic(Path::new(&file), &store.state, false);
-                    migrated = true;
-                }
-                let signature = csv_identity(record);
-                let occurrence = exports.get(&signature).copied().unwrap_or(0);
-                exports.insert(signature.clone(), occurrence + 1);
-                let salt = store.state["salt"].as_str().unwrap_or("").to_string();
-                store.state["records"][&id]["csvIdentity"] = json!(digest(&salt, &format!("cursor-export/2:{signature}:{occurrence}")));
-            }
-        }
-        if needs_save || migrated {
-            atomic(Path::new(&statistics), &store.state, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
-        }
-        Ok(store)
+            } else {
+                let bundle = runtime_catalog::embedded_bundle();
+                (
+                    Some(bundle.verified.clone()),
+                    false,
+                    bundle.merged.clone(),
+                    bundle.merged_hash.clone(),
+                )
+            };
+        let overrides_hash = sha256_text(&stringify(&overrides));
+        let billing_hash = sha256_text(&stringify(&billing));
+
+        // Open existing SQLite ledger, migrate legacy statistics.json via streaming,
+        // or initialize a fresh SQLite ledger atomically.
+        let dir_path = Path::new(dir);
+        let (db, meta) = if let Some(pair) = LedgerDb::open_existing(dir_path, &mut recovered)? {
+            pair
+        } else if let Some(pair) = LedgerDb::migrate_from_json(dir_path, &mut recovered)? {
+            pair
+        } else {
+            LedgerDb::create_fresh(dir_path, &fresh_state())?
+        };
+
+        Ok(Store {
+            dir: dir.to_string(),
+            recovered,
+            state: meta.state,
+            defaults: defaults.clone(),
+            settings,
+            validation,
+            overrides,
+            billing,
+            workbench_settings,
+            workbench_cache: None,
+            remote_catalog,
+            downloaded_catalog,
+            model_catalog,
+            model_catalog_hash,
+            persisted_digest: None,
+            overrides_hash,
+            billing_hash,
+            db,
+            next_seq_order: meta.next_seq_order,
+            metrics: OperationMetrics::new(
+                &["clone", "digest", "persist", "projection"],
+                &[
+                    "snapshotHit",
+                    "initial",
+                    "ledger",
+                    "timezone",
+                    "day",
+                    "invalidated",
+                ],
+            ),
+            snapshot_cache: None,
+            projection_basis: None,
+            projection_calendar: None,
+            pricing_core: None,
+        })
     }
 
-    fn check_roots(&self, selected: &Value) -> Result<(), String> {
-        let own = local_path(&self.dir)?.to_lowercase();
+    pub fn db(&self) -> &LedgerDb {
+        &self.db
+    }
+
+    pub fn db_mut(&mut self) -> &mut LedgerDb {
+        &mut self.db
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.db.active_record_count()
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.db.session_count()
+    }
+
+    pub fn has_session(&self, key: &str) -> bool {
+        self.db.has_session(key)
+    }
+
+    pub fn get_session(&self, key: &str) -> Option<Value> {
+        self.db.get_session(key)
+    }
+
+    /// Replaces records, duplicateIds, sessions, statuses, sequence or customSources in the
+    /// SQLite ledger (intended for synthetic test fixtures that previously assigned `store.state`).
+    pub fn replace_state_for_test(&mut self, patch: &Value) -> Result<(), String> {
+        let mut full = self.db.export_full_state_value(&self.state);
+        if let (Some(target), Some(obj)) = (full.as_object_mut(), patch.as_object()) {
+            for (k, v) in obj {
+                target.insert(k.clone(), v.clone());
+            }
+        }
+        self.next_seq_order = self.db.replace_all_from_state(&full)?;
+        let reloaded = self.db.reload_meta()?;
+        self.state = reloaded.state;
+        self.snapshot_cache = None;
+        self.projection_basis = None;
+        self.workbench_cache = None;
+        Ok(())
+    }
+
+    fn check_roots_for_dir(dir: &str, selected: &Value) -> Result<(), String> {
+        let own = local_path(dir)?.to_lowercase();
         if let Some(lists) = selected.as_object() {
             for list in lists.values() {
                 if let Some(items) = list.as_array() {
                     for source in items.iter().filter_map(|v| v.as_str()) {
                         let normalized = local_path(source)?.to_lowercase();
-                        if normalized == own || normalized.starts_with(&format!("{own}\\")) || own.starts_with(&format!("{normalized}\\")) {
+                        if normalized == own
+                            || normalized.starts_with(&format!("{own}\\"))
+                            || own.starts_with(&format!("{normalized}\\"))
+                        {
                             return Err("SOURCE_PRODUCT_OVERLAP".to_string());
                         }
                     }
@@ -283,6 +453,55 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    fn check_roots(&self, selected: &Value) -> Result<(), String> {
+        Self::check_roots_for_dir(&self.dir, selected)
+    }
+
+    fn price_basis_key(&self) -> String {
+        let remote_at = self
+            .remote_catalog
+            .as_ref()
+            .and_then(|r| r.get("obtainedAt"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let catalog_rev = agent_catalog::revision(&self.catalog());
+        format!(
+            "{}\0{}\0{}\0{}\0{}\0{}",
+            self.model_catalog_hash,
+            self.overrides_hash,
+            self.billing_hash,
+            self.downloaded_catalog,
+            remote_at,
+            catalog_rev
+        )
+    }
+
+    fn sync_live_snapshot_fields(&self, snapshot: &mut Value) {
+        let recovered: Vec<Value> = self.recovered.iter().map(recovery_value).collect();
+        snapshot["recovered"] = json!(recovered);
+        let source_catalog = self.catalog();
+        let sources_val: Vec<Value> = source_catalog
+            .as_object()
+            .map(|catalog| {
+                catalog
+                    .keys()
+                    .map(|agent| {
+                        self.state["statuses"].get(agent).cloned().unwrap_or_else(|| {
+                            json!({
+                                "agent": agent,
+                                "label": catalog.get(agent).and_then(|m| m.get("label")),
+                                "status": "unverified",
+                                "lastSuccess": null,
+                                "realSampleVerified": false
+                            })
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        snapshot["sources"] = json!(sources_val);
     }
 
     pub fn catalog(&self) -> Value {
@@ -293,28 +512,59 @@ impl Store {
         let value = workbench::request(selection)?;
         let snapshot = self.snapshot()?;
         let key = stringify(&value);
-        let snapshot_key = stringify(&snapshot);
+        let snapshot_key = format!(
+            "{}\0{}\0{}\0{}\0{}",
+            snapshot["sequence"].as_i64().unwrap_or(0),
+            snapshot["timezone"].as_str().unwrap_or(""),
+            snapshot["today"].as_str().unwrap_or(""),
+            self.price_basis_key(),
+            stringify(&snapshot["sources"])
+        );
         let settings_key = stringify(&self.workbench_settings);
         let scope_key = stringify(&self.settings["sources"]);
-        let stale = self.workbench_cache.as_ref().map(|c| c.snapshot != snapshot_key || c.settings != settings_key || c.scope != scope_key).unwrap_or(true);
+        let stale = self
+            .workbench_cache
+            .as_ref()
+            .map(|c| {
+                c.snapshot_key != snapshot_key || c.settings != settings_key || c.scope != scope_key
+            })
+            .unwrap_or(true);
         if stale {
-            self.workbench_cache = Some(WorkbenchCache { snapshot: snapshot_key, settings: settings_key, scope: scope_key, views: Map::new() });
+            self.workbench_cache = Some(WorkbenchCache {
+                snapshot_key,
+                settings: settings_key,
+                scope: scope_key,
+                views: Map::new(),
+            });
         }
-        let mut cache = self.workbench_cache.take().ok_or("WORKBENCH_SCOPE_INVALID")?;
+        let mut cache = self
+            .workbench_cache
+            .take()
+            .ok_or("WORKBENCH_SCOPE_INVALID")?;
         if !cache.views.contains_key(&key) {
             if cache.views.len() >= 8 {
                 cache.views.clear();
             }
-            let calendar = self.projection_calendar.clone().filter(|c| c.timezone() == snapshot["timezone"].as_str().unwrap_or(""));
+            let calendar = self
+                .projection_calendar
+                .clone()
+                .filter(|c| c.timezone() == snapshot["timezone"].as_str().unwrap_or(""));
             let estimator = self.current_pricing();
             let catalog = self.catalog();
-            let disabled_sources = self.settings["sources"]["disabled"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let disabled_sources = self.settings["sources"]["disabled"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let owned_records = self.db.all_active_record_values()?;
+            let record_refs: Vec<&Value> = owned_records.iter().collect();
+            let mut state_with_sessions = self.state.clone();
+            state_with_sessions["sessions"] = Value::Object(self.db.all_sessions()?);
             let ctx = workbench::BuildContext {
                 settings: &self.workbench_settings,
                 catalog,
                 estimator,
-                records: self.record_refs().collect(),
-                state: &self.state,
+                records: record_refs,
+                state: &state_with_sessions,
                 disabled_sources,
             };
             let view = match workbench::build(ctx, &value, &snapshot, calendar.as_ref()) {
@@ -334,27 +584,35 @@ impl Store {
     pub fn save_workbench(&mut self, value: &Value) -> Result<Value, String> {
         let current = self.workbench_settings.clone();
         let salt = self.state["salt"].as_str().unwrap_or("").to_string();
-        let next = workbench::change(&current, &salt, value, |selection| self.workbench(selection))?;
+        let next = workbench::change(&current, &salt, value, |selection| {
+            self.workbench(selection)
+        })?;
         let file = path::join(&[&self.dir, "workbench.json"]);
         atomic(Path::new(&file), &next, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.workbench_settings = next;
         self.workbench_cache = None;
         let period = value.get("period").cloned().unwrap_or(Value::Null);
-        let selection = json!({"project": value.get("project").cloned().unwrap_or(Value::Null), "period": period});
+        let selection = json!({
+            "project": value.get("project").cloned().unwrap_or(Value::Null),
+            "period": period
+        });
         match self.workbench(&selection) {
-            Err(error) if error == "WORKBENCH_SCOPE_INVALID" => self.workbench(&json!({"project": "all", "period": period})),
+            Err(error) if error == "WORKBENCH_SCOPE_INVALID" => {
+                self.workbench(&json!({"project": "all", "period": period}))
+            }
             result => result,
         }
     }
 
     pub fn records(&self) -> Vec<Value> {
-        self.record_refs().cloned().collect()
+        self.db.all_active_record_values().unwrap_or_default()
     }
 
     pub fn request_logs(&mut self, query: &Value) -> Result<Value, String> {
-        let snapshot = self.snapshot()?;
-        let today = snapshot["today"].as_str().unwrap_or("").to_string();
-        let timezone = snapshot["timezone"].as_str().unwrap_or("").to_string();
+        let timezone = crate::time::normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()),
+        );
+        let today = local_day(&timezone, now_ms());
         let agent_filter = query
             .get("agent")
             .and_then(|v| v.as_str())
@@ -401,123 +659,77 @@ impl Store {
             .unwrap_or(50)
             .clamp(10, 200) as usize;
 
-        let calendar = self
-            .projection_calendar
-            .clone()
-            .filter(|c| c.timezone() == timezone);
-
-        let mut matched: Vec<(&str, &str, &Value)> = Vec::new();
-        let mut agent_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        let mut providers: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut models: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        for record in self.record_refs() {
-            let ts = record.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
-            if day_filter.is_some() || min_day.is_some() {
-                let day = calendar
-                    .as_ref()
-                    .and_then(|c| c.cached_date(ts))
-                    .unwrap_or_else(|| crate::usage_math::local_day(&timezone, crate::time::parse_iso(ts).unwrap_or(0)));
-                if let Some(ref target_day) = day_filter {
-                    if &day != target_day {
-                        continue;
-                    }
-                } else if let Some(ref from_day) = min_day {
-                    if &day < from_day || day > today {
-                        continue;
-                    }
-                }
-            }
-            let rec_agent = record.get("agent").and_then(|v| v.as_str()).unwrap_or("unknown");
-            *agent_counts.entry(rec_agent.to_owned()).or_insert(0) += 1;
-            if let Some(ref wanted_agent) = agent_filter {
-                if rec_agent != wanted_agent {
-                    continue;
-                }
-            }
-            let rec_model = record.get("model").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let rec_provider = record.get("provider").and_then(|v| v.as_str()).unwrap_or("unknown");
-            if let Some(ref wanted_model) = model_filter {
-                if !rec_model.to_ascii_lowercase().contains(wanted_model) {
-                    continue;
-                }
-            }
-            if let Some(ref q) = search {
-                if !rec_model.to_ascii_lowercase().contains(q)
-                    && !rec_provider.to_ascii_lowercase().contains(q)
-                    && !rec_agent.to_ascii_lowercase().contains(q)
-                {
-                    continue;
-                }
-            }
-            providers.insert(rec_provider.to_owned());
-            models.insert(rec_model.to_owned());
-            let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            matched.push((ts, id, record));
-        }
-
-        matched.sort_unstable_by(|a, b| b.0.cmp(a.0).then_with(|| b.1.cmp(a.1)));
-        let total = matched.len();
+        let sql_res = self.db.query_request_logs(
+            &timezone,
+            &today,
+            day_filter.as_deref(),
+            min_day.as_deref(),
+            agent_filter.as_deref(),
+            model_filter.as_deref(),
+            search.as_deref(),
+            page,
+            page_size,
+        )?;
+        let total = sql_res.total;
         let total_pages = total.div_ceil(page_size).max(1);
         let safe_page = page.min(total_pages);
-        let start = (safe_page - 1) * page_size;
-        let end = (start + page_size).min(total);
-        let slice_records: Vec<Value> = matched[start..end].iter().map(|(_, _, r)| (*r).clone()).collect();
 
         let mut estimator = self.current_pricing();
-        let mut rows: Vec<Value> = Vec::with_capacity(slice_records.len());
-        for record in &slice_records {
-            let est = estimator.estimate(record);
-            let input_uncached = record.get("inputUncached").and_then(|v| v.as_i64());
-            let output = record.get("output").and_then(|v| v.as_i64());
-            let reasoning = record.get("reasoning").and_then(|v| v.as_i64());
-            let cache_read = record.get("cacheRead").and_then(|v| v.as_i64());
-            let cache_write = record.get("cacheWrite").and_then(|v| v.as_i64());
-            let total_tokens = record.get("totalTokens").and_then(|v| v.as_i64()).unwrap_or(0);
-            let cacheable = input_uncached.unwrap_or(0) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
+        let mut rows: Vec<Value> = Vec::with_capacity(sql_res.rows.len());
+        for item in &sql_res.rows {
+            let rec = &item.record;
+            let est = estimator.estimate_compact(rec);
+            let input_uncached = rec.input_uncached.map(|v| v as i64);
+            let output = rec.output.map(|v| v as i64);
+            let reasoning = rec.reasoning.map(|v| v as i64);
+            let cache_read = rec.cache_read.map(|v| v as i64);
+            let cache_write = rec.cache_write.map(|v| v as i64);
+            let total_tokens = rec.total_tokens as i64;
+            let cacheable =
+                input_uncached.unwrap_or(0) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
             let cache_hit_pct = match cache_read {
-                Some(cr) if cacheable > 0 => Some(((cr as f64 / cacheable as f64) * 1000.0).round() / 10.0),
+                Some(cr) if cacheable > 0 => {
+                    Some(((cr as f64 / cacheable as f64) * 1000.0).round() / 10.0)
+                }
                 _ => None,
             };
-            let output_f = record
-                .get("output")
-                .and_then(|v| v.as_f64())
-                .filter(|n| n.is_finite());
-            let dur = record
-                .get("durationMs")
-                .and_then(|v| v.as_f64())
+            let output_f = rec.output.filter(|n| n.is_finite());
+            let dur = rec
+                .duration_ms
                 .filter(|n| n.is_finite() && *n >= 1.0 && *n <= 3_600_000.0 && n.fract() == 0.0);
-            let ft = record
-                .get("firstTokenMs")
-                .and_then(|v| v.as_f64())
+            let ft = rec
+                .first_token_ms
                 .filter(|n| n.is_finite() && *n >= 1.0 && dur.is_some_and(|d| *n <= d) && n.fract() == 0.0);
-            let conflict = record.get("usageConflict").map(crate::normalize::truthy).unwrap_or(false);
-            let (decode_tps, e2e_tps) = compute_request_tps(output_f, dur, ft, conflict);
-            let session_key_str = record.get("sessionKey").and_then(|v| v.as_str());
-            let session_meta = session_key_str.and_then(|k| self.state["sessions"].get(k));
-            let session_title = session_meta
-                .and_then(|m| m.get("title"))
-                .and_then(|v| v.as_str())
+            let (decode_tps, e2e_tps) = compute_request_tps(output_f, dur, ft, rec.usage_conflict);
+            let session_title = item
+                .session_title
+                .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
-            let session_cwd = session_meta
-                .and_then(|m| m.get("cwd"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty());
-            let session_project = session_cwd
+            let session_project = item
+                .session_cwd
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
                 .and_then(|cwd| Path::new(cwd).file_name().and_then(|n| n.to_str()))
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
+            let str_or_null = |s: &str| {
+                if s.is_empty() {
+                    Value::Null
+                } else {
+                    json!(s)
+                }
+            };
             rows.push(json!({
-                "id": record.get("id").cloned().unwrap_or(Value::Null),
-                "timestamp": record.get("timestamp").cloned().unwrap_or(Value::Null),
-                "agent": record.get("agent").cloned().unwrap_or(Value::Null),
-                "provider": record.get("provider").cloned().unwrap_or(Value::Null),
-                "model": record.get("model").cloned().unwrap_or(Value::Null),
-                "entry": record.get("entry").cloned().unwrap_or(Value::Null),
-                "sessionKey": record.get("sessionKey").cloned().unwrap_or(Value::Null),
+                "id": str_or_null(&rec.id),
+                "timestamp": str_or_null(&rec.timestamp),
+                "agent": str_or_null(&rec.agent),
+                "provider": str_or_null(&rec.provider),
+                "model": str_or_null(&rec.model),
+                "entry": str_or_null(&rec.entry),
+                "sessionKey": rec.session_key.as_deref().map(|s| json!(s)).unwrap_or(Value::Null),
                 "sessionTitle": session_title,
                 "project": session_project,
                 "inputUncached": input_uncached,
@@ -527,8 +739,8 @@ impl Store {
                 "cacheWrite": cache_write,
                 "totalTokens": total_tokens,
                 "cacheHitPct": cache_hit_pct,
-                "costLower": est.get("lower").cloned().unwrap_or(Value::Null),
-                "costUpper": est.get("upper").cloned().unwrap_or(Value::Null),
+                "costLower": est.eval.lower,
+                "costUpper": est.eval.upper,
                 "firstTokenMs": ft.map(|v| v.round() as i64),
                 "durationMs": dur.map(|v| v.round() as i64),
                 "decodeTps": decode_tps,
@@ -536,7 +748,8 @@ impl Store {
             }));
         }
 
-        let agent_facets: Vec<Value> = agent_counts
+        let agent_facets: Vec<Value> = sql_res
+            .agent_counts
             .into_iter()
             .map(|(id, count)| json!({"id": id, "count": count}))
             .collect();
@@ -546,17 +759,11 @@ impl Store {
             "page": safe_page,
             "pageSize": page_size,
             "totalPages": total_pages,
-            "providers": providers.len(),
-            "models": models.len(),
+            "providers": sql_res.providers,
+            "models": sql_res.models,
             "agents": agent_facets,
             "rows": rows,
         }))
-    }
-
-    pub(crate) fn record_refs(&self) -> impl Iterator<Item = &Value> {
-        self.state["records"].as_object().into_iter().flat_map(Map::values).filter(|record| {
-            !truthy(self.state["duplicateIds"].get(record["id"].as_str().unwrap_or_default()))
-        })
     }
 
     pub fn diagnostics(&self) -> Value {
@@ -565,27 +772,16 @@ impl Store {
 
     pub fn reprice(&mut self) -> Result<Value, String> {
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
+        self.db.clear_snapshot_cache();
         let snapshot = self.snapshot()?;
-        Ok(json!({"recalculated": true, "records": self.records().len(), "sequence": self.state["sequence"], "priceBasis": snapshot["priceCatalog"]}))
-    }
-
-    fn collection_write(&mut self, file: &str, value: &Value) -> Result<(), String> {
-        if self.staging {
-            let ledger = path::join(&[&self.dir, "statistics.json"]);
-            self.writes.push((file.to_string(), if file == ledger { None } else { Some(value.clone()) }));
-            return Ok(());
-        }
-        self.metrics.measure("persist", || atomic(Path::new(file), value, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string()))
-    }
-
-    fn collection_state(&self) -> Value {
-        let mut state = self.state.as_object().cloned().unwrap_or_default();
-        for key in ["records", "duplicateIds", "sessions", "statuses"] {
-            let clone = self.state.get(key).cloned().unwrap_or(json!({}));
-            state.insert(key.into(), clone);
-        }
-        Value::Object(state)
+        Ok(json!({
+            "recalculated": true,
+            "records": self.record_count(),
+            "sequence": self.state["sequence"],
+            "priceBasis": snapshot["priceCatalog"]
+        }))
     }
 
     pub fn source_roots(&self) -> Value {
@@ -594,8 +790,16 @@ impl Store {
 
     pub fn save_preferences(&mut self, next: &Value) -> Result<(), String> {
         let mut saved = next.as_object().cloned().unwrap_or_default();
-        saved.insert("roots".into(), scope::effective(&next["sources"], &self.defaults));
-        atomic(Path::new(&path::join(&[&self.dir, "preferences.json"])), &Value::Object(saved), false).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        saved.insert(
+            "roots".into(),
+            scope::effective(&next["sources"], &self.defaults),
+        );
+        atomic(
+            Path::new(&path::join(&[&self.dir, "preferences.json"])),
+            &Value::Object(saved),
+            false,
+        )
+        .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.settings = next.clone();
         Ok(())
     }
@@ -618,8 +822,9 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(15_000)),
             Err(_) => return Err("LOCAL_STORAGE_INVALID".to_owned()),
         };
-        let settings: Value = serde_json::from_reader(std::io::BufReader::new(input.take(1024 * 1024)))
-            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let settings: Value =
+            serde_json::from_reader(std::io::BufReader::new(input.take(1024 * 1024)))
+                .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         Ok((settings["enabled"] != false)
             .then(|| refresh_interval_ms(&settings["refreshIntervalMs"]).unwrap_or(15_000))
             .filter(|interval| *interval != 0))
@@ -632,7 +837,13 @@ impl Store {
         self.save_preferences(&next)
     }
 
-    pub fn change_sources(&mut self, name: &str, agent: &str, file: &str, enabled: bool) -> Result<(), String> {
+    pub fn change_sources(
+        &mut self,
+        name: &str,
+        agent: &str,
+        file: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
         let current = &self.settings["sources"];
         let next = match name {
             "add" => scope::change_add(current, &self.defaults, agent, file),
@@ -650,17 +861,28 @@ impl Store {
     }
 
     pub fn price_context(&self) -> (Value, Value, Value) {
-        (self.overrides.clone(), self.model_catalog.clone(), self.billing.clone())
+        (
+            self.overrides.clone(),
+            self.model_catalog.clone(),
+            self.billing.clone(),
+        )
     }
 
     pub(crate) fn current_pricing(&mut self) -> Pricing {
-        let key = format!("{}\0{}\0{}", stringify(&self.overrides), stringify(&self.model_catalog), stringify(&self.billing));
+        let key = format!(
+            "{}\0{}\0{}",
+            self.overrides_hash, self.model_catalog_hash, self.billing_hash
+        );
         if let Some((cached_key, pricing)) = &self.pricing_core {
             if cached_key == &key {
                 return pricing.clone();
             }
         }
-        let pricing = Pricing::new(self.overrides.clone(), self.model_catalog.clone(), self.billing.clone());
+        let pricing = Pricing::new(
+            self.overrides.clone(),
+            self.model_catalog.clone(),
+            self.billing.clone(),
+        );
         self.pricing_core = Some((key, pricing.clone()));
         pricing
     }
@@ -673,29 +895,382 @@ impl Store {
         self.current_pricing().resolve_price(record)
     }
 
-    pub fn digest(&mut self) -> String {
-        let mut statuses = Map::new();
-        if let Some(entries) = self.state["statuses"].as_object() {
-            for (agent, status) in entries {
-                let mut durable = status.as_object().cloned().unwrap_or_default();
-                durable.remove("lastAttempt");
-                durable.remove("lastSuccess");
-                durable.remove("durationMs");
-                statuses.insert(agent.clone(), Value::Object(durable));
+    fn build_full_snapshot_from_db(
+        &mut self,
+        sequence: i64,
+        timezone: &str,
+        today: &str,
+        now: i64,
+    ) -> Result<Value, String> {
+        let source_catalog = self.catalog();
+        let price_catalog = valuation::price_basis(
+            &self.model_catalog,
+            &self.overrides,
+            self.remote_catalog.as_ref(),
+            &self.billing,
+        );
+        let recovered: Vec<Value> = self.recovered.iter().map(recovery_value).collect();
+        let mut pricing = self.current_pricing();
+        if self
+            .projection_calendar
+            .as_ref()
+            .map(|c| c.timezone() != timezone)
+            .unwrap_or(true)
+        {
+            self.projection_calendar = Some(Calendar::new(timezone));
+        }
+        let mut calendar = self.projection_calendar.take().unwrap();
+        let mut id_intern: HashMap<(String, String, String, String), u32> = HashMap::new();
+        let mut daily_groups: IndexMap<(String, u32), BucketAcc> = IndexMap::new();
+        let mut hour_groups: IndexMap<(String, u32, u32), BucketAcc> = IndexMap::new();
+
+        let stream_res = self.db.stream_active_compact(|rec: CompactRecord| {
+            let (date, hour) = calendar.at_ms(rec.ts_ms);
+            let est = pricing.estimate_compact(&rec);
+            let ident_key = (
+                rec.agent.clone(),
+                rec.entry.clone(),
+                rec.provider.clone(),
+                rec.model.clone(),
+            );
+            let next_id = id_intern.len() as u32;
+            let ident_id = *id_intern.entry(ident_key).or_insert(next_id);
+            let make_acc = || {
+                BucketAcc::new(
+                    json!(rec.agent),
+                    json!(rec.entry),
+                    json!(rec.provider),
+                    json!(rec.model),
+                )
+            };
+            daily_groups
+                .entry((date.clone(), ident_id))
+                .or_insert_with(make_acc)
+                .add_compact(
+                    &rec,
+                    &est.eval,
+                    &est.parts,
+                    est.savings,
+                    est.lower_bound,
+                );
+            hour_groups
+                .entry((date, hour, ident_id))
+                .or_insert_with(make_acc)
+                .add_compact(
+                    &rec,
+                    &est.eval,
+                    &est.parts,
+                    est.savings,
+                    est.lower_bound,
+                );
+        });
+        self.projection_calendar = Some(calendar);
+        stream_res?;
+
+        let sem = semantics();
+        let mut daily: Vec<Value> = daily_groups
+            .into_iter()
+            .map(|((date, _), acc)| acc.into_value(&date, None, sem.clone()))
+            .collect();
+        daily.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
+        let mut hourly: Vec<Value> = hour_groups
+            .into_iter()
+            .map(|((date, hour, _), acc)| acc.into_value(&date, Some(hour), sem.clone()))
+            .collect();
+        hourly.sort_by(|a, b| {
+            a["date"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["date"].as_str().unwrap_or(""))
+                .then(
+                    a["hour"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        .total_cmp(&b["hour"].as_f64().unwrap_or(0.0)),
+                )
+        });
+
+        let updated_at = self
+            .state
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let device_id = self.state["deviceId"].as_str().unwrap_or("").to_owned();
+        let statuses = self.state["statuses"].clone();
+        Ok(assemble_snapshot(
+            daily,
+            hourly,
+            sequence,
+            updated_at.as_deref(),
+            &device_id,
+            &source_catalog,
+            &price_catalog,
+            &statuses,
+            &recovered,
+            timezone,
+            today,
+            now,
+        ))
+    }
+
+    fn try_incremental_snapshot_update(
+        &mut self,
+        mut prev_snapshot: Value,
+        dirty_buckets: &[DirtyBucket],
+        sequence: i64,
+        timezone: &str,
+        today: &str,
+        now: i64,
+    ) -> Result<Option<Value>, String> {
+        if prev_snapshot.get("timezone").and_then(Value::as_str) != Some(timezone)
+            || prev_snapshot.get("today").and_then(Value::as_str) != Some(today)
+        {
+            return Ok(None);
+        }
+        if dirty_buckets.len() > 256 {
+            return Ok(None);
+        }
+
+        if self
+            .projection_calendar
+            .as_ref()
+            .map(|c| c.timezone() != timezone)
+            .unwrap_or(true)
+        {
+            self.projection_calendar = Some(Calendar::new(timezone));
+        }
+        let mut calendar = self.projection_calendar.take().unwrap();
+        let mut dirty_by_date: HashMap<String, HashSet<(String, String, String, String)>> =
+            HashMap::new();
+        for b in dirty_buckets {
+            let Some(ts_ms) = b.ts_ms else {
+                // Records with NULL ts_ms are excluded by SQL `ts_ms >= ? AND ts_ms < ?`;
+                // fall back to full streaming projection for exact parity.
+                self.projection_calendar = Some(calendar);
+                return Ok(None);
+            };
+            let (date, _) = calendar.at_ms(ts_ms);
+            if date.as_str() <= "1970-01-02" {
+                self.projection_calendar = Some(calendar);
+                return Ok(None);
+            }
+            dirty_by_date.entry(date).or_default().insert((
+                b.agent.clone(),
+                b.entry.clone(),
+                b.provider.clone(),
+                b.model.clone(),
+            ));
+        }
+        if dirty_by_date.len() > 8 {
+            self.projection_calendar = Some(calendar);
+            return Ok(None);
+        }
+
+        let mut pricing = self.current_pricing();
+        let mut new_daily: IndexMap<(String, String, String, String, String), BucketAcc> =
+            IndexMap::new();
+        let mut new_hourly: IndexMap<(String, u32, String, String, String, String), BucketAcc> =
+            IndexMap::new();
+
+        for (date, wanted_idents) in &dirty_by_date {
+            let Some((start_ms, end_ms, _)) = local_day_range_ms(timezone, date, date) else {
+                self.projection_calendar = Some(calendar);
+                return Ok(None);
+            };
+            let stream_res =
+                self.db
+                    .stream_active_compact_in_range(start_ms, end_ms, |rec: CompactRecord| {
+                        let (rec_date, rec_hour) = calendar.at_ms(rec.ts_ms);
+                        if &rec_date != date {
+                            return;
+                        }
+                        let ident = (
+                            rec.agent.clone(),
+                            rec.entry.clone(),
+                            rec.provider.clone(),
+                            rec.model.clone(),
+                        );
+                        if !wanted_idents.contains(&ident) {
+                            return;
+                        }
+                        let est = pricing.estimate_compact(&rec);
+                        let make_acc = || {
+                            BucketAcc::new(
+                                json!(rec.agent),
+                                json!(rec.entry),
+                                json!(rec.provider),
+                                json!(rec.model),
+                            )
+                        };
+                        let d_key = (
+                            rec_date.clone(),
+                            ident.0.clone(),
+                            ident.1.clone(),
+                            ident.2.clone(),
+                            ident.3.clone(),
+                        );
+                        new_daily
+                            .entry(d_key)
+                            .or_insert_with(make_acc)
+                            .add_compact(
+                                &rec,
+                                &est.eval,
+                                &est.parts,
+                                est.savings,
+                                est.lower_bound,
+                            );
+                        let h_key = (
+                            rec_date, rec_hour, ident.0, ident.1, ident.2, ident.3,
+                        );
+                        new_hourly
+                            .entry(h_key)
+                            .or_insert_with(make_acc)
+                            .add_compact(
+                                &rec,
+                                &est.eval,
+                                &est.parts,
+                                est.savings,
+                                est.lower_bound,
+                            );
+                    });
+            if stream_res.is_err() {
+                self.projection_calendar = Some(calendar);
+                return Ok(None);
             }
         }
-        let mut payload = self.state.as_object().cloned().unwrap_or_default();
-        payload.insert("sequence".into(), json!(0));
-        payload.insert("updatedAt".into(), Value::Null);
-        payload.insert("statuses".into(), Value::Object(statuses));
-        let payload = Value::Object(payload);
-        self.metrics
-            .measure("digest", || {
-                let mut hasher = Sha256::new();
-                write_statistics(&payload, &mut |text| hasher.update(text.as_bytes()));
-                Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>())
+        self.projection_calendar = Some(calendar);
+
+        let sem = semantics();
+        let mut new_daily_map: IndexMap<(String, String, String, String, String), Value> =
+            new_daily
+                .into_iter()
+                .map(|(k, acc)| {
+                    let row = acc.into_value(&k.0, None, sem.clone());
+                    (k, row)
+                })
+                .collect();
+        let mut new_hourly_map: IndexMap<(String, u32, String, String, String, String), Value> =
+            new_hourly
+                .into_iter()
+                .map(|(k, acc)| {
+                    let row = acc.into_value(&k.0, Some(k.1), sem.clone());
+                    (k, row)
+                })
+                .collect();
+
+        let prev_daily = prev_snapshot
+            .as_object_mut()
+            .and_then(|m| m.remove("daily"))
+            .and_then(|v| match v {
+                Value::Array(arr) => Some(arr),
+                _ => None,
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut daily: Vec<Value> = Vec::with_capacity(prev_daily.len() + new_daily_map.len());
+        for row in prev_daily {
+            let date = row.get("date").and_then(Value::as_str).unwrap_or("");
+            if let Some(idents) = dirty_by_date.get(date) {
+                let ident = (
+                    row.get("agent").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("entry").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("provider").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("model").and_then(Value::as_str).unwrap_or("").to_owned(),
+                );
+                if idents.contains(&ident) {
+                    let full_key = (date.to_owned(), ident.0, ident.1, ident.2, ident.3);
+                    if let Some(replacement) = new_daily_map.shift_remove(&full_key) {
+                        daily.push(replacement);
+                    }
+                    continue;
+                }
+            }
+            daily.push(row);
+        }
+        let added_daily = !new_daily_map.is_empty();
+        for (_, row) in new_daily_map {
+            daily.push(row);
+        }
+        if added_daily {
+            daily.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
+        }
+
+        let prev_hourly = prev_snapshot
+            .as_object_mut()
+            .and_then(|m| m.remove("hourly"))
+            .and_then(|v| match v {
+                Value::Array(arr) => Some(arr),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut hourly: Vec<Value> = Vec::with_capacity(prev_hourly.len() + new_hourly_map.len());
+        for row in prev_hourly {
+            let date = row.get("date").and_then(Value::as_str).unwrap_or("");
+            if let Some(idents) = dirty_by_date.get(date) {
+                let ident = (
+                    row.get("agent").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("entry").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("provider").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    row.get("model").and_then(Value::as_str).unwrap_or("").to_owned(),
+                );
+                if idents.contains(&ident) {
+                    let hour = row.get("hour").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let full_key = (date.to_owned(), hour, ident.0, ident.1, ident.2, ident.3);
+                    if let Some(replacement) = new_hourly_map.shift_remove(&full_key) {
+                        hourly.push(replacement);
+                    }
+                    continue;
+                }
+            }
+            hourly.push(row);
+        }
+        let added_hourly = !new_hourly_map.is_empty();
+        for (_, row) in new_hourly_map {
+            hourly.push(row);
+        }
+        if added_hourly {
+            hourly.sort_by(|a, b| {
+                a["date"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["date"].as_str().unwrap_or(""))
+                    .then(
+                        a["hour"]
+                            .as_f64()
+                            .unwrap_or(0.0)
+                            .total_cmp(&b["hour"].as_f64().unwrap_or(0.0)),
+                    )
+            });
+        }
+
+        let source_catalog = self.catalog();
+        let price_catalog = valuation::price_basis(
+            &self.model_catalog,
+            &self.overrides,
+            self.remote_catalog.as_ref(),
+            &self.billing,
+        );
+        let recovered: Vec<Value> = self.recovered.iter().map(recovery_value).collect();
+        let updated_at = self
+            .state
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let device_id = self.state["deviceId"].as_str().unwrap_or("").to_owned();
+        let statuses = self.state["statuses"].clone();
+        Ok(Some(assemble_snapshot(
+            daily,
+            hourly,
+            sequence,
+            updated_at.as_deref(),
+            &device_id,
+            &source_catalog,
+            &price_catalog,
+            &statuses,
+            &recovered,
+            timezone,
+            today,
+            now,
+        )))
     }
 
     pub fn snapshot(&mut self) -> Result<Value, String> {
@@ -705,15 +1280,33 @@ impl Store {
         );
         let today = local_day(&timezone, now);
         let sequence = self.state["sequence"].as_i64().unwrap_or(0);
+        let price_key = self.price_basis_key();
+
         if let Some(cache) = &self.snapshot_cache {
-            if cache.get("sequence").and_then(|v| v.as_i64()) == Some(sequence) && cache.get("timezone").and_then(|v| v.as_str()) == Some(timezone.as_str()) && cache.get("today").and_then(|v| v.as_str()) == Some(today.as_str()) {
+            if self.projection_basis.as_ref().is_some_and(|(seq, tz, day, pk)| {
+                *seq == sequence && tz == &timezone && day == &today && pk == &price_key
+            }) {
                 let _ = self.metrics.count("snapshotHit");
                 return Ok(cache.clone());
             }
         }
+
+        // Fast persistent cache lookup across restarts & cold-tray drops (<2 ms!).
+        if let Some(mut persisted) = self
+            .db
+            .get_cached_snapshot(sequence, &timezone, &today, &price_key)
+        {
+            // Keep `recovered` and `sources` synced with the live Store instance.
+            self.sync_live_snapshot_fields(&mut persisted);
+            let _ = self.metrics.count("snapshotHit");
+            self.projection_basis = Some((sequence, timezone, today, price_key));
+            self.snapshot_cache = Some(persisted.clone());
+            return Ok(persisted);
+        }
+
         let reason = match &self.projection_basis {
             None => "initial",
-            Some((seq, tz, day)) => {
+            Some((seq, tz, day, _)) => {
                 if *seq != sequence {
                     "ledger"
                 } else if tz != &timezone {
@@ -726,45 +1319,18 @@ impl Store {
             }
         };
         let _ = self.metrics.count(reason);
-        let records = self.records();
-        let source_catalog = self.catalog();
-        let price_catalog = valuation::price_basis(&self.model_catalog, &self.overrides, self.remote_catalog.as_ref(), &self.billing);
-        let recovered: Vec<Value> = self.recovered.iter().map(recovery_value).collect();
-        let pricing = RefCell::new(self.current_pricing());
-        let estimate = |record: &Value| -> FullEstimate { valuation::to_full_estimate(&pricing.borrow_mut().estimate(record)) };
-        let updated_at = self.state.get("updatedAt").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let device_id = self.state["deviceId"].as_str().unwrap_or("").to_string();
-        let statuses = self.state["statuses"].clone();
-        let current_records = self.state["records"].clone();
-        let current_duplicates = self.state["duplicateIds"].clone();
-        let options = ProjectionOptions {
-            records: &records,
-            estimate: &estimate,
-            sequence,
-            updated_at: updated_at.as_deref(),
-            device_id: &device_id,
-            source_catalog: &source_catalog,
-            price_catalog: &price_catalog,
-            statuses: &statuses,
-            recovered: &recovered,
-            timezone: &timezone,
-            now_ms: now,
-        };
-        if self.projection_calendar.as_ref().map(|c| c.timezone() != timezone).unwrap_or(true) {
-            self.projection_calendar = Some(Calendar::new(&timezone));
-        }
-        let mut calendar = self.projection_calendar.take().unwrap();
-        let mut collection_previous = self.collection_previous.take();
-        let snapshot = self.metrics.measure("projection", || {
-            let incremental = collection_previous.as_ref().and_then(|(state, snapshot)| {
-                let prior = Prior { state, snapshot, current_records: &current_records, current_duplicates: &current_duplicates };
-                project_incremental(&options, Some(&prior))
-            });
-            collection_previous = None;
-            Ok(incremental.unwrap_or_else(|| project_usage_with_calendar(&options, &mut calendar)))
-        })?;
-        self.projection_calendar = Some(calendar);
-        self.projection_basis = Some((sequence, timezone, today));
+
+        let started = std::time::Instant::now();
+        let build_res = self.build_full_snapshot_from_db(sequence, &timezone, &today, now);
+        self.metrics.record_ms(
+            "projection",
+            started.elapsed().as_secs_f64() * 1000.0,
+            build_res.is_err(),
+        );
+        let snapshot = build_res?;
+        self.db
+            .put_cached_snapshot(sequence, &timezone, &today, &price_key, &snapshot);
+        self.projection_basis = Some((sequence, timezone, today, price_key));
         self.snapshot_cache = Some(snapshot.clone());
         self.workbench_cache = None;
         Ok(snapshot)
@@ -779,476 +1345,37 @@ impl Store {
         Ok((selected, digest))
     }
 
-    fn backup(&mut self, backed_up: &mut bool, prefix: &str) {
+    fn write_backup_if_needed(&self, backed_up: &mut bool, prefix: &str) {
         if !*backed_up {
-            let file = path::join(&[&self.dir, "backups", &format!("{prefix}{}.json", self.state["sequence"].as_i64().unwrap_or(0))]);
-            let state = self.state.clone();
-            let _ = self.collection_write(&file, &state);
+            let file = path::join(&[
+                &self.dir,
+                "backups",
+                &format!("{prefix}{}.json", self.state["sequence"].as_i64().unwrap_or(0)),
+            ]);
+            let _ = self.db.write_full_json_backup(Path::new(&file), &self.state);
             *backed_up = true;
         }
     }
 
     pub fn ingest(&mut self, scan: &Scan, native: &Value) -> Result<Value, String> {
-        let previous_state = self.state.clone();
-        let previous_snapshot = self.snapshot_cache.clone();
-        let previous_digest = self.persisted_digest.clone();
-        let cloned = self.collection_state();
-        self.state = self.metrics.measure("clone", || Ok(cloned))?;
-        match self.ingest_draft(scan, native) {
-            Ok(snapshot) => Ok(snapshot.unwrap_or(Value::Null)),
-            Err(error) => {
-                self.state = previous_state;
-                self.snapshot_cache = previous_snapshot;
-                self.persisted_digest = previous_digest;
-                Err(error)
-            }
-        }
+        self.ingest_collection(Some(scan), native, None)
     }
 
-    pub fn ingest_draft(&mut self, scan: &Scan, native: &Value) -> Result<Option<Value>, String> {
-        let at = iso_from_ms(now_ms());
-        let initial_keys: Vec<String> = self.state["records"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-        let retained: Vec<Value> = initial_keys
-            .iter()
-            .map(|id| self.state["records"][id].clone())
-            .filter(|record| !truthy(self.state["duplicateIds"].get(record.get("id").and_then(|v| v.as_str()).unwrap_or(""))))
-            .collect();
-        let mut shared: HashMap<String, String> = retained.iter().filter_map(|r| Some((r.get("sharedKey")?.as_str()?.to_string(), r.get("id")?.as_str()?.to_string()))).collect();
-        let mut exports: HashMap<String, String> = retained.iter().filter_map(|r| Some((r.get("csvIdentity")?.as_str()?.to_string(), r.get("id")?.as_str()?.to_string()))).collect();
-        let mut record_order: Option<HashMap<String, usize>> = None;
-        let mut processed: Vec<String> = Vec::new();
-        let position = |order: &mut Option<HashMap<String, usize>>, processed: &[String], id: &str| -> usize {
-            let map = order.get_or_insert_with(|| {
-                let mut map = HashMap::new();
-                for (i, key) in initial_keys.iter().enumerate() {
-                    map.insert(key.clone(), i);
-                }
-                for key in processed {
-                    if !map.contains_key(key) {
-                        map.insert(key.clone(), map.len());
-                    }
-                }
-                map
-            });
-            map.get(id).copied().unwrap_or(usize::MAX)
-        };
-        let previous_success: HashMap<String, Value> = self.state["statuses"]
-            .as_object()
-            .map(|m| m.iter().map(|(agent, status)| (agent.clone(), status.get("lastSuccess").cloned().unwrap_or(Value::Null))).collect())
-            .unwrap_or_default();
-        let mut conflicts: Vec<String> = Vec::new();
-        let mut backed_up = false;
-        let codex_parser = self.state["statuses"].get("codex").and_then(|s| s.get("parserVersion")).and_then(|v| v.as_str()).unwrap_or("");
-        if codex_parser != format!("m1-projection/2 + tokscale/{}", crate::native::TOKSCALE_VERSION) && self.state["records"].as_object().map(|m| m.values().any(|r| r.get("agent").and_then(|v| v.as_str()) == Some("codex"))).unwrap_or(false) {
-            let file = path::join(&[&self.dir, "backups", &format!("statistics-before-parser2-{}.json", at.replace(':', "-"))]);
-            let state = self.state.clone();
-            self.collection_write(&file, &state)?;
-        }
-        let workbuddy_clean_scan = scan
-            .get("workbuddy")
-            .is_some_and(|w| !w.records.is_empty() && !w.errors.iter().any(|e| e == CONFLICT));
-        let workbuddy_has_stale_conflict = workbuddy_clean_scan
-            && self.state["records"].as_object().is_some_and(|records_map| {
-                records_map.values().any(|r| {
-                    r.get("agent").and_then(|v| v.as_str()) == Some("workbuddy")
-                        && (truthy(r.get("usageConflict"))
-                            || r.get("quality").and_then(|v| v.as_str()) == Some("invalid-reasoning"))
-                })
-            });
-        if workbuddy_has_stale_conflict {
-            self.backup(&mut backed_up, "statistics-before-workbuddy-heal-");
-        }
-        let mut detailed: HashSet<(String, String)> = HashSet::new();
-        for record in retained
-            .iter()
-            .chain(scan.get("workbuddy").into_iter().flat_map(|w| w.records.iter()))
-            .chain(scan.get("codex").into_iter().flat_map(|c| c.records.iter()))
-        {
-            let record_agent = record.get("agent").and_then(|v| v.as_str()).unwrap_or("");
-            if matches!(record_agent, "workbuddy" | "codex")
-                && record.get("accountingKind").and_then(|v| v.as_str()) != Some("session-aggregate")
-            {
-                if let Some(key) = record.get("sessionKey").and_then(|v| v.as_str()) {
-                    detailed.insert((record_agent.to_string(), key.to_string()));
-                }
-            }
-        }
-        if !detailed.is_empty() {
-            for id in &initial_keys {
-                let old = &self.state["records"][id];
-                let old_agent = old.get("agent").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(old_agent, "workbuddy" | "codex")
-                    && old.get("accountingKind").and_then(|v| v.as_str()) == Some("session-aggregate")
-                    && old
-                        .get("sessionKey")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|k| detailed.contains(&(old_agent.to_string(), k.to_string())))
-                {
-                    self.state["records"].as_object_mut().unwrap().remove(id);
-                }
-            }
-        }
-        let mut codex_tur_min_ts: HashMap<String, i64> = HashMap::new();
-        let codex_incoming = scan.get("codex").map(|r| r.records.as_slice()).unwrap_or(&[]);
-        for record in retained.iter().chain(codex_incoming.iter()) {
-            if record.get("agent").and_then(|v| v.as_str()) == Some("codex")
-                && record.get("accountingKind").and_then(|v| v.as_str()) == Some("token-usage-record")
-            {
-                if let (Some(sk), Some(ts)) = (
-                    record.get("sessionKey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
-                    parse_ts_ms(record.get("timestamp")),
-                ) {
-                    codex_tur_min_ts
-                        .entry(sk.to_string())
-                        .and_modify(|prev| *prev = (*prev).min(ts))
-                        .or_insert(ts);
-                }
-            }
-        }
-        if !codex_tur_min_ts.is_empty() {
-            let mut removed_tur: HashSet<String> = HashSet::new();
-            for id in &initial_keys {
-                let Some(old) = self.state["records"].get(id) else {
-                    continue;
-                };
-                if old.get("agent").and_then(|v| v.as_str()) == Some("codex")
-                    && old.get("accountingKind").and_then(|v| v.as_str()) != Some("token-usage-record")
-                {
-                    if let (Some(sk), Some(ts)) = (
-                        old.get("sessionKey").and_then(|v| v.as_str()),
-                        parse_ts_ms(old.get("timestamp")),
-                    ) {
-                        if let Some(&min_ts) = codex_tur_min_ts.get(sk) {
-                            if ts >= min_ts.saturating_sub(10_000) {
-                                self.backup(&mut backed_up, "statistics-before-tur-");
-                                self.state["records"].as_object_mut().unwrap().remove(id);
-                                removed_tur.insert(id.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            if !removed_tur.is_empty() {
-                if let Some(dups) = self.state["duplicateIds"].as_object_mut() {
-                    dups.retain(|k, v| !removed_tur.contains(k) && !v.as_str().is_some_and(|owner| removed_tur.contains(owner)));
-                }
-            }
-        }
-        for agent in sources() {
-            let mut result = scan.get(&agent).cloned().unwrap_or_default();
-            if agent == "copilot" {
-                let mut modes: HashSet<String> = self.state["records"]
-                    .as_object()
-                    .map(|m| m.values().filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("copilot")).filter_map(|r| r.get("entry").and_then(|v| v.as_str()).map(|s| s.to_string())).collect())
-                    .unwrap_or_default();
-                for record in &result.records {
-                    if let Some(entry) = record.get("entry").and_then(|v| v.as_str()) {
-                        modes.insert(entry.to_string());
-                    }
-                }
-                if modes.len() > 1 {
-                    result.records.clear();
-                    result.partial = true;
-                    if !result.errors.iter().any(|e| e == "COPILOT_SOURCE_MODE_CONFLICT") {
-                        result.errors.push("COPILOT_SOURCE_MODE_CONFLICT".to_string());
-                    }
-                } else if result.records.iter().any(|r| r.get("entry").and_then(|v| v.as_str()) == Some("cli")) {
-                    let previous: Vec<Value> = retained.iter().filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("copilot") && r.get("entry").and_then(|v| v.as_str()) == Some("cli")).cloned().collect();
-                    let mut combined = previous.clone();
-                    combined.extend(result.records.iter().cloned());
-                    let intervals = copilot_intervals(&combined);
-                    result.partial = result.partial || !intervals.warnings.is_empty();
-                    for warning in &intervals.warnings {
-                        if !result.errors.contains(warning) {
-                            result.errors.push(warning.clone());
-                        }
-                    }
-                    let next: HashMap<String, Value> = intervals.records.iter().filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r.clone()))).collect();
-                    let corrected: Vec<Value> = previous
-                        .iter()
-                        .filter(|record| {
-                            let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                            !next.contains_key(id) || stringify(record) != stringify(&next[id])
-                        })
-                        .cloned()
-                        .collect();
-                    if !corrected.is_empty() {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                    }
-                    for record in corrected {
-                        let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        self.state["records"].as_object_mut().unwrap().remove(&id);
-                    }
-                    result.records = intervals.records;
-                }
-            }
-            if agent == "cursor" {
-                let mut modes: HashSet<String> = self.state["records"]
-                    .as_object()
-                    .map(|m| m.values().filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("cursor")).filter_map(|r| r.get("entry").and_then(|v| v.as_str()).map(|s| s.to_string())).collect())
-                    .unwrap_or_default();
-                for record in &result.records {
-                    if let Some(entry) = record.get("entry").and_then(|v| v.as_str()) {
-                        modes.insert(entry.to_string());
-                    }
-                }
-                if modes.len() > 1 {
-                    result.records.clear();
-                    result.partial = true;
-                    if !result.errors.iter().any(|e| e == "CURSOR_SOURCE_MODE_CONFLICT") {
-                        result.errors.push("CURSOR_SOURCE_MODE_CONFLICT".to_string());
-                    }
-                }
-            }
-            let mut errors: Vec<String> = result.errors.clone();
-            let add_error = |errors: &mut Vec<String>, code: &str| {
-                if !errors.iter().any(|e| e == code) {
-                    errors.push(code.to_string());
-                }
-            };
-            for record in &result.records {
-                let record_id = record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if matches!(agent.as_str(), "workbuddy" | "codex")
-                    && record.get("accountingKind").and_then(|v| v.as_str()) == Some("session-aggregate")
-                    && record
-                        .get("sessionKey")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|k| detailed.contains(&(agent.clone(), k.to_string())))
-                {
-                    continue;
-                }
-                if agent == "codex" && record.get("accountingKind").and_then(|v| v.as_str()) != Some("token-usage-record") {
-                    if let (Some(sk), Some(ts)) = (
-                        record.get("sessionKey").and_then(|v| v.as_str()),
-                        parse_ts_ms(record.get("timestamp")),
-                    ) {
-                        if codex_tur_min_ts.get(sk).is_some_and(|&min_ts| ts >= min_ts.saturating_sub(10_000)) {
-                            continue;
-                        }
-                    }
-                }
-                let mut owner_id = self.state["duplicateIds"].get(&record_id).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| record_id.clone());
-                if let Some(csv_id) = record.get("csvIdentity").and_then(|v| v.as_str()) {
-                    owner_id = exports.get(csv_id).cloned().unwrap_or(owner_id);
-                    exports.insert(csv_id.to_string(), owner_id.clone());
-                    if owner_id != record_id {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                        self.state["duplicateIds"][&record_id] = json!(owner_id);
-                        if self.state["records"].get(&record_id).map(|v| v.is_null()).unwrap_or(true) {
-                            self.state["records"][&record_id] = record.clone();
-                        }
-                    }
-                }
-                if let Some(shared_key) = record.get("sharedKey").and_then(|v| v.as_str()).map(|s| s.to_string()) {
-                    let mut identities: Vec<String> = record.get("sharedRecordIds").and_then(|v| v.as_array()).map(|l| l.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect()).unwrap_or_default();
-                    if let Some(existing) = shared.get(&shared_key) {
-                        identities.push(existing.clone());
-                    }
-                    if self.state["records"].get(&owner_id).map(|v| !v.is_null()).unwrap_or(false) {
-                        identities.push(owner_id.clone());
-                    }
-                    let mut existing: Vec<String> = identities.into_iter().filter(|id| self.state["records"].get(id).map(|v| !v.is_null()).unwrap_or(false)).collect();
-                    existing.sort_by_key(|id| position(&mut record_order, &processed, id));
-                    existing.dedup();
-                    owner_id = existing.first().cloned().unwrap_or(owner_id);
-                    if truthy(self.state["duplicateIds"].get(&owner_id)) {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                        self.state["duplicateIds"].as_object_mut().unwrap().remove(&owner_id);
-                    }
-                    for id in existing.iter().filter(|id| **id != owner_id) {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                        let candidate = self.state["records"][id].clone();
-                        let owner = self.state["records"][&owner_id].clone();
-                        let choice = select_usage_snapshot(Some(&owner), &candidate);
-                        self.state["records"][&owner_id] = keep_identity(&owner, &choice.record);
-                        if choice.issue == Some(CONFLICT) {
-                            add_error(&mut errors, CONFLICT);
-                            let owner_agent = owner.get("agent").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            if !conflicts.contains(&owner_agent) {
-                                conflicts.push(owner_agent);
-                            }
-                        }
-                        self.state["duplicateIds"][id] = json!(owner_id);
-                    }
-                    if owner_id != record_id {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                        self.state["duplicateIds"][&record_id] = json!(owner_id);
-                        if self.state["records"].get(&record_id).map(|v| v.is_null()).unwrap_or(true) {
-                            self.state["records"][&record_id] = record.clone();
-                        }
-                    }
-                    shared.insert(shared_key, owner_id.clone());
-                }
-                let old = self.state["records"].get(&owner_id).filter(|v| !v.is_null()).cloned();
-                let replace_stale_workbuddy = agent == "workbuddy"
-                    && workbuddy_clean_scan
-                    && !truthy(record.get("usageConflict"))
-                    && old.as_ref().is_some_and(|o| {
-                        o.get("agent").and_then(|v| v.as_str()) == Some("workbuddy")
-                            && o.get("totalTokens") == record.get("totalTokens")
-                            && (truthy(o.get("usageConflict"))
-                                || o.get("quality").and_then(|v| v.as_str()) == Some("invalid-reasoning")
-                                || (o.get("cacheRead").and_then(|v| v.as_i64()) == Some(0)
-                                    && record.get("cacheRead").and_then(|v| v.as_i64()).is_some_and(|c| c > 0)
-                                    && o.get("inputUncached").and_then(|v| v.as_i64())
-                                        == record.get("inputUncached").and_then(|v| v.as_i64()).and_then(|iu| {
-                                            record.get("cacheRead").and_then(|v| v.as_i64()).map(|cr| iu + cr)
-                                        })))
-                    });
-                let choice = if replace_stale_workbuddy {
-                    select_usage_snapshot(None, record)
-                } else {
-                    select_usage_snapshot(old.as_ref(), record)
-                };
-                if let Some(issue) = choice.issue {
-                    add_error(&mut errors, issue);
-                }
-                if choice.issue == Some(CONFLICT) {
-                    let conflict_agent = old.as_ref().and_then(|o| o.get("agent")).and_then(|v| v.as_str()).or_else(|| record.get("agent").and_then(|v| v.as_str())).unwrap_or("").to_string();
-                    if !conflicts.contains(&conflict_agent) {
-                        conflicts.push(conflict_agent);
-                    }
-                }
-                if let Some(old) = &old {
-                    if old.get("sharedKey").and_then(|v| v.as_str()).map(|k| Some(k) != record.get("sharedKey").and_then(|v| v.as_str())).unwrap_or(false) {
-                        self.backup(&mut backed_up, "statistics-before-identity-");
-                    }
-                }
-                let mut saved = match &old {
-                    Some(old) => {
-                        if stringify(&choice.record) == stringify(old) {
-                            old.clone()
-                        } else {
-                            keep_identity(old, &choice.record)
-                        }
-                    }
-                    None => choice.record,
-                };
-                if record.get("sharedKey").and_then(|v| v.as_str()).is_some()
-                    && (saved.get("sharedKey") != record.get("sharedKey") || stringify(saved.get("sharedRecordIds").unwrap_or(&Value::Null)) != stringify(record.get("sharedRecordIds").unwrap_or(&Value::Null)))
-                {
-                    saved["sharedKey"] = record["sharedKey"].clone();
-                    saved["sharedRecordIds"] = record.get("sharedRecordIds").cloned().unwrap_or(Value::Null);
-                }
-                if record.get("csvIdentity").and_then(|v| v.as_str()).is_some() && saved.get("csvIdentity") != record.get("csvIdentity") {
-                    saved["csvIdentity"] = record["csvIdentity"].clone();
-                }
-                self.state["records"][&owner_id] = saved;
-                if let Some(order) = record_order.as_mut() {
-                    if !order.contains_key(&owner_id) {
-                        order.insert(owner_id.clone(), order.len());
-                    }
-                } else {
-                    processed.push(owner_id);
-                }
-            }
-            result.errors = errors.clone();
-            result.partial = result.partial || !errors.is_empty();
-            for entry in &result.sessions {
-                let key = entry.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                let mut meta = json!({"agent": agent, "id": entry.get("id"), "cwd": entry.get("cwd").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)});
-                if truthy(entry.get("title")) {
-                    meta["title"] = entry["title"].clone();
-                }
-                if truthy(entry.get("at")) {
-                    meta["at"] = entry["at"].clone();
-                }
-                self.state["sessions"][key] = meta;
-            }
-            let previous = self.state["statuses"].get(&agent).cloned();
-            let mut times: Vec<String> = result.records.iter().filter_map(|r| r.get("timestamp").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-            times.sort();
-            let mut field_support = Map::new();
-            for field in ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"] {
-                let known = result.records.iter().filter(|r| !truthy(r.get("usageConflict")) && r.get(field).map(|v| !v.is_null()).unwrap_or(false)).count();
-                field_support.insert(field.into(), json!(if known == 0 { "unobserved" } else if known == result.records.len() { "observed-all-records" } else { "observed-some-records" }));
-            }
-            let validation_verified = self.validation.get(&agent).and_then(|v| v.get("verified")).and_then(|v| v.as_bool()).unwrap_or(false);
-            let parser_ok = agent != "codex" || self.validation.get(&agent).and_then(|v| v.get("parserVersion")).and_then(|v| v.as_str()) == Some("m1-projection/2");
-            let real_sample_verified = validation_verified && parser_ok;
-            let status = if !result.detected {
-                "not-detected"
-            } else if !result.errors.is_empty() && result.records.is_empty() {
-                "error"
-            } else if result.partial || result.records.iter().any(|r| r.get("quality").and_then(|v| v.as_str()) != Some("measured")) {
-                "partial"
-            } else if real_sample_verified {
-                "verified"
-            } else {
-                "unverified"
-            };
-            let mut quality_issues = Map::new();
-            for record in &result.records {
-                let quality = record.get("quality").and_then(|v| v.as_str()).unwrap_or("");
-                if quality != "measured" {
-                    let count = quality_issues.get(quality).and_then(|v| v.as_u64()).unwrap_or(0);
-                    quality_issues.insert(quality.to_string(), json!(count + 1));
-                }
-            }
-            let mut fields = Map::new();
-            fields.insert("totalTokens".into(), json!(if result.records.is_empty() { "unobserved" } else { "observed" }));
-            for (field, value) in field_support {
-                fields.insert(field, value);
-            }
-            fields.insert("accountQuota".into(), json!(false));
-            fields.insert("actualBill".into(), json!(false));
-            let last_success = if !result.errors.is_empty() || result.partial {
-                previous.as_ref().and_then(|p| p.get("lastSuccess")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
-            } else {
-                json!(at)
-            };
-            self.state["statuses"][&agent] = json!({
-                "schemaVersion": "SourceCapability",
-                "agent": agent, "label": crate::policy::labels().get(&agent).cloned().unwrap_or(Value::Null),
-                "detected": result.detected, "observedRecords": result.records.len(), "fileCount": result.file_count,
-                "status": status,
-                "lastAttempt": at, "lastSuccess": last_success,
-                "errors": result.errors, "malformedLines": result.skipped, "durationMs": result.duration_ms,
-                "qualityIssues": quality_issues,
-                "parserVersion": format!("{} + tokscale/{}", if agent == "codex" { "m1-projection/2" } else { "m1-projection/1" }, crate::native::TOKSCALE_VERSION),
-                "realSampleVerified": real_sample_verified,
-                "coverageStart": times.first().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageStart")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
-                "coverageEnd": times.last().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageEnd")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
-                "fields": fields,
-                "nativeVerification": native.get("status").cloned().unwrap_or(Value::Null)
-            });
-        }
-        for agent in &conflicts {
-            let status = self.state["statuses"].get_mut(agent);
-            if let Some(status) = status {
-                let mut errors: Vec<Value> = status.get("errors").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                if !errors.iter().any(|e| e.as_str() == Some(CONFLICT)) {
-                    errors.push(json!(CONFLICT));
-                }
-                status["errors"] = Value::Array(errors);
-                status["status"] = json!(if truthy(status.get("detected")) { "partial" } else { "not-detected" });
-                status["lastSuccess"] = previous_success.get(agent).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null);
-            }
-        }
-        let digest = self.digest();
-        if Some(digest.clone()) != self.persisted_digest {
-            self.state["sequence"] = json!(self.state["sequence"].as_i64().unwrap_or(0) + 1);
-            self.state["updatedAt"] = json!(at);
-            let ledger = path::join(&[&self.dir, "statistics.json"]);
-            let state = self.state.clone();
-            self.collection_write(&ledger, &state)?;
-            self.persisted_digest = Some(digest);
-        }
-        if self.staging {
-            Ok(None)
-        } else {
-            Ok(Some(self.snapshot()?))
-        }
-    }
-
-    pub fn prepare_collection(&mut self, scan: Option<&Scan>, native: &Value, custom: Option<&Value>) -> Result<Option<Batch>, String> {
+    pub fn ingest_collection(
+        &mut self,
+        scan: Option<&Scan>,
+        native: &Value,
+        custom: Option<&Value>,
+    ) -> Result<Value, String> {
         let custom_changed = custom
             .and_then(|c| c.as_object())
             .map(|entries| {
                 entries.iter().any(|(id, result)| {
                     let source = self.state.get("customSources").and_then(|s| s.get(id));
                     match source {
-                        Some(source) if truthy(source.get("enabled")) && !truthy(source.get("archived")) => {
+                        Some(source)
+                            if truthy(source.get("enabled")) && !truthy(source.get("archived")) =>
+                        {
                             let mut next = source.as_object().cloned().unwrap_or_default();
                             for key in ["files", "diagnostics", "fileCount"] {
                                 if let Some(value) = result.get(key) {
@@ -1263,111 +1390,1026 @@ impl Store {
             })
             .unwrap_or(false);
         if scan.is_none() && !custom_changed {
-            return Ok(None);
+            return self.snapshot();
         }
-        let mut draft = self.clone();
-        draft.writes = Vec::new();
-        let cloned = self.collection_state();
-        draft.state = self.metrics.measure("clone", || Ok(cloned))?;
-        draft.snapshot_cache = None;
-        draft.staging = true;
-        draft.collection_previous = Some((self.state.clone(), self.snapshot_cache.clone().unwrap_or(Value::Null)));
+
+        // Capture prior cached snapshot (from RAM or SQLite) BEFORE mutating so incremental
+        // bucket splicing works even on the first collect right after reopen!
+        let now = now_ms();
+        let timezone = crate::time::normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()),
+        );
+        let today = local_day(&timezone, now);
+        let prev_seq = self.state["sequence"].as_i64().unwrap_or(0);
+        let price_key = self.price_basis_key();
+        let prior_snapshot = if self.projection_basis.as_ref().is_some_and(|(s, tz, d, pk)| {
+            *s == prev_seq && tz == &timezone && d == &today && pk == &price_key
+        }) {
+            self.snapshot_cache.take()
+        } else {
+            None
+        }
+        .or_else(|| {
+            self.db
+                .get_cached_snapshot(prev_seq, &timezone, &today, &price_key)
+        });
+
+        let mut dirty_buckets: Vec<DirtyBucket> = Vec::new();
+        let mut can_incremental = prior_snapshot.is_some();
+
         if let Some(scan) = scan {
-            draft.ingest_draft(scan, native)?;
+            self.ingest_scan_sqlite(scan, native, &mut dirty_buckets)?;
         }
         if let Some(custom) = custom {
-            draft.ingest_custom(custom)?;
+            if custom_changed {
+                self.ingest_custom(custom)?;
+                can_incremental = false;
+            }
         }
-        let digest = draft.persisted_digest.clone().unwrap_or_else(|| draft.digest());
-        let ledger = path::join(&[&self.dir, "statistics.json"]);
-        let changed = draft.writes.iter().any(|(file, _)| file == &ledger) && Some(digest.clone()) != self.persisted_digest;
-        draft.state["sequence"] = json!(self.state["sequence"].as_i64().unwrap_or(0) + if changed { 1 } else { 0 });
-        let mut snapshot = None;
-        if changed {
-            draft.state["updatedAt"] = json!(iso_from_ms(now_ms()));
-            draft.snapshot_cache = None;
-            snapshot = Some(draft.snapshot()?);
+
+        let new_seq = self.state["sequence"].as_i64().unwrap_or(0);
+        if can_incremental && new_seq != prev_seq {
+            if let Some(prev) = prior_snapshot {
+                let started = std::time::Instant::now();
+                let updated_res = self.try_incremental_snapshot_update(
+                    prev,
+                    &dirty_buckets,
+                    new_seq,
+                    &timezone,
+                    &today,
+                    now_ms(),
+                );
+                self.metrics.record_ms(
+                    "projection",
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    updated_res.is_err(),
+                );
+                let updated = updated_res?;
+                if let Some(snap) = updated {
+                    self.db
+                        .put_cached_snapshot(new_seq, &timezone, &today, &price_key, &snap);
+                    self.projection_basis = Some((new_seq, timezone, today, price_key));
+                    self.snapshot_cache = Some(snap.clone());
+                    self.workbench_cache = None;
+                    return Ok(snap);
+                }
+            }
+        } else if can_incremental && new_seq == prev_seq {
+            // Only status timestamps updated; refresh `sources` and `recovered` in cached snapshot without re-scanning.
+            if let Some(mut prev) = prior_snapshot {
+                self.sync_live_snapshot_fields(&mut prev);
+                prev["generatedAt"] = json!(iso_from_ms(now_ms()));
+                self.db
+                    .put_cached_snapshot(new_seq, &timezone, &today, &price_key, &prev);
+                self.projection_basis = Some((new_seq, timezone, today, price_key));
+                self.snapshot_cache = Some(prev.clone());
+                self.workbench_cache = None;
+                return Ok(prev);
+            }
         }
-        Ok(Some(Batch { writes: std::mem::take(&mut draft.writes), draft, ledger, digest, changed, scan: scan.cloned(), snapshot }))
+
+        self.snapshot_cache = None;
+        self.workbench_cache = None;
+        self.snapshot()
     }
 
-    pub fn commit_collection(&mut self, batch: Batch, verified_at: Option<&str>) -> Result<Value, String> {
-        let Batch { mut draft, writes, ledger, digest, changed, scan, mut snapshot } = batch;
-        if let Some(verified_at) = verified_at {
-            if let Some(scan) = &scan {
-                for agent in sources() {
-                    if let Some(status) = draft.state["statuses"].get_mut(&agent) {
-                        status["lastAttempt"] = json!(verified_at);
-                        let errors_empty = status.get("errors").and_then(|v| v.as_array()).map(|e| e.is_empty()).unwrap_or(true);
-                        let partial = scan.get(&agent).map(|r| r.partial).unwrap_or(false);
-                        if errors_empty && !partial {
-                            status["lastSuccess"] = json!(verified_at);
+    fn ingest_scan_sqlite(
+        &mut self,
+        scan: &Scan,
+        native: &Value,
+        dirty_buckets: &mut Vec<DirtyBucket>,
+    ) -> Result<(), String> {
+        let at = iso_from_ms(now_ms());
+        let previous_success: HashMap<String, Value> = self.state["statuses"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .map(|(agent, status)| {
+                        (
+                            agent.clone(),
+                            status.get("lastSuccess").cloned().unwrap_or(Value::Null),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut conflicts: Vec<String> = Vec::new();
+        let mut backed_up = false;
+
+        // Pre-transaction read-only checks & backups (O(log N) indexed queries).
+        let codex_parser = self.state["statuses"]
+            .get("codex")
+            .and_then(|s| s.get("parserVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if codex_parser != format!("m1-projection/2 + tokscale/{}", crate::native::TOKSCALE_VERSION)
+            && self.db.has_agent_records("codex")
+        {
+            let file = path::join(&[
+                &self.dir,
+                "backups",
+                &format!("statistics-before-parser2-{}.json", at.replace(':', "-")),
+            ]);
+            self.db.write_full_json_backup(Path::new(&file), &self.state)?;
+        }
+
+        let workbuddy_clean_scan = scan
+            .get("workbuddy")
+            .is_some_and(|w| !w.records.is_empty() && !w.errors.iter().any(|e| e == CONFLICT));
+        if workbuddy_clean_scan && self.db.has_workbuddy_stale_conflict() {
+            let will_heal = scan
+                .get("workbuddy")
+                .into_iter()
+                .flat_map(|w| w.records.iter())
+                .any(|record| {
+                    let record_id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                    let owner_id = self
+                        .db
+                        .find_duplicate_owner(record_id)
+                        .unwrap_or_else(|| record_id.to_owned());
+                    self.db
+                        .get_record_payload(&owner_id)
+                        .is_some_and(|old| is_stale_workbuddy_pair(&old, record))
+                });
+            if will_heal {
+                self.write_backup_if_needed(&mut backed_up, "statistics-before-workbuddy-heal-");
+            }
+        }
+
+        // Gather incoming detailed workbuddy/codex sessions & check DB aggregates.
+        let mut incoming_detailed: HashSet<(String, String)> = HashSet::new();
+        for record in scan
+            .get("workbuddy")
+            .into_iter()
+            .flat_map(|w| w.records.iter())
+            .chain(scan.get("codex").into_iter().flat_map(|c| c.records.iter()))
+        {
+            let record_agent = record.get("agent").and_then(Value::as_str).unwrap_or("");
+            if matches!(record_agent, "workbuddy" | "codex")
+                && record.get("accountingKind").and_then(Value::as_str)
+                    != Some("session-aggregate")
+            {
+                if let Some(key) = record.get("sessionKey").and_then(Value::as_str) {
+                    incoming_detailed.insert((record_agent.to_owned(), key.to_owned()));
+                }
+            }
+        }
+        let existing_aggs = self.db.find_session_aggregates(&["workbuddy", "codex"]);
+        let mut aggs_to_remove: Vec<String> = Vec::new();
+        for (id, ag, sk) in existing_aggs {
+            if incoming_detailed.contains(&(ag.clone(), sk.clone()))
+                || self.db.has_detailed_session(&ag, &sk)
+            {
+                aggs_to_remove.push(id);
+            }
+        }
+
+        // Codex TUR superseding across incoming + DB.
+        let codex_incoming = scan
+            .get("codex")
+            .map(|r| r.records.as_slice())
+            .unwrap_or(&[]);
+        let mut incoming_tur_min_ts: HashMap<String, i64> = HashMap::new();
+        let mut incoming_codex_non_tur_sessions: HashSet<String> = HashSet::new();
+        for record in codex_incoming {
+            if record.get("agent").and_then(Value::as_str) != Some("codex") {
+                continue;
+            }
+            let Some(sk) = record
+                .get("sessionKey")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if record.get("accountingKind").and_then(Value::as_str) == Some("token-usage-record") {
+                if let Some(ts) = parse_ts_ms(record.get("timestamp")) {
+                    incoming_tur_min_ts
+                        .entry(sk.to_owned())
+                        .and_modify(|prev| *prev = (*prev).min(ts))
+                        .or_insert(ts);
+                }
+            } else {
+                incoming_codex_non_tur_sessions.insert(sk.to_owned());
+            }
+        }
+        let mut codex_tur_min_ts = incoming_tur_min_ts.clone();
+        let mut query_sessions = incoming_codex_non_tur_sessions;
+        for sk in incoming_tur_min_ts.keys() {
+            query_sessions.insert(sk.clone());
+        }
+        for (sk, db_min) in self.db.codex_tur_min_ts_for_sessions(&query_sessions) {
+            codex_tur_min_ts
+                .entry(sk)
+                .and_modify(|prev| *prev = (*prev).min(db_min))
+                .or_insert(db_min);
+        }
+        let tur_to_remove = self.db.find_codex_non_tur_to_supersede(&codex_tur_min_ts);
+        if !tur_to_remove.is_empty() {
+            self.write_backup_if_needed(&mut backed_up, "statistics-before-tur-");
+        }
+
+        // Pre-query copilot/cursor modes and copilot CLI records (only if scan has them).
+        let copilot_db_entries = if scan
+            .get("copilot")
+            .is_some_and(|r| !r.records.is_empty())
+        {
+            self.db.distinct_entries_for_agent("copilot")
+        } else {
+            HashSet::new()
+        };
+        let cursor_db_entries = if scan.get("cursor").is_some_and(|r| !r.records.is_empty()) {
+            self.db.distinct_entries_for_agent("cursor")
+        } else {
+            HashSet::new()
+        };
+
+        // Pre-compute per-agent incoming adjusted results & check if copilot CLI needs backup.
+        let mut agent_results: Vec<(String, crate::sources::AgentResult, Vec<String>)> = Vec::new();
+        for agent in sources() {
+            let mut result = scan.get(&agent).cloned().unwrap_or_default();
+            let mut copilot_remove_ids = Vec::new();
+            if agent == "copilot" && !result.records.is_empty() {
+                let mut modes = copilot_db_entries.clone();
+                for record in &result.records {
+                    if let Some(entry) = record.get("entry").and_then(Value::as_str) {
+                        modes.insert(entry.to_owned());
+                    }
+                }
+                if modes.len() > 1 {
+                    result.records.clear();
+                    result.partial = true;
+                    if !result
+                        .errors
+                        .iter()
+                        .any(|e| e == "COPILOT_SOURCE_MODE_CONFLICT")
+                    {
+                        result
+                            .errors
+                            .push("COPILOT_SOURCE_MODE_CONFLICT".to_owned());
+                    }
+                } else if result
+                    .records
+                    .iter()
+                    .any(|r| r.get("entry").and_then(Value::as_str) == Some("cli"))
+                {
+                    let previous = self.db.active_copilot_cli_records()?;
+                    let mut combined = previous.clone();
+                    combined.extend(result.records.iter().cloned());
+                    let intervals = copilot_intervals(&combined);
+                    result.partial = result.partial || !intervals.warnings.is_empty();
+                    for warning in &intervals.warnings {
+                        if !result.errors.contains(warning) {
+                            result.errors.push(warning.clone());
+                        }
+                    }
+                    let next: HashMap<String, Value> = intervals
+                        .records
+                        .iter()
+                        .filter_map(|r| Some((r.get("id")?.as_str()?.to_owned(), r.clone())))
+                        .collect();
+                    for record in &previous {
+                        let id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                        if !next.contains_key(id) || stringify(record) != stringify(&next[id]) {
+                            copilot_remove_ids.push(id.to_owned());
+                        }
+                    }
+                    if !copilot_remove_ids.is_empty() {
+                        self.write_backup_if_needed(&mut backed_up, "statistics-before-identity-");
+                    }
+                    result.records = intervals.records;
+                }
+            }
+            if agent == "cursor" && !result.records.is_empty() {
+                let mut modes = cursor_db_entries.clone();
+                for record in &result.records {
+                    if let Some(entry) = record.get("entry").and_then(Value::as_str) {
+                        modes.insert(entry.to_owned());
+                    }
+                }
+                if modes.len() > 1 {
+                    result.records.clear();
+                    result.partial = true;
+                    if !result
+                        .errors
+                        .iter()
+                        .any(|e| e == "CURSOR_SOURCE_MODE_CONFLICT")
+                    {
+                        result.errors.push("CURSOR_SOURCE_MODE_CONFLICT".to_owned());
+                    }
+                }
+            }
+            agent_results.push((agent, result, copilot_remove_ids));
+        }
+
+        // Check whether any incoming record will trigger a NEW identity/dedupe mutation BEFORE
+        // opening the write tx (so the backup captures exact pre-ingest DB bytes without
+        // re-writing backups on steady-state unchanged scans).
+        let needs_identity_backup = |store: &Store, agent_results: &[(String, crate::sources::AgentResult, Vec<String>)]| -> bool {
+            let mut local_exports: HashMap<String, String> = HashMap::new();
+            let mut local_shared: HashMap<String, String> = HashMap::new();
+            for (_, result, _) in agent_results {
+                for record in &result.records {
+                    let record_id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                    let mut owner_id = store
+                        .db
+                        .find_duplicate_owner(record_id)
+                        .unwrap_or_else(|| record_id.to_owned());
+                    if let Some(csv_id) = record.get("csvIdentity").and_then(Value::as_str) {
+                        owner_id = local_exports
+                            .get(csv_id)
+                            .cloned()
+                            .or_else(|| store.db.find_by_csv_identity(csv_id))
+                            .unwrap_or(owner_id);
+                        local_exports.insert(csv_id.to_owned(), owner_id.clone());
+                        if owner_id != record_id {
+                            let already_dup = store.db.find_duplicate_owner(record_id).as_deref()
+                                == Some(owner_id.as_str());
+                            let exists = store.db.get_record_seq_order(record_id).is_some();
+                            if !already_dup || !exists {
+                                return true;
+                            }
+                        }
+                    }
+                    if let Some(shared_key) = record.get("sharedKey").and_then(Value::as_str) {
+                        let mut candidate_ids: Vec<String> = record
+                            .get("sharedRecordIds")
+                            .and_then(Value::as_array)
+                            .map(|l| {
+                                l.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if let Some(existing) = local_shared.get(shared_key) {
+                            candidate_ids.push(existing.clone());
+                        }
+                        candidate_ids.push(owner_id.clone());
+                        let mut existing = store.db.find_existing_ids_ordered(&candidate_ids);
+                        for (sid, sseq) in store.db.find_by_shared_key(shared_key) {
+                            if !existing.iter().any(|(id, _)| *id == sid) {
+                                existing.push((sid, sseq));
+                            }
+                        }
+                        existing.sort_by_key(|(_, seq)| *seq);
+                        let resolved_owner = existing
+                            .first()
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or(owner_id.clone());
+                        if store.db.is_truthy_duplicate(&resolved_owner) {
+                            return true;
+                        }
+                        for (other_id, _) in existing.iter().filter(|(id, _)| *id != resolved_owner) {
+                            if store.db.find_duplicate_owner(other_id).as_deref()
+                                != Some(resolved_owner.as_str())
+                            {
+                                return true;
+                            }
+                            if let (Some(owner_val), Some(cand_val)) = (
+                                store.db.get_record_payload(&resolved_owner),
+                                store.db.get_record_payload(other_id),
+                            ) {
+                                let choice = select_usage_snapshot(Some(&owner_val), &cand_val);
+                                let updated_owner = keep_identity(&owner_val, &choice.record);
+                                if stringify(&updated_owner) != stringify(&owner_val) {
+                                    return true;
+                                }
+                            }
+                        }
+                        if resolved_owner != record_id {
+                            let already_dup = store.db.find_duplicate_owner(record_id).as_deref()
+                                == Some(resolved_owner.as_str());
+                            let exists = store.db.get_record_seq_order(record_id).is_some();
+                            if !already_dup || !exists {
+                                return true;
+                            }
+                        }
+                        local_shared.insert(shared_key.to_owned(), resolved_owner.clone());
+                        owner_id = resolved_owner;
+                    }
+                    if let Some(old) = store.db.get_record_payload(&owner_id) {
+                        if old
+                            .get("sharedKey")
+                            .and_then(Value::as_str)
+                            .is_some_and(|k| Some(k) != record.get("sharedKey").and_then(Value::as_str))
+                        {
+                            return true;
                         }
                     }
                 }
             }
-            if changed {
-                draft.state["updatedAt"] = json!(verified_at);
-                if let Some(snapshot) = snapshot.as_mut() {
-                    snapshot["collectedAt"] = json!(verified_at);
-                    snapshot["generatedAt"] = json!(verified_at);
+            false
+        };
+        if !backed_up && needs_identity_backup(self, &agent_results) {
+            self.write_backup_if_needed(&mut backed_up, "statistics-before-identity-");
+        }
+
+        // Execute ALL mutations atomically in ONE SQLite transaction!
+        let mut next_seq_order = self.next_seq_order;
+        let mut durable_changed = false;
+        let previous_statuses = self.state["statuses"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut new_statuses = previous_statuses.clone();
+        let validation_ref = &self.validation;
+
+        let tx_res = (|| -> Result<(), String> {
+            let tx = self
+                .db
+                .conn_mut()
+                .transaction()
+                .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+
+            let get_payload_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> Option<Value> {
+                let raw: String = tx
+                    .prepare_cached("SELECT raw_json FROM record_payloads WHERE id = ?1")
+                    .ok()?
+                    .query_row([id], |r| r.get(0))
+                    .optional()
+                    .ok()??;
+                serde_json::from_str(&raw).ok()
+            };
+
+            let get_seq_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> Option<i64> {
+                tx.prepare_cached("SELECT seq_order FROM records WHERE id = ?1")
+                    .ok()?
+                    .query_row([id], |r| r.get(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+            };
+
+            let is_dup_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> bool {
+                tx.prepare_cached("SELECT owner_json FROM duplicate_ids WHERE id = ?1")
+                    .ok()
+                    .and_then(|mut s| s.query_row([id], |r| r.get::<_, String>(0)).optional().ok().flatten())
+                    .as_deref()
+                    .and_then(|r| serde_json::from_str::<Value>(r).ok())
+                    .is_some_and(|v| truthy(Some(&v)))
+            };
+
+            let dup_owner_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> Option<String> {
+                tx.prepare_cached("SELECT owner_json FROM duplicate_ids WHERE id = ?1")
+                    .ok()?
+                    .query_row([id], |r| r.get::<_, String>(0))
+                    .optional()
+                    .ok()??
+                    .as_str()
+                    .pipe_parse_str()
+            };
+
+            // 1. Delete superseded session-aggregate rows.
+            for id in &aggs_to_remove {
+                if let Some(old) = get_payload_tx(&tx, id) {
+                    dirty_buckets.push(DirtyBucket::from_value(&old));
+                    delete_record_tx(&tx, id)?;
+                    durable_changed = true;
                 }
             }
-        }
-        if changed {
-            for (file, value) in &writes {
-                if file != &ledger {
-                    if let Some(value) = value {
-                        atomic(Path::new(file), value, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+
+            // 2. Delete superseded Codex non-TUR rows and clean duplicate_ids.
+            if !tur_to_remove.is_empty() {
+                let removed_set: HashSet<&str> = tur_to_remove.iter().map(String::as_str).collect();
+                for id in &tur_to_remove {
+                    if let Some(old) = get_payload_tx(&tx, id) {
+                        dirty_buckets.push(DirtyBucket::from_value(&old));
+                        delete_record_tx(&tx, id)?;
+                        remove_duplicate_tx(&tx, id)?;
+                        durable_changed = true;
+                    }
+                }
+                let orphan_dups: Vec<(String, String)> = {
+                    let mut stmt = tx
+                        .prepare_cached("SELECT id, owner_json FROM duplicate_ids")
+                        .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+                    let rows = stmt
+                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+                    rows.collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?
+                };
+                for (dup_id, owner_json) in orphan_dups {
+                    let owner_str = serde_json::from_str::<Value>(&owner_json)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned));
+                    if owner_str.as_deref().is_some_and(|o| removed_set.contains(o)) {
+                        remove_duplicate_tx(&tx, &dup_id)?;
+                        if let Some(old) = get_payload_tx(&tx, &dup_id) {
+                            dirty_buckets.push(DirtyBucket::from_value(&old));
+                        }
+                        durable_changed = true;
                     }
                 }
             }
-            let state = draft.state.clone();
-            self.collection_write(&ledger, &state)?;
-            self.state = draft.state;
-            self.snapshot_cache = snapshot;
-            self.projection_basis = draft.projection_basis;
-            self.projection_calendar = draft.projection_calendar;
-            self.workbench_cache = None;
-            self.persisted_digest = Some(digest);
-        } else if scan.is_some() {
-            self.state = draft.state;
-            self.snapshot_cache = None;
-            self.workbench_cache = None;
-        }
-        self.snapshot()
-    }
 
-    pub fn ingest_collection(&mut self, scan: Option<&Scan>, native: &Value, custom: Option<&Value>) -> Result<Value, String> {
-        match self.prepare_collection(scan, native, custom)? {
-            Some(batch) => self.commit_collection(batch, None),
-            None => self.snapshot(),
+            // 3. Process each agent's scanned records, sessions, and statuses.
+            let mut local_shared: HashMap<String, String> = HashMap::new();
+            let mut local_exports: HashMap<String, String> = HashMap::new();
+            for (agent, mut result, copilot_remove_ids) in agent_results {
+                for id in &copilot_remove_ids {
+                    if let Some(old) = get_payload_tx(&tx, id) {
+                        dirty_buckets.push(DirtyBucket::from_value(&old));
+                        delete_record_tx(&tx, id)?;
+                        durable_changed = true;
+                    }
+                }
+
+                let mut errors = result.errors.clone();
+                let add_error = |errors: &mut Vec<String>, code: &str| {
+                    if !errors.iter().any(|e| e == code) {
+                        errors.push(code.to_owned());
+                    }
+                };
+
+                for record in &result.records {
+                    let record_id = record
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if matches!(agent.as_str(), "workbuddy" | "codex")
+                        && record.get("accountingKind").and_then(Value::as_str)
+                            == Some("session-aggregate")
+                    {
+                        if let Some(sk) = record.get("sessionKey").and_then(Value::as_str) {
+                            let has_detailed = incoming_detailed
+                                .contains(&(agent.clone(), sk.to_owned()))
+                                || tx
+                                    .prepare_cached(
+                                        "SELECT 1 FROM records
+                                         WHERE is_duplicate = 0
+                                           AND agent = ?1 AND session_key = ?2
+                                           AND COALESCE(accounting_kind, '') != 'session-aggregate'
+                                         LIMIT 1",
+                                    )
+                                    .and_then(|mut s| {
+                                        s.query_row(rusqlite::params![&agent, sk], |r| {
+                                            r.get::<_, i64>(0)
+                                        })
+                                        .optional()
+                                    })
+                                    .ok()
+                                    .flatten()
+                                    .is_some();
+                            if has_detailed {
+                                continue;
+                            }
+                        }
+                    }
+                    if agent == "codex"
+                        && record.get("accountingKind").and_then(Value::as_str)
+                            != Some("token-usage-record")
+                    {
+                        if let (Some(sk), Some(ts)) = (
+                            record.get("sessionKey").and_then(Value::as_str),
+                            parse_ts_ms(record.get("timestamp")),
+                        ) {
+                            if codex_tur_min_ts
+                                .get(sk)
+                                .is_some_and(|&min_ts| ts >= min_ts.saturating_sub(10_000))
+                            {
+                                continue;
+                            }
+                        }
+                    }
+
+                    let mut owner_id =
+                        dup_owner_tx(&tx, &record_id).unwrap_or_else(|| record_id.clone());
+
+                    if let Some(csv_id) = record.get("csvIdentity").and_then(Value::as_str) {
+                        owner_id = local_exports
+                            .get(csv_id)
+                            .cloned()
+                            .or_else(|| {
+                                tx.prepare_cached(
+                                    "SELECT id FROM records
+                                     WHERE is_duplicate = 0 AND csv_identity = ?1
+                                     ORDER BY seq_order ASC LIMIT 1",
+                                )
+                                .ok()?
+                                .query_row([csv_id], |r| r.get::<_, String>(0))
+                                .optional()
+                                .ok()
+                                .flatten()
+                            })
+                            .unwrap_or(owner_id);
+                        local_exports.insert(csv_id.to_owned(), owner_id.clone());
+                        if owner_id != record_id {
+                            let already_dup = dup_owner_tx(&tx, &record_id).as_deref()
+                                == Some(owner_id.as_str());
+                            let exists_in_db = get_seq_tx(&tx, &record_id).is_some();
+                            if !already_dup {
+                                set_duplicate_tx(&tx, &record_id, &json!(owner_id))?;
+                                durable_changed = true;
+                                if let Some(old_dup) = get_payload_tx(&tx, &record_id) {
+                                    dirty_buckets.push(DirtyBucket::from_value(&old_dup));
+                                }
+                            }
+                            if !exists_in_db {
+                                let order = next_seq_order;
+                                next_seq_order += 1;
+                                upsert_record_tx(&tx, &record_id, order, record, true)?;
+                                durable_changed = true;
+                            }
+                        }
+                    }
+
+                    if let Some(shared_key) = record
+                        .get("sharedKey")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                    {
+                        let mut identities: Vec<String> = record
+                            .get("sharedRecordIds")
+                            .and_then(Value::as_array)
+                            .map(|l| {
+                                l.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if let Some(existing) = local_shared.get(&shared_key) {
+                            identities.push(existing.clone());
+                        }
+                        if get_seq_tx(&tx, &owner_id).is_some() {
+                            identities.push(owner_id.clone());
+                        }
+                        let mut existing: Vec<(String, i64)> = Vec::new();
+                        let mut seen = HashSet::new();
+                        for cid in &identities {
+                            if seen.insert(cid.clone()) {
+                                if let Some(seq) = get_seq_tx(&tx, cid) {
+                                    existing.push((cid.clone(), seq));
+                                }
+                            }
+                        }
+                        if let Ok(mut stmt) = tx.prepare_cached(
+                            "SELECT id, seq_order FROM records WHERE shared_key = ?1 ORDER BY seq_order ASC",
+                        ) {
+                            if let Ok(rows) = stmt.query_map([&shared_key], |r| {
+                                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                            }) {
+                                for (cid, seq) in rows.flatten() {
+                                    if seen.insert(cid.clone()) {
+                                        existing.push((cid, seq));
+                                    }
+                                }
+                            }
+                        }
+                        existing.sort_by_key(|(_, seq)| *seq);
+                        owner_id = existing
+                            .first()
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or(owner_id);
+                        if is_dup_tx(&tx, &owner_id) {
+                            remove_duplicate_tx(&tx, &owner_id)?;
+                            if let Some(owner_val) = get_payload_tx(&tx, &owner_id) {
+                                dirty_buckets.push(DirtyBucket::from_value(&owner_val));
+                            }
+                            durable_changed = true;
+                        }
+                        for (other_id, _) in existing.iter().filter(|(id, _)| *id != owner_id) {
+                            let Some(candidate) = get_payload_tx(&tx, other_id) else {
+                                continue;
+                            };
+                            let Some(owner) = get_payload_tx(&tx, &owner_id) else {
+                                continue;
+                            };
+                            let choice = select_usage_snapshot(Some(&owner), &candidate);
+                            let updated_owner = keep_identity(&owner, &choice.record);
+                            let owner_changed = stringify(&updated_owner) != stringify(&owner);
+                            let other_was_dup = dup_owner_tx(&tx, other_id).as_deref()
+                                == Some(owner_id.as_str());
+                            if choice.issue == Some(CONFLICT) {
+                                add_error(&mut errors, CONFLICT);
+                                let owner_agent = owner
+                                    .get("agent")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                if !conflicts.contains(&owner_agent) {
+                                    conflicts.push(owner_agent);
+                                }
+                            }
+                            if owner_changed {
+                                let owner_seq = get_seq_tx(&tx, &owner_id).unwrap_or(next_seq_order);
+                                dirty_buckets.push(DirtyBucket::from_value(&owner));
+                                dirty_buckets.push(DirtyBucket::from_value(&updated_owner));
+                                upsert_record_tx(&tx, &owner_id, owner_seq, &updated_owner, false)?;
+                                durable_changed = true;
+                            }
+                            if !other_was_dup {
+                                dirty_buckets.push(DirtyBucket::from_value(&candidate));
+                                set_duplicate_tx(&tx, other_id, &json!(owner_id))?;
+                                durable_changed = true;
+                            }
+                        }
+                        if owner_id != record_id {
+                            let was_dup = dup_owner_tx(&tx, &record_id).as_deref()
+                                == Some(owner_id.as_str());
+                            if !was_dup {
+                                set_duplicate_tx(&tx, &record_id, &json!(owner_id))?;
+                                durable_changed = true;
+                            }
+                            if get_seq_tx(&tx, &record_id).is_none() {
+                                let order = next_seq_order;
+                                next_seq_order += 1;
+                                upsert_record_tx(&tx, &record_id, order, record, true)?;
+                                durable_changed = true;
+                            }
+                        }
+                        local_shared.insert(shared_key, owner_id.clone());
+                    }
+
+                    let old = get_payload_tx(&tx, &owner_id);
+                    let replace_stale_workbuddy = agent == "workbuddy"
+                        && workbuddy_clean_scan
+                        && old.as_ref().is_some_and(|o| is_stale_workbuddy_pair(o, record));
+                    let choice = if replace_stale_workbuddy {
+                        select_usage_snapshot(None, record)
+                    } else {
+                        select_usage_snapshot(old.as_ref(), record)
+                    };
+                    if let Some(issue) = choice.issue {
+                        add_error(&mut errors, issue);
+                    }
+                    if choice.issue == Some(CONFLICT) {
+                        let conflict_agent = old
+                            .as_ref()
+                            .and_then(|o| o.get("agent"))
+                            .and_then(Value::as_str)
+                            .or_else(|| record.get("agent").and_then(Value::as_str))
+                            .unwrap_or("")
+                            .to_owned();
+                        if !conflicts.contains(&conflict_agent) {
+                            conflicts.push(conflict_agent);
+                        }
+                    }
+
+                    let mut saved = match &old {
+                        Some(old) => {
+                            if stringify(&choice.record) == stringify(old) {
+                                old.clone()
+                            } else {
+                                keep_identity(old, &choice.record)
+                            }
+                        }
+                        None => choice.record,
+                    };
+                    if record.get("sharedKey").and_then(Value::as_str).is_some()
+                        && (saved.get("sharedKey") != record.get("sharedKey")
+                            || stringify(saved.get("sharedRecordIds").unwrap_or(&Value::Null))
+                                != stringify(record.get("sharedRecordIds").unwrap_or(&Value::Null)))
+                    {
+                        saved["sharedKey"] = record["sharedKey"].clone();
+                        saved["sharedRecordIds"] =
+                            record.get("sharedRecordIds").cloned().unwrap_or(Value::Null);
+                    }
+                    if record.get("csvIdentity").and_then(Value::as_str).is_some()
+                        && saved.get("csvIdentity") != record.get("csvIdentity")
+                    {
+                        saved["csvIdentity"] = record["csvIdentity"].clone();
+                    }
+
+                    let changed_record = match &old {
+                        None => true,
+                        Some(old_val) => stringify(&saved) != stringify(old_val),
+                    };
+                    if changed_record {
+                        if let Some(old_val) = &old {
+                            dirty_buckets.push(DirtyBucket::from_value(old_val));
+                        }
+                        dirty_buckets.push(DirtyBucket::from_value(&saved));
+                        let owner_seq = match get_seq_tx(&tx, &owner_id) {
+                            Some(seq) => seq,
+                            None => {
+                                let seq = next_seq_order;
+                                next_seq_order += 1;
+                                seq
+                            }
+                        };
+                        let owner_dup = is_dup_tx(&tx, &owner_id);
+                        upsert_record_tx(&tx, &owner_id, owner_seq, &saved, owner_dup)?;
+                        durable_changed = true;
+                    }
+                }
+
+                result.errors = errors.clone();
+                result.partial = result.partial || !errors.is_empty();
+
+                for entry in &result.sessions {
+                    let key = entry.get("key").and_then(Value::as_str).unwrap_or("");
+                    let mut meta = json!({
+                        "agent": agent,
+                        "id": entry.get("id"),
+                        "cwd": entry.get("cwd").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
+                    });
+                    if truthy(entry.get("title")) {
+                        meta["title"] = entry["title"].clone();
+                    }
+                    if truthy(entry.get("at")) {
+                        meta["at"] = entry["at"].clone();
+                    }
+                    let existing_sess: Option<String> = tx
+                        .prepare_cached("SELECT raw_json FROM sessions WHERE session_key = ?1")
+                        .ok()
+                        .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional().ok().flatten());
+                    let next_raw = stringify(&meta);
+                    if existing_sess.as_deref() != Some(next_raw.as_str()) {
+                        upsert_session_tx(&tx, key, &meta)?;
+                        durable_changed = true;
+                    }
+                }
+
+                let previous = new_statuses.get(&agent).cloned();
+                let mut times: Vec<String> = result
+                    .records
+                    .iter()
+                    .filter_map(|r| {
+                        r.get("timestamp")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                times.sort();
+                let mut field_support = Map::new();
+                for field in ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"] {
+                    let known = result
+                        .records
+                        .iter()
+                        .filter(|r| {
+                            !truthy(r.get("usageConflict"))
+                                && r.get(field).map(|v| !v.is_null()).unwrap_or(false)
+                        })
+                        .count();
+                    field_support.insert(
+                        field.into(),
+                        json!(if known == 0 {
+                            "unobserved"
+                        } else if known == result.records.len() {
+                            "observed-all-records"
+                        } else {
+                            "observed-some-records"
+                        }),
+                    );
+                }
+                let validation_verified = validation_ref
+                    .get(&agent)
+                    .and_then(|v| v.get("verified"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let parser_ok = agent != "codex"
+                    || validation_ref
+                        .get(&agent)
+                        .and_then(|v| v.get("parserVersion"))
+                        .and_then(Value::as_str)
+                        == Some("m1-projection/2");
+                let real_sample_verified = validation_verified && parser_ok;
+                let status = if !result.detected {
+                    "not-detected"
+                } else if !result.errors.is_empty() && result.records.is_empty() {
+                    "error"
+                } else if result.partial
+                    || result
+                        .records
+                        .iter()
+                        .any(|r| r.get("quality").and_then(Value::as_str) != Some("measured"))
+                {
+                    "partial"
+                } else if real_sample_verified {
+                    "verified"
+                } else {
+                    "unverified"
+                };
+                let mut quality_issues = Map::new();
+                for record in &result.records {
+                    let quality = record.get("quality").and_then(Value::as_str).unwrap_or("");
+                    if quality != "measured" {
+                        let count = quality_issues
+                            .get(quality)
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        quality_issues.insert(quality.to_owned(), json!(count + 1));
+                    }
+                }
+                let mut fields = Map::new();
+                fields.insert(
+                    "totalTokens".into(),
+                    json!(if result.records.is_empty() {
+                        "unobserved"
+                    } else {
+                        "observed"
+                    }),
+                );
+                for (field, value) in field_support {
+                    fields.insert(field, value);
+                }
+                fields.insert("accountQuota".into(), json!(false));
+                fields.insert("actualBill".into(), json!(false));
+                let last_success = if !result.errors.is_empty() || result.partial {
+                    previous
+                        .as_ref()
+                        .and_then(|p| p.get("lastSuccess"))
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                } else {
+                    json!(at)
+                };
+                let next_status = json!({
+                    "schemaVersion": "SourceCapability",
+                    "agent": agent,
+                    "label": crate::policy::labels().get(&agent).cloned().unwrap_or(Value::Null),
+                    "detected": result.detected,
+                    "observedRecords": result.records.len(),
+                    "fileCount": result.file_count,
+                    "status": status,
+                    "lastAttempt": at,
+                    "lastSuccess": last_success,
+                    "errors": result.errors,
+                    "malformedLines": result.skipped,
+                    "durationMs": result.duration_ms,
+                    "qualityIssues": quality_issues,
+                    "parserVersion": format!("{} + tokscale/{}", if agent == "codex" { "m1-projection/2" } else { "m1-projection/1" }, crate::native::TOKSCALE_VERSION),
+                    "realSampleVerified": real_sample_verified,
+                    "coverageStart": times.first().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageStart")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
+                    "coverageEnd": times.last().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageEnd")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
+                    "fields": fields,
+                    "nativeVerification": native.get("status").cloned().unwrap_or(Value::Null)
+                });
+                new_statuses.insert(agent, next_status);
+            }
+
+            for agent in &conflicts {
+                if let Some(status) = new_statuses.get_mut(agent) {
+                    let mut errors: Vec<Value> = status
+                        .get("errors")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !errors.iter().any(|e| e.as_str() == Some(CONFLICT)) {
+                        errors.push(json!(CONFLICT));
+                    }
+                    status["errors"] = Value::Array(errors);
+                    status["status"] = json!(if truthy(status.get("detected")) {
+                        "partial"
+                    } else {
+                        "not-detected"
+                    });
+                    status["lastSuccess"] = previous_success
+                        .get(agent)
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                }
+            }
+
+            for (agent, status) in &new_statuses {
+                if durable_status_signature(previous_statuses.get(agent))
+                    != durable_status_signature(Some(status))
+                {
+                    durable_changed = true;
+                }
+                upsert_status_tx(&tx, agent, status)?;
+            }
+            if durable_changed {
+                let next_sequence = self.state["sequence"].as_i64().unwrap_or(0) + 1;
+                set_meta_tx(&tx, "sequence", &json!(next_sequence))?;
+                set_meta_tx(&tx, "updatedAt", &json!(at))?;
+            }
+            tx.commit().map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+            Ok(())
+        })();
+
+        tx_res?;
+        self.next_seq_order = next_seq_order;
+        self.state["statuses"] = Value::Object(new_statuses);
+        if durable_changed {
+            self.state["sequence"] = json!(self.state["sequence"].as_i64().unwrap_or(0) + 1);
+            self.state["updatedAt"] = json!(at);
         }
+        Ok(())
     }
 
     pub fn commit_custom(&mut self, source: &Value, records: &[Value]) -> Result<bool, String> {
         let source_id = source.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let old = self.state.get("customSources").and_then(|s| s.get(source_id)).cloned();
+        let old = self
+            .state
+            .get("customSources")
+            .and_then(|s| s.get(source_id))
+            .cloned();
         if stringify(old.as_ref().unwrap_or(&Value::Null)) == stringify(source) {
             return Ok(false);
         }
-        let mut state = self.state.as_object().cloned().unwrap_or_default();
-        let mut custom_sources = self.state.get("customSources").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-        custom_sources.insert(source_id.to_string(), source.clone());
-        state.insert("customSources".into(), Value::Object(custom_sources));
-        let mut records_map = self.state["records"].as_object().cloned().unwrap_or_default();
-        records_map.retain(|_, record| record.get("agent").and_then(|v| v.as_str()) != Some(source_id));
-        for record in records {
-            records_map.insert(record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(), record.clone());
-        }
-        state.insert("records".into(), Value::Object(records_map));
-        state.insert("statuses".into(), self.state["statuses"].clone());
         let updated_at = iso_from_ms(now_ms());
-        state.insert("sequence".into(), json!(self.state["sequence"].as_i64().unwrap_or(0) + 1));
-        state.insert("updatedAt".into(), json!(updated_at));
-        let mut state = Value::Object(state);
+        let next_sequence = self.state["sequence"].as_i64().unwrap_or(0) + 1;
         let d = source.get("diagnostics").cloned().unwrap_or(json!({}));
-        let mut errors: Vec<Value> = d.get("errors").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut errors: Vec<Value> = d
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         if truthy(d.get("invalid")) {
             errors.push(json!("SOURCE_ROW_INVALID"));
         }
@@ -1380,42 +2422,103 @@ impl Store {
         if truthy(d.get("retained")) {
             errors.push(json!("CUSTOM_HISTORY_RETAINED"));
         }
-        let status = if !errors.is_empty() || records.iter().any(|r| r.get("quality").and_then(|v| v.as_str()) != Some("measured")) { "partial" } else { "unverified" };
+        let status_name = if !errors.is_empty()
+            || records
+                .iter()
+                .any(|r| r.get("quality").and_then(|v| v.as_str()) != Some("measured"))
+        {
+            "partial"
+        } else {
+            "unverified"
+        };
         let last_success = if errors.is_empty() {
             json!(updated_at)
         } else {
-            self.state["statuses"].get(source_id).and_then(|s| s.get("lastSuccess")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
+            self.state["statuses"]
+                .get(source_id)
+                .and_then(|s| s.get("lastSuccess"))
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or(Value::Null)
         };
-        state["statuses"][source_id] = json!({
-            "agent": source_id, "status": status, "lastSuccess": last_success,
-            "observedRecords": records.len(), "realSampleVerified": false, "errors": errors,
+        let status_val = json!({
+            "agent": source_id,
+            "status": status_name,
+            "lastSuccess": last_success,
+            "observedRecords": records.len(),
+            "realSampleVerified": false,
+            "errors": errors,
             "parserVersion": format!("custom-jsonl/1:{}", source.get("version").and_then(|v| v.as_i64()).unwrap_or(1))
         });
-        if truthy(source.get("previous")) && old.as_ref().and_then(|o| o.get("version")) != source.get("version") {
+
+        if truthy(source.get("previous"))
+            && old.as_ref().and_then(|o| o.get("version")) != source.get("version")
+        {
             if let Some(old) = &old {
-                let file = path::join(&[&self.dir, "backups", &format!("custom-{source_id}-{}.json", state["sequence"].as_i64().unwrap_or(0))]);
-                self.collection_write(&file, old)?;
+                let file = path::join(&[
+                    &self.dir,
+                    "backups",
+                    &format!("custom-{source_id}-{next_sequence}.json"),
+                ]);
+                atomic(Path::new(&file), old, false)
+                    .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
             }
         }
-        if self.state.get("customSources").and_then(|v| v.as_object()).map(|m| m.is_empty()).unwrap_or(true) {
-            let suffix: String = rand::random::<[u8; 4]>().iter().map(|b| format!("{b:02x}")).collect();
-            let file = path::join(&[&self.dir, "backups", &format!("statistics-before-custom-v1-{}-{suffix}.json", now_ms())]);
-            let current = self.state.clone();
-            self.collection_write(&file, &current)?;
+        if self
+            .state
+            .get("customSources")
+            .and_then(|v| v.as_object())
+            .map(|m| m.is_empty())
+            .unwrap_or(true)
+        {
+            let suffix: String = rand::random::<[u8; 4]>()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let file = path::join(&[
+                &self.dir,
+                "backups",
+                &format!("statistics-before-custom-v1-{}-{suffix}.json", now_ms()),
+            ]);
+            self.db.write_full_json_backup(Path::new(&file), &self.state)?;
         }
-        let ledger = path::join(&[&self.dir, "statistics.json"]);
-        self.collection_write(&ledger, &state)?;
-        self.state = state;
+
+        let mut next_seq_order = self.next_seq_order;
+        self.db.commit_custom_source(
+            source_id,
+            source,
+            records,
+            &status_val,
+            next_sequence,
+            &updated_at,
+            &mut next_seq_order,
+        )?;
+        self.next_seq_order = next_seq_order;
+        let mut custom_sources = self
+            .state
+            .get("customSources")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        custom_sources.insert(source_id.to_owned(), source.clone());
+        self.state["customSources"] = Value::Object(custom_sources);
+        self.state["statuses"][source_id] = status_val;
+        self.state["sequence"] = json!(next_sequence);
+        self.state["updatedAt"] = json!(updated_at);
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
-        self.persisted_digest = None;
         Ok(true)
     }
 
     pub fn ingest_custom(&mut self, results: &Value) -> Result<(), String> {
         if let Some(entries) = results.as_object() {
             for (id, result) in entries {
-                let source = self.state.get("customSources").and_then(|s| s.get(id)).cloned();
+                let source = self
+                    .state
+                    .get("customSources")
+                    .and_then(|s| s.get(id))
+                    .cloned();
                 if let Some(source) = source {
                     if truthy(source.get("enabled")) && !truthy(source.get("archived")) {
                         let mut next = source.as_object().cloned().unwrap_or_default();
@@ -1424,7 +2527,11 @@ impl Store {
                                 next.insert(key.into(), value.clone());
                             }
                         }
-                        let records: Vec<Value> = result.get("records").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                        let records: Vec<Value> = result
+                            .get("records")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
                         self.commit_custom(&Value::Object(next), &records)?;
                     }
                 }
@@ -1438,7 +2545,7 @@ impl Store {
     }
 
     pub fn override_hash(&self) -> String {
-        sha256_text(&stringify(&self.overrides))
+        self.overrides_hash.clone()
     }
 
     pub fn pricing(&mut self, view: Option<&str>) -> Result<Value, String> {
@@ -1447,7 +2554,8 @@ impl Store {
             let floor = truthy(self.billing.get("partialLowerBound"));
             return Ok(if fallback || floor {
                 let mut pricing = self.current_pricing();
-                valuation::coverage_of(&mut pricing, &self.records())
+                let active_records = self.db.all_active_record_values()?;
+                valuation::coverage_of(&mut pricing, &active_records)
             } else {
                 Value::Null
             });
@@ -1462,23 +2570,47 @@ impl Store {
                 let cut = key.find('/').unwrap_or(0);
                 models.insert(
                     key.clone(),
-                    json!({"provider": &key[..cut], "model": &key[cut + 1..], "rates": rates,
+                    json!({
+                        "provider": &key[..cut],
+                        "model": &key[cut + 1..],
+                        "rates": rates,
                         "origin": rates.get("provenance").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or(json!("reference-unverified")),
-                        "source": rates.get("source").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or_else(|| base["source"].clone())}),
+                        "source": rates.get("source").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or_else(|| base["source"].clone())
+                    }),
                 );
             }
         }
         let mut pricing = self.current_pricing();
-        for record in self.record_refs() {
-            let key = format!("{}/{}", record.get("provider").and_then(|v| v.as_str()).unwrap_or(""), record.get("model").and_then(|v| v.as_str()).unwrap_or(""));
+        // Fast SQLite DISTINCT query returns only ~5-100 distinct model tuples instead of scanning 50k+ rows!
+        let distinct_tuples = self.db.distinct_pricing_tuples()?;
+        for (agent, provider, model, has_cr, has_cw) in distinct_tuples {
+            let key = format!("{provider}/{model}");
+            let prov_val = json!(provider);
+            let model_val = json!(model);
             let row = models.entry(key).or_insert_with(|| {
-                json!({"provider": record.get("provider"), "model": record.get("model"), "rates": {}, "origin": "unpriced", "source": null,
-                    "numbered": is_identifier(record.get("model").unwrap_or(&Value::Null)) && is_identifier(record.get("provider").unwrap_or(&Value::Null))})
+                json!({
+                    "provider": prov_val,
+                    "model": model_val,
+                    "rates": {},
+                    "origin": "unpriced",
+                    "source": null,
+                    "numbered": is_identifier(&model_val) && is_identifier(&prov_val)
+                })
             });
-            let resolved = pricing.resolve_price(record);
+            let probe_rec = json!({
+                "agent": agent,
+                "provider": provider,
+                "model": model,
+                "cacheRead": if has_cr { 1 } else { 0 },
+                "cacheWrite": if has_cw { 1 } else { 0 },
+            });
+            let resolved = pricing.resolve_price(&probe_rec);
             row["observed"] = json!(true);
             let rates = resolved.get("rates").filter(|v| !v.is_null());
-            if rates.map(|r| r.get("provenance").and_then(|v| v.as_str()) != Some("reference-unverified")).unwrap_or(false) {
+            if rates
+                .map(|r| r.get("provenance").and_then(|v| v.as_str()) != Some("reference-unverified"))
+                .unwrap_or(false)
+            {
                 row["rates"] = rates.cloned().unwrap_or(Value::Null);
                 row["origin"] = resolved.get("origin").cloned().unwrap_or(Value::Null);
                 row["target"] = resolved.get("target").cloned().unwrap_or(Value::Null);
@@ -1487,7 +2619,11 @@ impl Store {
         if let Some(entries) = self.overrides.as_object() {
             for (key, rates) in entries {
                 let cut = key.find('/').unwrap_or(0);
-                let mut row = models.get(key).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                let mut row = models
+                    .get(key)
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
                 row.insert("provider".into(), json!(&key[..cut]));
                 row.insert("model".into(), json!(&key[cut + 1..]));
                 row.insert("rates".into(), rates.clone());
@@ -1497,76 +2633,144 @@ impl Store {
                 models.insert(key.clone(), Value::Object(row));
             }
         }
-        let observed_rows: Vec<Value> = models.values().filter(|row| truthy(row.get("observed"))).cloned().collect();
-        let suggestions = model_aliases::suggest(&observed_rows, &self.model_catalog, &self.overrides);
+        let observed_rows: Vec<Value> = models
+            .values()
+            .filter(|row| truthy(row.get("observed")))
+            .cloned()
+            .collect();
+        let suggestions =
+            model_aliases::suggest(&observed_rows, &self.model_catalog, &self.overrides);
         let observed: Vec<Value> = observed_rows
             .iter()
             .map(|row| {
-                json!({"provider": row.get("provider"), "model": row.get("model"), "target": row.get("target").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
-                    "priced": !["unpriced", "reference-unverified"].contains(&row.get("origin").and_then(|v| v.as_str()).unwrap_or(""))})
+                json!({
+                    "provider": row.get("provider"),
+                    "model": row.get("model"),
+                    "target": row.get("target").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+                    "priced": !["unpriced", "reference-unverified"].contains(&row.get("origin").and_then(|v| v.as_str()).unwrap_or(""))
+                })
             })
             .collect();
         let priced = models
             .values()
             .filter(|row| {
-                !["unpriced", "reference-unverified", "official-thirdparty-unverified"].contains(&row.get("origin").and_then(|v| v.as_str()).unwrap_or(""))
-                    && row.get("rates").and_then(|r| r.get("inputUncached")).and_then(|v| v.as_f64()).map(|v| v.is_finite()).unwrap_or(false)
-                    && row.get("rates").and_then(|r| r.get("output")).and_then(|v| v.as_f64()).map(|v| v.is_finite()).unwrap_or(false)
+                ![
+                    "unpriced",
+                    "reference-unverified",
+                    "official-thirdparty-unverified",
+                ]
+                .contains(&row.get("origin").and_then(|v| v.as_str()).unwrap_or(""))
+                    && row
+                        .get("rates")
+                        .and_then(|r| r.get("inputUncached"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v.is_finite())
+                        .unwrap_or(false)
+                    && row
+                        .get("rates")
+                        .and_then(|r| r.get("output"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v.is_finite())
+                        .unwrap_or(false)
             })
             .count();
-        let unpriced = models.values().filter(|row| row.get("origin").and_then(|v| v.as_str()) == Some("unpriced")).count();
-        let manual = models.values().filter(|row| row.get("origin").and_then(|v| v.as_str()) == Some("manual")).count();
-        let model_rows: Vec<Value> = models
+        let unpriced = models
             .values()
-            .map(|row| {
-                let mut next = row.as_object().cloned().unwrap_or_default();
-                let rates = row.get("rates").cloned().unwrap_or(json!({}));
-                let scaled: Map<String, Value> = FIELDS
-                    .iter()
-                    .map(|field| {
-                        let value = rates.get(*field).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
-                        (field.to_string(), value.map(|v| json!(v * 1e6)).unwrap_or(Value::Null))
-                    })
-                    .collect();
-                next.insert("rates".into(), Value::Object(scaled));
-                Value::Object(next)
+            .filter(|row| row.get("origin").and_then(|v| v.as_str()) == Some("unpriced"))
+            .count();
+        let manual = models
+            .values()
+            .filter(|row| row.get("origin").and_then(|v| v.as_str()) == Some("manual"))
+            .count();
+        let model_count = models.len();
+        let model_rows: Vec<Value> = models
+            .into_values()
+            .map(|mut row| {
+                if let Some(obj) = row.as_object_mut() {
+                    let scaled: Map<String, Value> = {
+                        let rates = obj.get("rates");
+                        FIELDS
+                            .iter()
+                            .map(|field| {
+                                let value = rates
+                                    .and_then(|r| r.get(*field))
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|v| v.is_finite());
+                                (
+                                    (*field).to_owned(),
+                                    value.map(|v| json!(v * 1e6)).unwrap_or(Value::Null),
+                                )
+                            })
+                            .collect()
+                    };
+                    obj.insert("rates".into(), Value::Object(scaled));
+                }
+                row
             })
             .collect();
-        let version = if self.remote_catalog.is_some() { json!(format!("{}+models-dev/1", base["version"].as_str().unwrap_or(""))) } else { base["version"].clone() };
+        let version = if self.remote_catalog.is_some() {
+            json!(format!(
+                "{}+models-dev/1",
+                base["version"].as_str().unwrap_or("")
+            ))
+        } else {
+            base["version"].clone()
+        };
         Ok(json!({
             "version": version,
             "obtainedAt": self.remote_catalog.as_ref().and_then(|r| r.get("obtainedAt")).filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or_else(|| base["obtainedAt"].clone()),
-            "sha256": self.catalog_hash(), "overrideSha256": self.override_hash(),
-            "basis": base["basis"], "source": base["source"], "currencies": ["USD"],
+            "sha256": self.catalog_hash(),
+            "overrideSha256": self.override_hash(),
+            "basis": base["basis"],
+            "source": base["source"],
+            "currencies": ["USD"],
             "tiers": base.get("tiers").cloned().unwrap_or(json!({})),
             "billing": self.billing,
             "suggestions": suggestions,
             "observed": observed,
-            "counts": {"models": models.len(), "priced": priced, "unpriced": unpriced, "manual": manual},
+            "counts": {"models": model_count, "priced": priced, "unpriced": unpriced, "manual": manual},
             "models": model_rows
         }))
     }
 
     pub fn probe(&mut self, entry: &Value) -> Result<Value, String> {
         let value = validate(entry)?;
-        let provider = value["provider"].as_str().ok_or("PRICE_IDENTIFIER_INVALID")?;
+        let provider = value["provider"]
+            .as_str()
+            .ok_or("PRICE_IDENTIFIER_INVALID")?;
         let model = value["model"].as_str().ok_or("PRICE_IDENTIFIER_INVALID")?;
         let key = format!("{provider}/{model}");
-        let previous = self.overrides.get(&key).filter(|v| !v.is_null()).cloned().or_else(|| self.model_catalog.get(&key).filter(|v| !v.is_null()).cloned());
-        let mut affected_records = 0u64;
-        let mut affected_tokens = 0.0f64;
-        let mut matching: Vec<Value> = Vec::new();
-        for record in self.record_refs() {
-            if format!("{}/{}", record.get("provider").and_then(|v| v.as_str()).unwrap_or(""), record.get("model").and_then(|v| v.as_str()).unwrap_or("")) != key {
-                continue;
-            }
-            affected_records += 1;
-            affected_tokens += record.get("totalTokens").and_then(|v| v.as_f64()).filter(|n| n.is_finite()).unwrap_or(0.0);
-            matching.push(record.clone());
-        }
+        let previous = self
+            .overrides
+            .get(&key)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| {
+                self.model_catalog
+                    .get(&key)
+                    .filter(|v| !v.is_null())
+                    .cloned()
+            });
+        let matching = self
+            .db
+            .active_record_values_by_provider_model(provider, model)?;
+        let affected_records = matching.len() as u64;
+        let affected_tokens: f64 = matching
+            .iter()
+            .map(|r| {
+                r.get("totalTokens")
+                    .and_then(|v| v.as_f64())
+                    .filter(|n| n.is_finite())
+                    .unwrap_or(0.0)
+            })
+            .sum();
         let mut overrides = self.overrides.as_object().cloned().unwrap_or_default();
         overrides.insert(key.clone(), value["rates"].clone());
-        let mut pricing = Pricing::new(Value::Object(overrides), self.model_catalog.clone(), self.billing.clone());
+        let mut pricing = Pricing::new(
+            Value::Object(overrides),
+            self.model_catalog.clone(),
+            self.billing.clone(),
+        );
         let coverage = valuation::coverage_of(&mut pricing, &matching);
         let sample = matching.first();
         let mut sample_eval: Option<Eval> = None;
@@ -1576,7 +2780,15 @@ impl Store {
             rates.insert("billingProvider".into(), value["provider"].clone());
             let mut eval = evaluate(sample, &json!({}), Some(&Value::Object(rates)));
             if eval.lower.is_some() {
-                let multiplier = self.billing.get("defaults").and_then(|d| d.get(sample.get("agent").and_then(|v| v.as_str()).unwrap_or(""))).and_then(|d| d.get("multiplier")).and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let multiplier = self
+                    .billing
+                    .get("defaults")
+                    .and_then(|d| {
+                        d.get(sample.get("agent").and_then(|v| v.as_str()).unwrap_or(""))
+                    })
+                    .and_then(|d| d.get("multiplier"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0);
                 eval.lower = eval.lower.map(|l| l * multiplier);
                 eval.upper = eval.upper.map(|u| u * multiplier);
             }
@@ -1587,29 +2799,52 @@ impl Store {
                 FIELDS
                     .iter()
                     .map(|field| {
-                        let value = previous.get(*field).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
-                        (field.to_string(), value.map(|v| json!(v * 1e6)).unwrap_or(Value::Null))
+                        let value = previous
+                            .get(*field)
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite());
+                        (
+                            field.to_string(),
+                            value.map(|v| json!(v * 1e6)).unwrap_or(Value::Null),
+                        )
                     })
                     .collect::<Map<String, Value>>(),
             )
         });
         Ok(json!({
-            "key": key, "provider": value["provider"], "model": value["model"], "rates": value["rates"],
+            "key": key,
+            "provider": value["provider"],
+            "model": value["model"],
+            "rates": value["rates"],
             "origin": if self.overrides.get(&key).map(|v| !v.is_null()).unwrap_or(false) { json!("manual") }
                 else { previous.as_ref().map(|p| p.get("provenance").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or(json!("reference-unverified"))).unwrap_or(json!("unpriced")) },
             "previous": previous_rates.unwrap_or(Value::Null),
-            "affectedRecords": affected_records, "affectedTokens": affected_tokens, "coverage": coverage,
+            "affectedRecords": affected_records,
+            "affectedTokens": affected_tokens,
+            "coverage": coverage,
             "sample": sample_eval.map(|eval| json!({"reason": eval.reason, "lower": eval.lower, "upper": eval.upper})).unwrap_or(Value::Null)
         }))
     }
 
     pub fn price_try(&mut self, request: &Value) -> Result<Value, String> {
         let key = request.get("key").and_then(|v| v.as_str()).unwrap_or("");
-        let targets = request.get("targets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        if request.get("key").map(|v| !v.is_string()).unwrap_or(true) || targets.len() > 16 || targets.iter().any(|target| !valuation::valid_price_target(target, &self.overrides, &self.model_catalog)) {
+        let targets = request
+            .get("targets")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if request.get("key").map(|v| !v.is_string()).unwrap_or(true)
+            || targets.len() > 16
+            || targets
+                .iter()
+                .any(|target| !valuation::valid_price_target(target, &self.overrides, &self.model_catalog))
+        {
             return Err("PRICE_SETTING_INVALID".to_string());
         }
-        let records: Vec<Value> = self.records().into_iter().filter(|r| format!("{}/{}", r.get("provider").and_then(|v| v.as_str()).unwrap_or(""), r.get("model").and_then(|v| v.as_str()).unwrap_or("")) == key).collect();
+        let (provider, model) = key.split_once('/').unwrap_or((key, ""));
+        let records = self
+            .db
+            .active_record_values_by_provider_model(provider, model)?;
         let base_pricing = self.current_pricing();
         let current = {
             let mut pricing = base_pricing.clone();
@@ -1618,37 +2853,72 @@ impl Store {
         let mut results = Vec::new();
         for target in &targets {
             let mut billing = self.billing.as_object().cloned().unwrap_or_default();
-            let mut mappings = billing.get("mappings").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            let mut mappings = billing
+                .get("mappings")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             mappings.insert(key.to_string(), target.clone());
             billing.insert("mappings".into(), Value::Object(mappings));
-            let mut pricing = Pricing::new(self.overrides.clone(), self.model_catalog.clone(), Value::Object(billing));
-            results.push(json!({"target": target, "coverage": valuation::coverage_of(&mut pricing, &records)}));
+            let mut pricing = Pricing::new(
+                self.overrides.clone(),
+                self.model_catalog.clone(),
+                Value::Object(billing),
+            );
+            results.push(json!({
+                "target": target,
+                "coverage": valuation::coverage_of(&mut pricing, &records)
+            }));
         }
-        Ok(json!({"key": key, "manual": self.overrides.get(key).map(|v| !v.is_null()).unwrap_or(false), "current": current, "results": results}))
+        Ok(json!({
+            "key": key,
+            "manual": self.overrides.get(key).map(|v| !v.is_null()).unwrap_or(false),
+            "current": current,
+            "results": results
+        }))
     }
 
     pub fn price_plan(&mut self, request: &Value) -> Result<Value, String> {
         let auto = request.get("auto").and_then(|v| v.as_bool()).unwrap_or(true);
-        let partial = request.get("partial").and_then(|v| v.as_bool()).unwrap_or(false);
+        let partial = request
+            .get("partial")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let fallback = request.get("fallback").filter(|v| !v.is_null()).cloned();
         if let Some(fallback) = &fallback {
             if !valuation::valid_price_target(fallback, &self.overrides, &self.model_catalog) {
                 return Err("PRICE_SETTING_INVALID".to_string());
             }
         }
-        let records = self.records();
-        let mut groups: indexmap::IndexMap<String, Vec<Value>> = indexmap::IndexMap::new();
+        let records = self.db.all_active_record_values()?;
+        let mut groups: IndexMap<String, Vec<Value>> = IndexMap::new();
         for record in &records {
-            let key = format!("{}/{}", record.get("provider").and_then(|v| v.as_str()).unwrap_or(""), record.get("model").and_then(|v| v.as_str()).unwrap_or(""));
+            let key = format!(
+                "{}/{}",
+                record.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
+                record.get("model").and_then(|v| v.as_str()).unwrap_or("")
+            );
             groups.entry(key).or_default().push(record.clone());
         }
-        let observed: Vec<Value> = groups.values().map(|list| json!({"provider": list[0].get("provider"), "model": list[0].get("model")})).collect();
+        let observed: Vec<Value> = groups
+            .values()
+            .map(|list| {
+                json!({
+                    "provider": list[0].get("provider"),
+                    "model": list[0].get("model")
+                })
+            })
+            .collect();
         let suggestions = model_aliases::suggest(&observed, &self.model_catalog, &self.overrides);
         let plan_overrides = self.overrides.clone();
         let plan_models = self.model_catalog.clone();
-        let rules = |billing: &Value| Pricing::new(plan_overrides.clone(), plan_models.clone(), billing.clone());
+        let rules = |billing: &Value| {
+            Pricing::new(plan_overrides.clone(), plan_models.clone(), billing.clone())
+        };
         let num_val = |v: Option<&Value>| -> f64 {
-            v.and_then(|x| x.as_f64()).filter(|n| n.is_finite()).unwrap_or(0.0)
+            v.and_then(|x| x.as_f64())
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0)
         };
         let tok_json = |n: f64| -> Value {
             if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
@@ -1658,12 +2928,20 @@ impl Store {
             }
         };
         let closable = |coverage: &Value| -> f64 {
-            coverage.get("left").and_then(|v| v.as_array()).map(|rows| {
-                rows.iter()
-                    .filter(|row| FIXABLE.contains(&row.get("reason").and_then(|v| v.as_str()).unwrap_or("")))
-                    .map(|row| num_val(row.get("tokens")))
-                    .sum()
-            }).unwrap_or(0.0)
+            coverage
+                .get("left")
+                .and_then(|v| v.as_array())
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|row| {
+                            FIXABLE.contains(
+                                &row.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+                            )
+                        })
+                        .map(|row| num_val(row.get("tokens")))
+                        .sum()
+                })
+                .unwrap_or(0.0)
         };
         let mut base = self.billing.as_object().cloned().unwrap_or_default();
         base.remove("fallback");
@@ -1691,22 +2969,38 @@ impl Store {
             if open <= 0.0 {
                 continue;
             }
-            let candidates: Vec<Value> = if self.overrides.get(key).map(|v| !v.is_null()).unwrap_or(false) {
+            let candidates: Vec<Value> = if self
+                .overrides
+                .get(key)
+                .map(|v| !v.is_null())
+                .unwrap_or(false)
+            {
                 Vec::new()
             } else {
-                suggestions.get(key).and_then(|s| s.get("candidates")).and_then(|v| v.as_array()).cloned().unwrap_or_default()
+                suggestions
+                    .get(key)
+                    .and_then(|s| s.get("candidates"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default()
             };
             let mut whole: Vec<(Value, Value)> = Vec::new();
             for candidate in &candidates {
                 let mut billing = base.as_object().cloned().unwrap_or_default();
-                let mut mappings = billing.get("mappings").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                let mut mappings = billing
+                    .get("mappings")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
                 mappings.insert(key.clone(), candidate["target"].clone());
                 billing.insert("mappings".into(), Value::Object(mappings));
                 let coverage = {
                     let mut pricing = rules(&Value::Object(billing));
                     valuation::coverage_of(&mut pricing, list)
                 };
-                if closable(&coverage) <= 0.0 && num_val(coverage.get("counted")) > num_val(current.get("counted")) {
+                if closable(&coverage) <= 0.0
+                    && num_val(coverage.get("counted")) > num_val(current.get("counted"))
+                {
                     whole.push((candidate.clone(), coverage));
                 }
             }
@@ -1717,7 +3011,20 @@ impl Store {
                     prices.push(text);
                 }
             }
-            const OFFICIAL_VENDORS: [&str; 12] = ["openai", "anthropic", "google", "deepseek", "xiaomi", "zai", "minimax", "alibaba", "moonshot", "tencent", "opencode", "qwen"];
+            const OFFICIAL_VENDORS: [&str; 12] = [
+                "openai",
+                "anthropic",
+                "google",
+                "deepseek",
+                "xiaomi",
+                "zai",
+                "minimax",
+                "alibaba",
+                "moonshot",
+                "tencent",
+                "opencode",
+                "qwen",
+            ];
             let observed_provider = key.split('/').next().unwrap_or("");
             let pick_single_price = |items: &[&(Value, Value)]| -> Option<(Value, Value)> {
                 if items.is_empty() {
@@ -1741,7 +3048,9 @@ impl Store {
             } else if prices.len() > 1 {
                 let same_provider: Vec<&(Value, Value)> = whole
                     .iter()
-                    .filter(|(c, _)| c.get("provider").and_then(|v| v.as_str()) == Some(observed_provider))
+                    .filter(|(c, _)| {
+                        c.get("provider").and_then(|v| v.as_str()) == Some(observed_provider)
+                    })
                     .collect();
                 let official_only: Vec<&(Value, Value)> = whole
                     .iter()
@@ -1756,11 +3065,20 @@ impl Store {
                 None
             };
             if let Some((candidate, coverage)) = chosen {
-                matched.push(json!({"key": key, "target": candidate["target"],
+                matched.push(json!({
+                    "key": key,
+                    "target": candidate["target"],
                     "tokens": tok_json(num_val(coverage.get("counted")) - num_val(current.get("counted"))),
-                    "lower": coverage["lower"], "agents": agents_of(list)}));
+                    "lower": coverage["lower"],
+                    "agents": agents_of(list)
+                }));
             } else {
-                let why = if self.overrides.get(key).map(|v| !v.is_null()).unwrap_or(false) {
+                let why = if self
+                    .overrides
+                    .get(key)
+                    .map(|v| !v.is_null())
+                    .unwrap_or(false)
+                {
                     "manual-incomplete"
                 } else if prices.len() > 1 {
                     "several-prices"
@@ -1769,17 +3087,30 @@ impl Store {
                 } else {
                     "no-candidate"
                 };
-                undecided.push(json!({"key": key, "tokens": tok_json(open), "agents": agents_of(list), "candidates": candidates.len(), "why": why}));
+                undecided.push(json!({
+                    "key": key,
+                    "tokens": tok_json(open),
+                    "agents": agents_of(list),
+                    "candidates": candidates.len(),
+                    "why": why
+                }));
             }
         }
         let mut mappings = Map::new();
         if auto {
             for item in &matched {
-                mappings.insert(item["key"].as_str().unwrap_or("").to_string(), item["target"].clone());
+                mappings.insert(
+                    item["key"].as_str().unwrap_or("").to_string(),
+                    item["target"].clone(),
+                );
             }
         }
         let mut step_a = base.as_object().cloned().unwrap_or_default();
-        let mut base_mappings = step_a.get("mappings").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let mut base_mappings = step_a
+            .get("mappings")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
         for (key, value) in &mappings {
             base_mappings.insert(key.clone(), value.clone());
         }
@@ -1794,7 +3125,18 @@ impl Store {
         let lefts: Vec<Value> = if auto {
             undecided.clone()
         } else {
-            let mut rows: Vec<Value> = matched.iter().map(|item| json!({"key": item["key"], "tokens": item["tokens"], "agents": item["agents"], "candidates": 1, "why": "auto-off"})).collect();
+            let mut rows: Vec<Value> = matched
+                .iter()
+                .map(|item| {
+                    json!({
+                        "key": item["key"],
+                        "tokens": item["tokens"],
+                        "agents": item["agents"],
+                        "candidates": 1,
+                        "why": "auto-off"
+                    })
+                })
+                .collect();
             rows.extend(undecided.iter().cloned());
             rows
         };
@@ -1813,8 +3155,14 @@ impl Store {
                 };
                 let more = num_val(b.get("counted")) - num_val(a.get("counted"));
                 if more > 0.0 {
-                    let added = b.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0) - a.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    models.push(json!({"key": key, "tokens": tok_json(more), "lower": added, "agents": agents_of(list)}));
+                    let added = b.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                        - a.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    models.push(json!({
+                        "key": key,
+                        "tokens": tok_json(more),
+                        "lower": added,
+                        "agents": agents_of(list)
+                    }));
                     tokens += more;
                     usd += added;
                 }
@@ -1845,9 +3193,13 @@ impl Store {
             None => Value::Null,
         };
         Ok(json!({
-            "before": before, "matched": matched, "undecided": lefts,
-            "fallback": fallback_view, "floor": gain(&rules(&step_b), &rules(&step_c)),
-            "after": after, "mappings": mappings
+            "before": before,
+            "matched": matched,
+            "undecided": lefts,
+            "fallback": fallback_view,
+            "floor": gain(&rules(&step_b), &rules(&step_c)),
+            "after": after,
+            "mappings": mappings
         }))
     }
 
@@ -1863,7 +3215,9 @@ impl Store {
             checked["cacheWrite"] = Value::Null;
         }
         let value = validate(&checked)?;
-        let provider = value["provider"].as_str().ok_or("PRICE_SETTING_INVALID")?;
+        let provider = value["provider"]
+            .as_str()
+            .ok_or("PRICE_SETTING_INVALID")?;
         let model = value["model"].as_str().ok_or("PRICE_SETTING_INVALID")?;
         let key = format!("{provider}/{model}");
         let mut next = self.overrides.as_object().cloned().unwrap_or_default();
@@ -1873,11 +3227,23 @@ impl Store {
             next.insert(key, value["rates"].clone());
         }
         let next = Value::Object(next);
-        valuation::check_price_references(&self.billing, (&self.overrides, &self.model_catalog), (&next, &self.model_catalog))?;
-        atomic(Path::new(&path::join(&[&self.dir, "pricing.json"])), &next, false).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        valuation::check_price_references(
+            &self.billing,
+            (&self.overrides, &self.model_catalog),
+            (&next, &self.model_catalog),
+        )?;
+        atomic(
+            Path::new(&path::join(&[&self.dir, "pricing.json"])),
+            &next,
+            false,
+        )
+        .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        self.overrides_hash = sha256_text(&stringify(&next));
         self.overrides = next;
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
+        self.db.clear_snapshot_cache();
         self.pricing(None)
     }
 
@@ -1892,12 +3258,15 @@ impl Store {
             runtime_catalog::verify(&saved)
                 .or_else(|_| runtime_catalog::verify(&runtime_catalog::embedded()))?
         };
-        if value["models"].as_object().map_or(0, Map::len) * 2 < previous["models"].as_object().map_or(0, Map::len) {
+        if value["models"].as_object().map_or(0, Map::len) * 2
+            < previous["models"].as_object().map_or(0, Map::len)
+        {
             return Err("PRICE_DOWNLOAD_INCOMPLETE".to_owned());
         }
         let previous_models = runtime_catalog::merged(Some(&previous));
         let (verified, _) = checked_catalog(&billing, &overrides, &previous_models, value)?;
-        atomic(&dir.join("model-pricing.json"), &verified, false).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        atomic(&dir.join("model-pricing.json"), &verified, false)
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         Ok(json!({
             "enabled": billing["autoSync"] == true,
             "lastSuccess": verified["obtainedAt"],
@@ -1907,72 +3276,122 @@ impl Store {
     }
 
     pub fn install_catalog(&mut self, value: &Value) -> Result<(), String> {
-        let (verified, models) = checked_catalog(&self.billing, &self.overrides, &self.model_catalog, value)?;
+        let (verified, models) =
+            checked_catalog(&self.billing, &self.overrides, &self.model_catalog, value)?;
         let hash = runtime_catalog::hash(&models);
-        atomic(Path::new(&path::join(&[&self.dir, "model-pricing.json"])), &verified, false).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        atomic(
+            Path::new(&path::join(&[&self.dir, "model-pricing.json"])),
+            &verified,
+            false,
+        )
+        .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.remote_catalog = Some(verified);
         self.downloaded_catalog = true;
         self.model_catalog = models;
         self.model_catalog_hash = hash;
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
+        self.db.clear_snapshot_cache();
         Ok(())
     }
 
     pub fn validate_billing(&self, value: &Value, allow_missing: bool) -> Result<Value, String> {
-        valuation::validate_billing(value, &self.overrides, &self.model_catalog, &self.catalog(), allow_missing)
+        valuation::validate_billing(
+            value,
+            &self.overrides,
+            &self.model_catalog,
+            &self.catalog(),
+            allow_missing,
+        )
     }
 
     pub fn set_billing(&mut self, value: &Value) -> Result<Value, String> {
         let next = self.validate_billing(value, false)?;
-        atomic(Path::new(&path::join(&[&self.dir, "billing.json"])), &next, false).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        atomic(
+            Path::new(&path::join(&[&self.dir, "billing.json"])),
+            &next,
+            false,
+        )
+        .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
+        self.billing_hash = sha256_text(&stringify(&next));
         self.billing = next;
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
+        self.db.clear_snapshot_cache();
         self.pricing(None)
     }
 
     pub fn resume(&self, key: &str) -> Option<String> {
-        let meta = self.state["sessions"].get(key)?;
-        resume_command(meta.get("agent").and_then(|v| v.as_str()).unwrap_or(""), Some(meta))
+        let meta = self.db.get_session(key)?;
+        resume_command(
+            meta.get("agent").and_then(|v| v.as_str()).unwrap_or(""),
+            Some(&meta),
+        )
     }
 
     pub fn directory(&self, key: &str) -> Option<String> {
-        self.state["sessions"].get(key).and_then(|meta| meta.get("cwd")).and_then(|v| v.as_str()).filter(|c| !c.is_empty()).map(|s| s.to_string())
+        self.db
+            .get_session(key)
+            .and_then(|meta| {
+                meta.get("cwd")
+                    .and_then(|v| v.as_str())
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_owned)
+            })
     }
 
     pub fn clear(&mut self) -> Result<(), String> {
-        let mut next = self.state.as_object().cloned().unwrap_or_default();
-        next.insert("records".into(), json!({}));
-        next.insert("duplicateIds".into(), json!({}));
-        next.insert("sessions".into(), json!({}));
-        next.insert("statuses".into(), json!({}));
-        next.insert("sequence".into(), json!(self.state["sequence"].as_i64().unwrap_or(0) + 1));
-        next.insert("updatedAt".into(), Value::Null);
-        if let Some(Value::Object(custom)) = self.state.get("customSources") {
-            let cleared: Map<String, Value> = custom
-                .iter()
-                .map(|(id, source)| {
-                    let mut next = source.as_object().cloned().unwrap_or_default();
-                    next.insert("files".into(), json!({}));
-                    next.insert("previous".into(), Value::Null);
-                    (id.clone(), Value::Object(next))
-                })
-                .collect();
-            next.insert("customSources".into(), Value::Object(cleared));
+        let next_sequence = self.state["sequence"].as_i64().unwrap_or(0) + 1;
+        let cleared_custom = self
+            .state
+            .get("customSources")
+            .and_then(Value::as_object)
+            .map(|custom| {
+                custom
+                    .iter()
+                    .map(|(id, source)| {
+                        let mut next = source.as_object().cloned().unwrap_or_default();
+                        next.insert("files".into(), json!({}));
+                        next.insert("previous".into(), Value::Null);
+                        (id.clone(), Value::Object(next))
+                    })
+                    .collect::<Map<String, Value>>()
+            });
+        self.db
+            .clear_ledger_data(next_sequence, cleared_custom.as_ref())?;
+        self.state["statuses"] = json!({});
+        self.state["sequence"] = json!(next_sequence);
+        self.state["updatedAt"] = Value::Null;
+        if let Some(custom) = cleared_custom {
+            self.state["customSources"] = Value::Object(custom);
         }
-        let next = Value::Object(next);
-        atomic(Path::new(&path::join(&[&self.dir, "statistics.json"])), &next, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
-        self.state = next;
+        self.next_seq_order = 0;
         self.snapshot_cache = None;
+        self.projection_basis = None;
         self.workbench_cache = None;
-        self.persisted_digest = None;
         Ok(())
     }
 }
 
+trait ParseJsonStr {
+    fn pipe_parse_str(&self) -> Option<String>;
+}
+
+impl ParseJsonStr for str {
+    fn pipe_parse_str(&self) -> Option<String> {
+        serde_json::from_str::<Value>(self)
+            .ok()
+            .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+    }
+}
+
 pub fn empty_scan() -> Scan {
-    sources().into_iter().map(|agent| (agent, Default::default())).collect()
+    sources()
+        .into_iter()
+        .map(|agent| (agent, Default::default()))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2059,41 +3478,65 @@ fn merge_json_objects(base: &Value, extra: &Value, base_wins: bool) -> Map<Strin
     merged
 }
 
-pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<LegacyUsageImportReport, String> {
+pub fn import_legacy_usage_dir(
+    target_dir: &Path,
+    source_dir: &Path,
+) -> Result<LegacyUsageImportReport, String> {
     ensure_ordinary_legacy_path(source_dir, true)?;
-    let src_canon = std::fs::canonicalize(source_dir).map_err(|_| "LEGACY_USAGE_UNREADABLE".to_owned())?;
+    let src_canon =
+        std::fs::canonicalize(source_dir).map_err(|_| "LEGACY_USAGE_UNREADABLE".to_owned())?;
     if target_dir.exists() {
-        ensure_ordinary_legacy_path(target_dir, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-        let tgt_canon = std::fs::canonicalize(target_dir).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-        if src_canon == tgt_canon || src_canon.starts_with(&tgt_canon) || tgt_canon.starts_with(&src_canon) {
+        ensure_ordinary_legacy_path(target_dir, true)
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let tgt_canon =
+            std::fs::canonicalize(target_dir).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        if src_canon == tgt_canon
+            || src_canon.starts_with(&tgt_canon)
+            || tgt_canon.starts_with(&src_canon)
+        {
             return Err("SOURCE_PRODUCT_OVERLAP".to_owned());
         }
     }
-    let src_stats_path = source_dir.join("statistics.json");
+    let src_stats_path = source_dir.join(LEGACY_JSON_FILE);
     ensure_ordinary_legacy_path(&src_stats_path, false)?;
-    let mut src_stats = load(&src_stats_path, Value::Null, None, true).map_err(|_| "LEGACY_USAGE_INVALID".to_owned())?;
+    let mut src_stats = load(&src_stats_path, Value::Null, None, true)
+        .map_err(|_| "LEGACY_USAGE_INVALID".to_owned())?;
     if !valid_state(&src_stats) {
         return Err("LEGACY_USAGE_INVALID".to_owned());
     }
-    if src_stats.get("duplicateIds").map(|v| v.is_null()).unwrap_or(true) {
+    if src_stats
+        .get("duplicateIds")
+        .map(|v| v.is_null())
+        .unwrap_or(true)
+    {
         src_stats["duplicateIds"] = json!({});
     }
-    if src_stats.get("sessions").map(|v| v.is_null()).unwrap_or(true) {
+    if src_stats
+        .get("sessions")
+        .map(|v| v.is_null())
+        .unwrap_or(true)
+    {
         src_stats["sessions"] = json!({});
     }
 
     std::fs::create_dir_all(target_dir).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-    let tgt_stats_path = target_dir.join("statistics.json");
-    let tgt_stats = if tgt_stats_path.exists() {
-        let loaded = load(&tgt_stats_path, Value::Null, None, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-        if valid_state(&loaded) { Some(loaded) } else { None }
-    } else {
-        None
+    let mut target_recovered = Vec::new();
+    let existing_db = match LedgerDb::open_existing(target_dir, &mut target_recovered)? {
+        Some(pair) => Some(pair),
+        None => LedgerDb::migrate_from_json(target_dir, &mut target_recovered)?,
     };
+
+    let tgt_stats: Option<Value> = existing_db
+        .as_ref()
+        .map(|(db, meta)| db.export_full_state_value(&meta.state));
 
     let src_records = src_stats["records"].as_object().cloned().unwrap_or_default();
     let src_salt = src_stats["salt"].as_str().unwrap_or("").to_owned();
-    let tgt_salt = tgt_stats.as_ref().and_then(|s| s["salt"].as_str()).unwrap_or("").to_owned();
+    let tgt_salt = tgt_stats
+        .as_ref()
+        .and_then(|s| s["salt"].as_str())
+        .unwrap_or("")
+        .to_owned();
     let tgt_records_len = tgt_stats
         .as_ref()
         .and_then(|s| s["records"].as_object())
@@ -2120,7 +3563,11 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
             next
         }
         Some(mut existing) if !src_salt.is_empty() && src_salt == tgt_salt => {
-            if existing.get("duplicateIds").map(|v| v.is_null()).unwrap_or(true) {
+            if existing
+                .get("duplicateIds")
+                .map(|v| v.is_null())
+                .unwrap_or(true)
+            {
                 existing["duplicateIds"] = json!({});
             }
             if existing.get("sessions").map(|v| v.is_null()).unwrap_or(true) {
@@ -2167,9 +3614,6 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
             existing
         }
         Some(existing) => {
-            // Different salts: preserve existing target ledger in backups/, adopt legacy
-            // Electron salt & historical archive so subsequent disk scans match IDs
-            // without double-counting on-disk records.
             let existing_seq = existing["sequence"].as_i64().unwrap_or(0);
             let backup = target_dir
                 .join("backups")
@@ -2187,12 +3631,20 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
     };
 
     reconcile(&mut next_state, &mut |_| {}, &crate::policy::labels());
-    atomic(&tgt_stats_path, &next_state, true).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-    let mut merged_files = vec!["statistics.json".to_owned()];
+    match existing_db {
+        Some((mut db, _)) => {
+            db.replace_all_from_state(&next_state)?;
+        }
+        None => {
+            let _ = LedgerDb::create_fresh(target_dir, &next_state)?;
+        }
+    }
+    let mut merged_files = vec![DB_FILE.to_owned()];
 
     if let Some(src_pricing) = read_legacy_json(source_dir, "pricing.json", 4 * 1024 * 1024)? {
         if src_pricing.is_object() {
-            let tgt_pricing = load(&target_dir.join("pricing.json"), json!({}), None, false).unwrap_or_else(|_| json!({}));
+            let tgt_pricing = load(&target_dir.join("pricing.json"), json!({}), None, false)
+                .unwrap_or_else(|_| json!({}));
             let merged = Value::Object(merge_json_objects(&tgt_pricing, &src_pricing, true));
             if atomic(&target_dir.join("pricing.json"), &merged, false).is_ok() {
                 merged_files.push("pricing.json".to_owned());
@@ -2203,7 +3655,8 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
     if let Some(src_billing) = read_legacy_json(source_dir, "billing.json", 4 * 1024 * 1024)? {
         if src_billing.is_object() {
             let tgt_billing_path = target_dir.join("billing.json");
-            let mut tgt_billing = load(&tgt_billing_path, default_billing(), None, false).unwrap_or_else(|_| default_billing());
+            let mut tgt_billing = load(&tgt_billing_path, default_billing(), None, false)
+                .unwrap_or_else(|_| default_billing());
             if let Some(obj) = tgt_billing.as_object_mut() {
                 let merged_mappings = merge_json_objects(
                     obj.get("mappings").unwrap_or(&Value::Null),
@@ -2220,7 +3673,9 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
                 if !truthy(obj.get("fallback")) && truthy(src_billing.get("fallback")) {
                     obj.insert("fallback".into(), src_billing["fallback"].clone());
                 }
-                if obj.get("partialLowerBound").is_none() && src_billing.get("partialLowerBound") == Some(&json!(true)) {
+                if obj.get("partialLowerBound").is_none()
+                    && src_billing.get("partialLowerBound") == Some(&json!(true))
+                {
                     obj.insert("partialLowerBound".into(), json!(true));
                 }
             }
@@ -2230,12 +3685,21 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
         }
     }
 
-    if let Some(src_catalog) = read_legacy_json(source_dir, "model-pricing.json", 16 * 1024 * 1024)? {
+    if let Some(src_catalog) = read_legacy_json(source_dir, "model-pricing.json", 16 * 1024 * 1024)?
+    {
         if let Ok(verified) = runtime_catalog::verify(&src_catalog) {
             let tgt_path = target_dir.join("model-pricing.json");
             let tgt_catalog = load(&tgt_path, Value::Null, None, false).unwrap_or(Value::Null);
-            let src_at = verified.get("obtainedAt").and_then(|v| v.as_str()).and_then(crate::time::parse_iso).unwrap_or(0);
-            let tgt_at = tgt_catalog.get("obtainedAt").and_then(|v| v.as_str()).and_then(crate::time::parse_iso).unwrap_or(-1);
+            let src_at = verified
+                .get("obtainedAt")
+                .and_then(|v| v.as_str())
+                .and_then(crate::time::parse_iso)
+                .unwrap_or(0);
+            let tgt_at = tgt_catalog
+                .get("obtainedAt")
+                .and_then(|v| v.as_str())
+                .and_then(crate::time::parse_iso)
+                .unwrap_or(-1);
             if tgt_catalog.is_null() || src_at > tgt_at {
                 if atomic(&tgt_path, &verified, false).is_ok() {
                     merged_files.push("model-pricing.json".to_owned());
@@ -2244,11 +3708,17 @@ pub fn import_legacy_usage_dir(target_dir: &Path, source_dir: &Path) -> Result<L
         }
     }
 
-    if let Some(src_labels) = read_legacy_json(source_dir, "session-labels.json", 8 * 1024 * 1024)? {
+    if let Some(src_labels) = read_legacy_json(source_dir, "session-labels.json", 8 * 1024 * 1024)?
+    {
         if src_labels.get("schemaVersion").and_then(|v| v.as_str()) == Some("SessionLabelsV1") {
             let tgt_path = target_dir.join("session-labels.json");
-            let tgt_labels = load(&tgt_path, json!({"schemaVersion": "SessionLabelsV1", "labels": {}}), None, false)
-                .unwrap_or_else(|_| json!({"schemaVersion": "SessionLabelsV1", "labels": {}}));
+            let tgt_labels = load(
+                &tgt_path,
+                json!({"schemaVersion": "SessionLabelsV1", "labels": {}}),
+                None,
+                false,
+            )
+            .unwrap_or_else(|_| json!({"schemaVersion": "SessionLabelsV1", "labels": {}}));
             let mut merged = merge_json_objects(
                 tgt_labels.get("labels").unwrap_or(&Value::Null),
                 src_labels.get("labels").unwrap_or(&Value::Null),
@@ -2320,53 +3790,80 @@ mod request_speed_tests {
 
     #[test]
     fn sub_second_decode_bursts_are_excluded_while_e2e_and_full_decode_remain() {
-        // Tool-call-only burst: 9,072 tokens over 169ms decode span (53,680 tok/s artifact)
         let (decode, e2e) = compute_request_tps(Some(9072.0), Some(3169.0), Some(3000.0), false);
-        assert_eq!(decode, None, "sub-second decode span (<1000ms) must not emit decodeTps");
+        assert_eq!(
+            decode, None,
+            "sub-second decode span (<1000ms) must not emit decodeTps"
+        );
         assert_eq!(e2e, Some(2863.0));
 
-        // Exact 999ms / 1000ms boundaries
-        assert_eq!(compute_request_tps(Some(200.0), Some(999.0), None, false), (None, None));
-        assert_eq!(compute_request_tps(Some(200.0), Some(1999.0), Some(1000.0), false), (None, Some(100.0)));
-        assert_eq!(compute_request_tps(Some(200.0), Some(2000.0), Some(1000.0), false), (Some(200.0), Some(100.0)));
+        assert_eq!(
+            compute_request_tps(Some(200.0), Some(999.0), None, false),
+            (None, None)
+        );
+        assert_eq!(
+            compute_request_tps(Some(200.0), Some(1999.0), Some(1000.0), false),
+            (None, Some(100.0))
+        );
+        assert_eq!(
+            compute_request_tps(Some(200.0), Some(2000.0), Some(1000.0), false),
+            (Some(200.0), Some(100.0))
+        );
 
-        // Slow valid requests (< 1 tok/s) keep positive fractional rate rather than rounding to 0
-        assert_eq!(compute_request_tps(Some(100.0), Some(300_000.0), None, false), (None, Some(0.333)));
-        assert_eq!(compute_request_tps(Some(100.0), Some(3_600_000.0), None, false), (None, Some(0.028)));
+        assert_eq!(
+            compute_request_tps(Some(100.0), Some(300_000.0), None, false),
+            (None, Some(0.333))
+        );
+        assert_eq!(
+            compute_request_tps(Some(100.0), Some(3_600_000.0), None, false),
+            (None, Some(0.028))
+        );
 
-        // Conflicting or tiny output emits neither
-        assert_eq!(compute_request_tps(Some(500.0), Some(5000.0), Some(1000.0), true), (None, None));
-        assert_eq!(compute_request_tps(Some(99.0), Some(5000.0), Some(1000.0), false), (None, None));
+        assert_eq!(
+            compute_request_tps(Some(500.0), Some(5000.0), Some(1000.0), true),
+            (None, None)
+        );
+        assert_eq!(
+            compute_request_tps(Some(99.0), Some(5000.0), Some(1000.0), false),
+            (None, None)
+        );
     }
 
     #[test]
     fn store_request_logs_end_to_end_enforces_integer_timings_1s_decode_and_slow_rates() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut store = Store::new(dir.path().to_str().expect("utf8 path"), &json!({})).expect("store");
+        let mut store =
+            Store::new(dir.path().to_str().expect("utf8 path"), &json!({})).expect("store");
         let base_ts = "2026-11-28T10:00:00Z";
-        store.state["records"] = json!({
-            "burst": {
-                "id": "burst", "timestamp": base_ts, "agent": "antigravity", "provider": "google",
-                "model": "gemini-4", "entry": "desktop", "totalTokens": 9100, "output": 9072,
-                "durationMs": 3169, "firstTokenMs": 3000, "quality": "measured"
-            },
-            "slow": {
-                "id": "slow", "timestamp": "2026-11-28T10:01:00Z", "agent": "claude", "provider": "anthropic",
-                "model": "claude-sonnet", "entry": "cli", "totalTokens": 500, "output": 100,
-                "durationMs": 300000, "quality": "measured"
-            },
-            "fractional": {
-                "id": "fractional", "timestamp": "2026-11-28T10:02:00Z", "agent": "codex", "provider": "openai",
-                "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
-                "durationMs": 2500.5, "firstTokenMs": 500, "quality": "measured"
-            },
-            "normal": {
-                "id": "normal", "timestamp": "2026-11-28T10:03:00Z", "agent": "codex", "provider": "openai",
-                "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
-                "durationMs": 2000, "firstTokenMs": 1000, "quality": "measured"
-            }
-        });
-        let page = store.request_logs(&json!({ "period": "all", "page": 1, "pageSize": 20 })).expect("logs");
+        store
+            .replace_state_for_test(&json!({
+                "records": {
+                    "burst": {
+                        "id": "burst", "timestamp": base_ts, "agent": "antigravity", "provider": "google",
+                        "model": "gemini-4", "entry": "desktop", "totalTokens": 9100, "output": 9072,
+                        "durationMs": 3169, "firstTokenMs": 3000, "quality": "measured"
+                    },
+                    "slow": {
+                        "id": "slow", "timestamp": "2026-11-28T10:01:00Z", "agent": "claude", "provider": "anthropic",
+                        "model": "claude-sonnet", "entry": "cli", "totalTokens": 500, "output": 100,
+                        "durationMs": 300000, "quality": "measured"
+                    },
+                    "fractional": {
+                        "id": "fractional", "timestamp": "2026-11-28T10:02:00Z", "agent": "codex", "provider": "openai",
+                        "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
+                        "durationMs": 2500.5, "firstTokenMs": 500, "quality": "measured"
+                    },
+                    "normal": {
+                        "id": "normal", "timestamp": "2026-11-28T10:03:00Z", "agent": "codex", "provider": "openai",
+                        "model": "gpt-5", "entry": "cli", "totalTokens": 500, "output": 200,
+                        "durationMs": 2000, "firstTokenMs": 1000, "quality": "measured"
+                    }
+                }
+            }))
+            .expect("seed records");
+        let page = store
+            .request_logs(&json!({ "period": "all", "page": 1, "pageSize": 20 }))
+            .expect("logs");
         let rows = page["rows"].as_array().expect("rows");
         let by_id = |id: &str| rows.iter().find(|r| r["id"] == id).expect("row");
 

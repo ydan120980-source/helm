@@ -19,15 +19,17 @@ fn summary_counts_attributed_sessions_with_model_membership_across_all_dates(
     let desired = "2026-10-12T12:00:00.000Z";
     let other = "2026-09-30T12:00:00.000Z";
     let row = |id, agent, key, model, timestamp| json!({"id":id,"agent":agent,"sessionKey":key,"model":model,"timestamp":timestamp});
-    store.state["records"] = json!({
-        "a":row("a","codex","one","different",desired),
-        "b":row("b","codex","one","different",desired),
-        "c":row("c","codex","one","selected",other),
-        "d":row("d","claude","two","selected",desired),
-        "e":row("e","claude","three","selected",desired),
-        "f":row("f","claude","","selected",desired)
-    });
-    store.state["duplicateIds"] = json!({"e":true});
+    store.replace_state_for_test(&json!({
+        "records": {
+            "a":row("a","codex","one","different",desired),
+            "b":row("b","codex","one","different",desired),
+            "c":row("c","codex","one","selected",other),
+            "d":row("d","claude","two","selected",desired),
+            "e":row("e","claude","three","selected",desired),
+            "f":row("f","claude","","selected",desired)
+        },
+        "duplicateIds": {"e":true}
+    }))?;
     let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned());
     let date = usage_engine::usage_projection::day(desired, &timezone);
     assert_eq!(

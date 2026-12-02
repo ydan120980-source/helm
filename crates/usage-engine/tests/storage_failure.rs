@@ -99,7 +99,8 @@ fn store_new_workbench_quarantine_failure_keeps_bytes() {
     let dir = root.to_str().unwrap();
     assert_eq!(Store::new(dir, &json!({})).err().unwrap(), "LOCAL_STORAGE_INVALID");
     assert_eq!(fs::read_to_string(&file).unwrap(), "[]");
-    assert!(!root.join("statistics.json").exists(), "no ledger write after a failed quarantine");
+    assert!(!root.join("statistics.json").exists(), "no legacy ledger write after a failed quarantine");
+    assert!(!root.join("statistics.db").exists(), "no SQLite ledger write after a failed quarantine");
     fs::remove_dir_all(&root).unwrap();
 }
 

@@ -20,6 +20,7 @@ pub mod fs_safe;
 pub mod insights_math;
 pub mod js_json;
 pub mod jsonl_adapter;
+pub mod ledger_db;
 pub mod ledger_view;
 pub mod local_snapshot;
 pub mod github_sync_payload;

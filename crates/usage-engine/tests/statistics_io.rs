@@ -102,6 +102,7 @@ fn refresh_interval_matches_electron_and_survives_reopen() -> Result<(), Box<dyn
         assert_eq!(store.refresh_interval_ms(), 0);
         assert_eq!(fs::read(&file)?, before);
     }
+    drop(store);
     fs::remove_dir_all(root)?;
     Ok(())
 }

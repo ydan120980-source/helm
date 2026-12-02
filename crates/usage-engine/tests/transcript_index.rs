@@ -249,7 +249,9 @@ fn reader_recognizes_each_catalog_agent_and_unreadable_kimi_code_format() {
     assert_eq!(agents.len(), 18);
     let key = "6".repeat(64);
     for agent in agents.keys() {
-        store.state["sessions"][&key] = json!({"agent":agent,"id":"synthetic"});
+        store
+            .replace_state_for_test(&json!({"sessions": { &key: {"agent": agent, "id": "synthetic"} }}))
+            .expect("seed session");
         assert!(store.transcript_target(&key).is_ok(), "{agent}");
     }
     let file = fixture
@@ -378,7 +380,9 @@ fn check_store_sweeps(fixture: &Fixture, sample: &Value) {
     let app = fixture.0.join("usage-rust");
     let mut store = Store::new(app.to_str().expect("app directory"), &sample["roots"])
         .expect("synthetic store");
-    store.state["sessions"] = sample["sessions"].clone();
+    store
+        .replace_state_for_test(&json!({"sessions": sample["sessions"]}))
+        .expect("seed sessions");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -598,9 +602,15 @@ fn store_reader_uses_saved_identity_and_releases_store_before_task() {
     let key = "a".repeat(64);
     let stray = "b".repeat(64);
     let bad = "c".repeat(64);
-    store.state["sessions"][&key] = json!({"id":"own","agent":"codex"});
-    store.state["sessions"][&stray] = json!({"id":"stray","agent":"codex","cwd":unapproved});
-    store.state["sessions"][&bad] = json!({"id":"../unapproved/stray","agent":"codex"});
+    store
+        .replace_state_for_test(&json!({
+            "sessions": {
+                &key: {"id": "own", "agent": "codex"},
+                &stray: {"id": "stray", "agent": "codex", "cwd": unapproved},
+                &bad: {"id": "../unapproved/stray", "agent": "codex"}
+            }
+        }))
+        .expect("seed sessions");
     assert!(matches!(
         store.transcript_target("own"),
         Err(ReaderError::NotFound)

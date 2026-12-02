@@ -152,43 +152,82 @@ fn finite(value: Option<&Value>) -> bool {
 }
 
 pub fn suggest(observed: &[Value], catalog: &Value, overrides: &Value) -> Value {
-    let mut index: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut kw_index: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut targets: Vec<(String, Value)> = catalog.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-    if let Some(extra) = overrides.as_object() {
-        for (key, value) in extra {
-            match targets.iter_mut().find(|(k, _)| k == key) {
-                Some(row) => row.1 = value.clone(),
-                None => targets.push((key.clone(), value.clone())),
-            }
+    use std::collections::HashSet;
+    if observed.is_empty() {
+        return json!({});
+    }
+    let mut wanted_sigs: HashSet<String> = HashSet::new();
+    let mut wanted_kws: HashSet<String> = HashSet::new();
+    for row in observed {
+        let model = row.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(id) = signature(model) {
+            wanted_sigs.insert(id);
+        }
+        for kw in keyword_signatures(model) {
+            wanted_kws.insert(kw);
         }
     }
-    for (target, rates) in targets {
+    let mut index: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut kw_index: HashMap<String, Vec<Value>> = HashMap::new();
+    let overrides_map = overrides.as_object();
+    let mut process_target = |target: &str, rates: &Value, manual: bool| {
+        if !finite(rates.get("inputUncached")) || !finite(rates.get("output")) {
+            return;
+        }
+        if UNVERIFIED.contains(&rates.get("provenance").and_then(|v| v.as_str()).unwrap_or("")) {
+            return;
+        }
         let cut = target.find('/').unwrap_or(0);
         let provider = &target[..cut];
         let model = &target[cut + 1..];
-        if !finite(rates.get("inputUncached")) || !finite(rates.get("output")) {
-            continue;
+        let sig_match = signature(model).filter(|id| wanted_sigs.contains(id));
+        let kw_match = if wanted_kws.is_empty() {
+            None
+        } else {
+            keyword_key(model)
+                .map(|b| {
+                    b.chars()
+                        .filter(|c| !matches!(c, '.' | '_' | ':' | '-'))
+                        .collect::<String>()
+                })
+                .filter(|kw| !kw.is_empty() && wanted_kws.contains(kw))
+        };
+        if sig_match.is_none() && kw_match.is_none() {
+            return;
         }
-        if UNVERIFIED.contains(&rates.get("provenance").and_then(|v| v.as_str()).unwrap_or("")) {
-            continue;
-        }
-        let manual = overrides.as_object().map(|m| m.contains_key(&target)).unwrap_or(false);
         let candidate = json!({
             "target": target, "provider": provider, "model": model,
             "origin": if manual { json!("manual") } else { rates.get("provenance").cloned().unwrap_or(Value::Null) },
             "source": if manual { Value::Null } else { rates.get("source").cloned().unwrap_or(Value::Null) },
             "rates": Value::Object(["inputUncached", "output", "cacheRead", "cacheWrite"].iter().map(|f| {
-                (f.to_string(), if finite(rates.get(*f)) { json!(rates[*f].as_f64().unwrap() * 1e6) } else { Value::Null })
+                ((*f).to_owned(), if finite(rates.get(*f)) { json!(rates[*f].as_f64().unwrap() * 1e6) } else { Value::Null })
             }).collect::<Map<String, Value>>())
         });
-        if let Some(id) = signature(model) {
-            index.entry(id).or_default().push(candidate.clone());
-        }
-        if let Some(kw_base) = keyword_key(model) {
-            let kw_id: String = kw_base.chars().filter(|c| !matches!(c, '.' | '_' | ':' | '-')).collect();
-            if !kw_id.is_empty() {
+        if let Some(id) = sig_match {
+            if let Some(kw_id) = kw_match {
+                index.entry(id).or_default().push(candidate.clone());
                 kw_index.entry(kw_id).or_default().push(candidate);
+            } else {
+                index.entry(id).or_default().push(candidate);
+            }
+        } else if let Some(kw_id) = kw_match {
+            kw_index.entry(kw_id).or_default().push(candidate);
+        }
+    };
+    if let Some(cat_map) = catalog.as_object() {
+        for (target, rates) in cat_map {
+            if let Some(ov_rates) = overrides_map.and_then(|m| m.get(target)) {
+                process_target(target, ov_rates, true);
+            } else {
+                process_target(target, rates, false);
+            }
+        }
+    }
+    if let Some(extra) = overrides_map {
+        let cat_map = catalog.as_object();
+        for (target, rates) in extra {
+            if !cat_map.is_some_and(|m| m.contains_key(target)) {
+                process_target(target, rates, true);
             }
         }
     }

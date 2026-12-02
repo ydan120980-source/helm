@@ -3,6 +3,8 @@ use crate::pricing::{catalog, is_identifier, validate, FIELDS};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use std::sync::OnceLock;
+
 pub const URL: &str = "https://models.dev/api.json";
 const UNVERIFIED: [&str; 2] = ["reference-unverified", "official-thirdparty-unverified"];
 const COST_FIELDS: [(&str, &str); 4] = [
@@ -20,6 +22,28 @@ pub fn hash(value: &Value) -> String {
 
 pub fn embedded() -> Value {
     serde_json::from_str(include_str!("../../../src/m1/models-dev-prices.json")).expect("embedded models-dev prices")
+}
+
+pub struct EmbeddedCatalogBundle {
+    pub verified: Value,
+    pub merged: Value,
+    pub merged_hash: String,
+}
+
+/// Lazily verifies, merges, and hashes the compile-time embedded models.dev catalog once per process
+/// so repeated `Store::new` calls (e.g. cold tray reopens) avoid re-parsing and re-hashing ~2 MB JSON.
+pub fn embedded_bundle() -> &'static EmbeddedCatalogBundle {
+    static BUNDLE: OnceLock<EmbeddedCatalogBundle> = OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        let verified = verify(&embedded()).expect("embedded catalog verifies");
+        let merged_val = merged(Some(&verified));
+        let merged_hash = hash(&merged_val);
+        EmbeddedCatalogBundle {
+            verified,
+            merged: merged_val,
+            merged_hash,
+        }
+    })
 }
 
 fn rates_from_cost(provider: &str, model: &str, cost: &Value) -> Result<Value, String> {

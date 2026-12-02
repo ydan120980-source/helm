@@ -57,33 +57,26 @@ impl MiniCache {
 }
 
 /// Projects accurate local-timezone today session count and recent sessions from a live `Store`,
-/// using `session_summary` and `session_list` (since raw `store.state["sessions"]` omits `end`/`days`).
+/// using indexed SQLite queries (`session_summary` + top-N `recent_sessions_for_mini`).
 pub fn project_sessions_from_store(store: &mut Store) -> MiniSessionsInput {
     let today_sessions = store
         .session_summary(&json!({}))
         .map(|summary| summary.count)
         .unwrap_or(0);
-    let total_meta = store
-        .state
-        .get("sessions")
-        .and_then(Value::as_object)
-        .map_or(0, |map| map.len());
+    let total_sessions = store
+        .db()
+        .distinct_session_count()
+        .max(store.session_count());
 
-    let list = store
-        .session_list(&json!({"range": "30d"}))
-        .ok()
-        .filter(|list| !list.sessions.is_empty())
-        .or_else(|| store.session_list(&json!({})).ok());
-
-    let Some(mut list) = list else {
+    let Ok(mut list) = store.recent_sessions_for_mini(MAX_RECENT_SESSIONS) else {
         return MiniSessionsInput {
             today_sessions,
-            total_sessions: total_meta,
+            total_sessions,
             recent_sessions: Vec::new(),
         };
     };
 
-    let total_sessions = total_meta.max(list.sessions.len());
+    let total_sessions = total_sessions.max(list.sessions.len());
     list.sessions.sort_by(|a, b| b.end.cmp(&a.end));
     let recent_sessions = list
         .sessions
@@ -380,21 +373,18 @@ pub fn reclaim_process_memory() {
 #[cfg(not(windows))]
 pub fn reclaim_process_memory() {}
 
-/// Returns the current host process private/working-set footprint in MiB (rounded to 0.1 MiB),
-/// so the mini-window displays real measured RAM rather than a hardcoded number.
 #[cfg(windows)]
-pub fn process_memory_mb() -> Option<f64> {
+fn handle_private_bytes(handle: windows::Win32::Foundation::HANDLE) -> Option<usize> {
     use std::mem::{size_of, zeroed};
-    use windows::Win32::System::{
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-        Threading::GetCurrentProcess,
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
     };
     let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     // SAFETY: `counters` is properly sized and owned on the stack for the duration of the call.
     let ok = unsafe {
         K32GetProcessMemoryInfo(
-            GetCurrentProcess(),
+            handle,
             (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
             counters.cb,
         )
@@ -403,12 +393,115 @@ pub fn process_memory_mb() -> Option<f64> {
     if !ok {
         return None;
     }
-    let bytes = if counters.PrivateUsage > 0 {
+    Some(if counters.PrivateUsage > 0 {
         counters.PrivateUsage
     } else {
         counters.WorkingSetSize
-    };
+    })
+}
+
+#[cfg(windows)]
+fn handle_creation_time(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let mut created = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: All four FILETIME pointers are valid stack locals.
+    unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) }.ok()?;
+    Some(((created.dwHighDateTime as u64) << 32) | (created.dwLowDateTime as u64))
+}
+
+/// Returns only the Rust host process private/working-set footprint in MiB (rounded to 0.1 MiB).
+#[cfg(windows)]
+pub fn host_process_memory_mb() -> Option<f64> {
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let bytes = handle_private_bytes(unsafe { GetCurrentProcess() })?;
     let mb = bytes as f64 / (1024.0 * 1024.0);
+    Some((mb * 10.0).round() / 10.0)
+}
+
+#[cfg(not(windows))]
+pub fn host_process_memory_mb() -> Option<f64> {
+    None
+}
+
+/// Returns the true total private memory footprint in MiB (rounded to 0.1 MiB) across
+/// the entire process tree rooted at Helm (Rust host + all child/grandchild WebView2
+/// browser, GPU, network, and renderer processes).
+#[cfg(windows)]
+pub fn process_memory_mb() -> Option<f64> {
+    use std::collections::VecDeque;
+    use std::mem::{size_of, zeroed};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+        Threading::{
+            GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    };
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let self_handle = unsafe { GetCurrentProcess() };
+    let self_bytes = handle_private_bytes(self_handle)?;
+    let self_created = handle_creation_time(self_handle).unwrap_or(0);
+
+    // Build parent -> children map from a single ToolHelp snapshot.
+    let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+    if let Ok(snap) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+            loop {
+                if entry.th32ProcessID != entry.th32ParentProcessID {
+                    children_by_parent
+                        .entry(entry.th32ParentProcessID)
+                        .or_default()
+                        .push(entry.th32ProcessID);
+                }
+                if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = unsafe { CloseHandle(snap) };
+    }
+
+    let mut total_bytes: u64 = self_bytes as u64;
+    let mut visited: HashSet<u32> = HashSet::new();
+    visited.insert(self_pid);
+    let mut queue: VecDeque<(u32, u64)> = VecDeque::new();
+    queue.push_back((self_pid, self_created));
+
+    while let Some((parent_pid, parent_created)) = queue.pop_front() {
+        let Some(children) = children_by_parent.get(&parent_pid) else {
+            continue;
+        };
+        for &child_pid in children {
+            if !visited.insert(child_pid) {
+                continue;
+            }
+            let Ok(handle) =
+                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, child_pid) })
+            else {
+                continue;
+            };
+            let child_created = handle_creation_time(handle).unwrap_or(0);
+            // Guard against Windows PID reuse: a real child must not predate its parent.
+            if parent_created == 0 || child_created == 0 || child_created >= parent_created {
+                if let Some(bytes) = handle_private_bytes(handle) {
+                    total_bytes = total_bytes.saturating_add(bytes as u64);
+                }
+                queue.push_back((child_pid, child_created));
+            }
+            let _ = unsafe { CloseHandle(handle) };
+        }
+    }
+
+    let mb = total_bytes as f64 / (1024.0 * 1024.0);
     Some((mb * 10.0).round() / 10.0)
 }
 
@@ -499,5 +592,17 @@ mod tests {
         assert_eq!(picked.len(), 2);
         assert_eq!(picked[0]["key"], "a/p/2");
         assert_eq!(picked[1]["key"], "a/p/1");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_tree_memory_includes_at_least_host_process() {
+        let host = host_process_memory_mb().expect("host process memory readable on Windows");
+        let tree = process_memory_mb().expect("process tree memory readable on Windows");
+        assert!(host > 0.0, "host memory should be positive: {host}");
+        assert!(
+            tree >= host,
+            "process-tree private memory ({tree} MiB) must be >= host-only ({host} MiB)"
+        );
     }
 }

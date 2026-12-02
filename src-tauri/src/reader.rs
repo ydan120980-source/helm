@@ -1324,7 +1324,7 @@ fn usage_session_labels(state: State<'_, Reader>) -> Result<Value, String> {
 async fn usage_session_label(app: AppHandle, key: String, patch: Value) -> Result<Value, String> {
     blocking(app, move |reader| {
         reader.with_store(|store| {
-            if store.state["sessions"].get(&key).is_none() {
+            if !store.has_session(&key) {
                 return Err("SESSION_NOT_FOUND".to_owned());
             }
             let mut labels = reader.labels.lock().map_err(|_| "READER_STORAGE_FAILED")?;
@@ -2612,7 +2612,7 @@ mod tests {
         assert_eq!(state["diagnostic"], Value::Null);
         assert!(state["checkedAt"].as_str().is_some(), "the attempt time stays visible");
         // The healthy source still lands; the busy one keeps its history.
-        assert_eq!(store.state["records"].as_object().map(|m| m.len()), Some(1));
+        assert_eq!(store.record_count(), 1);
         assert_eq!(store.state["statuses"]["claude"]["lastSuccess"].as_str().is_some(), true);
         assert_eq!(store.state["statuses"]["codex"]["lastSuccess"], Value::Null);
         assert!(store.state["statuses"]["codex"]["lastAttempt"].as_str().is_some());
@@ -2712,9 +2712,9 @@ mod tests {
             "tray collection must not keep Store resident in Reader"
         );
 
-        let stats_bytes = fs::read(usage_dir.join("statistics.json"))?;
-        let persisted: Value = serde_json::from_slice(&stats_bytes)?;
-        assert_eq!(persisted["records"].as_object().map(|m| m.len()), Some(1));
+        assert!(usage_dir.join("statistics.db").exists(), "SQLite ledger should be persisted");
+        let reopened = Store::new(usage_dir.to_str().ok_or("usage_dir")?, &reader.roots)?;
+        assert_eq!(reopened.record_count(), 1);
 
         // Second unchanged tick in tray skips reopening Store because tray_input and stamp are cached.
         assert!(reader.collect_scheduled(5_000)?);

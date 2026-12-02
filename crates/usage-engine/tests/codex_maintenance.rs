@@ -33,10 +33,15 @@ fn codex_rebuild_matches_electron_preview_and_commits_backup_before_replacement(
     let path = fixture.path().join("tauri");
     let mut store =
         Store::new(path.to_str().expect("UTF-8 fixture"), &golden["roots"]).expect("store");
-    let ledger = path.join("statistics.json");
-    let before = fs::read(&ledger).expect("stored initial ledger");
+    let ledger = path.join("statistics.db");
+    assert!(ledger.exists(), "stored initial SQLite ledger");
+    let before = store.db().export_full_state_value(&store.state);
     let preview = store.preview_codex_maintenance().expect("Rust preview");
-    assert_eq!(fs::read(&ledger).expect("unchanged ledger"), before);
+    assert_eq!(
+        store.db().export_full_state_value(&store.state),
+        before,
+        "preview must not modify the stored ledger"
+    );
     for field in [
         "sequence",
         "previousTokens",
@@ -63,7 +68,10 @@ fn codex_rebuild_matches_electron_preview_and_commits_backup_before_replacement(
         .next()
         .expect("backup")
         .expect("backup path");
-    assert_eq!(fs::read(backup.path()).expect("backup bytes"), before);
+    let backup_json: Value =
+        serde_json::from_slice(&fs::read(backup.path()).expect("backup bytes"))
+            .expect("valid backup json");
+    assert_eq!(backup_json, before);
     assert_eq!(
         store.apply_codex_maintenance(id, &preview),
         Err("MAINTENANCE_STALE".to_owned())

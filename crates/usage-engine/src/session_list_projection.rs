@@ -1,7 +1,7 @@
 use crate::{
-    aggregate::add_perf,
-    normalize::truthy,
-    session_aggregate::add_session,
+    aggregate::add_perf_fields,
+    ledger_db::CompactRecord,
+    session_aggregate::add_session_compact,
     session_list::{self, SessionList, MAX_SESSIONS},
     session_list_codec::{self, SessionListBytes},
     sessions::{project_name, resume_command},
@@ -39,13 +39,10 @@ fn day_shape(day: &str) -> bool {
         })
 }
 
-fn session_key(record: &Value) -> Option<&str> {
-    record["sessionKey"].as_str().filter(|key| !key.is_empty())
-}
-
 struct Selection<'a> {
     range: &'a str,
     recent: bool,
+    global_recent_limit: Option<usize>,
 }
 
 impl<'a> TryFrom<&'a Value> for Selection<'a> {
@@ -71,37 +68,33 @@ impl<'a> TryFrom<&'a Value> for Selection<'a> {
             None => false,
             Some(value) => value.as_bool().ok_or_else(rejected)?,
         };
-        Ok(Self { range, recent })
+        Ok(Self {
+            range,
+            recent,
+            global_recent_limit: None,
+        })
     }
 }
 
-struct Group<'a> {
-    agent: &'a str,
-    start: &'a str,
-    end: &'a str,
-    records: Vec<&'a Value>,
+struct Group {
+    agent: String,
+    start: String,
+    end: String,
+    records: Vec<CompactRecord>,
     meta_only: bool,
-}
-
-fn timestamp(record: &Value) -> &str {
-    record["timestamp"].as_str().unwrap_or_default()
-}
-
-fn agent(record: &Value) -> &str {
-    record["agent"].as_str().unwrap_or_default()
 }
 
 fn window(from: &str, to: &str, all: bool, day: &str) -> bool {
     all || (from <= day && day <= to)
 }
 
-fn lexical(left: &&str, right: &&str) -> std::cmp::Ordering {
+fn lexical(left: &str, right: &str) -> std::cmp::Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
-struct ModelStatAcc<'a> {
-    provider: &'a str,
-    model: &'a str,
+struct ModelStatAcc {
+    provider: String,
+    model: String,
     total_tokens: f64,
     records: f64,
     buckets: [Option<f64>; 5],
@@ -110,11 +103,11 @@ struct ModelStatAcc<'a> {
     perf: Map<String, Value>,
 }
 
-fn project<'a>(
-    store: &'a Store,
+fn project(
+    store: &Store,
     mut pricing: Pricing,
     selection: Selection<'_>,
-) -> (Value, impl Iterator<Item = Value> + 'a) {
+) -> Result<(Value, impl Iterator<Item = Value>), String> {
     let timezone = crate::time::normalize_timezone_name(
         iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned()),
     );
@@ -122,75 +115,119 @@ fn project<'a>(
     let from = start_for(&today, selection.range, None);
     let all = selection.range == "all";
     let mut calendar = Calendar::new(&timezone);
-    let mut groups = IndexMap::<&str, Group<'_>>::new();
-    let mut unattributed = IndexMap::<&str, IndexMap<String, u64>>::new();
-    for record in store.record_refs() {
-        let agent = agent(record);
-        let stamp = timestamp(record);
-        if let Some(key) = record["sessionKey"].as_str().filter(|key| !key.is_empty()) {
-            let group = groups.entry(key).or_insert_with(|| Group {
-                agent,
-                start: stamp,
-                end: stamp,
-                records: Vec::new(),
-                meta_only: false,
-            });
-            group.start = group.start.min(stamp);
-            group.end = group.end.max(stamp);
-            if !selection.recent {
-                group.records.push(record);
-            }
-        } else {
-            let date = calendar.at(stamp).0;
-            if window(&from, &today, all, &date) {
-                *unattributed
-                    .entry(agent)
-                    .or_default()
-                    .entry(date)
-                    .or_default() += 1;
+    let mut groups = IndexMap::<String, Group>::new();
+    let mut unattributed = IndexMap::<String, IndexMap<String, u64>>::new();
+    let saved = store.db().all_sessions()?;
+
+    if selection.recent || selection.global_recent_limit.is_some() {
+        if selection.global_recent_limit.is_none() {
+            store.db().stream_unattributed_timestamps(|ag, ts_ms| {
+                let date = calendar.at_ms(ts_ms).0;
+                if window(&from, &today, all, &date) {
+                    *unattributed.entry(ag).or_default().entry(date).or_default() += 1;
+                }
+            })?;
+        }
+        for span in store.db().query_session_spans()? {
+            groups.insert(
+                span.session_key,
+                Group {
+                    agent: span.agent,
+                    start: span.start,
+                    end: span.end,
+                    records: Vec::new(),
+                    meta_only: false,
+                },
+            );
+        }
+        if selection.global_recent_limit.is_some() {
+            for (key, meta) in &saved {
+                let Some(stamp) = meta["at"].as_str().filter(|stamp| !stamp.is_empty()) else {
+                    continue;
+                };
+                groups.entry(key.clone()).or_insert_with(|| Group {
+                    agent: meta["agent"].as_str().unwrap_or_default().to_owned(),
+                    start: stamp.to_owned(),
+                    end: stamp.to_owned(),
+                    records: Vec::new(),
+                    meta_only: true,
+                });
             }
         }
-    }
-    let saved = &store.state["sessions"];
-    if selection.recent {
         let mut ordered: Vec<_> = groups.into_iter().collect();
-        ordered.sort_by(|(_, left), (_, right)| right.end.cmp(left.end));
-        let mut counts = HashMap::<&str, usize>::new();
-        groups = ordered
-            .into_iter()
-            .filter(|(_, group)| {
-                let count = counts.entry(group.agent).or_default();
-                *count += 1;
-                *count <= RECENT_PER_AGENT
-            })
-            .collect();
-        for record in store.record_refs() {
-            if let Some(group) = record["sessionKey"]
-                .as_str()
-                .and_then(|key| groups.get_mut(key))
-            {
-                group.records.push(record);
-            }
+        ordered.sort_by(|(_, left), (_, right)| right.end.cmp(&left.end));
+        if let Some(limit) = selection.global_recent_limit {
+            groups = ordered.into_iter().take(limit).collect();
+        } else {
+            let mut counts = HashMap::<String, usize>::new();
+            groups = ordered
+                .into_iter()
+                .filter(|(_, group)| {
+                    let count = counts.entry(group.agent.clone()).or_default();
+                    *count += 1;
+                    *count <= RECENT_PER_AGENT
+                })
+                .collect();
         }
+        let keys: Vec<String> = groups
+            .iter()
+            .filter(|(_, g)| !g.meta_only)
+            .map(|(k, _)| k.clone())
+            .collect();
+        store.db().stream_active_compact_for_sessions(&keys, |rec| {
+            if let Some(sk) = rec.session_key.as_deref() {
+                if let Some(group) = groups.get_mut(sk) {
+                    group.records.push(rec);
+                }
+            }
+        })?;
     } else {
-        for (key, meta) in saved.as_object().into_iter().flatten() {
+        store.db().stream_active_compact(|rec| {
+            if let Some(key) = rec.session_key.as_deref().filter(|k| !k.is_empty()) {
+                let group = groups.entry(key.to_owned()).or_insert_with(|| Group {
+                    agent: rec.agent.clone(),
+                    start: rec.timestamp.clone(),
+                    end: rec.timestamp.clone(),
+                    records: Vec::new(),
+                    meta_only: false,
+                });
+                if rec.timestamp < group.start {
+                    group.start = rec.timestamp.clone();
+                }
+                if rec.timestamp > group.end {
+                    group.end = rec.timestamp.clone();
+                }
+                group.records.push(rec);
+            } else {
+                let date = calendar.at_ms(rec.ts_ms).0;
+                if window(&from, &today, all, &date) {
+                    *unattributed
+                        .entry(rec.agent)
+                        .or_default()
+                        .entry(date)
+                        .or_default() += 1;
+                }
+            }
+        })?;
+        for (key, meta) in &saved {
             let Some(stamp) = meta["at"].as_str().filter(|stamp| !stamp.is_empty()) else {
                 continue;
             };
-            groups.entry(key).or_insert_with(|| Group {
-                agent: agent(meta),
-                start: stamp,
-                end: stamp,
+            groups.entry(key.clone()).or_insert_with(|| Group {
+                agent: meta["agent"].as_str().unwrap_or_default().to_owned(),
+                start: stamp.to_owned(),
+                end: stamp.to_owned(),
                 records: Vec::new(),
                 meta_only: true,
             });
         }
     }
+
     let unattributed: Map<_, _> = unattributed
         .into_iter()
         .map(|(agent, days)| {
             (
-                agent.to_owned(),
+                agent,
                 Value::Object(
                     days.into_iter()
                         .map(|(date, count)| (date, json!(count)))
@@ -204,31 +241,46 @@ fn project<'a>(
         "today": today, "unattributed": unattributed
     });
     let rows = groups.into_iter().map(move |(key, group)| {
-        let mut entries = IndexSet::new();
-        let mut models = IndexSet::new();
+        let mut entries = IndexSet::<String>::new();
+        let mut models = IndexSet::<String>::new();
         let mut days = Map::new();
         let mut row_perf = Map::new();
-        let mut model_acc = IndexMap::<(&str, &str), ModelStatAcc<'_>>::new();
+        let mut model_acc = IndexMap::<(String, String), ModelStatAcc>::new();
         if group.meta_only {
-            let date = calendar.at(group.start).0;
-            if window(&from, &today, all, &date) { days.insert(date.to_owned(), json!({"date": date})); }
+            let date = calendar.at(&group.start).0;
+            if window(&from, &today, all, &date) {
+                days.insert(date.to_owned(), json!({"date": date}));
+            }
         }
-        for record in group.records {
-            entries.extend(record["entry"].as_str());
-            models.extend(record["model"].as_str());
-            let estimate = pricing.estimate(record);
-            add_perf(&mut row_perf, record);
-            let prov = record["provider"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown");
-            let mdl = record["model"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("模型未记录");
-            let acc = model_acc.entry((prov, mdl)).or_insert_with(|| ModelStatAcc {
-                provider: prov,
-                model: mdl,
+        for record in &group.records {
+            if !record.entry.is_empty() {
+                entries.insert(record.entry.clone());
+            }
+            if !record.model.is_empty() {
+                models.insert(record.model.clone());
+            }
+            let estimate = pricing.estimate_compact(record);
+            add_perf_fields(
+                &mut row_perf,
+                record.duration_ms,
+                record.first_token_ms,
+                record.output,
+                record.usage_conflict,
+            );
+            let prov = if record.provider.is_empty() {
+                "unknown"
+            } else {
+                record.provider.as_str()
+            };
+            let mdl = if record.model.is_empty() {
+                "模型未记录"
+            } else {
+                record.model.as_str()
+            };
+            let acc_key = (prov.to_owned(), mdl.to_owned());
+            let acc = model_acc.entry(acc_key).or_insert_with(|| ModelStatAcc {
+                provider: prov.to_owned(),
+                model: mdl.to_owned(),
                 total_tokens: 0.0,
                 records: 0.0,
                 buckets: [Some(0.0); 5],
@@ -236,45 +288,44 @@ fn project<'a>(
                 estimated_cost_upper_usd: None,
                 perf: Map::new(),
             });
-            acc.total_tokens += record["totalTokens"].as_f64().unwrap_or(0.0);
+            acc.total_tokens += record.total_tokens;
             acc.records += 1.0;
-            let conflict = record.get("usageConflict").map(truthy).unwrap_or(false);
-            for (slot, field) in acc.buckets.iter_mut().zip([
-                "inputUncached",
-                "output",
-                "cacheRead",
-                "cacheWrite",
-                "reasoning",
+            let conflict = record.usage_conflict;
+            for (slot, incoming) in acc.buckets.iter_mut().zip([
+                record.input_uncached,
+                record.output,
+                record.cache_read,
+                record.cache_write,
+                record.reasoning,
             ]) {
-                let incoming = record
-                    .get(field)
-                    .and_then(|v| v.as_f64())
-                    .filter(|v| v.is_finite());
+                let incoming = incoming.filter(|v| v.is_finite());
                 *slot = match (*slot, incoming) {
                     (Some(a), Some(b)) if !conflict => Some(a + b),
                     _ => None,
                 };
             }
-            if let Some(lower) = estimate.get("lower").and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
-                let upper = estimate
-                    .get("upper")
-                    .and_then(|v| v.as_f64())
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.0);
+            if let Some(lower) = estimate.eval.lower.filter(|v| v.is_finite()) {
+                let upper = estimate.eval.upper.filter(|v| v.is_finite()).unwrap_or(0.0);
                 acc.estimated_cost_usd = Some(acc.estimated_cost_usd.unwrap_or(0.0) + lower);
                 acc.estimated_cost_upper_usd =
                     Some(acc.estimated_cost_upper_usd.unwrap_or(0.0) + upper);
             }
-            add_perf(&mut acc.perf, record);
-            let date = calendar.at(timestamp(record)).0;
+            add_perf_fields(
+                &mut acc.perf,
+                record.duration_ms,
+                record.first_token_ms,
+                record.output,
+                record.usage_conflict,
+            );
+            let date = calendar.at_ms(record.ts_ms).0;
             if window(&from, &today, all, &date) {
-                add_session(&mut days, &date, record, &estimate);
+                add_session_compact(&mut days, &date, record, &estimate);
             }
         }
         let mut entries: Vec<_> = entries.into_iter().collect();
-        entries.sort_by(lexical);
+        entries.sort_by(|l, r| lexical(l, r));
         let mut models: Vec<_> = models.into_iter().collect();
-        models.sort_by(lexical);
+        models.sort_by(|l, r| lexical(l, r));
         let mut days: Vec<_> = days.into_iter().collect();
         days.sort_by(|(left, _), (right, _)| left.cmp(right));
         let days: Vec<_> = days.into_iter().map(|(_, day)| day).collect();
@@ -309,11 +360,14 @@ fn project<'a>(
                 item
             })
             .collect();
-        let meta = saved.get(key).filter(|meta| meta["agent"] == group.agent).unwrap_or(&Value::Null);
+        let meta = saved
+            .get(&key)
+            .filter(|meta| meta["agent"] == group.agent)
+            .unwrap_or(&Value::Null);
         let mut row = json!({
             "key": key, "agent": group.agent, "entries": entries, "models": models, "start": group.start, "end": group.end,
             "id": meta["id"], "cwd": meta["cwd"], "title": meta["title"], "project": project_name(meta["cwd"].as_str()),
-            "resumable": resume_command(group.agent, Some(meta)).is_some(), "days": days
+            "resumable": resume_command(&group.agent, Some(meta)).is_some(), "days": days
         });
         if !row_perf.is_empty() {
             row["perf"] = Value::Object(row_perf);
@@ -323,7 +377,7 @@ fn project<'a>(
         }
         row
     });
-    (header, rows)
+    Ok((header, rows))
 }
 
 impl Store {
@@ -351,30 +405,9 @@ impl Store {
         }
         // The model filter applies to the session across its lifetime. The date
         // still needs at least one ledger row for that session, of any model.
-        let selected = (model != "all").then(|| {
-            self.record_refs()
-                .filter(|record| record["model"] == model)
-                .filter_map(session_key)
-                .collect::<IndexSet<_>>()
-        });
-        let mut calendar = Calendar::new(&timezone);
-        let mut sessions = IndexMap::new();
-        for record in self.record_refs() {
-            if let Some(key) = session_key(record) {
-                if selected.as_ref().is_none_or(|keys| keys.contains(key))
-                    && calendar.at(timestamp(record)).0 == date
-                {
-                    sessions.insert(key, agent(record));
-                }
-            }
-        }
-        let mut by_agent = IndexMap::new();
-        for agent in sessions
-            .into_values()
-            .filter(|agent| selected_agent == "all" || *agent == selected_agent)
-        {
-            *by_agent.entry(agent.to_owned()).or_default() += 1;
-        }
+        let by_agent = self
+            .db()
+            .query_session_summary(&timezone, date, selected_agent, model)?;
         Ok(SessionSummary {
             count: by_agent.values().sum(),
             agents: by_agent,
@@ -391,7 +424,33 @@ impl Store {
         let catalog = catalog
             .as_object()
             .ok_or_else(|| session_list::InvalidSessionList.to_string())?;
-        let (header, rows) = project(self, pricing, selected);
+        let (header, rows) = project(self, pricing, selected)?;
+        let mut output =
+            session_list::select_header(&header, catalog).map_err(|error| error.to_string())?;
+        for row in rows {
+            if output.sessions.len() >= MAX_SESSIONS {
+                return Err(session_list::InvalidSessionList.to_string());
+            }
+            output
+                .sessions
+                .push(session_list::select_row(&row, catalog).map_err(|error| error.to_string())?);
+        }
+        Ok(output)
+    }
+
+    /// Fast top-N global recent session projection for compact mini-window cache without scanning all sessions.
+    pub fn recent_sessions_for_mini(&mut self, max_sessions: usize) -> Result<SessionList, String> {
+        let selected = Selection {
+            range: "all",
+            recent: false,
+            global_recent_limit: Some(max_sessions),
+        };
+        let pricing = self.current_pricing();
+        let catalog = self.catalog();
+        let catalog = catalog
+            .as_object()
+            .ok_or_else(|| session_list::InvalidSessionList.to_string())?;
+        let (header, rows) = project(self, pricing, selected)?;
         let mut output =
             session_list::select_header(&header, catalog).map_err(|error| error.to_string())?;
         for row in rows {
@@ -410,7 +469,7 @@ impl Store {
         let selected = Selection::try_from(selection)?;
         let pricing = self.current_pricing();
         let catalog = self.catalog();
-        let (header, rows) = project(self, pricing, selected);
+        let (header, rows) = project(self, pricing, selected)?;
         session_list_codec::pack_iterable(&header, rows, Some(&catalog))
             .map_err(|error| error.to_string())
     }

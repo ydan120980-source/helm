@@ -58,8 +58,11 @@ pub fn quarantine_file(file: &Path, code: &str) -> Recovery {
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let directory = file.parent().unwrap_or(Path::new(".")).join("quarantine");
     let stamp = crate::time::iso_from_ms(crate::time::now_ms()).replace(':', "-");
-    let stem = name.strip_suffix(".json").unwrap_or(&name);
-    let target = directory.join(format!("{stem}-{stamp}.json"));
+    let (stem, ext) = match name.strip_suffix(".json") {
+        Some(stem) => (stem, ".json"),
+        None => (name.as_str(), ""),
+    };
+    let target = directory.join(format!("{stem}-{stamp}{ext}"));
     let base = Recovery { file: name.clone(), quarantined: None, code: code.to_string() };
     if fs::create_dir_all(&directory).is_err() {
         return Recovery { code: if code == "INVALID_JSON" { "QUARANTINE_FAILED".to_string() } else { base.code }, ..base };
