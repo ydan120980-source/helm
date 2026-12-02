@@ -127,7 +127,16 @@ function createCodexParser(salt, fallbackSession) {
       context.entry = /desktop|vscode|app/i.test(origin) ? 'desktop' : /cli/i.test(origin) ? 'cli' : 'unknown';
       context.fork = Boolean(p.forked_from_id || p.forked_from);
       context.canonicalSession = p.forked_from_id || p.forked_from || context.session;
-      if (p.id) note(p.id, p.cwd);
+      if (p.id) {
+        let entry = sessions.observe('codex', p.id, p.cwd, salt, null);
+        const subSpawn = p.source?.subagent?.thread_spawn ?? p.source?.subagent;
+        const parentTid = (typeof subSpawn?.parent_thread_id === 'string' ? subSpawn.parent_thread_id : typeof subSpawn?.parentThreadId === 'string' ? subSpawn.parentThreadId : typeof p.parent_thread_id === 'string' ? p.parent_thread_id : null);
+        if (entry && parentTid && parentTid !== context.session) {
+          const role = subSpawn?.agent_nickname ?? subSpawn?.agent_role ?? subSpawn?.role ?? p.agent_role ?? null;
+          entry = sessions.withSubagent(entry, 'codex', parentTid, role, salt);
+        }
+        if (entry) sessions.merge(seen, [entry]);
+      }
       return;
     }
     if (obj.type === 'turn_context') {
@@ -309,11 +318,15 @@ function sessionRows(agent, db, table, column, salt) {
   const titleCols = [
     columns.has('custom_title') ? '"custom_title"' : 'NULL AS "custom_title"',
     columns.has('title') ? '"title"' : 'NULL AS "title"',
+    columns.has('parent_id') ? '"parent_id"' : 'NULL AS "parent_id"',
   ].join(', ');
   const found = new Map();
   for (const row of query(db, 'SELECT id, "' + column + '" AS directory, ' + titleCols + ' FROM "' + table + '"')) {
     const chosenTitle = sessions.title(row.custom_title) ?? sessions.title(row.title);
-    const entry = sessions.observe(agent, row.id, row.directory, salt, chosenTitle);
+    let entry = sessions.observe(agent, row.id, row.directory, salt, chosenTitle);
+    if (entry && typeof row.parent_id === 'string' && row.parent_id && row.parent_id !== String(row.id)) {
+      entry = sessions.withSubagent(entry, agent, row.parent_id, chosenTitle, salt);
+    }
     if (entry) sessions.merge(found, [entry]);
   }
   return [...found.values()];
@@ -323,14 +336,27 @@ function parseCodexStateDb(db, salt) {
   if (!tables.has('threads')) { const empty = []; empty.sessions = []; return empty; }
   const columns = new Set(query(db, 'PRAGMA table_info("threads")').map(c => c.name));
   if (!columns.has('id') || !columns.has('tokens_used')) { const empty = []; empty.sessions = []; return empty; }
-  const select = ['id', 'tokens_used', 'model', 'model_provider', 'originator', 'source', 'cwd', 'name', 'title', 'created_at', 'created_at_ms', 'updated_at', 'updated_at_ms']
+  const select = ['id', 'tokens_used', 'model', 'model_provider', 'originator', 'source', 'parent_thread_id', 'agent_nickname', 'agent_role', 'cwd', 'name', 'title', 'created_at', 'created_at_ms', 'updated_at', 'updated_at_ms']
     .map(name => columns.has(name) ? '"' + name + '"' : 'NULL AS "' + name + '"').join(', ');
   const records = [], found = new Map();
   for (const row of query(db, 'SELECT ' + select + ' FROM "threads"')) {
     if (!row.id) continue;
+    const idStrMeta = String(row.id);
     const chosenTitle = sessions.title(row.name) ?? sessions.title(row.title);
-    const meta = sessions.observe('codex', row.id, row.cwd, salt, chosenTitle);
-    if (meta) sessions.merge(found, [meta]);
+    let meta = sessions.observe('codex', row.id, row.cwd, salt, chosenTitle);
+    if (meta) {
+      let sourceObj = null;
+      if (typeof row.source === 'string' && row.source.trimStart().startsWith('{')) {
+        try { sourceObj = JSON.parse(row.source); } catch { sourceObj = null; }
+      }
+      const subSpawn = sourceObj?.subagent?.thread_spawn ?? sourceObj?.subagent;
+      const parentTid = (typeof row.parent_thread_id === 'string' && row.parent_thread_id) ? row.parent_thread_id : (typeof subSpawn?.parent_thread_id === 'string' ? subSpawn.parent_thread_id : null);
+      if (parentTid && parentTid !== idStrMeta) {
+        const role = row.agent_nickname ?? row.agent_role ?? subSpawn?.agent_nickname ?? subSpawn?.agent_role ?? null;
+        meta = sessions.withSubagent(meta, 'codex', parentTid, role, salt);
+      }
+      sessions.merge(found, [meta]);
+    }
     if (row.tokens_used === null || row.tokens_used === undefined || !(Number(row.tokens_used) > 0)) continue;
     const idStr = String(row.id);
     const timeMs = [row.created_at_ms, row.created_at, row.updated_at_ms, row.updated_at].map(parseTsMs).find(ms => ms !== null && ms > 0);
@@ -644,17 +670,23 @@ async function parseFile(agent, file, salt, audit) {
       parsed = agent === 'kilo' ? batch1.cline(objects,salt,file,'kilo') : agent === 'qwen' ? extra.qwen(objects,salt) : agent === 'kimi' ? extra.kimi(objects,salt,file) : agent === 'qoder' ? extra.qoder(objects,salt,path.basename(file,'.jsonl')) : ['copilot','cline','pi'].includes(agent) ? batch1.parse(agent, objects, salt, file) : agent === 'deepseek' ? extended.deepseek(objects, salt, file) : agent === 'antigravity' ? await antigravity.parse(objects, file, salt, audit) : parseObjects(agent, objects, salt, path.basename(file));
       if (agent === 'deepseek') {
         const header = objects[0];
-        let dsTitle = null, dsLabel = null;
+        let dsTitle = null, dsLabel = null, dsParent = null, dsIsSub = false;
         for (let i = 1; i < objects.length; i++) {
           const ev = objects[i];
           if (ev?.type === 'session/title' && typeof ev.data?.title === 'string') {
             const clean = sessions.title(ev.data.title);
             if (clean) dsTitle = clean;
-          } else if (ev?.type === 'subagent/descriptor' && typeof ev.data?.label === 'string' && !dsLabel) {
-            dsLabel = sessions.title(ev.data.label);
+          } else if (ev?.type === 'subagent/descriptor') {
+            dsIsSub = true;
+            if (!dsLabel && typeof ev.data?.label === 'string') dsLabel = sessions.title(ev.data.label);
+            if (!dsParent) {
+              const p = ev.data?.parentSessionId ?? ev.data?.parentId ?? ev.data?.parent_id;
+              if (typeof p === 'string' && p) dsParent = p;
+            }
           }
         }
-        const entry = header?.type === 'session' && sessions.observe(agent, header.id, header.cwd, salt, dsTitle ?? dsLabel);
+        let entry = header?.type === 'session' ? sessions.observe(agent, header.id, header.cwd, salt, dsTitle ?? dsLabel) : null;
+        if (entry && (dsIsSub || dsParent)) entry = sessions.withSubagent(entry, agent, dsParent, dsLabel, salt);
         parsed.sessions = entry ? [entry] : [];
       }
       if (agent === 'gemini') {
@@ -671,12 +703,19 @@ async function parseFile(agent, file, salt, audit) {
     outcome.records = [...parsed];
     // Companion SQLite metadata tables for WorkBuddy and Codex hold titles for sessions
     // whose detailed usage lives in JSONL files; scanSources filters final sessions by retained usage.
+    const fileParentDir = path.basename(path.dirname(file));
+    const grandDir = fileParentDir === 'subagents' ? path.basename(path.dirname(path.dirname(file))) : null;
+    const subagentParentId = grandDir && grandDir !== 'agent-transcripts' && grandDir !== 'projects' ? grandDir : null;
+    const roleHint = subagentParentId ? path.basename(file).replace(/\.jsonl(?:\.zstd?)?$/, '').replace(/^agent-/, '') : null;
+    const enrichedSessions = subagentParentId
+      ? (parsed.sessions || []).map(entry => (entry.id !== subagentParentId && !entry.parentKey ? sessions.withSubagent(entry, agent, subagentParentId, roleHint || null, salt) : entry))
+      : (parsed.sessions || []);
     const keepCompanionMetadata = (agent === 'workbuddy' || agent === 'codex') && (file.endsWith('.db') || file.endsWith('.sqlite'));
     if (keepCompanionMetadata) {
-      outcome.sessions = parsed.sessions || [];
+      outcome.sessions = enrichedSessions;
     } else {
       const used = new Set(outcome.records.map(record => record.sessionKey));
-      outcome.sessions = (parsed.sessions || []).filter(entry => used.has(entry.key) || (agent === 'qoder' && typeof entry.at === 'string'));
+      outcome.sessions = enrichedSessions.filter(entry => used.has(entry.key) || entry.isSubagent === true || (agent === 'qoder' && typeof entry.at === 'string'));
     }
   } catch (error) { outcome.failure = /^[A-Z_]+$/.test(error.message) ? error.message : 'SOURCE_PARSE_FAILED'; }
   return outcome;

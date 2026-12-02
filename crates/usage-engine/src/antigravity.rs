@@ -5,7 +5,7 @@ use crate::normalize::{normalize, number, scalar_string};
 use crate::parsed::Parsed;
 use crate::pathx as path;
 use crate::policy::{mtime_ms, Audit};
-use crate::sessions::observe;
+use crate::sessions::{observe, with_subagent};
 use crate::sqlite_memory::{query, read_database};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -453,6 +453,50 @@ fn workspace(file: &str, audit: &mut Audit) -> Value {
     json!({"cwd": cwd, "title": title})
 }
 
+fn decode_ag_quoted(raw: Option<&Value>) -> Option<String> {
+    let text = raw?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
+        if let Ok(inner) = serde_json::from_str::<String>(text) {
+            let trimmed = inner.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+    }
+    Some(text.to_owned())
+}
+
+fn ag_sender_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").unwrap())
+}
+
+fn ag_conv_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?:"conversationId"|"conversation_id"|conversationId|Conversation ID)\s*[:=]\s*"?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"#).unwrap())
+}
+
+fn ag_uuid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$").unwrap())
+}
+
+fn extract_ag_message_role(content: &str) -> Option<String> {
+    let (_, rest) = content.split_once("content=")?;
+    let line = rest
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("</SYSTEM_MESSAGE>"))?;
+    let cleaned = line
+        .trim_start_matches(['#', '*', '-', '>', ' '])
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cleaned.chars().take(64).collect())
+}
+
 pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Parsed {
     let mut parsed = Parsed::new();
     let located = locate(file);
@@ -462,9 +506,71 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
         _ => "unknown",
     };
     let mut deduped: HashMap<i64, &Value> = HashMap::new();
+    let mut has_user_input = false;
+    let mut child_parent_id: Option<String> = None;
+    let mut child_role_hint: Option<String> = None;
+    let mut send_msg_recipient: Option<String> = None;
+    let mut pending_spawns: Vec<(String, Option<String>)> = Vec::new();
+    let mut spawned_children: Vec<(String, Option<String>)> = Vec::new();
+
     for row in objects {
-        if !row.is_object() || row.get("type").and_then(|v| v.as_str()) != Some("PLANNER_RESPONSE") {
+        if !row.is_object() {
             continue;
+        }
+        let kind = row.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind == "USER_INPUT" {
+            has_user_input = true;
+            continue;
+        }
+        if kind == "SYSTEM_MESSAGE" {
+            if child_parent_id.is_none() {
+                if let Some(content) = row.get("content").and_then(Value::as_str) {
+                    if let Some(caps) = ag_sender_re().captures(content) {
+                        if let Some(sender) = caps.get(1).map(|m| m.as_str()) {
+                            if sender != located.id {
+                                child_parent_id = Some(sender.to_owned());
+                                child_role_hint = extract_ag_message_role(content);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if kind == "GENERIC" {
+            if !pending_spawns.is_empty() {
+                if let Some(content) = row.get("content").and_then(Value::as_str) {
+                    if let Some(caps) = ag_conv_id_re().captures(content) {
+                        if let Some(cid) = caps.get(1).map(|m| m.as_str()) {
+                            if cid != located.id {
+                                let (_, role) = pending_spawns.remove(0);
+                                spawned_children.push((cid.to_owned(), role));
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if kind != "PLANNER_RESPONSE" {
+            continue;
+        }
+        if let Some(tool_calls) = row.get("tool_calls").and_then(Value::as_array) {
+            for call in tool_calls {
+                let name = call.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = call.get("args");
+                if name == "invoke_subagent" {
+                    let role = decode_ag_quoted(args.and_then(|a| a.get("Role")))
+                        .or_else(|| decode_ag_quoted(args.and_then(|a| a.get("TypeName"))));
+                    pending_spawns.push((name.to_owned(), role));
+                } else if name == "send_message" && send_msg_recipient.is_none() {
+                    if let Some(rec) = decode_ag_quoted(args.and_then(|a| a.get("Recipient"))) {
+                        if ag_uuid_re().is_match(&rec) && rec != located.id {
+                            send_msg_recipient = Some(rec);
+                        }
+                    }
+                }
+            }
         }
         if number(row.get("input_tokens")).is_none() {
             continue;
@@ -477,6 +583,9 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
             continue;
         };
         deduped.insert(step as i64, row);
+    }
+    if child_parent_id.is_none() && !has_user_input {
+        child_parent_id = send_msg_recipient;
     }
     let mut calls_with_step: Vec<(i64, &Value)> = deduped.into_iter().collect();
     calls_with_step.sort_by_key(|(step, _)| *step);
@@ -540,10 +649,30 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
     if !calls_with_step.is_empty() && any_missing_model {
         parsed.warn("ANTIGRAVITY_MODEL_UNPAIRED");
     }
-    let place = if calls_with_step.is_empty() { None } else { Some(workspace(file, audit)) };
-    if let Some(place) = place {
-        if let Some(entry) = observe("antigravity", Some(&json!(located.id)), place.get("cwd"), salt, place.get("title")) {
-            parsed.sessions.push(entry);
+    let place = if calls_with_step.is_empty() && spawned_children.is_empty() {
+        None
+    } else {
+        Some(workspace(file, audit))
+    };
+    if let Some(ref place) = place {
+        if !calls_with_step.is_empty() {
+            if let Some(mut entry) = observe("antigravity", Some(&json!(located.id)), place.get("cwd"), salt, place.get("title")) {
+                if let Some(ref pid) = child_parent_id {
+                    entry = with_subagent(entry, "antigravity", Some(pid.as_str()), child_role_hint.as_deref(), salt);
+                }
+                parsed.sessions.push(entry);
+            }
+        }
+        for (child_id, role) in spawned_children {
+            if let Some(child_entry) = observe("antigravity", Some(&json!(child_id)), place.get("cwd"), salt, None) {
+                parsed.sessions.push(with_subagent(
+                    child_entry,
+                    "antigravity",
+                    Some(located.id.as_str()),
+                    role.as_deref(),
+                    salt,
+                ));
+            }
         }
     }
     parsed
@@ -593,6 +722,72 @@ mod tests {
         assert_eq!(
             resolved.as_deref().map(project_workspace::normalize_raw_path),
             Some(project_workspace::normalize_path(&main_repo))
+        );
+    }
+
+    #[test]
+    fn extract_antigravity_parent_and_child_subagent_links() {
+        let dir = tempdir().unwrap();
+        let parent_id = "11111111-1111-4111-8111-111111111111";
+        let child_id = "22222222-2222-4222-8222-222222222222";
+        let salt = "test-salt";
+
+        let parent_log = dir.path().join("brain").join(parent_id).join(".system_generated/logs/transcript.jsonl");
+        let child_log = dir.path().join("brain").join(child_id).join(".system_generated/logs/transcript.jsonl");
+        fs::create_dir_all(parent_log.parent().unwrap()).unwrap();
+        fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+
+        let parent_objects = vec![
+            json!({"type":"USER_INPUT","created_at":"2026-12-02T10:00:00Z","content":"audit"}),
+            json!({
+                "type":"PLANNER_RESPONSE",
+                "step_index":1,
+                "created_at":"2026-12-02T10:00:02Z",
+                "model":"claude-sonnet-4-5",
+                "input_tokens":500,
+                "output_tokens":90,
+                "tool_calls":[{
+                    "name":"invoke_subagent",
+                    "args":{"Role":"\"Independent Reviewer\"","TypeName":"\"research\"","Prompt":"\"check ui\""}
+                }]
+            }),
+            json!({"type":"GENERIC","created_at":"2026-12-02T10:00:03Z","content":format!(r#"{{"conversationId":"{child_id}"}}"#)}),
+        ];
+        let child_objects = vec![
+            json!({"type":"SYSTEM_MESSAGE","created_at":"2026-12-02T10:00:03Z","content":format!("[Message] timestamp=2026-12-02T10:00:03Z sender={parent_id} content=check ui")}),
+            json!({
+                "type":"PLANNER_RESPONSE",
+                "step_index":2,
+                "created_at":"2026-12-02T10:00:05Z",
+                "model":"claude-sonnet-4-5",
+                "input_tokens":120,
+                "output_tokens":45
+            }),
+        ];
+
+        let mut audit = Audit::new();
+        let parent_parsed = parse(&parent_objects, &parent_log.to_string_lossy(), salt, &mut audit);
+        let child_parsed = parse(&child_objects, &child_log.to_string_lossy(), salt, &mut audit);
+
+        let spawned = parent_parsed
+            .sessions
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(child_id))
+            .expect("parent should emit spawned child session with role");
+        assert_eq!(spawned.get("isSubagent").and_then(Value::as_bool), Some(true));
+        assert_eq!(spawned.get("parentId").and_then(Value::as_str), Some(parent_id));
+        assert_eq!(spawned.get("subagentRole").and_then(Value::as_str), Some("Independent Reviewer"));
+
+        let child = child_parsed
+            .sessions
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(child_id))
+            .expect("child should emit subagent session");
+        assert_eq!(child.get("isSubagent").and_then(Value::as_bool), Some(true));
+        assert_eq!(child.get("parentId").and_then(Value::as_str), Some(parent_id));
+        assert_eq!(
+            child.get("parentKey").and_then(Value::as_str),
+            spawned.get("parentKey").and_then(Value::as_str)
         );
     }
 }

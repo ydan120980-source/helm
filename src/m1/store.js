@@ -324,7 +324,24 @@ class Store {
       }
       result = {...result, errors:[...errors], partial:result.partial || errors.size > 0};
       // A new observation replaces the session's metadata completely.
-      for (const entry of result.sessions || []) this.state.sessions[entry.key] = { agent, id: entry.id, cwd: entry.cwd ?? null, ...(entry.title ? { title: entry.title } : {}), ...(entry.at ? { at: entry.at } : {}) };
+      for (const entry of result.sessions || []) {
+        const prev = this.state.sessions[entry.key];
+        const isSubagent = entry.isSubagent === true || prev?.isSubagent === true;
+        const parentKey = entry.parentKey || prev?.parentKey || null;
+        const parentId = entry.parentId || prev?.parentId || null;
+        const subagentRole = entry.subagentRole || prev?.subagentRole || null;
+        this.state.sessions[entry.key] = {
+          agent,
+          id: entry.id,
+          cwd: entry.cwd ?? null,
+          ...(entry.title ? { title: entry.title } : {}),
+          ...(entry.at ? { at: entry.at } : {}),
+          ...(isSubagent ? { isSubagent: true } : {}),
+          ...(parentKey ? { parentKey } : {}),
+          ...(parentId ? { parentId } : {}),
+          ...(subagentRole ? { subagentRole } : {}),
+        };
+      }
       const previous = this.state.statuses[agent];
       const times = result.records.map(r => r.timestamp).sort();
       const fieldSupport = Object.fromEntries(['inputUncached', 'output', 'cacheRead', 'cacheWrite', 'reasoning'].map(field => {
@@ -470,8 +487,15 @@ class Store {
         session.records=null;
         const modelStats=[...modelAcc.values()].flatMap(m=>[...m.values()]).sort((a,b)=>(b.totalTokens-a.totalTokens)||lex(a.provider,b.provider)||lex(a.model,b.model)).map(acc=>{if(Object.keys(acc.perf).length===0)delete acc.perf;return acc;});
         const saved=store.state.sessions[key],meta=saved?.agent===session.agent?saved:null;
+        const parentKey=meta?.parentKey&&meta.parentKey!==key?meta.parentKey:null;
+        const parentMeta=parentKey&&store.state.sessions[parentKey]?.agent===session.agent?store.state.sessions[parentKey]:null;
+        const effectiveCwd=meta?.cwd||parentMeta?.cwd||null;
         const row={key,agent:session.agent,entries:[...entries].sort(),models:[...models].sort(),start:session.start,end:session.end,
-          id:meta?.id??null,cwd:meta?.cwd??null,title:meta?.title??null,project:projectName(meta?.cwd??null),resumable:resumeCommand(session.agent,meta)!==null,days:[...days.values()].sort((a,b)=>a.date.localeCompare(b.date))};
+          id:meta?.id??null,cwd:effectiveCwd,title:meta?.title??null,project:projectName(effectiveCwd),resumable:resumeCommand(session.agent,meta)!==null,days:[...days.values()].sort((a,b)=>a.date.localeCompare(b.date))};
+        if(meta?.isSubagent||parentKey)row.isSubagent=true;
+        if(parentKey)row.parentKey=parentKey;
+        if(meta?.parentId)row.parentId=meta.parentId;
+        if(meta?.subagentRole)row.subagentRole=meta.subagentRole;
         if(Object.keys(rowPerf).length>0)row.perf=rowPerf;
         if(modelStats.length>0)row.modelStats=modelStats;
         yield row;

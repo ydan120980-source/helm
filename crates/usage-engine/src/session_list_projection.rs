@@ -364,11 +364,33 @@ fn project(
             .get(&key)
             .filter(|meta| meta["agent"] == group.agent)
             .unwrap_or(&Value::Null);
+        let parent_key = meta["parentKey"]
+            .as_str()
+            .filter(|pk| !pk.is_empty() && *pk != key);
+        let parent_meta = parent_key
+            .and_then(|pk| saved.get(pk))
+            .filter(|pm| pm["agent"] == group.agent);
+        let effective_cwd = meta["cwd"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| parent_meta.and_then(|pm| pm["cwd"].as_str()).filter(|s| !s.is_empty()));
         let mut row = json!({
             "key": key, "agent": group.agent, "entries": entries, "models": models, "start": group.start, "end": group.end,
-            "id": meta["id"], "cwd": meta["cwd"], "title": meta["title"], "project": project_name(meta["cwd"].as_str()),
+            "id": meta["id"], "cwd": effective_cwd, "title": meta["title"], "project": project_name(effective_cwd),
             "resumable": resume_command(&group.agent, Some(meta)).is_some(), "days": days
         });
+        if meta["isSubagent"].as_bool() == Some(true) || parent_key.is_some() {
+            row["isSubagent"] = json!(true);
+        }
+        if let Some(pk) = parent_key {
+            row["parentKey"] = json!(pk);
+        }
+        if let Some(pid) = meta["parentId"].as_str().filter(|s| !s.is_empty()) {
+            row["parentId"] = json!(pid);
+        }
+        if let Some(role) = meta["subagentRole"].as_str().filter(|s| !s.is_empty()) {
+            row["subagentRole"] = json!(role);
+        }
         if !row_perf.is_empty() {
             row["perf"] = Value::Object(row_perf);
         }

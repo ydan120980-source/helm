@@ -58,31 +58,220 @@ function fromPatch(text) {
   return sections.length ? assemble(sections.map(section => file(section.path, section.kind, section.list, section.to ? { to: section.to } : {}))) : null;
 }
 const text = value => typeof value === 'string' ? value : null;
-const pathOf = value => [value.file_path, value.filePath, value.path].find(item => typeof item === 'string' && item.trim()) ?? null;
+const PATH_KEYS = ['file_path', 'filePath', 'path', 'Path', 'TargetFile', 'target_file', 'targetFile', 'AbsolutePath', 'absolute_path', 'notebook_path', 'target_notebook', 'filepath', 'file'];
+const OLD_KEYS = ['old_string', 'oldString', 'old_str', 'oldStr', 'old_text', 'oldText', 'Target', 'target', 'TargetContent', 'target_content', 'search', 'before', 'original'];
+const NEW_KEYS = ['new_string', 'newString', 'new_str', 'newStr', 'new_text', 'newText', 'Replacement', 'replacement', 'ReplacementContent', 'replacement_content', 'replace', 'after', 'new_source', 'newSource'];
+const WRITE_KEYS = ['content', 'Content', 'contents', 'Contents', 'CodeContent', 'code_content', 'file_text', 'fileText', 'text', 'Text', 'new_source', 'newSource', 'body'];
+const HUNK_LIST_KEYS = ['edits', 'ReplacementChunks', 'replacement_chunks', 'replacements', 'hunks', 'changes'];
+
+const firstKey = (obj, keys) => {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of keys) if (typeof obj[key] === 'string') return obj[key];
+  return null;
+};
+const pathOf = value => {
+  if (!value || typeof value !== 'object') return null;
+  for (const key of PATH_KEYS) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key].trim();
+  }
+  return null;
+};
+const isAbsPath = p => p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:/.test(p);
+function joinCwdPath(cwd, raw) {
+  const trimmed = raw.trim();
+  if (typeof cwd !== 'string' || !cwd.trim() || isAbsPath(trimmed)) return trimmed;
+  const base = cwd.trim().replace(/[/\\]+$/, '');
+  const cleanRel = trimmed.replace(/^(?:\.\/|\.\\)+/, '');
+  if (base.includes('\\') && !base.includes('/')) return `${base}\\${cleanRel.replace(/\//g, '\\')}`;
+  return `${base}/${cleanRel}`;
+}
+function parseArrayField(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of keys) {
+    const field = obj[key];
+    if (Array.isArray(field)) return field;
+    if (typeof field === 'string' && field.trim().startsWith('[')) {
+      const parsed = parse(field.trim());
+      if (Array.isArray(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+function fromSearchReplaceBlocks(filePath, diff) {
+  const out = [];
+  let rest = diff;
+  while (rest) {
+    const s1 = rest.indexOf('<<<<<<< SEARCH'), s2 = rest.indexOf('------- SEARCH');
+    const startIdx = s1 >= 0 && s2 >= 0 ? Math.min(s1, s2) : Math.max(s1, s2);
+    if (startIdx < 0) break;
+    const afterHead = rest.slice(startIdx);
+    const nl = afterHead.indexOf('\n');
+    if (nl < 0) break;
+    const body = afterHead.slice(nl + 1);
+    const sepIdx = body.startsWith('=======') ? 0 : body.indexOf('\n=======');
+    if (sepIdx < 0) break;
+    const before = sepIdx === 0 && body.startsWith('=======') ? '' : body.slice(0, sepIdx).replace(/\r$/, '');
+    const afterSepLine = body.slice(sepIdx).replace(/^\n+/, '');
+    const sepNl = afterSepLine.indexOf('\n');
+    if (sepNl < 0) break;
+    const replaceBody = afterSepLine.slice(sepNl + 1);
+    let endIdx;
+    if (replaceBody.startsWith('>>>>>>> REPLACE') || replaceBody.startsWith('+++++++ REPLACE')) {
+      endIdx = 0;
+    } else {
+      const e1 = replaceBody.indexOf('\n>>>>>>> REPLACE'), e2 = replaceBody.indexOf('\n+++++++ REPLACE');
+      endIdx = e1 >= 0 && e2 >= 0 ? Math.min(e1, e2) : Math.max(e1, e2);
+    }
+    if (endIdx < 0) break;
+    const after = endIdx === 0 && (replaceBody.startsWith('>>>>>>> REPLACE') || replaceBody.startsWith('+++++++ REPLACE'))
+      ? ''
+      : replaceBody.slice(0, endIdx).replace(/\r$/, '');
+    out.push(...diffLines(before, after));
+    const tail = replaceBody.slice(endIdx).replace(/^\n+/, '');
+    const nextNl = tail.indexOf('\n');
+    if (nextNl < 0) break;
+    rest = tail.slice(nextNl + 1);
+  }
+  return out.length ? assemble([file(filePath, 'edit', out)]) : null;
+}
+function cleanUnifiedPath(raw) {
+  const part = raw.split('\t')[0].trim();
+  if (!part || part === '/dev/null') return null;
+  const stripped = part.replace(/^[ab]\//, '').trim();
+  return stripped || null;
+}
+function fromUnifiedDiff(diffText) {
+  if (!diffText.includes('@@')) return null;
+  const sections = [];
+  let pendingOld = null, inHunk = false;
+  for (const line of lines(diffText)) {
+    if (line.startsWith('--- ')) { pendingOld = cleanUnifiedPath(line.slice(4)); inHunk = false; continue; }
+    if (line.startsWith('+++ ')) {
+      const newPath = cleanUnifiedPath(line.slice(4));
+      let kind = null, p = null;
+      if (!pendingOld && newPath) { kind = 'add'; p = newPath; }
+      else if (pendingOld && !newPath) { kind = 'delete'; p = pendingOld; }
+      else if (pendingOld && newPath) { kind = 'edit'; p = newPath; }
+      pendingOld = null;
+      if (!p) continue;
+      sections.push({ path: p, kind, list: [] });
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (line.startsWith('@@')) {
+      inHunk = true;
+      if (sections.length) sections.at(-1).list.push(line);
+      continue;
+    }
+    if (inHunk && /^[+\- ]/.test(line) && sections.length) sections.at(-1).list.push(line);
+  }
+  const kept = sections.filter(s => s.list.length > 0 || s.kind === 'delete');
+  return kept.length ? assemble(kept.map(s => file(s.path, s.kind, s.list))) : null;
+}
+function pushGrouped(sections, p, kind, list) {
+  const existing = sections.find(s => s.path === p && s.kind === kind);
+  if (existing) existing.list.push(...list);
+  else sections.push({ path: p, kind, list: [...list] });
+}
+function multiFileEdits(value, items) {
+  const cwd = typeof value.cwd === 'string' ? value.cwd : null;
+  const sections = [];
+  for (const item of items) {
+    const rawPath = pathOf(item);
+    if (!rawPath) continue;
+    const fullPath = joinCwdPath(cwd, rawPath);
+    const created = firstKey(item, ['create', 'content', 'Content', 'file_text']);
+    if (created !== null) {
+      pushGrouped(sections, fullPath, 'write', lines(created).map(l => '+' + l));
+      continue;
+    }
+    const hunks = parseArrayField(item, HUNK_LIST_KEYS);
+    if (hunks) {
+      const list = hunks.flatMap(h => {
+        const b = firstKey(h, OLD_KEYS), a = firstKey(h, NEW_KEYS);
+        return b !== null && a !== null ? diffLines(b, a) : [];
+      });
+      if (list.length) pushGrouped(sections, fullPath, 'edit', list);
+      continue;
+    }
+    const b = firstKey(item, OLD_KEYS), a = firstKey(item, NEW_KEYS);
+    if (b !== null && a !== null) pushGrouped(sections, fullPath, 'edit', diffLines(b, a));
+  }
+  return sections.length ? assemble(sections.map(s => file(s.path, s.kind, s.list))) : null;
+}
+function normalizeToolName(name) {
+  const raw = String(name ?? '');
+  const tail = raw.includes(':') ? raw.slice(raw.lastIndexOf(':') + 1) : raw;
+  const clean = tail.includes('.') ? tail.slice(tail.lastIndexOf('.') + 1) : tail;
+  return clean.toLowerCase();
+}
+const EDIT_TOOLS = new Set([
+  'edit', 'edit_file', 'file_edit', 'replace', 'replace_file_content', 'multi_replace_file_content',
+  'replace_in_file', 'replace_string_in_file', 'multiedit', 'multi_edit', 'str_replace', 'strreplace',
+  'search_replace', 'patch_file', 'update_file', 'modify_file', 'insert_edit_into_file',
+]);
+const WRITE_TOOLS = new Set([
+  'write', 'write_file', 'write_to_file', 'create_file', 'save_file', 'overwrite_file',
+  'new_file', 'notebook_edit', 'edit_notebook_file', 'edit_notebook',
+]);
 
 function change(name, input) {
-  const tool = String(name ?? '').toLowerCase(), value = typeof input === 'string' ? parse(input) ?? input : input;
-  if (typeof value === 'string') return value.includes(PATCH) ? fromPatch(value) : null;
+  const tool = normalizeToolName(name), value = typeof input === 'string' ? parse(input) ?? input : input;
+  if (typeof value === 'string') return (value.includes(PATCH) ? fromPatch(value) : null) ?? fromUnifiedDiff(value);
   if (!value || typeof value !== 'object') return null;
   const command = Array.isArray(value.command) ? value.command.join('\n') : value.command ?? value.cmd;
-  for (const candidate of [value.input, value.patch, value.patchText, value.patch_text, command]) {
+  for (const candidate of [value.input, value.patch, value.patchText, value.patch_text, value.diff, command]) {
     if (typeof candidate === 'string' && candidate.includes(PATCH)) return fromPatch(candidate);
   }
-  const path = pathOf(value); if (!path) return null;
-  if (tool === 'edit' || tool === 'replace') {
-    if (Array.isArray(value.edits)) {
-      const list = value.edits.flatMap(edit => text(edit?.old_string ?? edit?.oldString) !== null && text(edit?.new_string ?? edit?.newString) !== null ? diffLines(edit.old_string ?? edit.oldString, edit.new_string ?? edit.newString) : []);
-      return list.length ? assemble([file(path, 'edit', list)]) : null;
+  if (['apply_patch', 'patch', 'patch_file', 'apply_diff', 'replace_in_file', 'edit_file'].includes(tool)) {
+    for (const candidate of [value.patch, value.patchText, value.patch_text, value.diff, value.input]) {
+      if (typeof candidate === 'string') {
+        const unified = fromUnifiedDiff(candidate);
+        if (unified) return unified;
+      }
     }
-    const before = text(value.old_string ?? value.oldString), after = text(value.new_string ?? value.newString);
-    return before !== null && after !== null ? assemble([file(path, 'edit', diffLines(before, after))]) : null;
   }
-  if (tool === 'multiedit' && Array.isArray(value.edits)) return change('edit', value);
-  if (tool === 'write' || tool === 'write_file') {
-    // Written whole: what it replaced is not in the record, so nothing reads as removed.
-    return text(value.content) !== null ? assemble([file(path, 'write', lines(value.content).map(line => '+' + line))]) : null;
+  if (tool === 'apply_edits' || tool === 'fast_apply_edits' || tool.endsWith('_apply_edits') || tool === 'multi_replace_string_in_file' || tool === 'multiedit' || tool === 'multi_edit') {
+    const items = parseArrayField(value, ['edits', 'replacements', 'files']);
+    if (items && items.some(item => pathOf(item))) return multiFileEdits(value, items);
   }
-  if (tool === 'str_replace_editor' && value.command === 'str_replace' && text(value.old_str) !== null && text(value.new_str) !== null) return assemble([file(path, 'edit', diffLines(value.old_str, value.new_str))]);
+  const rawPath = pathOf(value); if (!rawPath) return null;
+  const filePath = joinCwdPath(value.cwd, rawPath);
+  if (['replace_in_file', 'apply_diff', 'edit_file', 'edit'].includes(tool) && typeof value.diff === 'string') {
+    const sr = fromSearchReplaceBlocks(filePath, value.diff);
+    if (sr) return sr;
+  }
+  if (EDIT_TOOLS.has(tool)) {
+    const hunks = parseArrayField(value, HUNK_LIST_KEYS);
+    if (hunks) {
+      const list = hunks.flatMap(edit => {
+        const before = firstKey(edit, OLD_KEYS), after = firstKey(edit, NEW_KEYS);
+        return before !== null && after !== null ? diffLines(before, after) : [];
+      });
+      return list.length ? assemble([file(filePath, 'edit', list)]) : null;
+    }
+    const before = firstKey(value, OLD_KEYS), after = firstKey(value, NEW_KEYS);
+    if (before !== null && after !== null) return assemble([file(filePath, 'edit', diffLines(before, after))]);
+    const codeEdit = firstKey(value, ['code_edit', 'code']);
+    if (codeEdit !== null) return assemble([file(filePath, 'edit', lines(codeEdit).map(line => '+' + line))]);
+    return null;
+  }
+  if (WRITE_TOOLS.has(tool)) {
+    const body = firstKey(value, WRITE_KEYS);
+    if (body === null) return null;
+    const isAppend = value.Append === true || value.append === true;
+    return assemble([file(filePath, isAppend ? 'edit' : 'write', lines(body).map(line => '+' + line))]);
+  }
+  if (tool === 'str_replace_editor') {
+    if (value.command === 'str_replace' && text(value.old_str) !== null && text(value.new_str) !== null) return assemble([file(filePath, 'edit', diffLines(value.old_str, value.new_str))]);
+    if (value.command === 'create') {
+      const body = firstKey(value, ['file_text', 'content']);
+      return body !== null ? assemble([file(filePath, 'write', lines(body).map(line => '+' + line))]) : null;
+    }
+    if (value.command === 'insert' && text(value.new_str) !== null) return assemble([file(filePath, 'edit', lines(value.new_str).map(line => '+' + line))]);
+  }
+  if (tool === 'delete' || tool === 'delete_file' || tool === 'remove_file') return assemble([file(filePath, 'delete', [])]);
   return null;
 }
 // Antigravity's CODE_ACTION steps (format as read by cc-sessions-viewer, specstory-cli, wakatime-cli and deja-vu; no

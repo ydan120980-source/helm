@@ -410,3 +410,8 @@ body.ff-pane-dragging [data-pane-inner] { pointer-events: none; }
 .ff-agent-row::-webkit-scrollbar { display: none; }
 .ff-agent-row[data-more-start] { --fade-start: 20px; }
 .ff-agent-row[data-more-end] { --fade-end: 20px; }
+/* Unlayered so active in-doc find match reliably overrides @layer utilities (.bg-selected). */
+[data-ui-root] mark[data-find-mark][data-find-current] {
+  background-color: var(--foreground);
+  color: var(--background);
+}

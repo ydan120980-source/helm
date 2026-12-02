@@ -3,7 +3,7 @@ import { IconColumns2, IconFolderPlus, IconPin, IconRefresh, IconScale, IconX } 
 import { ActionBar, AgentFilter, Button, Card, EmptyState, FoldList, IconButton, Menu, PageHeader, SearchField, Segmented, Select, Sheet, SlideIn, TextField, Value, ViewContent } from "@ui/kit";
 import { createSessionsModel, getGlobals, useSessionsHost, useViewActive, type SessionGroup, type SessionGrouping, type SessionRange, type SessionRow, type SessionSort } from "@ui/data";
 import { useInsightsHost } from "@ui/data/insights-host";
-import { columns, Estimate, projectGroup } from "./rows";
+import { columns, Estimate, projectGroup, type SubagentDisplayMode } from "./rows";
 import { SessionDetail } from "./detail";
 import { SessionReader } from "./reader";
 import { ContentSearch } from "./search";
@@ -17,6 +17,19 @@ const sorts: { value: SessionSort; label: string }[] = [
 ];
 type SearchScope = "sessions" | "content";
 const scopes: { value: SearchScope; label: string }[] = [{ value: "sessions", label: "会话" }, { value: "content", label: "对话内容" }];
+const subagentModes: { value: SubagentDisplayMode; label: string }[] = [
+  { value: "nested", label: "嵌套子 Agent" },
+  { value: "flat", label: "平铺" },
+  { value: "parents", label: "仅主会话" },
+];
+const SUBAGENT_MODE_KEY = "helm.sessions.subagentMode.v1";
+function readSubagentMode(): SubagentDisplayMode {
+  try {
+    const raw = localStorage.getItem(SUBAGENT_MODE_KEY);
+    if (raw === "nested" || raw === "flat" || raw === "parents") return raw;
+  } catch { /* ignore */ }
+  return "nested";
+}
 
 // M5 (owner 2026-10-29), refocused on reading (owner 2026-11-02): range in the page's title row, one search
 // box over sessions or conversation text, Agent picker with grouping and sort, then one card that starts
@@ -26,6 +39,8 @@ export function SessionsPage() {
   const active = useViewActive("sessions");
   const [agent, setAgent] = useState("all"), [range, setRange] = useState<SessionRange>("today");
   const [sort, setSort] = useState<SessionSort>("recent"), [query, setQuery] = useState(""), [scope, setScope] = useState<SearchScope>("sessions"), [grouping, setGrouping] = useState<SessionGrouping>("project");
+  const [subagentMode, setSubagentMode] = useState<SubagentDisplayMode>(readSubagentMode);
+  const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set());
   const [opened, setOpened] = useState(new Set<string>()), [drawers, setDrawers] = useState(new Set<string>()), [touched, setTouched] = useState(false);
   const [selected, setSelected] = useState<{ session: SessionRow; group: SessionGroup } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -65,6 +80,19 @@ export function SessionsPage() {
   const listQuery = scope === "sessions" ? query : "";
   const model = useMemo(() => createSessionsModel({ list: data.list, agent, range, sort, query: listQuery, group: grouping, labels: data.labels }), [data.list, agent, range, sort, listQuery, grouping, data.labels]);
   const summary = useMemo(() => active ? model.pageSummary() : null, [model, active]), list = summary?.list ?? [];
+  const hasAnySubagents = useMemo(() => list.some(g => g.sessions.some(s => s.isSubagent || s.parentKey || s.parentId)), [list]);
+  const effectiveSubagentMode: SubagentDisplayMode = listQuery.trim() && subagentMode === "nested" ? "flat" : subagentMode;
+  const changeSubagentMode = (next: SubagentDisplayMode) => {
+    setSubagentMode(next);
+    try { localStorage.setItem(SUBAGENT_MODE_KEY, next); } catch { /* ignore */ }
+  };
+  const toggleParent = (parentKey: string) => {
+    setExpandedParents(prev => {
+      const next = new Set(prev);
+      if (!next.delete(parentKey)) next.add(parentKey);
+      return next;
+    });
+  };
   const readableSiblings = useMemo(() => summary?.list.flatMap(group => group.sessions.filter(session => host.readable(session.agent))) ?? [], [host, summary]);
   const agentOptions = useMemo(() => {
     const recorded = new Set<string>();
@@ -142,6 +170,7 @@ export function SessionsPage() {
         <AgentFilter display="icon" aria-label="会话 Agent 筛选" value={agent} onChange={id => { setAgent(id); reset(); }}
           agents={agentOptions} />
         {content ? null : <div className="flex flex-wrap items-center gap-3">
+          {hasAnySubagents ? <div data-session-subagent-mode><Segmented size="compact" value={subagentMode} onChange={changeSubagentMode} items={subagentModes} aria-label="子 Agent 显示方式" /></div> : null}
           <Segmented value={grouping} onChange={value => { setGrouping(value); reset(); }} items={groupings} aria-label="会话分组" />
           <div data-session-sort><Select value={sort} onChange={setSort} options={sorts} aria-label="会话排序" /></div>
         </div>}
@@ -174,6 +203,14 @@ export function SessionsPage() {
           <FoldList aria-label={grouping === "time" ? "按时间分组的会话" : "按项目分组的会话"} columns={columns} groups={list.map(group => projectGroup({
             group, model, open: isOpen(group.id), onOpenChange: open => toggle(group.id, open),
             drawer: drawers.has(group.id), readable: session => host.readable(session.agent), onDetail: session => setSelected({ session, group }),
+            onOpenParent: parent => {
+              if (!parent.session) return;
+              if (host.readable(parent.session.agent)) host.read(parent.session);
+              else setSelected({ session: parent.session, group: model.groupFor(parent.session.key) ?? group });
+            },
+            subagentMode: effectiveSubagentMode,
+            expandedParents,
+            onToggleParent: toggleParent,
             picking: picking ? { has: key => picked.has(key), toggle: session => setPicked(previous => { const next = new Map(previous); if (next.has(session.key)) next.delete(session.key); else next.set(session.key, session); return next; }) } : null,
             onRenameGroup: name => { setGroupName(name); setNaming({ from: name, keys: [] }); }, onDissolveGroup: name => { void host.renameGroup(name, null); },
             onOpen: session => { if (host.readable(session.agent)) host.read(session); else setSelected({ session, group }); },

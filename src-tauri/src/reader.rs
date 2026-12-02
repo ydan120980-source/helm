@@ -230,6 +230,63 @@ async fn usage_open_folder(app: AppHandle, key: String) -> Result<Value, String>
     Ok(json!({"opened": true, "path": directory}))
 }
 
+#[tauri::command]
+async fn usage_open_with(
+    app: AppHandle,
+    key: String,
+    app_id: String,
+    file_path: Option<String>,
+    line: Option<u32>,
+) -> Result<Value, String> {
+    if !valid_key(&key) {
+        return Err("SESSION_NOT_FOUND".to_owned());
+    }
+    blocking(app, move |reader| {
+        let directory = reader.with_store(|store| Ok(store.directory(&key)))?;
+        let target = project_host::resolve_allowed_session_target(
+            reader,
+            directory.as_deref(),
+            file_path.as_deref(),
+        )?;
+        let launched = project_workspace::launch_open_with(&app_id, &target, line)?;
+        if !launched {
+            tauri_plugin_opener::open_path(&target, None::<&str>)
+                .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+        }
+        Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn desktop_toggle_mini(window: WebviewWindow) -> Result<Value, String> {
+    let app = main_window_app(&window)?;
+    #[cfg(windows)]
+    {
+        if app
+            .get_webview_window(crate::app_bus::TRAY_CARD_WINDOW)
+            .is_some()
+        {
+            crate::tray_card::close(&app);
+            return Ok(json!({ "open": false }));
+        }
+        let open_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            ensure_mini_cache_loaded(&open_app);
+            let reader = open_app.state::<Reader>();
+            let profile = reader.profile_dir.join("WebView2");
+            let args = browser_arguments(reader.probe);
+            crate::tray_card::open_at_bottom_right(&open_app, &profile, &args);
+        });
+        Ok(json!({ "open": true }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(json!({ "open": false }))
+    }
+}
+
 #[derive(Clone, Copy, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PerformanceState {
@@ -2440,6 +2497,7 @@ pub fn run() -> Result<(), String> {
             usage_copy_resume,
             usage_open_link,
             usage_open_folder,
+            usage_open_with,
             usage_session_labels,
             usage_session_label,
             usage_transcript,
@@ -2454,12 +2512,17 @@ pub fn run() -> Result<(), String> {
             window_shell::desktop_caption,
             window_shell::desktop_theme,
             window_shell::desktop_menu,
+            desktop_toggle_mini,
             project_host::project_list,
             project_host::project_add,
             project_host::project_clone_github,
             project_host::project_remove,
             project_host::project_overview,
             project_host::project_read_doc,
+            project_host::project_read_file,
+            project_host::project_read_image,
+            project_host::project_open_with_apps,
+            project_host::project_open_with,
             project_host::project_git_state,
             project_host::project_git_commit,
             project_host::project_git_diff,

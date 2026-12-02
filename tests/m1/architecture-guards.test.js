@@ -553,9 +553,15 @@ test('Electron preload IPC channels match src/quota handlers and Tauri-only brid
       'githubBridge.repoOverview',
       'githubBridge.searchRepos',
       'projectBridge.cloneGithub',
+      'projectBridge.openWith',
+      'projectBridge.openWithApps',
+      'projectBridge.readFile',
+      'projectBridge.readImage',
       'projectBridge.storageClean',
       'projectBridge.storageInspect',
+      'usageTransport.openWith',
       'usageTransport.requestLogs',
+      'windowBridge.toggleMini',
     ],
     'Tauri-only bridge delta changed unexpectedly; update graceful fallbacks and ADR-011 intentionally'
   );

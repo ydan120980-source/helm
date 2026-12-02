@@ -103,9 +103,39 @@ function period(session) {
     return day >= window.usageMath.startFor(now, '30', null) ? 'month' : 'older';
   }
 function shiftDay(date, n) { const value = new Date(date + 'T12:00:00Z'); value.setUTCDate(value.getUTCDate() + n); return value.toISOString().slice(0, 10); }
-// A session's name: the person's own name for it, else the title the Agent stores; never message text.
-function sessionName(session) { const label = state.labels?.[session.key]; return label?.alias || session.title || null; }
+// A session's name: the person's own name for it, else the title the Agent stores, else a subagent role label; never message text.
+function sessionName(session) { const label = state.labels?.[session.key]; return label?.alias || session.title || session.subagentRole || null; }
 function pinned(session) { return state.labels?.[session.key]?.pinned === true; }
+const sessionIndex = new Map(), childrenIndex = new Map();
+for (const raw of state.list?.sessions || []) {
+  sessionIndex.set(raw.key, raw);
+  if (raw.parentKey && raw.parentKey !== raw.key) {
+    let bucket = childrenIndex.get(raw.parentKey);
+    if (!bucket) childrenIndex.set(raw.parentKey, bucket = []);
+    bucket.push(raw);
+  }
+}
+function parentOf(session) {
+  if (!session?.isSubagent && !session?.parentKey && !session?.parentId) return null;
+  const target = session.parentKey ? sessionIndex.get(session.parentKey) ?? null : null;
+  if (target) {
+    const start = rangeStart(), end = today();
+    const totals = within(target, start, end) || within(target, '0000-01-01', '9999-12-31') || { total: 0, records: 0, cost: null, upper: null, savings: null, priced: 0 };
+    const row = { ...target, totals, name: sessionName(target), pinned: pinned(target), group: state.labels?.[target.key]?.group || null };
+    return { key: target.key, id: target.id, name: row.name || row.project || span(target), session: row };
+  }
+  const fallbackId = session.parentId ? shortId(session.parentId) : null;
+  return { key: session.parentKey || null, id: session.parentId || null, name: fallbackId || '父会话', session: null };
+}
+function childrenOf(sessionKey) {
+  const rawChildren = childrenIndex.get(sessionKey);
+  if (!rawChildren?.length) return [];
+  const start = rangeStart(), end = today();
+  return rawChildren.map(child => {
+    const totals = within(child, start, end) || within(child, '0000-01-01', '9999-12-31') || { total: 0, records: 0, cost: null, upper: null, savings: null, priced: 0 };
+    return { ...child, totals, name: sessionName(child), pinned: pinned(child), group: state.labels?.[child.key]?.group || null };
+  }).sort((a, b) => b.end.localeCompare(a.end));
+}
 // The groups the person made (UI-SESSIONS-MULTI-20261102.md): every session they hold, whatever the page's range.
 function collections() {
     const counts = new Map();
@@ -128,7 +158,8 @@ function groups() {
       const totals = within(session, start, end);
       if (!totals) continue;
       const alias = state.labels?.[session.key]?.alias || null;
-      if (query && ![session.project, session.cwd, session.id, agents[session.agent]?.name, session.title, alias, ...session.models].some(value => value && value.toLowerCase().includes(query))) continue;
+      const parentName = session.parentKey ? sessionName(sessionIndex.get(session.parentKey) || {}) : null;
+      if (query && ![session.project, session.cwd, session.id, agents[session.agent]?.name, session.title, session.subagentRole, parentName, session.parentId, alias, ...session.models].some(value => value && value.toLowerCase().includes(query))) continue;
       // The key round-trips through a data attribute, so it must survive HTML parsing
       // (a NUL becomes U+FFFD there); no Windows path starts with ':'.
       const kind = pinned(session) ? 'pinned' : byCollection ? 'collection' : byTime ? 'time' : 'project', collection = state.labels?.[session.key]?.group || null;
@@ -203,6 +234,6 @@ function groupView(group) {
 function inspectorView(session,group){const row=sessionView(session,group),parts=breakdown(session),rate=cacheRate(parts),totals=session.totals,rangeLabel={today:'今天',7:'近 7 天',30:'近 30 天',all:'全部时间'}[state.range]||'',reason=!session.cwd&&!session.id?'这个来源的会话标识与工作目录尚未确认，不能生成恢复命令。':'这个来源的恢复方式尚未确认，不能生成恢复命令。';const hasDayPerf=(session.days||[]).some(d=>d.perf&&Object.keys(d.perf).length>0),dayPerf=mergePerf(parts.days),rawPerf=state.range==='all'&&session.perf?session.perf:hasDayPerf?dayPerf:session.perf,perf=formatPerf(rawPerf),modelDetails=(session.modelStats||[]).map(stat=>{const cr=stat.cacheRead,iu=stat.inputUncached,cacheRate=cr!==null&&cr!==undefined&&iu!==null&&iu!==undefined&&cr+iu>0?((cr/(cr+iu))*100).toFixed(1)+'%':null;return{key:stat.provider+'/'+stat.model,provider:stat.provider,model:displayModel(stat.model),rawModel:stat.model,tokens:short(stat.totalTokens),records:String(stat.records),output:stat.output===null||stat.output===undefined?null:short(stat.output),cacheRate,estimate:costValue(stat.estimatedCostUsd,stat.estimatedCostUpperUsd,null),perf:formatPerf(stat.perf)};});return {...row,parts,rate,totals,rangeLabel,reason,perf,modelDetails,project:group?.name||'未知项目',metadata:span(session)+' · '+durationText(session.start,session.end),coverageText:row.coverage===null?'':row.coverage<1?'已计入 '+(row.coverage*100).toFixed(1)+'%':'全部计入',rateText:rate===null?null:(rate*100).toFixed(1)+'%',partsRows:[['inputUncached','输入','未缓存'],['output','输出',parts.reasoning.value?'含推理 '+parts.reasoning.value.toLocaleString('zh-CN'):''],['cacheRead','缓存读取',''],['cacheWrite','缓存写入','']].map(([key,label,note])=>({key,label,note,part:parts[key],text:fieldText(parts[key],value=>value.toLocaleString('zh-CN'))})),days:parts.days.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(day=>({...day,tokens:short(day.totalTokens),estimate:costValue(day.estimatedCostUsd,day.estimatedCostUpperUsd,day.totalTokens?day.pricedTokens/day.totalTokens:null)}))};}
 function pageSummary(){const list=groups(),sessions=list.reduce((n,g)=>n+g.sessions.length,0),priced=list.filter(g=>g.cost!==null),cost=priced.length?priced.reduce((n,g)=>n+g.cost,0):null,upper=priced.length?priced.reduce((n,g)=>n+g.upper,0):null,total=list.reduce((n,g)=>n+g.total,0),label={today:'今天',7:'最近 7 天',30:'最近 30 天',all:'全部时间'}[state.range],start=rangeStart(),end=today(),missing=Object.entries(state.list?.unattributed||{}).filter(([agent])=>state.agent==='all'||agent===state.agent).reduce((n,[,days])=>n+Object.entries(days).reduce((m,[date,v])=>date>=start&&date<=end?m+v:m,0),0),coverage=total?list.reduce((n,g)=>n+(g.coverage??0)*g.total,0)/total:null;return {list,sessions,cost,upper,total,label,start,end,missing,coverage,tokens:short(total),agent:state.agent==='all'?'全部 Agent':agents[state.agent].name,estimate:costValue(cost,upper,coverage)};}
 
-return Object.freeze({sessionName,pinned,collections,demoList,within,format,span,durationParts,durationText,durationBadge,breakdown,cacheRate,tokenTip,groups,groupFor,agentSummary,groupModelsSummary,short,timezone,today,rangeStart,fieldText,shortId,displayModel,recent,costValue,formatPerf,sessionView,groupView,inspectorView,pageSummary});}
+return Object.freeze({sessionName,pinned,collections,parentOf,childrenOf,demoList,within,format,span,durationParts,durationText,durationBadge,breakdown,cacheRate,tokenTip,groups,groupFor,agentSummary,groupModelsSummary,short,timezone,today,rangeStart,fieldText,shortId,displayModel,recent,costValue,formatPerf,sessionView,groupView,inspectorView,pageSummary});}
 return Object.freeze({create});
 });

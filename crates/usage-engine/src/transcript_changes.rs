@@ -200,10 +200,326 @@ fn text_fields<'a>(
     let first_text = |fields: &[&str]| {
         fields
             .iter()
-            .find_map(|key| value.get(key).filter(|value| !value.is_null()))
-            .and_then(Value::as_str)
+            .find_map(|key| value.get(*key).and_then(Value::as_str))
     };
     Some((first_text(before)?, first_text(after)?))
+}
+
+const PATH_KEYS: &[&str] = &[
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "TargetFile",
+    "target_file",
+    "targetFile",
+    "AbsolutePath",
+    "absolute_path",
+    "notebook_path",
+    "target_notebook",
+    "filepath",
+    "file",
+];
+
+const OLD_KEYS: &[&str] = &[
+    "old_string",
+    "oldString",
+    "old_str",
+    "oldStr",
+    "old_text",
+    "oldText",
+    "Target",
+    "target",
+    "TargetContent",
+    "target_content",
+    "search",
+    "before",
+    "original",
+];
+
+const NEW_KEYS: &[&str] = &[
+    "new_string",
+    "newString",
+    "new_str",
+    "newStr",
+    "new_text",
+    "newText",
+    "Replacement",
+    "replacement",
+    "ReplacementContent",
+    "replacement_content",
+    "replace",
+    "after",
+    "new_source",
+    "newSource",
+];
+
+const WRITE_KEYS: &[&str] = &[
+    "content",
+    "Content",
+    "contents",
+    "Contents",
+    "CodeContent",
+    "code_content",
+    "file_text",
+    "fileText",
+    "text",
+    "Text",
+    "new_source",
+    "newSource",
+    "body",
+];
+
+const HUNK_LIST_KEYS: &[&str] = &[
+    "edits",
+    "ReplacementChunks",
+    "replacement_chunks",
+    "replacements",
+    "hunks",
+    "changes",
+];
+
+fn first_path<'a>(value: &'a Value) -> Option<&'a str> {
+    PATH_KEYS
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+}
+
+fn first_text_key<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).filter(|v| !v.is_null()).and_then(Value::as_str))
+}
+
+fn is_abs_path(path: &str) -> bool {
+    path.starts_with('/')
+        || path.starts_with('\\')
+        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
+fn join_cwd_path(cwd: Option<&str>, raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
+        return trimmed.to_owned();
+    };
+    if is_abs_path(trimmed) {
+        return trimmed.to_owned();
+    }
+    let base = cwd.trim_end_matches(['/', '\\']);
+    let clean_rel = trimmed.trim_start_matches("./").trim_start_matches(".\\");
+    if base.contains('\\') && !base.contains('/') {
+        format!("{base}\\{}", clean_rel.replace('/', "\\"))
+    } else {
+        format!("{base}/{clean_rel}")
+    }
+}
+
+fn parse_array_field(value: &Value, keys: &[&str]) -> Option<Vec<Value>> {
+    for key in keys {
+        let Some(field) = value.get(*key) else {
+            continue;
+        };
+        if let Some(arr) = field.as_array() {
+            return Some(arr.clone());
+        }
+        if let Some(text) = field.as_str() {
+            let trimmed = text.trim();
+            if trimmed.starts_with('[') {
+                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
+                    return Some(arr);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn from_search_replace_blocks(path: &str, diff: &str) -> Option<TranscriptChange> {
+    let mut out = Vec::new();
+    let mut rest = diff;
+    loop {
+        let search_start = rest
+            .find("<<<<<<< SEARCH")
+            .or_else(|| rest.find("------- SEARCH"));
+        let Some(start_idx) = search_start else {
+            break;
+        };
+        let after_head = &rest[start_idx..];
+        let Some(nl) = after_head.find('\n') else {
+            break;
+        };
+        let body = &after_head[nl + 1..];
+        let Some(sep_idx) = body.find("\n=======").or_else(|| {
+            body.starts_with("=======").then_some(0)
+        }) else {
+            break;
+        };
+        let before = if sep_idx == 0 && body.starts_with("=======") {
+            ""
+        } else {
+            body[..sep_idx].strip_suffix('\r').unwrap_or(&body[..sep_idx])
+        };
+        let after_sep = &body[sep_idx..];
+        let after_sep_line = after_sep.trim_start_matches('\n');
+        let Some(sep_nl) = after_sep_line.find('\n') else {
+            break;
+        };
+        let replace_body = &after_sep_line[sep_nl + 1..];
+        let Some(end_idx) = replace_body
+            .find("\n>>>>>>> REPLACE")
+            .or_else(|| replace_body.find("\n+++++++ REPLACE"))
+            .or_else(|| {
+                (replace_body.starts_with(">>>>>>> REPLACE")
+                    || replace_body.starts_with("+++++++ REPLACE"))
+                .then_some(0)
+            })
+        else {
+            break;
+        };
+        let after = if end_idx == 0
+            && (replace_body.starts_with(">>>>>>> REPLACE")
+                || replace_body.starts_with("+++++++ REPLACE"))
+        {
+            ""
+        } else {
+            replace_body[..end_idx]
+                .strip_suffix('\r')
+                .unwrap_or(&replace_body[..end_idx])
+        };
+        out.extend(diff_lines(before, after));
+        rest = &replace_body[end_idx..];
+        if let Some(next_nl) = rest.trim_start_matches('\n').find('\n') {
+            rest = &rest.trim_start_matches('\n')[next_nl + 1..];
+        } else {
+            break;
+        }
+    }
+    (!out.is_empty()).then(|| {
+        assemble([Section {
+            path: path.to_owned(),
+            kind: ChangeKind::Edit,
+            to: None,
+            lines: out,
+        }])
+    })
+}
+
+fn clean_unified_path(raw: &str) -> Option<String> {
+    let part = raw.split('\t').next().unwrap_or(raw).trim();
+    if part.is_empty() || part == "/dev/null" {
+        return None;
+    }
+    let stripped = part
+        .strip_prefix("a/")
+        .or_else(|| part.strip_prefix("b/"))
+        .unwrap_or(part)
+        .trim();
+    (!stripped.is_empty()).then(|| stripped.to_owned())
+}
+
+fn from_unified_diff(text: &str) -> Option<TranscriptChange> {
+    if !text.contains("@@") {
+        return None;
+    }
+    let mut sections: Vec<Section> = Vec::new();
+    let mut pending_old: Option<String> = None;
+    let mut in_hunk = false;
+    for line in lines(text) {
+        if let Some(old_raw) = line.strip_prefix("--- ") {
+            pending_old = clean_unified_path(old_raw);
+            in_hunk = false;
+            continue;
+        }
+        if let Some(new_raw) = line.strip_prefix("+++ ") {
+            let new_path = clean_unified_path(new_raw);
+            let (kind, path) = match (pending_old.take(), new_path) {
+                (None, Some(p)) => (ChangeKind::Add, p),
+                (Some(p), None) => (ChangeKind::Delete, p),
+                (Some(_), Some(p)) => (ChangeKind::Edit, p),
+                (None, None) => continue,
+            };
+            sections.push(Section {
+                path,
+                kind,
+                to: None,
+                lines: Vec::new(),
+            });
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_hunk = true;
+            if let Some(current) = sections.last_mut() {
+                current.lines.push(line.to_owned());
+            }
+            continue;
+        }
+        if in_hunk && line.starts_with(['+', '-', ' ']) {
+            if let Some(current) = sections.last_mut() {
+                current.lines.push(line.to_owned());
+            }
+        }
+    }
+    sections.retain(|s| !s.lines.is_empty() || s.kind == ChangeKind::Delete);
+    (!sections.is_empty()).then(|| assemble(sections))
+}
+
+fn push_grouped_section(sections: &mut Vec<Section>, path: String, kind: ChangeKind, lines: Vec<String>) {
+    if let Some(existing) = sections.iter_mut().find(|s| s.path == path && s.kind == kind) {
+        existing.lines.extend(lines);
+    } else {
+        sections.push(Section {
+            path,
+            kind,
+            to: None,
+            lines,
+        });
+    }
+}
+
+fn multi_file_edits(value: &Value, items: &[Value]) -> Option<TranscriptChange> {
+    let cwd = value.get("cwd").and_then(Value::as_str);
+    let mut sections: Vec<Section> = Vec::new();
+    for item in items {
+        let Some(raw_path) = first_path(item) else {
+            continue;
+        };
+        let path = join_cwd_path(cwd, raw_path);
+        if let Some(created) = first_text_key(item, &["create", "content", "Content", "file_text"]) {
+            let created_lines: Vec<_> = lines(created).map(|l| format!("+{l}")).collect();
+            push_grouped_section(&mut sections, path, ChangeKind::Write, created_lines);
+            continue;
+        }
+        if let Some(hunks) = parse_array_field(item, HUNK_LIST_KEYS) {
+            let hunk_lines: Vec<_> = hunks
+                .iter()
+                .filter_map(|h| text_fields(h, OLD_KEYS, NEW_KEYS))
+                .flat_map(|(before, after)| diff_lines(before, after))
+                .collect();
+            if !hunk_lines.is_empty() {
+                push_grouped_section(&mut sections, path, ChangeKind::Edit, hunk_lines);
+            }
+            continue;
+        }
+        if let Some((before, after)) = text_fields(item, OLD_KEYS, NEW_KEYS) {
+            push_grouped_section(&mut sections, path, ChangeKind::Edit, diff_lines(before, after));
+        }
+    }
+    (!sections.is_empty()).then(|| assemble(sections))
+}
+
+fn normalize_tool_name(name: &str) -> String {
+    let tail = name
+        .rsplit_once(':')
+        .map(|(_, t)| t)
+        .unwrap_or(name);
+    let tail = tail.rsplit_once('.').map(|(_, t)| t).unwrap_or(tail);
+    tail.to_ascii_lowercase()
 }
 
 /// Derive an edit description from recorded tools. Nothing is executed or written.
@@ -216,8 +532,12 @@ pub fn change(name: &str, input: &Value) -> Option<TranscriptChange> {
         .filter(|parsed| !parsed.is_null())
         .unwrap_or(input);
     if let Some(text) = value.as_str() {
-        return from_patch(text);
+        return from_patch(text).or_else(|| from_unified_diff(text));
     }
+    if !value.is_object() {
+        return None;
+    }
+    let tool = normalize_tool_name(name);
     let command_array = value["command"].as_array().map(|parts| {
         parts
             .iter()
@@ -237,6 +557,7 @@ pub fn change(name: &str, input: &Value) -> Option<TranscriptChange> {
         value["patch"].as_str(),
         value["patchText"].as_str(),
         value["patch_text"].as_str(),
+        value["diff"].as_str(),
         command,
     ]
     .into_iter()
@@ -246,42 +567,134 @@ pub fn change(name: &str, input: &Value) -> Option<TranscriptChange> {
             return from_patch(candidate);
         }
     }
-    let path = ["file_path", "filePath", "path"]
+    if matches!(
+        tool.as_str(),
+        "apply_patch" | "patch" | "patch_file" | "apply_diff" | "replace_in_file" | "edit_file"
+    ) {
+        for candidate in [
+            value["patch"].as_str(),
+            value["patchText"].as_str(),
+            value["patch_text"].as_str(),
+            value["diff"].as_str(),
+            value["input"].as_str(),
+        ]
         .into_iter()
-        .find_map(|key| value[key].as_str().filter(|path| !path.trim().is_empty()))?;
-    let old = ["old_string", "oldString"];
-    let new = ["new_string", "newString"];
-    let (kind, lines) = match name.to_ascii_lowercase().as_str() {
-        "edit" | "replace" | "multiedit" if value["edits"].is_array() => {
-            let lines: Vec<_> = value["edits"]
-                .as_array()?
-                .iter()
-                .filter_map(|edit| text_fields(edit, &old, &new))
-                .flat_map(|(before, after)| diff_lines(before, after))
-                .collect();
-            if lines.is_empty() {
+        .flatten()
+        {
+            if let Some(unified) = from_unified_diff(candidate) {
+                return Some(unified);
+            }
+        }
+    }
+
+    // Multi-file batch edit tools (e.g. mcp_agy-fast_fast_apply_edits, multi_replace_string_in_file)
+    if tool == "apply_edits"
+        || tool == "fast_apply_edits"
+        || tool.ends_with("_apply_edits")
+        || tool == "multi_replace_string_in_file"
+        || tool == "multiedit"
+        || tool == "multi_edit"
+    {
+        if let Some(items) = parse_array_field(value, &["edits", "replacements", "files"]) {
+            if items.iter().any(|item| first_path(item).is_some()) {
+                return multi_file_edits(value, &items);
+            }
+        }
+    }
+
+    let raw_path = first_path(value)?;
+    let path = join_cwd_path(value.get("cwd").and_then(Value::as_str), raw_path);
+
+    // Cline / Kilo SEARCH-REPLACE blocks inside `diff`
+    if matches!(tool.as_str(), "replace_in_file" | "apply_diff" | "edit_file" | "edit") {
+        if let Some(diff_text) = value.get("diff").and_then(Value::as_str) {
+            if let Some(sr) = from_search_replace_blocks(&path, diff_text) {
+                return Some(sr);
+            }
+        }
+    }
+
+    let (kind, lines) = match tool.as_str() {
+        "edit"
+        | "edit_file"
+        | "file_edit"
+        | "replace"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "replace_in_file"
+        | "replace_string_in_file"
+        | "multiedit"
+        | "multi_edit"
+        | "str_replace"
+        | "strreplace"
+        | "search_replace"
+        | "patch_file"
+        | "update_file"
+        | "modify_file"
+        | "insert_edit_into_file" => {
+            if let Some(hunks) = parse_array_field(value, HUNK_LIST_KEYS) {
+                let hunk_lines: Vec<_> = hunks
+                    .iter()
+                    .filter_map(|edit| text_fields(edit, OLD_KEYS, NEW_KEYS))
+                    .flat_map(|(before, after)| diff_lines(before, after))
+                    .collect();
+                if hunk_lines.is_empty() {
+                    return None;
+                }
+                (ChangeKind::Edit, hunk_lines)
+            } else if let Some((before, after)) = text_fields(value, OLD_KEYS, NEW_KEYS) {
+                (ChangeKind::Edit, diff_lines(before, after))
+            } else if let Some(code_edit) = first_text_key(value, &["code_edit", "code"]) {
+                (
+                    ChangeKind::Edit,
+                    lines(code_edit).map(|line| format!("+{line}")).collect(),
+                )
+            } else {
                 return None;
             }
-            (ChangeKind::Edit, lines)
         }
-        "edit" | "replace" => {
-            let (before, after) = text_fields(value, &old, &new)?;
-            (ChangeKind::Edit, diff_lines(before, after))
+        "write"
+        | "write_file"
+        | "write_to_file"
+        | "create_file"
+        | "save_file"
+        | "overwrite_file"
+        | "new_file"
+        | "notebook_edit"
+        | "edit_notebook_file"
+        | "edit_notebook" => {
+            let body = first_text_key(value, WRITE_KEYS)?;
+            let is_append = value.get("Append").and_then(Value::as_bool).unwrap_or(false)
+                || value.get("append").and_then(Value::as_bool).unwrap_or(false);
+            (
+                if is_append { ChangeKind::Edit } else { ChangeKind::Write },
+                lines(body).map(|line| format!("+{line}")).collect(),
+            )
         }
-        "write" | "write_file" => (
-            ChangeKind::Write,
-            lines(value["content"].as_str()?)
-                .map(|line| format!("+{line}"))
-                .collect(),
-        ),
-        "str_replace_editor" if value["command"] == "str_replace" => (
-            ChangeKind::Edit,
-            diff_lines(value["old_str"].as_str()?, value["new_str"].as_str()?),
-        ),
+        "str_replace_editor" => match value["command"].as_str().unwrap_or("") {
+            "str_replace" => (
+                ChangeKind::Edit,
+                diff_lines(value["old_str"].as_str()?, value["new_str"].as_str()?),
+            ),
+            "create" => (
+                ChangeKind::Write,
+                lines(first_text_key(value, &["file_text", "content"])?)
+                    .map(|line| format!("+{line}"))
+                    .collect(),
+            ),
+            "insert" => (
+                ChangeKind::Edit,
+                lines(value["new_str"].as_str()?)
+                    .map(|line| format!("+{line}"))
+                    .collect(),
+            ),
+            _ => return None,
+        },
+        "delete" | "delete_file" | "remove_file" => (ChangeKind::Delete, Vec::new()),
         _ => return None,
     };
     Some(assemble([Section {
-        path: path.to_owned(),
+        path,
         kind,
         to: None,
         lines,

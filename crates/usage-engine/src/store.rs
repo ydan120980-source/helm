@@ -2200,6 +2200,13 @@ impl Store {
 
                 for entry in &result.sessions {
                     let key = entry.get("key").and_then(Value::as_str).unwrap_or("");
+                    let existing_sess: Option<String> = tx
+                        .prepare_cached("SELECT raw_json FROM sessions WHERE session_key = ?1")
+                        .ok()
+                        .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional().ok().flatten());
+                    let existing_val = existing_sess
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok());
                     let mut meta = json!({
                         "agent": agent,
                         "id": entry.get("id"),
@@ -2211,10 +2218,20 @@ impl Store {
                     if truthy(entry.get("at")) {
                         meta["at"] = entry["at"].clone();
                     }
-                    let existing_sess: Option<String> = tx
-                        .prepare_cached("SELECT raw_json FROM sessions WHERE session_key = ?1")
-                        .ok()
-                        .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional().ok().flatten());
+                    let is_sub = entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
+                        || existing_val.as_ref().and_then(|v| v.get("isSubagent")).and_then(Value::as_bool).unwrap_or(false);
+                    if is_sub {
+                        meta["isSubagent"] = json!(true);
+                    }
+                    for field in ["parentKey", "parentId", "subagentRole"] {
+                        if let Some(val) = entry
+                            .get(field)
+                            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                            .or_else(|| existing_val.as_ref().and_then(|v| v.get(field)).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+                        {
+                            meta[field] = val.clone();
+                        }
+                    }
                     let next_raw = stringify(&meta);
                     if existing_sess.as_deref() != Some(next_raw.as_str()) {
                         upsert_session_tx(&tx, key, &meta)?;

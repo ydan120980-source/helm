@@ -60,10 +60,36 @@ pub fn title(value: Option<&Value>) -> Option<String> {
     Some(line.chars().take(120).collect())
 }
 
+pub fn subagent_role(value: Option<&Value>) -> Option<String> {
+    title(value)
+}
+
 pub fn observe(agent: &str, session: Option<&Value>, cwd: Option<&Value>, salt: &str, name: Option<&Value>) -> Option<Value> {
     let id = raw_id(session)?;
     let key = session_key(agent, Some(&json!(id)), salt);
     Some(json!({"key": key, "id": id, "cwd": directory(cwd), "title": title(name)}))
+}
+
+pub fn with_subagent(
+    mut entry: Value,
+    agent: &str,
+    parent_id: Option<&str>,
+    role: Option<&str>,
+    salt: &str,
+) -> Value {
+    let Some(obj) = entry.as_object_mut() else {
+        return entry;
+    };
+    obj.insert("isSubagent".to_string(), json!(true));
+    if let Some(pid) = parent_id.and_then(|s| raw_id(Some(&json!(s)))) {
+        let pkey = session_key(agent, Some(&json!(pid)), salt);
+        obj.insert("parentId".to_string(), json!(pid));
+        obj.insert("parentKey".to_string(), json!(pkey));
+    }
+    if let Some(r) = role.and_then(|s| subagent_role(Some(&json!(s)))) {
+        obj.insert("subagentRole".to_string(), json!(r));
+    }
+    entry
 }
 
 // A later file fills a missing directory but never replaces one; a later title
@@ -72,7 +98,8 @@ pub fn merge(map: &mut Map<String, Value>, entries: &[Value]) {
     for entry in entries {
         let key = entry.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let entry_at = entry.get("at").and_then(|v| v.as_str());
-        let mut next = match map.get(&key) {
+        let old_ref = map.get(&key);
+        let mut next = match old_ref {
             Some(old) => json!({
                 "key": key,
                 "id": old.get("id").cloned().unwrap_or(Value::Null),
@@ -86,7 +113,7 @@ pub fn merge(map: &mut Map<String, Value>, entries: &[Value]) {
                 "title": entry.get("title").cloned().unwrap_or(Value::Null)
             }),
         };
-        let old_at = map.get(&key).and_then(|old| old.get("at")).and_then(|v| v.as_str());
+        let old_at = old_ref.and_then(|old| old.get("at")).and_then(|v| v.as_str());
         let best_at = match (old_at, entry_at) {
             (Some(a), Some(b)) => Some(if b > a { b } else { a }),
             (Some(a), None) => Some(a),
@@ -95,6 +122,32 @@ pub fn merge(map: &mut Map<String, Value>, entries: &[Value]) {
         };
         if let Some(at) = best_at {
             next["at"] = json!(at);
+        }
+        let is_sub = entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
+            || old_ref.and_then(|o| o.get("isSubagent")).and_then(Value::as_bool).unwrap_or(false);
+        if is_sub {
+            next["isSubagent"] = json!(true);
+        }
+        if let Some(pk) = entry
+            .get("parentKey")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            .or_else(|| old_ref.and_then(|o| o.get("parentKey")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+        {
+            next["parentKey"] = pk.clone();
+        }
+        if let Some(pid) = entry
+            .get("parentId")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            .or_else(|| old_ref.and_then(|o| o.get("parentId")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+        {
+            next["parentId"] = pid.clone();
+        }
+        if let Some(role) = entry
+            .get("subagentRole")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            .or_else(|| old_ref.and_then(|o| o.get("subagentRole")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+        {
+            next["subagentRole"] = role.clone();
         }
         map.insert(key, next);
     }

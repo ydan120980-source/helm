@@ -350,7 +350,32 @@ impl<'a> CodexParser<'a> {
             self.fork = truthy(p.get("forked_from_id")) || truthy(p.get("forked_from"));
             self.canonical_session = or(p.get("forked_from_id"), p.get("forked_from")).cloned().unwrap_or_else(|| json!(self.session.clone()));
             if truthy(p.get("id")) {
-                note("codex", p.get("id"), p.get("cwd"), self.salt, None, &mut self.seen);
+                let mut entry = observe("codex", p.get("id"), p.get("cwd"), self.salt, None);
+                let sub_spawn = p
+                    .get("source")
+                    .and_then(|s| s.get("subagent"))
+                    .and_then(|sa| sa.get("thread_spawn").or(Some(sa)));
+                let parent_thread = sub_spawn
+                    .and_then(|sp| sp.get("parent_thread_id").or_else(|| sp.get("parentThreadId")))
+                    .or_else(|| p.get("parent_thread_id"))
+                    .and_then(Value::as_str)
+                    .filter(|pid| !pid.is_empty() && *pid != self.session);
+                if let Some(pid) = parent_thread {
+                    if let Some(e) = entry.take() {
+                        let role = sub_spawn
+                            .and_then(|sp| {
+                                sp.get("agent_nickname")
+                                    .or_else(|| sp.get("agent_role"))
+                                    .or_else(|| sp.get("role"))
+                                    .and_then(Value::as_str)
+                            })
+                            .or_else(|| p.get("agent_role").and_then(Value::as_str));
+                        entry = Some(sessions::with_subagent(e, "codex", Some(pid), role, self.salt));
+                    }
+                }
+                if let Some(e) = entry {
+                    sessions::merge(&mut self.seen, &[e]);
+                }
             }
             return;
         }
@@ -759,12 +784,17 @@ fn session_rows(agent: &str, db: &rusqlite::Connection, table: &str, column: &st
     }
     let custom_title_col = if columns.contains("custom_title") { "\"custom_title\"" } else { "NULL AS \"custom_title\"" };
     let title_col = if columns.contains("title") { "\"title\"" } else { "NULL AS \"title\"" };
+    let parent_col = if columns.contains("parent_id") { "\"parent_id\"" } else { "NULL AS \"parent_id\"" };
     let mut found = Map::new();
-    for row in query(db, &format!("SELECT id, \"{column}\" AS directory, {custom_title_col}, {title_col} FROM \"{table}\""))? {
+    for row in query(db, &format!("SELECT id, \"{column}\" AS directory, {custom_title_col}, {title_col}, {parent_col} FROM \"{table}\""))? {
         let chosen_title = sessions::title(row.get("custom_title"))
             .or_else(|| sessions::title(row.get("title")))
             .map(Value::String);
-        if let Some(entry) = observe(agent, row.get("id"), row.get("directory"), salt, chosen_title.as_ref()) {
+        if let Some(mut entry) = observe(agent, row.get("id"), row.get("directory"), salt, chosen_title.as_ref()) {
+            let sid = row.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(pid) = row.get("parent_id").and_then(Value::as_str).filter(|p| !p.is_empty() && *p != sid) {
+                entry = sessions::with_subagent(entry, agent, Some(pid), chosen_title.as_ref().and_then(Value::as_str), salt);
+            }
             sessions::merge(&mut found, &[entry]);
         }
     }
@@ -800,6 +830,9 @@ fn parse_codex_state_db(db: &rusqlite::Connection, salt: &str) -> Result<Parsed,
         "model_provider",
         "originator",
         "source",
+        "parent_thread_id",
+        "agent_nickname",
+        "agent_role",
         "cwd",
         "name",
         "title",
@@ -818,10 +851,33 @@ fn parse_codex_state_db(db: &rusqlite::Connection, salt: &str) -> Result<Parsed,
         let Some(id_val) = row.get("id").filter(|v| truthy(Some(v))) else {
             continue;
         };
+        let id_str_meta = scalar_string(id_val);
         let chosen_title = sessions::title(row.get("name"))
             .or_else(|| sessions::title(row.get("title")))
             .map(Value::String);
-        if let Some(meta) = observe("codex", Some(id_val), row.get("cwd"), salt, chosen_title.as_ref()) {
+        if let Some(mut meta) = observe("codex", Some(id_val), row.get("cwd"), salt, chosen_title.as_ref()) {
+            let source_json = row
+                .get("source")
+                .and_then(Value::as_str)
+                .filter(|s| s.trim_start().starts_with('{'))
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let sub_spawn = source_json
+                .as_ref()
+                .and_then(|v| v.get("subagent"))
+                .and_then(|sa| sa.get("thread_spawn").or(Some(sa)));
+            let parent_tid = row
+                .get("parent_thread_id")
+                .and_then(Value::as_str)
+                .or_else(|| sub_spawn.and_then(|sp| sp.get("parent_thread_id").and_then(Value::as_str)))
+                .filter(|p| !p.is_empty() && *p != id_str_meta);
+            if let Some(pid) = parent_tid {
+                let role = row
+                    .get("agent_nickname")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("agent_role").and_then(Value::as_str))
+                    .or_else(|| sub_spawn.and_then(|sp| sp.get("agent_nickname").or_else(|| sp.get("agent_role")).and_then(Value::as_str)));
+                meta = sessions::with_subagent(meta, "codex", Some(pid), role, salt);
+            }
             sessions::merge(&mut found, &[meta]);
         }
         let tokens_used = number(row.get("tokens_used"));
@@ -1767,7 +1823,10 @@ fn parse_antigravity_file(file: &str, salt: &str, audit: &mut Audit, outcome: &m
         if trimmed.is_empty() {
             continue;
         }
-        if contains_bytes(trimmed, b"PLANNER_RESPONSE") {
+        if contains_bytes(trimmed, b"PLANNER_RESPONSE")
+            || (contains_bytes(trimmed, b"SYSTEM_MESSAGE") && contains_bytes(trimmed, b"sender="))
+            || (contains_bytes(trimmed, b"GENERIC") && (contains_bytes(trimmed, b"conversationId") || contains_bytes(trimmed, b"conversation_id")))
+        {
             match serde_json::from_slice::<Value>(trimmed) {
                 Ok(obj) => objects.push(obj),
                 Err(_) => {
@@ -1775,6 +1834,8 @@ fn parse_antigravity_file(file: &str, salt: &str, audit: &mut Audit, outcome: &m
                     outcome.skipped += 1;
                 }
             }
+        } else if contains_bytes(trimmed, b"\"USER_INPUT\"") {
+            objects.push(json!({"type": "USER_INPUT"}));
         } else if !(trimmed.first() == Some(&b'{') && trimmed.last() == Some(&b'}')) {
             if serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_err() {
                 outcome.partial = true;
@@ -1955,6 +2016,8 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
             let header = objects.first();
             let mut ds_title: Option<String> = None;
             let mut ds_label: Option<String> = None;
+            let mut ds_parent: Option<String> = None;
+            let mut ds_is_sub = false;
             for ev in objects.iter().skip(1) {
                 match ev.get("type").and_then(|v| v.as_str()) {
                     Some("session/title") => {
@@ -1962,16 +2025,34 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
                             ds_title = Some(clean);
                         }
                     }
-                    Some("subagent/descriptor") if ds_label.is_none() => {
-                        ds_label = sessions::title(ev.get("data").and_then(|d| d.get("label")));
+                    Some("subagent/descriptor") => {
+                        ds_is_sub = true;
+                        if ds_label.is_none() {
+                            ds_label = sessions::title(ev.get("data").and_then(|d| d.get("label")));
+                        }
+                        if ds_parent.is_none() {
+                            ds_parent = ev
+                                .get("data")
+                                .and_then(|d| d.get("parentSessionId").or_else(|| d.get("parentId")).or_else(|| d.get("parent_id")))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                        }
                     }
                     _ => {}
                 }
             }
-            let chosen = ds_title.or(ds_label).map(Value::String);
+            let chosen = ds_title.or_else(|| ds_label.clone()).map(Value::String);
             let entry = header
                 .filter(|h| h.get("type").and_then(|v| v.as_str()) == Some("session"))
-                .and_then(|h| observe(agent, h.get("id"), h.get("cwd"), salt, chosen.as_ref()));
+                .and_then(|h| observe(agent, h.get("id"), h.get("cwd"), salt, chosen.as_ref()))
+                .map(|e| {
+                    if ds_is_sub || ds_parent.is_some() {
+                        sessions::with_subagent(e, agent, ds_parent.as_deref(), ds_label.as_deref(), salt)
+                    } else {
+                        e
+                    }
+                });
             parsed.sessions = entry.map(|e| vec![e]).unwrap_or_default();
         }
         if agent == "gemini" {
@@ -1994,13 +2075,39 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
                 outcome.errors.push(warning);
             }
             let records = parsed.records;
+            let file_parent_dir = path::basename(&path::dirname(file));
+            let subagent_parent_id = (file_parent_dir == "subagents").then(|| {
+                let grand = path::basename(&path::dirname(&path::dirname(file)));
+                (!grand.is_empty() && grand != "agent-transcripts" && grand != "projects").then_some(grand)
+            }).flatten();
+            let parsed_sessions: Vec<Value> = if let Some(ref pid) = subagent_parent_id {
+                let file_base = path::basename(file);
+                let role_hint = file_base
+                    .strip_suffix(".jsonl")
+                    .or_else(|| file_base.strip_suffix(".jsonl.zst"))
+                    .or_else(|| file_base.strip_suffix(".jsonl.zstd"))
+                    .unwrap_or(&file_base)
+                    .to_owned();
+                parsed.sessions.into_iter().map(|entry| {
+                    let same_as_parent = entry.get("id").and_then(Value::as_str) == Some(pid.as_str());
+                    if !same_as_parent && entry.get("parentKey").is_none() {
+                        let role = role_hint.strip_prefix("agent-").unwrap_or(&role_hint);
+                        sessions::with_subagent(entry, agent, Some(pid.as_str()), (!role.is_empty()).then_some(role), salt)
+                    } else {
+                        entry
+                    }
+                }).collect()
+            } else {
+                parsed.sessions
+            };
             let keep_companion_metadata = (agent == "workbuddy" || agent == "codex") && (file.ends_with(".db") || file.ends_with(".sqlite"));
             if keep_companion_metadata {
-                outcome.sessions = parsed.sessions;
+                outcome.sessions = parsed_sessions;
             } else {
                 let used: HashSet<String> = records.iter().filter_map(|r| r.get("sessionKey").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-                outcome.sessions = parsed.sessions.into_iter().filter(|entry| {
+                outcome.sessions = parsed_sessions.into_iter().filter(|entry| {
                     entry.get("key").and_then(|v| v.as_str()).is_some_and(|k| used.contains(k))
+                        || entry.get("isSubagent").and_then(Value::as_bool) == Some(true)
                         || (agent == "qoder" && entry.get("at").and_then(|v| v.as_str()).is_some())
                 }).collect();
             }
@@ -2013,7 +2120,7 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
     outcome
 }
 
-const SCAN_CACHE_VERSION: u32 = 6;
+const SCAN_CACHE_VERSION: u32 = 7;
 const SOURCE_SCAN_TIMEOUT_MS: i64 = 180_000;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

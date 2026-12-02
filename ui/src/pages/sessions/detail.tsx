@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UnknownLabel } from "@ui/kit/surfaces";
-import { AgentMark, Badge, Breakdown, Combobox, CopyButton, LabelRow, LineChart, Marquee, Sheet, StatusDot, Switch, TextField, Value, type BreakdownPart, type ChartTone } from "@ui/kit";
+import { IconArrowUpLeft, IconRobot } from "@tabler/icons-react";
+import { AgentMark, Badge, Breakdown, Button, Combobox, CopyButton, LabelRow, LineChart, Marquee, Sheet, StatusDot, Switch, TextField, Value, ValueButton, type BreakdownPart, type ChartTone } from "@ui/kit";
 import { useSessionsHost, type SessionGroup, type SessionRow, type SessionsViewModel } from "@ui/data";
 import { PerformanceCard, speedMeta, speedTooltip } from "../perf-card";
 import { CostAmount } from "../cost/amount";
 import { Part } from "../cost/detail";
-import { FolderAction, ReadAction, ResumeAction } from "./actions";
+import { FolderAction, ReadAction, ResumeAction, SessionOpenWith } from "./actions";
 
 const tones: Record<string, ChartTone> = { inputUncached: "vivid:input", output: "vivid:output", cacheRead: "vivid:read", cacheWrite: "vivid:write" };
 const money = (value: number, digits = 2) => "$" + value.toFixed(digits);
@@ -65,6 +66,9 @@ const sessionPartExplain: Record<string, string> = {
 /** A session's facts, one layout wherever they show: its detail card and the reading page's right column. */
 export function SessionFacts({ session, group, model, after, duration, compact = false }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; after?: ReactNode; duration?: string; compact?: boolean }) {
   const host = useSessionsHost(), view = model.inspectorView(session, group), name = host.get().labels[session.key]?.alias || session.title || null;
+  const parentRef = useMemo(() => model.parentOf(session), [model, session]);
+  const childSessions = useMemo(() => model.childrenOf(session.key), [model, session.key]);
+  const isSubagent = Boolean(session.isSubagent || session.parentKey || session.parentId);
   // Each part's bar is its share of the parts that were reported.
   const known = view.partsRows.reduce((sum, part) => sum + (part.part.value ?? 0), 0);
   const parts: BreakdownPart[] = view.partsRows.map(part => {
@@ -96,9 +100,24 @@ export function SessionFacts({ session, group, model, after, duration, compact =
         {view.estimate.lower === null ? <span className="text-muted-foreground">{"未定价"}</span> : <CostAmount text={view.estimate.text} />}
       </div>
       <div className="flex flex-wrap gap-1.5">
+        {isSubagent ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
         {view.coverageText ? <Badge tone="neutral">{view.coverageText}</Badge> : null}
         {view.rangeLabel ? <Badge tone="neutral">{view.rangeLabel}</Badge> : null}
       </div>
+      {isSubagent && parentRef ? (
+        <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-hover px-3 py-2 text-caption" data-session-detail-parent>
+          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <IconRobot size={14} className="shrink-0" aria-hidden="true" />
+            <span className="shrink-0">{"拉取来源："}</span>
+            <span className="min-w-0 truncate font-medium text-foreground" title={parentRef.name}>{parentRef.name}</span>
+          </span>
+          {parentRef.session && host.readable(parentRef.session.agent) ? (
+            <Button variant="secondary" size="compact" leadingIcon={IconArrowUpLeft} onClick={() => host.read(parentRef.session!)}>
+              {"查看父会话"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
     <Tiles items={tiles} compact={compact} />
     <PerformanceCard perf={view.perf} compact={compact} />
@@ -149,6 +168,30 @@ export function SessionFacts({ session, group, model, after, duration, compact =
     </Part> : view.models.length ? <Part title="模型" aside={String(view.models.length)} compact={compact}>
       <div data-session-detail-model className="flex flex-col">{view.models.map(item => <LabelRow key={item} title={item} />)}</div>
     </Part> : <Part title="模型" compact={compact}><span className="text-body text-muted-foreground" data-session-detail-model>{"模型未记录"}</span></Part>}
+    {childSessions.length > 0 ? (
+      <Part title="拉起的子 Agent" aside={String(childSessions.length)} compact={compact}>
+        <div className="flex flex-col gap-1.5" data-session-detail-children>
+          {childSessions.map(child => {
+            const cTokens = model.short(child.totals.total);
+            const cCost = child.totals.cost !== null ? "$" + child.totals.cost.toFixed(2) : "未定价";
+            const cTitle = child.name || child.subagentRole || model.span(child);
+            return (
+              <div key={child.key} className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-hover px-2.5 py-2 text-caption">
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <IconRobot size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={cTitle}>
+                    {host.readable(child.agent) ? (
+                      <ValueButton onClick={() => host.read(child)}>{cTitle}</ValueButton>
+                    ) : cTitle}
+                  </span>
+                </span>
+                <span className="shrink-0 text-micro text-muted-foreground tabular-nums">{cTokens + " · " + cCost}</span>
+              </div>
+            );
+          })}
+        </div>
+      </Part>
+    ) : null}
     {after}
     <Part title="会话">
       <div className="flex flex-col gap-4">
@@ -163,6 +206,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
           <code className="min-w-0 break-all font-mono text-caption text-foreground">{session.cwd}</code>
           <CopyButton size="compact" label="复制工作目录" onCopy={() => host.copyText(session.cwd!, "inspector")} />
           <FolderAction enabled sessionKey={session.key} kind="inspector" title={"在文件资源管理器中打开对应工作目录：" + session.cwd} />
+          <SessionOpenWith enabled sessionKey={session.key} targetKind="dir" kind="inspector" title={"用本机编辑器打开工作目录：" + session.cwd} />
         </> : <span className="text-body text-muted-foreground">{"未记录"}</span>}</Prop>
       </div>
     </Part>

@@ -628,6 +628,137 @@ pub(super) async fn project_read_doc(
 }
 
 #[tauri::command]
+pub(super) async fn project_read_file(
+    window: WebviewWindow,
+    project_id: String,
+    rel_path: String,
+    worktree_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let base = resolve_worktree_path(&entry, worktree_id.as_deref())?;
+        let doc = project_workspace::read_project_file(&base, &rel_path)?;
+        Ok(json!({ "ok": true, "file": doc }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_read_image(
+    window: WebviewWindow,
+    project_id: String,
+    doc_rel_path: Option<String>,
+    img_src: String,
+    worktree_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let base = resolve_worktree_path(&entry, worktree_id.as_deref())?;
+        let image = project_workspace::read_project_image(&base, doc_rel_path.as_deref(), &img_src)?;
+        Ok(json!({ "ok": true, "image": image }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_open_with_apps(window: WebviewWindow) -> Value {
+    if main_window_app(&window).is_err() {
+        return json!({ "ok": false, "apps": [] });
+    }
+    let apps = tauri::async_runtime::spawn_blocking(project_workspace::detect_open_with_apps)
+        .await
+        .unwrap_or_default();
+    json!({ "ok": true, "apps": apps })
+}
+
+#[tauri::command]
+pub(super) async fn project_open_with(
+    window: WebviewWindow,
+    project_id: String,
+    app_id: String,
+    rel_path: Option<String>,
+    worktree_id: Option<String>,
+    line: Option<u32>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let base = resolve_worktree_path(&entry, worktree_id.as_deref())?;
+        let target = match rel_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rel) => project_workspace::safe_resolve_inside(&base, rel, true)?,
+            None => base,
+        };
+        let launched = project_workspace::launch_open_with(&app_id, &target, line)?;
+        if !launched {
+            tauri_plugin_opener::open_path(&target, None::<&str>)
+                .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+        }
+        Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+pub(super) fn resolve_allowed_session_target(
+    reader: &Reader,
+    session_cwd: Option<&str>,
+    file_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    let cwd_path = session_cwd
+        .map(usage_engine::pathx::std_path)
+        .filter(|p| p.is_dir());
+    let Some(raw) = file_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return cwd_path.map(Path::to_path_buf).ok_or_else(|| "DIRECTORY_NOT_FOUND".to_owned());
+    };
+    if raw.contains('\0') {
+        return Err("PROJECT_PATH_REJECTED".to_owned());
+    }
+    let p = Path::new(raw);
+    if !p.is_absolute()
+        && !(raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':')
+    {
+        let base = cwd_path.ok_or_else(|| "DIRECTORY_NOT_FOUND".to_owned())?;
+        return project_workspace::safe_resolve_inside(&base, raw, true);
+    }
+    if project_workspace::is_sensitive_path(raw) {
+        return Err("PROJECT_PATH_REJECTED".to_owned());
+    }
+    let meta = fs::symlink_metadata(p).map_err(|_| "PROJECT_PATH_REJECTED".to_owned())?;
+    if meta.file_type().is_symlink() {
+        return Err("PROJECT_PATH_REJECTED".to_owned());
+    }
+    let canon = fs::canonicalize(p).map_err(|_| "PROJECT_PATH_REJECTED".to_owned())?;
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    if let Some(ref base) = cwd_path {
+        if let Ok(c) = fs::canonicalize(base) {
+            allowed_roots.push(c);
+        }
+    }
+    if let Ok(guard) = reader.projects.registry.lock() {
+        for proj in guard.values() {
+            if let Ok(c) = fs::canonicalize(&proj.root) {
+                allowed_roots.push(c);
+            }
+            for wt in proj.worktrees_by_id.values() {
+                if let Ok(c) = fs::canonicalize(wt) {
+                    allowed_roots.push(c);
+                }
+            }
+        }
+    }
+    if allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        return Ok(canon);
+    }
+    // Allow opening an existing regular non-sensitive file referenced in the session if cwd is missing or sibling repo
+    if let Some(ref base) = cwd_path {
+        if let Some(parent) = base.parent().and_then(|p| fs::canonicalize(p).ok()) {
+            if canon.starts_with(&parent) {
+                return Ok(canon);
+            }
+        }
+    }
+    Err("PROJECT_PATH_REJECTED".to_owned())
+}
+
+#[tauri::command]
 pub(super) async fn project_git_state(
     window: WebviewWindow,
     project_id: String,

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconMessages } from "@tabler/icons-react";
-import { AgentMark, Button, EmptyState, Marquee, Select, SideRow, SplitPane } from "@ui/kit";
+import { AgentMark, Badge, Button, EmptyState, Marquee, Select, SideRow, SplitPane } from "@ui/kit";
 import { getGlobals, normalizePathKey, useSessionsHost, type GitState, type ProjectEntry, type SessionRow } from "@ui/data";
 import { useInsightsHost } from "@ui/data/insights-host";
 import { Projects } from "../cost/projects";
@@ -61,6 +61,7 @@ export function SessionsBudgetTab({
     };
   }, [git]);
 
+  const sessionByKey = useMemo(() => new Map((rawSessions as SessionRow[]).map(s => [s.key, s])), [rawSessions]);
   const filteredSessions = useMemo(() => {
     if (wtFilter === "all") return projectSessions;
     return projectSessions.filter(s => worktreeNameByPath(s.cwd)?.id === wtFilter);
@@ -154,7 +155,12 @@ export function SessionsBudgetTab({
                     const rawFallback = session.id && !OPAQUE_ID.test(session.id)
                       ? session.id
                       : `${agentName} 会话 · ${session.end.slice(5, 16).replace("T", " ")}`;
-                    const label = sessionsHost.labels()[session.key]?.alias || session.title || rawFallback;
+                    const label = sessionsHost.labels()[session.key]?.alias || session.title || session.subagentRole || rawFallback;
+                    const isSub = Boolean(session.isSubagent || session.parentKey || session.parentId);
+                    const parentRow = session.parentKey ? sessionByKey.get(session.parentKey) ?? null : null;
+                    const parentName = parentRow
+                      ? (sessionsHost.labels()[parentRow.key]?.alias || parentRow.title || parentRow.project || "父会话")
+                      : (session.parentId ? session.parentId.slice(0, 8) + "…" : null);
 
                     return (
                       <SideRow
@@ -170,6 +176,12 @@ export function SessionsBudgetTab({
                         below={
                           <span className="flex min-w-0 items-center gap-1.5 text-micro text-muted-foreground">
                             <span className="shrink-0">{agentName}</span>
+                            {isSub && parentName ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{"由「" + parentName + "」拉取"}</span>
+                              </>
+                            ) : null}
                             {hasMultipleWorktrees && wtMatch ? (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -188,7 +200,10 @@ export function SessionsBudgetTab({
                         }
                         title={session.cwd || label}
                       >
-                        <Marquee text={label} className="font-medium" />
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {isSub ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
+                          <Marquee text={label} className="min-w-0 flex-1 font-medium" />
+                        </span>
                       </SideRow>
                     );
                   })}

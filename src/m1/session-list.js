@@ -85,6 +85,14 @@ function createSelector(catalog=builtin.agents, selectArray=(value,select)=>sele
     if (Object.keys(perf).length > 0) selected.perf = perf;
     const stats = modelStats(session.modelStats);
     if (stats.length > 0) selected.modelStats = stats;
+    const parentKey = typeof session.parentKey === 'string' && /^[a-f0-9]{64}$/.test(session.parentKey) && session.parentKey !== session.key ? session.parentKey : null;
+    const parentId = text(session.parentId, 200);
+    const subagentRole = text(session.subagentRole, 120);
+    const isSubagent = session.isSubagent === true || parentKey !== null;
+    if (isSubagent) selected.isSubagent = true;
+    if (parentKey) selected.parentKey = parentKey;
+    if (parentId) selected.parentId = parentId;
+    if (subagentRole) selected.subagentRole = subagentRole;
     return selected;
 
  };

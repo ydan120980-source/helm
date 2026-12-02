@@ -1,4 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { IconPhoto, IconX } from "@tabler/icons-react";
 import { CopyButton } from "./extended-controls";
 import { codeTokens } from "./code-tokens";
 
@@ -274,13 +276,43 @@ export function Highlight({ text, query, current }: { text: string; query: strin
   return <>{parts.map((part, index) => <Fragment key={index}>{part}</Fragment>)}</>;
 }
 
+export interface MarkdownHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
+  const blocks = parseMarkdown(source);
+  const out: MarkdownHeading[] = [];
+  let idx = 0;
+  for (const block of blocks) {
+    if (block.kind === "heading") {
+      const plain = block.text.replace(/[`*_~[\]()]/g, "").trim();
+      out.push({ id: `md-h-${idx}`, level: block.level, text: plain || block.text });
+      idx++;
+    }
+  }
+  return out;
+}
+
 const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*(?=\S)([\s\S]+?)\*\*|~~(?=\S)([\s\S]+?)~~|\*(?=[^\s*])([^*]+?)\*|(?<![\w])_(?=[^\s_])([^_]+?)_(?![\w])|(https?:\/\/[^\s<>()\[\]"'`]+[^\s<>()\[\]"'`.,;:!?。，；：！？）])/g;
 type Link = ((url: string) => void) | undefined;
 const WEB = /^https?:\/\//i;
-function LinkText({ url, onLink, children }: { url: string; onLink: Link; children: ReactNode }) {
-  return onLink && WEB.test(url) ? <button type="button" title={url} onClick={() => onLink(url)} data-md-link
-    className="inline cursor-pointer rounded-lg text-left text-inherit underline underline-offset-4 outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring">{children}</button>
-    : <span title={url} className="underline underline-offset-4">{children}</span>;
+function isRelativeHref(url: string): boolean {
+  const trimmed = url.trim();
+  return Boolean(trimmed) && !trimmed.startsWith("#") && !/^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+}
+function LinkText({ url, onLink, onRelativeLink, children }: { url: string; onLink: Link; onRelativeLink?: Link; children: ReactNode }) {
+  if (onLink && WEB.test(url)) {
+    return <button type="button" title={url} onClick={() => onLink(url)} data-md-link
+      className="inline cursor-pointer rounded-lg text-left text-inherit underline underline-offset-4 outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring">{children}</button>;
+  }
+  if (onRelativeLink && isRelativeHref(url)) {
+    return <button type="button" title={url} onClick={() => onRelativeLink(url)} data-md-rel-link
+      className="inline cursor-pointer rounded-lg text-left text-inherit underline underline-offset-4 outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring">{children}</button>;
+  }
+  return <span title={url} className="underline underline-offset-4">{children}</span>;
 }
 function safeDecodeLabel(raw: string): string {
   const trimmed = raw.trim();
@@ -326,7 +358,7 @@ function isLikelyBadge(url: string, alt: string): boolean {
   );
 }
 
-function RemoteImage({ src, alt, href, onLink }: { src: string; alt: string; href?: string; onLink?: Link }) {
+function RemoteImage({ src, alt, href, onLink, onPreview }: { src: string; alt: string; href?: string; onLink?: Link; onPreview?: (src: string, alt: string) => void }) {
   const [mode, setMode] = useState<"img" | "video" | "fallback">("img");
   const label = safeDecodeLabel(alt);
   if (mode === "video") {
@@ -359,7 +391,7 @@ function RemoteImage({ src, alt, href, onLink }: { src: string; alt: string; hre
           setMode("fallback");
         }
       }}
-      className={badge ? "mr-1.5 my-0.5 inline-block max-h-14 w-auto max-w-full rounded-lg align-middle" : "my-1.5 inline-block max-h-96 max-w-full rounded-xl object-contain align-middle"}
+      className={badge ? "mr-1.5 my-0.5 inline-block max-h-14 w-auto max-w-full rounded-lg align-middle" : "my-1.5 inline-block max-h-96 max-w-full rounded-xl bg-surface-1 object-contain align-middle ring-1 ring-border/40"}
     />
   );
   if (href && onLink && WEB.test(href)) {
@@ -370,6 +402,134 @@ function RemoteImage({ src, alt, href, onLink }: { src: string; alt: string; hre
         onClick={() => onLink(href)}
         data-md-link
         className="inline-block cursor-pointer rounded-lg align-middle outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {img}
+      </button>
+    );
+  }
+  if (!badge && onPreview) {
+    return (
+      <button
+        type="button"
+        title={label ? `${label} · 点击查看大图` : "点击查看大图"}
+        onClick={() => onPreview(src, label)}
+        data-md-image-zoom
+        className="inline-block cursor-zoom-in rounded-xl align-middle outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {img}
+      </button>
+    );
+  }
+  return img;
+}
+
+const LOCAL_IMG_CACHE = new Map<string, string | null>();
+const MAX_LOCAL_IMG_CACHE = 160;
+function cacheLocalImage(key: string, value: string | null) {
+  if (LOCAL_IMG_CACHE.size >= MAX_LOCAL_IMG_CACHE) {
+    const first = LOCAL_IMG_CACHE.keys().next().value;
+    if (first !== undefined) LOCAL_IMG_CACHE.delete(first);
+  }
+  LOCAL_IMG_CACHE.set(key, value);
+}
+
+function LocalImage({
+  src,
+  alt,
+  href,
+  cachePrefix,
+  resolveLocalImage,
+  onLink,
+  onRelativeLink,
+  onPreview,
+}: {
+  src: string;
+  alt: string;
+  href?: string;
+  cachePrefix: string;
+  resolveLocalImage: (src: string) => Promise<string | null>;
+  onLink?: Link;
+  onRelativeLink?: Link;
+  onPreview?: (src: string, alt: string) => void;
+}) {
+  const cacheKey = `${cachePrefix}\0${src}`;
+  const [dataUrl, setDataUrl] = useState<string | null | undefined>(() =>
+    LOCAL_IMG_CACHE.has(cacheKey) ? LOCAL_IMG_CACHE.get(cacheKey) : undefined,
+  );
+
+  useEffect(() => {
+    if (LOCAL_IMG_CACHE.has(cacheKey)) {
+      setDataUrl(LOCAL_IMG_CACHE.get(cacheKey));
+      return;
+    }
+    let live = true;
+    setDataUrl(undefined);
+    void resolveLocalImage(src).then(
+      url => {
+        cacheLocalImage(cacheKey, url);
+        if (live) setDataUrl(url);
+      },
+      () => {
+        cacheLocalImage(cacheKey, null);
+        if (live) setDataUrl(null);
+      },
+    );
+    return () => { live = false; };
+  }, [cacheKey, src, resolveLocalImage]);
+
+  const label = safeDecodeLabel(alt);
+  if (dataUrl === undefined) {
+    return (
+      <span className="my-1.5 inline-flex items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-2 text-micro text-muted-foreground" data-md-local-img="loading">
+        <IconPhoto size={14} aria-hidden="true" />
+        <span>{label || src}</span>
+      </span>
+    );
+  }
+  if (!dataUrl) {
+    if (href && onLink && WEB.test(href)) {
+      return <BadgeChip label={label || src} url={href} onLink={onLink} />;
+    }
+    if (href && onRelativeLink && isRelativeHref(href)) {
+      return (
+        <button
+          type="button"
+          title={href}
+          onClick={() => onRelativeLink(href)}
+          className="mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-lg bg-surface-2 px-2 py-0.5 text-micro font-medium text-foreground"
+        >
+          {label || src}
+        </button>
+      );
+    }
+    return <BadgeChip label={label || src} onLink={undefined} />;
+  }
+  const badge = isLikelyBadge(src, label);
+  const img = (
+    <img
+      src={dataUrl}
+      alt={label || src}
+      loading="lazy"
+      decoding="async"
+      data-md-local-img="ready"
+      className={badge ? "mr-1.5 my-0.5 inline-block max-h-14 w-auto max-w-full rounded-lg align-middle" : "my-1.5 inline-block max-h-96 max-w-full rounded-xl bg-surface-1 object-contain align-middle ring-1 ring-border/40"}
+    />
+  );
+  if (href && onLink && WEB.test(href)) {
+    return (
+      <button type="button" title={href} onClick={() => onLink(href)} data-md-link className="inline-block cursor-pointer rounded-lg align-middle outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        {img}
+      </button>
+    );
+  }
+  if (!badge && onPreview) {
+    return (
+      <button
+        type="button"
+        title={(label || src) + " · 点击查看大图"}
+        onClick={() => onPreview(dataUrl, label || src)}
+        data-md-image-zoom
+        className="inline-block cursor-zoom-in rounded-xl align-middle outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {img}
       </button>
@@ -414,13 +574,17 @@ function BadgeChip({ label, url, onLink }: { label: string; url?: string; onLink
 
 interface InlineOpts {
   onLink?: Link;
+  onRelativeLink?: Link;
   allowRemoteImages?: boolean;
   imageBaseUrl?: string;
+  resolveLocalImage?: (src: string) => Promise<string | null>;
+  localImageKey?: string;
+  onPreview?: (src: string, alt: string) => void;
 }
 
-const RASTER = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const RASTER = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
 function inline(text: string, query: string, current: boolean | undefined, key = "", opts: InlineOpts = {}): ReactNode[] {
-  const { onLink, allowRemoteImages = false, imageBaseUrl } = opts;
+  const { onLink, onRelativeLink, allowRemoteImages = false, imageBaseUrl, resolveLocalImage, localImageKey = "", onPreview } = opts;
   const out: ReactNode[] = []; let from = 0, n = 0;
   for (const match of text.matchAll(INLINE)) {
     const at = match.index ?? 0, k = key + "." + n++;
@@ -430,11 +594,13 @@ function inline(text: string, query: string, current: boolean | undefined, key =
       // Linked badge/image [![alt](img)](url)
       const label = safeDecodeLabel(match[3]);
       if (RASTER.test(match[4])) {
-        out.push(<LinkText key={k} url={match[5]} onLink={onLink}><img src={match[4]} alt={label} className="inline-block max-h-96 rounded-xl" /></LinkText>);
+        out.push(<LinkText key={k} url={match[5]} onLink={onLink} onRelativeLink={onRelativeLink}><img src={match[4]} alt={label} className="inline-block max-h-96 rounded-xl" /></LinkText>);
+      } else if (resolveLocalImage && isRelativeHref(match[4])) {
+        out.push(<LocalImage key={k} src={match[4]} alt={label} href={match[5]} cachePrefix={localImageKey} resolveLocalImage={resolveLocalImage} onLink={onLink} onRelativeLink={onRelativeLink} onPreview={onPreview} />);
       } else if (allowRemoteImages) {
         const resolved = resolveImageUrl(match[4], imageBaseUrl);
         out.push(resolved
-          ? <RemoteImage key={k} src={resolved} alt={label} href={match[5]} onLink={onLink} />
+          ? <RemoteImage key={k} src={resolved} alt={label} href={match[5]} onLink={onLink} onPreview={onPreview} />
           : <BadgeChip key={k} label={label || "查看链接"} url={match[5]} onLink={onLink} />);
       } else {
         out.push(<BadgeChip key={k} label={label || "查看链接"} url={match[5]} onLink={onLink} />);
@@ -444,19 +610,29 @@ function inline(text: string, query: string, current: boolean | undefined, key =
       // Standalone image ![alt](src)
       const alt = safeDecodeLabel(match[6]);
       if (RASTER.test(match[7])) {
-        out.push(<img key={k} src={match[7]} alt={alt} className="inline-block max-h-96 rounded-xl" />);
+        out.push(
+          onPreview ? (
+            <button key={k} type="button" title={(alt || "图片") + " · 点击查看大图"} onClick={() => onPreview(match[7], alt)} className="inline-block cursor-zoom-in rounded-xl align-middle">
+              <img src={match[7]} alt={alt} className="inline-block max-h-96 rounded-xl" />
+            </button>
+          ) : (
+            <img key={k} src={match[7]} alt={alt} className="inline-block max-h-96 rounded-xl" />
+          ),
+        );
+      } else if (resolveLocalImage && isRelativeHref(match[7])) {
+        out.push(<LocalImage key={k} src={match[7]} alt={alt} cachePrefix={localImageKey} resolveLocalImage={resolveLocalImage} onLink={onLink} onRelativeLink={onRelativeLink} onPreview={onPreview} />);
       } else if (allowRemoteImages) {
         const resolved = resolveImageUrl(match[7], imageBaseUrl);
-        if (resolved) out.push(<RemoteImage key={k} src={resolved} alt={alt} onLink={onLink} />);
+        if (resolved) out.push(<RemoteImage key={k} src={resolved} alt={alt} onLink={onLink} onPreview={onPreview} />);
         else if (alt) out.push(<BadgeChip key={k} label={alt} onLink={undefined} />);
       } else if (alt) {
         out.push(<BadgeChip key={k} label={alt} onLink={undefined} />);
       }
     }
-    else if (match[8] !== undefined) out.push(<LinkText key={k} url={match[9]} onLink={onLink}>{inline(match[8], query, current, k, { ...opts, onLink: undefined })}</LinkText>);
+    else if (match[8] !== undefined) out.push(<LinkText key={k} url={match[9]} onLink={onLink} onRelativeLink={onRelativeLink}>{inline(match[8], query, current, k, { ...opts, onLink: undefined, onRelativeLink: undefined })}</LinkText>);
     else if (match[10] !== undefined) out.push(<strong key={k} className="font-semibold">{inline(match[10], query, current, k, opts)}</strong>);
     else if (match[11] !== undefined) out.push(<s key={k}>{inline(match[11], query, current, k, opts)}</s>);
-    else if (match[14] !== undefined) out.push(<LinkText key={k} url={match[14]} onLink={onLink}><Highlight text={match[14]} query={query} current={current} /></LinkText>);
+    else if (match[14] !== undefined) out.push(<LinkText key={k} url={match[14]} onLink={onLink} onRelativeLink={onRelativeLink}><Highlight text={match[14]} query={query} current={current} /></LinkText>);
     else out.push(<em key={k}>{inline(match[12] ?? match[13] ?? "", query, current, k, opts)}</em>);
     from = at + match[0].length;
   }
@@ -479,16 +655,16 @@ function CodeText({ text, lang, query, current }: { text: string; lang: string; 
   const tokens = useMemo(() => near && !query ? codeTokens(text, lang) : null, [near, text, lang, query]);
   return <span ref={box}>{tokens ? tokens.map((token, index) => token.kind ? <span key={index} className={TOKEN_CLASS[token.kind]} data-code-token={token.kind}>{token.text}</span> : <Fragment key={index}>{token.text}</Fragment>) : <Highlight text={text} query={query} current={current} />}</span>;
 }
-function BlockView({ block, query, current, opts, onCopyCode }: { block: Block; query: string; current?: boolean; opts: InlineOpts; onCopyCode?: (text: string) => Promise<boolean> }) {
+function BlockView({ block, query, current, opts, onCopyCode, headingId }: { block: Block; query: string; current?: boolean; opts: InlineOpts; onCopyCode?: (text: string) => Promise<boolean>; headingId?: string }) {
   switch (block.kind) {
-    case "code": return <div className="flex min-w-0 flex-col gap-1" data-md-code>
-      {block.lang || onCopyCode ? <span className="flex min-h-7 items-center justify-between gap-2 pl-4">
-        <span className="text-micro text-muted-foreground">{block.lang}</span>
+    case "code": return <div className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-surface-2 ring-1 ring-border/40" data-md-code>
+      {block.lang || onCopyCode ? <span className="flex min-h-8 items-center justify-between gap-2 border-b border-border/50 bg-surface-1/60 px-3">
+        <span className="font-mono text-micro text-muted-foreground">{block.lang || "text"}</span>
         {onCopyCode ? <CopyButton size="compact" label="复制代码" onCopy={() => onCopyCode(block.text)} /> : null}
       </span> : null}
-      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-surface-2 p-4 font-mono text-caption text-foreground"><CodeText text={block.text} lang={block.lang} query={query} current={current} /></pre>
+      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all p-4 font-mono text-caption text-foreground"><CodeText text={block.text} lang={block.lang} query={query} current={current} /></pre>
     </div>;
-    case "heading": return <p className={(block.level <= 2 ? "text-subtitle" : "text-body") + " font-semibold text-foreground"} role="heading" aria-level={block.level}>{inline(block.text, query, current, "", opts)}</p>;
+    case "heading": return <p id={headingId} data-md-heading={headingId} className={(block.level <= 2 ? "text-subtitle" : "text-body") + " scroll-mt-4 font-semibold text-foreground"} role="heading" aria-level={block.level}>{inline(block.text, query, current, "", opts)}</p>;
     case "quote": return <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground">{inline(block.text, query, current, "", opts)}</blockquote>;
     case "rule": return <hr className="border-border" />;
     case "list": {
@@ -497,7 +673,7 @@ function BlockView({ block, query, current, opts, onCopyCode }: { block: Block; 
     }
     case "video": return opts.allowRemoteImages
       ? <RemoteVideo src={block.src} poster={block.poster} imageBaseUrl={opts.imageBaseUrl} onLink={opts.onLink} />
-      : <p className="whitespace-pre-wrap break-words"><LinkText url={block.src} onLink={opts.onLink}>{block.src}</LinkText></p>;
+      : <p className="whitespace-pre-wrap break-words"><LinkText url={block.src} onLink={opts.onLink} onRelativeLink={opts.onRelativeLink}>{block.src}</LinkText></p>;
     case "table": return <div className="max-w-full overflow-x-auto" data-md-table>
       <table className="text-caption">
         <thead><tr>{block.head.map((cell, index) => <th key={index} className="border-b border-border px-2 py-1 text-left font-medium text-foreground">{inline(cell, query, current, "", opts)}</th>)}</tr></thead>
@@ -510,14 +686,89 @@ function BlockView({ block, query, current, opts, onCopyCode }: { block: Block; 
 
 /** A message's text as Markdown; query (lower case) marks the find phrase, current marks it as the current result;
  * onLink opens an http(s) link the person clicks. allowRemoteImages is opt-in (for online GitHub README previews). */
-export const Markdown = memo(function Markdown({ text, query = "", current, onLink, onCopyCode, allowRemoteImages = false, imageBaseUrl }: {
-  text: string; query?: string; current?: boolean;
-  onLink?: (url: string) => void; onCopyCode?: (text: string) => Promise<boolean>;
-  allowRemoteImages?: boolean; imageBaseUrl?: string;
+export const Markdown = memo(function Markdown({
+  text,
+  query = "",
+  current,
+  onLink,
+  onRelativeLink,
+  onCopyCode,
+  allowRemoteImages = false,
+  imageBaseUrl,
+  resolveLocalImage,
+  localImageKey = "",
+  headingIds = false,
+}: {
+  text: string;
+  query?: string;
+  current?: boolean;
+  onLink?: (url: string) => void;
+  onRelativeLink?: (href: string) => void;
+  onCopyCode?: (text: string) => Promise<boolean>;
+  allowRemoteImages?: boolean;
+  imageBaseUrl?: string;
+  resolveLocalImage?: (src: string) => Promise<string | null>;
+  localImageKey?: string;
+  headingIds?: boolean;
 }) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
-  const opts = useMemo<InlineOpts>(() => ({ onLink, allowRemoteImages, imageBaseUrl }), [onLink, allowRemoteImages, imageBaseUrl]);
-  return <div className="flex min-w-0 flex-col gap-3 text-body text-foreground" data-markdown>
-    {blocks.map((block, index) => <BlockView key={index} block={block} query={query} current={current} opts={opts} onCopyCode={onCopyCode} />)}
-  </div>;
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setLightbox(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [lightbox]);
+
+  const onPreview = useMemo(
+    () => (src: string, alt: string) => setLightbox({ src, alt }),
+    [],
+  );
+
+  const opts = useMemo<InlineOpts>(
+    () => ({ onLink, onRelativeLink, allowRemoteImages, imageBaseUrl, resolveLocalImage, localImageKey, onPreview }),
+    [onLink, onRelativeLink, allowRemoteImages, imageBaseUrl, resolveLocalImage, localImageKey, onPreview],
+  );
+
+  let headingCursor = 0;
+  return (
+    <>
+      <div className="flex min-w-0 flex-col gap-3 text-body text-foreground" data-markdown>
+        {blocks.map((block, index) => {
+          const hid = headingIds && block.kind === "heading" ? `md-h-${headingCursor++}` : undefined;
+          return <BlockView key={index} block={block} query={query} current={current} opts={opts} onCopyCode={onCopyCode} headingId={hid} />;
+        })}
+      </div>
+      {lightbox && typeof document !== "undefined" ? createPortal(
+        <div
+          className="ff-md-lightbox fixed inset-0 z-50 flex items-center justify-center p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.alt || "预览图片"}
+          data-md-lightbox
+          onClick={() => setLightbox(null)}
+        >
+          <div className="relative flex max-h-full max-w-full flex-col items-center gap-2" onClick={e => e.stopPropagation()}>
+            <button
+              type="button"
+              aria-label="关闭大图预览"
+              onClick={() => setLightbox(null)}
+              className="absolute -right-2 -top-2 flex size-8 cursor-pointer items-center justify-center rounded-full bg-popover text-foreground shadow-card"
+            >
+              <IconX size={16} aria-hidden="true" />
+            </button>
+            <img src={lightbox.src} alt={lightbox.alt} className="ff-md-lightbox-img rounded-2xl bg-card object-contain shadow-card" />
+            {lightbox.alt ? <span className="rounded-lg bg-popover/90 px-3 py-1 text-caption text-foreground">{lightbox.alt}</span> : null}
+          </div>
+        </div>,
+        document.body,
+      ) : null}
+    </>
+  );
 });

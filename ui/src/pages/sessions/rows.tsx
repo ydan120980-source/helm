@@ -1,7 +1,9 @@
-import { IconDots, IconFolderCode, IconPinFilled } from "@tabler/icons-react";
-import { AgentMark, CheckMark, IconButton, Marquee, Menu, StackBar, StatusDot, Value, ValueButton, type FoldColumn, type FoldGroup } from "@ui/kit";
-import { projectNavigation, type SessionEstimate, type SessionGroup, type SessionRow, type SessionsViewModel } from "@ui/data";
-import { DetailAction, FolderAction, ProjectCopy, ResumeAction } from "./actions";
+import { IconCornerDownRight, IconDots, IconFolderCode, IconPinFilled, IconRobot } from "@tabler/icons-react";
+import { AgentMark, Badge, Button, CheckMark, IconButton, Marquee, Menu, StackBar, StatusDot, TreeChevron, Value, ValueButton, type FoldColumn, type FoldGroup } from "@ui/kit";
+import { projectNavigation, type SessionEstimate, type SessionGroup, type SessionParentRef, type SessionRow, type SessionsViewModel } from "@ui/data";
+import { DetailAction, FolderAction, ProjectCopy, ResumeAction, SessionOpenWith } from "./actions";
+
+export type SubagentDisplayMode = "nested" | "flat" | "parents";
 
 // Name, last activity, Token, estimate, actions (owner 2026-11-02: the row keeps what tells sessions apart; path,
 // model, ID and duration moved to the detail card). Heads and sessions share the columns, so every group lines up.
@@ -17,23 +19,71 @@ export function Estimate({ value }: { value: SessionEstimate }) {
 
 /** Picking sessions to act on together (UI-SESSIONS-MULTI-20261102.md). */
 export interface SessionPicking { has(key: string): boolean; toggle(session: SessionRow): void }
-function sessionCells({ session, group, model, readable, onOpen, onDetail, picking }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; readable: boolean; onOpen: () => void; onDetail: () => void; picking: SessionPicking | null }) {
+function sessionCells({
+  session, group, model, readable, onOpen, onDetail, onOpenParent, picking,
+  nestedChild = false, parentRef = null, childCount = 0, childrenOpen = false, onToggleChildren,
+}: {
+  session: SessionRow; group: SessionGroup; model: SessionsViewModel; readable: boolean;
+  onOpen: () => void; onDetail: () => void; onOpenParent?: (parent: SessionParentRef) => void;
+  picking: SessionPicking | null;
+  nestedChild?: boolean; parentRef?: SessionParentRef | null;
+  childCount?: number; childrenOpen?: boolean; onToggleChildren?: () => void;
+}) {
   const view = model.sessionView(session, group);
   // A session without a name reads as its time under its project, and as its project in a list by time.
   const label = session.name || (group.kind === "project" ? view.time : session.project || view.time);
   const action = readable ? "阅读对话" : "查看明细";
+  const isSub = Boolean(session.isSubagent || session.parentKey || session.parentId);
+  const parentTitle = parentRef?.name || null;
+  const subHint = parentTitle ? `由「${parentTitle}」拉取` : "由父会话拉取";
+  const rowTooltip = (label === view.time ? view.timeTip : label + "\n" + view.timeTip) + (isSub ? "\n子 Agent · " + subHint : "");
   return {
-    what: <span className="flex min-w-0 items-center gap-2" data-session-time>
+    what: <span className={"flex min-w-0 items-center gap-2" + (nestedChild ? " pl-6" : "")} data-session-time data-session-subagent={isSub ? "true" : undefined}>
       {picking ? <CheckMark checked={picking.has(session.key)} onChange={() => picking.toggle(session)} label={"选择 " + label} /> : null}
+      {nestedChild ? <IconCornerDownRight size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /> : null}
       <span className="flex shrink-0 items-center gap-1" title={view.meta.name} data-session-agent>
         <AgentMark agent={session.agent} variant="icon" size={16} />
         {view.isRecent ? <StatusDot tone="active" label="活跃：最近 1 小时内有活动" /> : null}
       </span>
       {session.pinned ? <IconPinFilled size={12} className="shrink-0 text-muted-foreground" aria-label="已置顶" data-session-pinned /> : null}
-      <span className="min-w-0 flex-1 text-caption font-medium text-foreground" data-session-name>
-        <Marquee text={label} title={label === view.time ? view.timeTip : label + "\n" + view.timeTip}>
-          <ValueButton onClick={onOpen} aria-label={(label === view.time ? view.timeLabel : label + "，" + view.timeLabel) + "，" + (picking ? "选择" : action)}>{label}</ValueButton>
-        </Marquee>
+      {isSub ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5" data-session-name>
+        <span className="min-w-0 shrink truncate text-caption font-medium text-foreground" title={rowTooltip}>
+          <ValueButton onClick={onOpen} aria-label={(label === view.time ? view.timeLabel : label + "，" + view.timeLabel) + (isSub ? "，子 Agent，" + subHint : "") + "，" + (picking ? "选择" : action)}>
+            <span className="block truncate">{label}</span>
+          </ValueButton>
+        </span>
+        {isSub && !nestedChild && parentRef ? (
+          parentRef.session && onOpenParent ? (
+            <span className="min-w-0 max-w-60 shrink truncate text-micro text-muted-foreground" data-session-parent-ref title={subHint + " · 点击跳转父会话"}>
+              <ValueButton onClick={() => onOpenParent(parentRef)} aria-label={"跳转到父会话 " + parentRef.name}>
+                <span className="block truncate">{subHint}</span>
+              </ValueButton>
+            </span>
+          ) : (
+            <span className="min-w-0 max-w-60 shrink truncate text-micro text-muted-foreground" data-session-parent-ref title={subHint}>{subHint}</span>
+          )
+        ) : null}
+        {childCount > 0 && onToggleChildren ? (
+          <span className="shrink-0" data-session-subagent-toggle={session.key}>
+            <Button
+              variant="tertiary"
+              size="compact"
+              onClick={event => {
+                event.stopPropagation();
+                onToggleChildren();
+              }}
+              aria-expanded={childrenOpen}
+              aria-label={(childrenOpen ? "收起 " : "展开 ") + childCount + " 个子 Agent"}
+            >
+              <span className="inline-flex items-center gap-1 text-micro tabular-nums">
+                <TreeChevron open={childrenOpen} />
+                <IconRobot size={12} aria-hidden="true" />
+                <span>{"含 " + childCount + " 个子 Agent"}</span>
+              </span>
+            </Button>
+          </span>
+        ) : null}
       </span>
     </span>,
     when: label === view.time ? null : <span className="truncate text-caption text-muted-foreground" title={view.timeTip} data-session-ended>{view.ended}</span>,
@@ -52,20 +102,71 @@ function sessionCells({ session, group, model, readable, onOpen, onDetail, picki
 }
 
 /** One project as a fold group (a plain builder, not a hook): its head row, its first sessions, and the rest behind "展开其余". */
-export function projectGroup({ group, model, open, onOpenChange, drawer, onDrawer, readable, onOpen, onDetail, picking, onRenameGroup, onDissolveGroup }: {
+export function projectGroup({
+  group, model, open, onOpenChange, drawer, onDrawer, readable, onOpen, onDetail, onOpenParent,
+  picking, onRenameGroup, onDissolveGroup, subagentMode = "nested", expandedParents, onToggleParent,
+}: {
   group: SessionGroup; model: SessionsViewModel; open: boolean; onOpenChange: (open: boolean) => void;
   drawer: boolean; onDrawer: (open: boolean) => void; readable: (session: SessionRow) => boolean;
-  onOpen: (session: SessionRow) => void; onDetail: (session: SessionRow) => void; picking: SessionPicking | null;
+  onOpen: (session: SessionRow) => void; onDetail: (session: SessionRow) => void;
+  onOpenParent?: (parent: SessionParentRef) => void;
+  picking: SessionPicking | null;
   onRenameGroup: (name: string) => void; onDissolveGroup: (name: string) => void;
+  subagentMode?: SubagentDisplayMode;
+  expandedParents?: Set<string>;
+  onToggleParent?: (parentKey: string) => void;
 }): FoldGroup {
-  const view = model.groupView(group), shown = drawer ? group.sessions : group.sessions.slice(0, PREVIEW), rest = group.sessions.length - PREVIEW;
+  const view = model.groupView(group);
+  const byKeyInGroup = new Map(group.sessions.map(s => [s.key, s]));
+  const childrenByParent = new Map<string, SessionRow[]>();
+  const topLevel: SessionRow[] = [];
+
+  if (subagentMode === "parents") {
+    for (const session of group.sessions) {
+      if (!session.isSubagent && !session.parentKey) topLevel.push(session);
+    }
+  } else if (subagentMode === "nested") {
+    for (const session of group.sessions) {
+      if (session.parentKey && byKeyInGroup.has(session.parentKey)) {
+        let list = childrenByParent.get(session.parentKey);
+        if (!list) childrenByParent.set(session.parentKey, list = []);
+        list.push(session);
+      } else {
+        topLevel.push(session);
+      }
+    }
+  } else {
+    topLevel.push(...group.sessions);
+  }
+
+  const shownTop = drawer ? topLevel : topLevel.slice(0, PREVIEW);
+  const rest = topLevel.length - PREVIEW;
+  const subagentCount = group.sessions.filter(s => s.isSubagent || s.parentKey || s.parentId).length;
+
+  const visibleRows: { session: SessionRow; nestedChild: boolean; childCount: number }[] = [];
+  if (open) {
+    for (const session of shownTop) {
+      const kids = subagentMode === "nested" ? (childrenByParent.get(session.key) ?? []) : [];
+      visibleRows.push({ session, nestedChild: false, childCount: kids.length });
+      if (kids.length > 0 && expandedParents?.has(session.key)) {
+        for (const child of kids) {
+          visibleRows.push({ session: child, nestedChild: true, childCount: 0 });
+        }
+      }
+    }
+  }
+
   return {
     key: group.id, label: group.name, open, onOpenChange,
     attributes: { "data-session-group": group.id, "data-group-kind": group.kind, ...(group.unknown ? { "data-unknown": "" } : {}) },
     head: {
       what: <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 text-body font-semibold text-foreground" data-session-project><Marquee text={group.name} title={view.pathText} /></span>
-        <span className="shrink-0 text-caption text-muted-foreground">{group.sessions.length + " 会话"}</span>
+        <span className="shrink-0 text-caption text-muted-foreground">
+          {subagentCount > 0 && subagentMode === "nested"
+            ? `${topLevel.length} 主会话 · ${subagentCount} 子 Agent`
+            : `${topLevel.length} 会话`}
+        </span>
         {view.activeCount ? <span className="flex shrink-0 items-center gap-1.5 text-caption text-success" data-session-active-count>
           <StatusDot tone="active" label={view.activeCount + " 个活跃会话"} />{view.activeCount + " 个活跃"}
         </span> : null}
@@ -78,6 +179,7 @@ export function projectGroup({ group, model, open, onOpenChange, drawer, onDrawe
           window.appShell?.navigate("projects");
         }} /> : null}
         <FolderAction enabled={Boolean(group.cwd)} sessionKey={view.firstKey} kind="project" title={group.cwd ? "在文件资源管理器中打开项目目录：" + group.cwd : "工作目录未记录或来源未确认"} />
+        <SessionOpenWith enabled={Boolean(group.cwd)} sessionKey={view.firstKey} targetKind="dir" kind="project" title={group.cwd ? "用本机编辑器打开项目目录：" + group.cwd : "工作目录未记录或来源未确认"} />
         <ProjectCopy cwd={group.cwd} />
       </span> : group.kind === "collection" && !group.unknown ? <span data-session-collection-actions><Menu trigger={<IconButton icon={IconDots} size="compact" label={group.name + " 分组操作"} onClick={() => {}} />} items={[
         { label: "重命名分组", onSelect: () => onRenameGroup(group.name) },
@@ -86,10 +188,27 @@ export function projectGroup({ group, model, open, onOpenChange, drawer, onDrawe
     },
     // AnimatePresence keeps the previous body during exit. Closed groups do
     // not need row view models or React elements until the person opens them.
-    rows: open ? shown.map(session => ({
-      key: session.key, onOpen: () => picking ? picking.toggle(session) : onOpen(session), attributes: { "data-session": session.key },
-      cells: sessionCells({ session, group, model, readable: readable(session), onOpen: () => picking ? picking.toggle(session) : onOpen(session), onDetail: () => onDetail(session), picking }),
-    })) : [],
+    rows: visibleRows.map(({ session, nestedChild, childCount }) => ({
+      key: session.key,
+      onOpen: () => picking ? picking.toggle(session) : onOpen(session),
+      attributes: {
+        "data-session": session.key,
+        ...(nestedChild ? { "data-session-nested-child": "true" } : {}),
+      },
+      cells: sessionCells({
+        session, group, model,
+        readable: readable(session),
+        onOpen: () => picking ? picking.toggle(session) : onOpen(session),
+        onDetail: () => onDetail(session),
+        onOpenParent,
+        picking,
+        nestedChild,
+        parentRef: model.parentOf(session),
+        childCount,
+        childrenOpen: Boolean(expandedParents?.has(session.key)),
+        onToggleChildren: childCount > 0 && onToggleParent ? () => onToggleParent(session.key) : undefined,
+      }),
+    })),
     footer: rest > 0 ? <span className="text-caption text-muted-foreground" data-session-more data-open={drawer}>
       <ValueButton onClick={() => onDrawer(!drawer)}>{drawer ? "收起" : "展开其余 " + rest + " 个会话"}</ValueButton>
     </span> : undefined,

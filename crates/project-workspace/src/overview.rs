@@ -649,3 +649,195 @@ pub fn read_project_doc(root: &Path, rel_path: &str) -> Result<ProjectDocContent
         size_bytes: meta.len(),
     })
 }
+
+const MAX_FILE_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn read_project_file(root: &Path, rel_path: &str) -> Result<ProjectDocContent, String> {
+    let full = safe_resolve_inside(root, rel_path, false)?;
+    let meta = fs::metadata(&full).map_err(|_| "PROJECT_DOC_UNAVAILABLE".to_owned())?;
+    let mut handle = File::open(&full).map_err(|_| "PROJECT_DOC_UNAVAILABLE".to_owned())?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_FILE_PREVIEW_BYTES));
+    handle
+        .by_ref()
+        .take(MAX_FILE_PREVIEW_BYTES as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "PROJECT_DOC_UNAVAILABLE".to_owned())?;
+    // Reject obvious binary files (NUL byte in leading 4 KB).
+    if buf.iter().take(4096).any(|&b| b == 0) {
+        return Err("PROJECT_BINARY_FILE".to_owned());
+    }
+    Ok(ProjectDocContent {
+        path: rel_path.replace('\\', "/"),
+        name: full
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_owned(),
+        content: String::from_utf8_lossy(&buf).to_string(),
+        truncated: meta.len() > MAX_FILE_PREVIEW_BYTES as u64,
+        size_bytes: meta.len(),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectImageData {
+    pub path: String,
+    pub mime: String,
+    pub data_url: String,
+    pub size_bytes: u64,
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    if b != 0 && b != b'/' && b != b'\\' {
+                        out.push(b);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn normalize_rel_segments(base_dir: &str, target: &str) -> Option<String> {
+    let mut stack: Vec<&str> = Vec::new();
+    let combined_owned: String;
+    let combined: &str = if let Some(from_root) = target.strip_prefix('/') {
+        from_root
+    } else if base_dir.is_empty() {
+        target
+    } else {
+        combined_owned = format!("{base_dir}/{target}");
+        &combined_owned
+    };
+    for seg in combined.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            stack.pop()?;
+        } else {
+            stack.push(seg);
+        }
+    }
+    (!stack.is_empty()).then(|| stack.join("/"))
+}
+
+fn sniff_project_image_mime(bytes: &[u8], path: &Path) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some("image/bmp");
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+        return Some("image/x-icon");
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("svg") {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+        if head.contains("<svg") {
+            return Some("image/svg+xml");
+        }
+    }
+    None
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i] as u32;
+        let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if i + 1 < input.len() { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if i + 2 < input.len() { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+        i += 3;
+    }
+    out
+}
+
+pub fn read_project_image(
+    root: &Path,
+    doc_rel_path: Option<&str>,
+    img_src: &str,
+) -> Result<ProjectImageData, String> {
+    let stripped = img_src
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if stripped.is_empty()
+        || stripped.contains('\0')
+        || stripped.starts_with("http://")
+        || stripped.starts_with("https://")
+        || stripped.starts_with("data:")
+    {
+        return Err("PROJECT_IMAGE_UNAVAILABLE".to_owned());
+    }
+    let decoded = percent_decode_path(stripped).replace('\\', "/");
+    let doc_dir = doc_rel_path
+        .map(|d| d.replace('\\', "/"))
+        .and_then(|d| d.rsplit_once('/').map(|(parent, _)| parent.to_owned()))
+        .unwrap_or_default();
+
+    let rel = normalize_rel_segments(&doc_dir, &decoded)
+        .or_else(|| normalize_rel_segments("", decoded.trim_start_matches('/')))
+        .ok_or_else(|| "PROJECT_PATH_REJECTED".to_owned())?;
+
+    let full = safe_resolve_inside(root, &rel, false).or_else(|_| {
+        // Fallback: try direct relative to project root when doc-relative failed
+        let root_rel = normalize_rel_segments("", decoded.trim_start_matches('/'))
+            .ok_or_else(|| "PROJECT_PATH_REJECTED".to_owned())?;
+        safe_resolve_inside(root, &root_rel, false)
+    })?;
+    let meta = fs::metadata(&full).map_err(|_| "PROJECT_IMAGE_UNAVAILABLE".to_owned())?;
+    if meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Err("PROJECT_IMAGE_TOO_LARGE".to_owned());
+    }
+    let mut handle = File::open(&full).map_err(|_| "PROJECT_IMAGE_UNAVAILABLE".to_owned())?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    handle
+        .by_ref()
+        .take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "PROJECT_IMAGE_UNAVAILABLE".to_owned())?;
+    if buf.len() > MAX_IMAGE_BYTES {
+        return Err("PROJECT_IMAGE_TOO_LARGE".to_owned());
+    }
+    let mime = sniff_project_image_mime(&buf, &full)
+        .ok_or_else(|| "PROJECT_IMAGE_UNAVAILABLE".to_owned())?;
+    let data_url = format!("data:{mime};base64,{}", encode_base64(&buf));
+    Ok(ProjectImageData {
+        path: rel,
+        mime: mime.to_owned(),
+        data_url,
+        size_bytes: buf.len() as u64,
+    })
+}

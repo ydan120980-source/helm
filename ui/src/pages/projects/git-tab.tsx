@@ -11,10 +11,12 @@ import {
   GitGraph,
   IconButton,
   Marquee,
+  OpenWithMenu,
   SearchField,
   Segmented,
   SplitDiff,
   SplitPane,
+  firstDiffLine,
   formatBytes,
   splitDiffByFile,
   toast,
@@ -208,6 +210,46 @@ export function GitTab({
     sessionsHost.read(session);
     window.appShell?.navigate("sessions");
   };
+
+  const openFileInApp = async (appId: string, relPath?: string | null, opts?: { wtId?: string | null; line?: number | null }) => {
+    const wt = opts?.wtId ?? worktreeId ?? activeWorktree?.id ?? null;
+    if (!bridge?.openWith) {
+      if (appId === "explorer") onOpenFolder(wt);
+      else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
+      return;
+    }
+    const reply = await bridge.openWith(project.id, appId, {
+      relPath: relPath ?? null,
+      worktreeId: wt,
+      line: opts?.line ?? null,
+    });
+    if (!reply.ok) {
+      toast.show(projectErrorMessage(reply.error, "无法使用该方式打开目标"), { tone: "warn" });
+    }
+  };
+
+  const commitRelatedSessions = useMemo(() => {
+    if (!commitDetail || !allSessions.length) return [];
+    const commitMs = Date.parse(commitDetail.date);
+    if (Number.isNaN(commitMs)) return [];
+    const roots = [project.root, ...project.worktreePaths].map(normalizePathKey).filter(Boolean);
+    const WINDOW_MS = 45 * 60 * 1000;
+    return allSessions
+      .filter(s => {
+        const ck = normalizePathKey(s.cwd);
+        if (!ck || !roots.some(r => ck === r || ck.startsWith(r + "/"))) return false;
+        const startMs = Date.parse(s.start);
+        const endMs = Date.parse(s.end);
+        if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+        return commitMs >= startMs - WINDOW_MS && commitMs <= endMs + WINDOW_MS;
+      })
+      .sort((a, b) => {
+        const da = Math.abs(Date.parse(a.end) - commitMs);
+        const db = Math.abs(Date.parse(b.end) - commitMs);
+        return da - db;
+      })
+      .slice(0, 3);
+  }, [commitDetail, allSessions, project.root, project.worktreePaths]);
 
   const handleRemoveWorktree = async (wt: GitWorktreeInfo, force = false) => {
     if (!bridge) return;
@@ -548,17 +590,52 @@ export function GitTab({
                           {commitDetail.date.slice(0, 16).replace("T", " ")}
                         </span>
                       </div>
-                      <Marquee text={commitDetail.subject} className="text-caption font-semibold text-foreground" />
-                      <Marquee
-                        text={commitDetail.author + " · " + commitDetail.files.length + " 个文件改动"}
-                        className="text-micro text-muted-foreground"
-                      />
+                      <span className="truncate text-caption font-semibold text-foreground" title={commitDetail.subject}>
+                        {commitDetail.subject}
+                      </span>
+                      <span
+                        className="truncate text-micro text-muted-foreground"
+                        title={commitDetail.author + " · " + commitDetail.files.length + " 个文件改动"}
+                      >
+                        {commitDetail.author + " · " + commitDetail.files.length + " 个文件改动"}
+                      </span>
+                      {commitRelatedSessions.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1" data-commit-sessions>
+                          <span className="text-micro text-muted-foreground">{"关联会话"}</span>
+                          {commitRelatedSessions.map(s => {
+                            const localClock = Number.isFinite(Date.parse(s.end))
+                              ? new Date(s.end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+                              : s.end.slice(11, 16);
+                            const sTitle = sessionsHost.labels()[s.key]?.alias || s.title || s.subagentRole || localClock;
+                            return (
+                              <button
+                                key={s.key}
+                                type="button"
+                                className="pj-wt-agent-chip"
+                                title={"回溯对话：" + sTitle}
+                                onClick={() => openSessionInReader(s)}
+                              >
+                                <AgentMark agent={s.agent} variant="icon" size={12} />
+                                <span className="max-w-36 truncate">{sTitle}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="pj-pane-scroll px-1.5 py-1.5">
                       <FileTree
                         entries={commitFileEntries}
                         selectedPath={selectedCommitFile}
                         onSelect={entry => setSelectedCommitFile(entry.path)}
+                        renderActions={entry => (
+                          <OpenWithMenu
+                            iconOnly
+                            targetKind="file"
+                            title={"打开方式：" + entry.path}
+                            onOpen={appId => openFileInApp(appId, entry.path)}
+                          />
+                        )}
                         keyPrefix={`commit:${commitDetail.hash}:`}
                         ariaLabel="提交变更文件树"
                         emptyMessage="此提交没有文件改动。"
@@ -575,6 +652,14 @@ export function GitTab({
                       removed={selectedCommitFileEntry?.removed}
                       title={selectedCommitFile ?? `${commitDetail.shortHash} · Diff`}
                       truncated={commitFileDiff ? commitFileDiff.truncated : commitDetail.truncated}
+                      actions={selectedCommitFile ? (
+                        <OpenWithMenu
+                          targetKind="file"
+                          onOpen={appId => openFileInApp(appId, selectedCommitFile, {
+                            line: firstDiffLine(commitFileDiff ? commitFileDiff.diff : (splitDiffByFile(commitDetail.diff).get(selectedCommitFile.replaceAll("\\", "/")) ?? commitDetail.diff)),
+                          })}
+                        />
+                      ) : undefined}
                     />
                   </div>
                 }
@@ -624,6 +709,14 @@ export function GitTab({
                             selectedPath={selectedFile?.path ?? null}
                             selectedStaged={Boolean(selectedFile?.staged)}
                             onSelect={entry => setSelectedFile({ path: entry.path, staged: Boolean(entry.staged) })}
+                            renderActions={entry => (
+                              <OpenWithMenu
+                                iconOnly
+                                targetKind="file"
+                                title={"打开方式：" + entry.path}
+                                onOpen={appId => openFileInApp(appId, entry.path)}
+                              />
+                            )}
                             keyPrefix={`wt:${group.key}:`}
                             ariaLabel={group.title}
                           />
@@ -672,6 +765,12 @@ export function GitTab({
                   removed={selectedWorkingChange?.removed}
                   title={fileDiff.path}
                   truncated={fileDiff.truncated}
+                  actions={
+                    <OpenWithMenu
+                      targetKind="file"
+                      onOpen={appId => openFileInApp(appId, fileDiff.path, { line: firstDiffLine(fileDiff.diff) })}
+                    />
+                  }
                 />
               ) : (
                 <div className="pj-pane items-center justify-center p-4">
@@ -783,6 +882,12 @@ export function GitTab({
                               >
                                 {"提交树"}
                               </Button>
+                              <OpenWithMenu
+                                iconOnly
+                                targetKind="dir"
+                                title={"打开方式：" + wt.name}
+                                onOpen={appId => openFileInApp(appId, null, { wtId: wt.id })}
+                              />
                               <IconButton
                                 icon={IconFolder}
                                 label={"打开 " + wt.name + " 目录"}

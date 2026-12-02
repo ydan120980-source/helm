@@ -730,9 +730,9 @@ const AccordionTrigger = forwardRef<HTMLButtonElement, AccordionTriggerProps>(
             {...(props as React.ComponentProps<typeof AccordionPrimitive.Trigger>)}
           >
             {/* Label with dual-layer text */}
-            <span className={cn("inline-grid flex-1 text-left", sizeClasses.text)}>
+            <span className={cn("inline-grid min-w-0 flex-1 text-left", sizeClasses.text)}>
               <span
-                className="col-start-1 row-start-1 invisible"
+                className="col-start-1 row-start-1 min-w-0 invisible"
                 style={{ fontVariationSettings: fontWeights.semibold }}
                 aria-hidden="true"
               >
@@ -740,7 +740,7 @@ const AccordionTrigger = forwardRef<HTMLButtonElement, AccordionTriggerProps>(
               </span>
               <span
                 className={cn(
-                  "col-start-1 row-start-1 transition-[color,font-variation-settings] duration-80",
+                  "col-start-1 row-start-1 min-w-0 transition-[color,font-variation-settings] duration-80",
                   isOpen || isActive
                     ? "text-foreground"
                     : "text-muted-foreground"

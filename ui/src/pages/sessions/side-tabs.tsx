@@ -1,8 +1,9 @@
 import { useMemo, useState, type RefObject } from "react";
 import { IconAlertTriangle, IconFolder, IconListDetails, IconListTree, IconTerminal2, IconX } from "@tabler/icons-react";
-import { Button, CopyButton, DiffCount, EmptyState, FileMark, IconButton, Marquee, SearchField, SideRow, TreeChevron, WindowedItem, WindowedList, fileNameTone, useHoverCard, TipCard } from "@ui/kit";
+import { Button, CopyButton, DiffCount, EmptyState, FileMark, IconButton, SearchField, SideRow, TreeChevron, WindowedItem, WindowedList, fileNameTone, useHoverCard, TipCard } from "@ui/kit";
 import { useSessionsHost, type TranscriptItem } from "@ui/data";
 import { FileHistory } from "./file-history";
+import { SessionOpenWith } from "./actions";
 import { byTurn, fileTree, ranCommands, relativePath, turnLabel, turnName, type ChangedFile, type FileNode, type ReaderTurn } from "./turns";
 
 // The right column's lists, in the density of Codex's change tree (owner 2026-11-04, UI-READER-NAV-20261104.md): Codex's files
@@ -82,10 +83,11 @@ export function FailuresTab({ items, turns, turnOf, failures, onGo }: { items: T
 
 const KIND_WORDS: Record<ChangedFile["kind"], string> = { add: "新增", delete: "删除", edit: "修改" };
 /** A changed file: its name in full, wrapped when it must be. The name's colour and the card say what kind of change. */
-function FileRow({ entry, name, below, level, file, onFile, bind }: { entry: ChangedFile; name: string; below?: string; level: number; file: string | null; onFile: (path: string) => void; bind: ReturnType<typeof useHoverCard>["bind"] }) {
+function FileRow({ entry, name, below, level, file, sessionKey, onFile, bind }: { entry: ChangedFile; name: string; below?: string; level: number; file: string | null; sessionKey: string; onFile: (path: string) => void; bind: ReturnType<typeof useHoverCard>["bind"] }) {
   const rows = [{ key: "kind", label: "状态", value: KIND_WORDS[entry.kind] }, { key: "calls", label: "改动", value: entry.calls + " 次" }, { key: "lines", label: "行数", value: <DiffCount added={entry.added} removed={entry.removed} /> }];
   return <SideRow level={level} selected={file === entry.path} onClick={() => onFile(entry.path)} lead={<FileMark path={entry.path} />} aria-label={name + "，" + KIND_WORDS[entry.kind]}
     tail={<DiffCount added={entry.added} removed={entry.removed} />} attributes={{ "data-outline-item": entry.path, "data-file-kind": entry.kind }}
+    actions={<SessionOpenWith sessionKey={sessionKey} enabled targetKind="file" filePath={entry.path} title={"用本机编辑器打开 " + entry.path} />}
     rowProps={bind("file:" + entry.path, <TipCard title={entry.path} rows={rows} />, "left")}
     below={below ? <span className="wrap-anywhere text-muted-foreground" data-file-folder>{below}</span> : undefined}>
     <span className={"block wrap-anywhere " + fileNameTone(entry.kind)} data-file-name>{name}</span>
@@ -93,13 +95,13 @@ function FileRow({ entry, name, below, level, file, onFile, bind }: { entry: Cha
 }
 // A folder tree or one flat list, for this run: flat gives the name the whole row.
 let flatFiles = false;
-function Branch({ nodes, level, folds, file, onFile, bind, positions }: { nodes: FileNode[]; level: number; folds: ReturnType<typeof useFolds<string>>; file: string | null; onFile: (path: string) => void; bind: ReturnType<typeof useHoverCard>["bind"]; positions: Map<FileNode, number> }) {
+function Branch({ nodes, level, folds, file, sessionKey, onFile, bind, positions }: { nodes: FileNode[]; level: number; folds: ReturnType<typeof useFolds<string>>; file: string | null; sessionKey: string; onFile: (path: string) => void; bind: ReturnType<typeof useHoverCard>["bind"]; positions: Map<FileNode, number> }) {
   return <>{nodes.map(node => {
     if (!node.file) { const open = folds.isOpen(node.key); return <WindowedItem key={node.key} index={positions.get(node)!} estimate={32 * (node.count + 1)} pinned={false}><div className="flex min-w-0 flex-col" data-file-dir={node.key}>
-      <SideRow level={level} lead={<TreeChevron open={open} />} expanded={open} onClick={() => folds.toggle(node.key)} title={node.name}><Marquee text={node.name} title={node.name} /></SideRow>
-      {open ? <Branch nodes={node.children} level={level + 1} folds={folds} file={file} onFile={onFile} bind={bind} positions={positions} /> : null}
+      <SideRow level={level} lead={<TreeChevron open={open} />} expanded={open} onClick={() => folds.toggle(node.key)} title={node.name}><span className="block truncate">{node.name}</span></SideRow>
+      {open ? <Branch nodes={node.children} level={level + 1} folds={folds} file={file} sessionKey={sessionKey} onFile={onFile} bind={bind} positions={positions} /> : null}
     </div></WindowedItem>; }
-    return <WindowedItem key={node.key} index={positions.get(node)!} estimate={32} pinned={file === node.file.path}><FileRow entry={node.file} name={node.name} level={level} file={file} onFile={onFile} bind={bind} /></WindowedItem>;
+    return <WindowedItem key={node.key} index={positions.get(node)!} estimate={32} pinned={file === node.file.path}><FileRow entry={node.file} name={node.name} level={level} file={file} sessionKey={sessionKey} onFile={onFile} bind={bind} /></WindowedItem>;
   })}</>;
 }
 /** The files the session changed, after Codex's change tree: its workspace, a filter, all changes, then the folders. */
@@ -112,7 +114,7 @@ export function FilesTab({ files, file, onFile, onAll, cwd, project, sessionKey,
   const chosen = file ? files.find(entry => entry.path === file) ?? null : null, open = folds.isOpen(":root"), [flat, setFlat] = useState(flatFiles);
   if (!files.length) return <EmptyState message="这次会话没有通过编辑工具改文件。" />;
   return <section className="flex min-h-full min-w-0 flex-col gap-2" data-reader-side-list="files">
-    {project ? <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 rounded-xl bg-muted px-3 text-caption text-foreground" title={cwd ?? project} data-files-workspace><IconFolder size={16} className="shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate">{project}</span></div> : null}
+    {project ? <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 rounded-xl bg-muted px-3 text-caption text-foreground" title={cwd ?? project} data-files-workspace><IconFolder size={16} className="shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate">{project}</span>{cwd ? <SessionOpenWith sessionKey={sessionKey} enabled targetKind="dir" title={"用本机编辑器打开项目目录：" + cwd} /> : null}</div> : null}
     <div className="flex shrink-0 items-center gap-1">
       <div className="min-w-0 flex-1"><SearchField value={query} onChange={value => setQuery(value.slice(0, 120))} maxLength={120} placeholder="筛选文件…" aria-label="筛选文件" variant="filled" /></div>
       <span data-files-layout data-flat={flat || undefined}><IconButton icon={flat ? IconListTree : IconListDetails} label={flat ? "按文件夹显示" : "平铺显示"} onClick={() => { flatFiles = !flat; setFlat(!flat); }} /></span>
@@ -120,7 +122,7 @@ export function FilesTab({ files, file, onFile, onAll, cwd, project, sessionKey,
     <div className="flex min-w-0 flex-1 flex-col">
       <SideRow lead={<IconListDetails size={16} className="text-muted-foreground" aria-hidden />} selected={!file} onClick={onAll} tail={<DiffCount added={added} removed={removed} />} attributes={{ "data-files-all": "" }}><span className="font-medium">{"所有更改"}</span></SideRow>
       <SideRow lead={<TreeChevron open={open} />} expanded={open} onClick={() => folds.toggle(":root")} tail={files.length} attributes={{ "data-files-root": "" }}>{"已更改的文件"}</SideRow>
-      <WindowedList root={scrollRoot} enabled={shown.length > 40}>{open ? flat ? shown.slice(0, ROWS).map((entry, index) => { const parts = relativePath(entry.path, cwd).split("/"); return <WindowedItem key={entry.path} index={index} estimate={52} pinned={file === entry.path}><FileRow entry={entry} name={parts[parts.length - 1]} below={parts.slice(0, -1).join("/")} level={0} file={file} onFile={onFile} bind={bind} /></WindowedItem>; }) : <Branch nodes={tree} level={1} folds={folds} file={file} onFile={onFile} bind={bind} positions={positions} /> : null}</WindowedList>
+      <WindowedList root={scrollRoot} enabled={shown.length > 40}>{open ? flat ? shown.slice(0, ROWS).map((entry, index) => { const parts = relativePath(entry.path, cwd).split("/"); return <WindowedItem key={entry.path} index={index} estimate={52} pinned={file === entry.path}><FileRow entry={entry} name={parts[parts.length - 1]} below={parts.slice(0, -1).join("/")} level={0} file={file} sessionKey={sessionKey} onFile={onFile} bind={bind} /></WindowedItem>; }) : <Branch nodes={tree} level={1} folds={folds} file={file} sessionKey={sessionKey} onFile={onFile} bind={bind} positions={positions} /> : null}</WindowedList>
       {!shown.length ? <span className="px-2 py-1 text-caption text-muted-foreground">{"没有匹配的文件"}</span> : null}
       {shown.length > ROWS ? <span className="px-2 py-1 text-caption text-muted-foreground">{"只列出前 " + ROWS + " 个"}</span> : null}
     </div>

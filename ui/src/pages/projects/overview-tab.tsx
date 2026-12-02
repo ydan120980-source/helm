@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { IconCheck, IconFileText, IconFolder, IconRefresh } from "@tabler/icons-react";
-import { Banner, Button, CopyButton, EmptyState, FileMark, Marquee, Markdown, SearchField, SideRow, SplitPane, StackBar, SubTabs, TreeChevron, type ChartTone } from "@ui/kit";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconCheck, IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
+import { Banner, Button, CodeBlock, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SideRow, SplitPane, StackBar, SubTabs, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
 import { getProjectBridge, projectErrorMessage, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectOverview, type ProjectStackItem } from "@ui/data";
 
 type OverviewSubTab = "docs" | "stack" | "plans";
@@ -30,16 +30,38 @@ const DOC_CATEGORY_LABELS: Record<string, string> = {
   doc: "文档",
 };
 
+function resolveDocRelativePath(baseDocPath: string | null, href: string): string | null {
+  const cleanHref = href.split(/[?#]/)[0]?.trim().replaceAll("\\", "/") ?? "";
+  if (!cleanHref) return null;
+  const baseDir = baseDocPath?.includes("/") ? baseDocPath.slice(0, baseDocPath.lastIndexOf("/")) : "";
+  const combined = cleanHref.startsWith("/") ? cleanHref.slice(1) : (baseDir ? `${baseDir}/${cleanHref}` : cleanHref);
+  const stack: string[] = [];
+  for (const seg of combined.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length ? stack.join("/") : null;
+}
+
 function TreeItem({
   node,
   level,
   expanded,
   onToggle,
+  onSelectFile,
+  onOpenFileWith,
 }: {
   node: ProjectDirNode;
   level: number;
   expanded: Set<string>;
   onToggle: (path: string) => void;
+  onSelectFile: (path: string) => void;
+  onOpenFileWith: (appId: string, path: string) => void;
 }) {
   const isDir = node.kind === "dir";
   const isOpen = expanded.has(node.path);
@@ -48,7 +70,7 @@ function TreeItem({
       <SideRow
         level={level}
         expanded={isDir ? isOpen : undefined}
-        onClick={isDir ? () => onToggle(node.path) : undefined}
+        onClick={isDir ? () => onToggle(node.path) : () => onSelectFile(node.path)}
         lead={
           isDir ? (
             <span className="flex items-center gap-1">
@@ -60,6 +82,7 @@ function TreeItem({
           )
         }
         tail={isDir && typeof node.fileCount === "number" ? String(node.fileCount) : undefined}
+        actions={!isDir ? <OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + node.name} onOpen={appId => onOpenFileWith(appId, node.path)} /> : undefined}
         title={node.path}
       >
         <Marquee text={node.name} />
@@ -72,6 +95,8 @@ function TreeItem({
               level={level + 1}
               expanded={expanded}
               onToggle={onToggle}
+              onSelectFile={onSelectFile}
+              onOpenFileWith={onOpenFileWith}
             />
           ))
         : null}
@@ -102,12 +127,27 @@ export function OverviewTab({
   const [docContent, setDocContent] = useState<ProjectDocContent | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState("");
+  const [docFindOpen, setDocFindOpen] = useState(false);
+  const [docFindQuery, setDocFindQuery] = useState("");
+  const [docFindIdx, setDocFindIdx] = useState(0);
+  const [docFindCount, setDocFindCount] = useState(0);
+  const [tocOpen, setTocOpen] = useState(false);
+  const docScrollRef = useRef<HTMLDivElement>(null);
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<ProjectDocContent | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
 
   useEffect(() => {
     setSelectedDocPath(null);
     setDocContent(null);
     setDocError("");
     setDocQuery("");
+    setDocFindOpen(false);
+    setDocFindQuery("");
+    setPreviewPath(null);
+    setPreviewFile(null);
+    setPreviewError("");
     setSubTab("docs");
   }, [project.id]);
 
@@ -179,6 +219,115 @@ export function OverviewTab({
     setSubTab("docs");
   };
 
+  const openFileWith = useCallback(async (appId: string, relPath: string) => {
+    if (!bridge?.openWith) {
+      if (appId === "explorer") void bridge?.openFolder(project.id);
+      else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
+      return;
+    }
+    const reply = await bridge.openWith(project.id, appId, { relPath });
+    if (!reply.ok) {
+      toast.show(projectErrorMessage(reply.error, "无法使用该方式打开文件"), { tone: "warn" });
+    }
+  }, [bridge, project.id]);
+
+  const openTreeFile = useCallback((relPath: string) => {
+    if (/\.(md|mdx|txt)$/i.test(relPath)) {
+      setSelectedDocPath(relPath);
+      setSubTab("docs");
+      return;
+    }
+    if (!bridge?.readFile) {
+      toast.show("当前预览环境暂不支持代码预览", { tone: "warn" });
+      return;
+    }
+    setPreviewPath(relPath);
+    setPreviewFile(null);
+    setPreviewError("");
+    setPreviewLoading(true);
+    void bridge.readFile(project.id, relPath).then(reply => {
+      setPreviewLoading(false);
+      if (reply.ok) setPreviewFile(reply.file);
+      else setPreviewError(reply.error === "PROJECT_BINARY_FILE" ? "这是二进制文件，请直接通过外部程序打开。" : projectErrorMessage(reply.error));
+    });
+  }, [bridge, project.id]);
+
+  const copyCode = useCallback(async (text: string) => {
+    if (window.usageBridge?.copyText) {
+      await window.usageBridge.copyText(text);
+      toast.show("已复制代码");
+      return true;
+    }
+    return false;
+  }, []);
+
+  const resolveLocalImage = useCallback(async (src: string): Promise<string | null> => {
+    if (!bridge?.readImage) return null;
+    const reply = await bridge.readImage(project.id, selectedDocPath, src);
+    return reply.ok ? reply.image.dataUrl : null;
+  }, [bridge, project.id, selectedDocPath]);
+
+  const handleRelativeLink = useCallback((href: string) => {
+    const resolved = resolveDocRelativePath(selectedDocPath, href);
+    if (!resolved) return;
+    if (/\.(md|mdx|txt)$/i.test(resolved)) {
+      setSelectedDocPath(resolved);
+    } else {
+      openTreeFile(resolved);
+    }
+  }, [selectedDocPath, openTreeFile]);
+
+  const openExternalLink = useCallback((url: string) => {
+    void bridge?.openUrl(url);
+  }, [bridge]);
+
+  const docHeadings = useMemo(
+    () => (docContent?.content ? extractMarkdownHeadings(docContent.content) : []),
+    [docContent?.content],
+  );
+
+  const findNeedle = docFindOpen ? docFindQuery.trim().toLowerCase() : "";
+  useEffect(() => {
+    if (!findNeedle || !docScrollRef.current) {
+      setDocFindCount(0);
+      setDocFindIdx(0);
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const marks = docScrollRef.current?.querySelectorAll<HTMLElement>("[data-find-mark]");
+      const count = marks?.length ?? 0;
+      setDocFindCount(count);
+      setDocFindIdx(0);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [findNeedle, docContent?.path]);
+
+  useEffect(() => {
+    const container = docScrollRef.current;
+    if (!container) return;
+    const marks = container.querySelectorAll<HTMLElement>("[data-find-mark]");
+    if (!findNeedle || !marks.length) {
+      marks.forEach(el => el.removeAttribute("data-find-current"));
+      return;
+    }
+    const active = Math.max(0, Math.min(docFindIdx, marks.length - 1));
+    marks.forEach((el, i) => {
+      if (i === active) el.setAttribute("data-find-current", "true");
+      else el.removeAttribute("data-find-current");
+    });
+    marks[active]?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [findNeedle, docContent?.path, docFindIdx, docFindCount]);
+
+  const jumpDocFind = (delta: number) => {
+    if (!docFindCount) return;
+    setDocFindIdx(prev => (prev + delta + docFindCount) % docFindCount);
+  };
+
+  const jumpHeading = (id: string) => {
+    const el = docScrollRef.current?.querySelector<HTMLElement>(`[id="${id}"]`);
+    el?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+
   if (error) {
     return (
       <div className="pj-pane-scroll p-4" data-project-overview={project.id}>
@@ -234,8 +383,8 @@ export function OverviewTab({
               {overview.totalFiles.toLocaleString() + " 个文件"}
             </span>
             <span aria-hidden="true" className="text-muted-foreground">·</span>
-            <code className="min-w-0 max-w-md rounded-lg bg-surface-1 px-2 py-0.5 font-mono text-micro text-muted-foreground" title={overview.root}>
-              <Marquee text={overview.root} />
+            <code className="min-w-0 max-w-md truncate rounded-lg bg-surface-1 px-2 py-0.5 font-mono text-micro text-muted-foreground" title={overview.root}>
+              {overview.root}
             </code>
             <CopyButton
               label="复制路径"
@@ -355,26 +504,100 @@ export function OverviewTab({
                       <IconFileText size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                       <Marquee text={docContent?.path ?? selectedDocPath ?? "Markdown 文档"} className="min-w-0 flex-1" />
                     </span>
-                    {docContent ? (
-                      <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
-                        {Math.max(1, Math.round(docContent.sizeBytes / 1024)) + " KB"}
-                        {docContent.truncated ? " · 已截断至 512 KB" : ""}
-                      </span>
-                    ) : null}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {docContent ? (
+                        <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                          {Math.max(1, Math.round(docContent.sizeBytes / 1024)) + " KB"}
+                          {docContent.truncated ? " · 已截断至 512 KB" : ""}
+                        </span>
+                      ) : null}
+                      {docContent ? (
+                        <IconButton
+                          icon={IconSearch}
+                          size="compact"
+                          label={docFindOpen ? "关闭文内搜索" : "在文档中查找"}
+                          onClick={() => {
+                            setDocFindOpen(open => !open);
+                            if (docFindOpen) setDocFindQuery("");
+                          }}
+                        />
+                      ) : null}
+                      {docHeadings.length > 1 ? (
+                        <Button
+                          variant={tocOpen ? "primary" : "ghost"}
+                          size="compact"
+                          leadingIcon={IconListTree}
+                          onClick={() => setTocOpen(open => !open)}
+                        >
+                          {"目录"}
+                        </Button>
+                      ) : null}
+                      {selectedDocPath ? (
+                        <OpenWithMenu
+                          targetKind="file"
+                          onOpen={appId => openFileWith(appId, selectedDocPath)}
+                        />
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="pj-pane-scroll p-4">
-                    {docLoading ? (
-                      <EmptyState message="正在读取文档…" />
-                    ) : docError ? (
-                      <Banner tone="error">{docError}</Banner>
-                    ) : docContent ? (
-                      <Markdown
-                        text={docContent.content}
-                        onLink={url => void bridge?.openUrl(url)}
-                      />
-                    ) : (
-                      <EmptyState message="从左侧选择一篇 README 或计划文档开始阅读。" />
-                    )}
+                  {docFindOpen ? (
+                    <div className="pj-pane-bar flex items-center gap-2" data-doc-find-bar>
+                      <div className="min-w-0 flex-1">
+                        <SearchField
+                          value={docFindQuery}
+                          onChange={setDocFindQuery}
+                          placeholder="在当前文档中查找关键词…"
+                          variant="filled"
+                          aria-label="在当前文档中查找"
+                        />
+                      </div>
+                      <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                        {findNeedle ? (docFindCount ? `${docFindIdx + 1} / ${docFindCount}` : "无匹配") : ""}
+                      </span>
+                      <IconButton icon={IconChevronUp} size="compact" label="上一个匹配" disabled={!docFindCount} onClick={() => jumpDocFind(-1)} />
+                      <IconButton icon={IconChevronDown} size="compact" label="下一个匹配" disabled={!docFindCount} onClick={() => jumpDocFind(1)} />
+                      <IconButton icon={IconX} size="compact" label="关闭查找" onClick={() => { setDocFindOpen(false); setDocFindQuery(""); }} />
+                    </div>
+                  ) : null}
+                  <div className="flex min-h-0 flex-1 overflow-hidden">
+                    <div ref={docScrollRef} className="pj-pane-scroll min-w-0 flex-1 p-4">
+                      {docLoading ? (
+                        <EmptyState message="正在读取文档…" />
+                      ) : docError ? (
+                        <Banner tone="error">{docError}</Banner>
+                      ) : docContent ? (
+                        <Markdown
+                          text={docContent.content}
+                          query={findNeedle}
+                          allowRemoteImages
+                          resolveLocalImage={resolveLocalImage}
+                          localImageKey={`${project.id}:${docContent.path}`}
+                          headingIds={tocOpen}
+                          onCopyCode={copyCode}
+                          onRelativeLink={handleRelativeLink}
+                          onLink={openExternalLink}
+                        />
+                      ) : (
+                        <EmptyState message="从左侧选择一篇 README 或计划文档开始阅读。" />
+                      )}
+                    </div>
+                    {tocOpen && docHeadings.length > 1 ? (
+                      <aside className="flex w-52 shrink-0 flex-col border-l border-border bg-surface-1" aria-label="文档目录大纲" data-doc-toc>
+                        <div className="px-3 py-2 text-micro font-semibold text-muted-foreground">{"目录大纲"}</div>
+                        <div className="pj-pane-scroll flex flex-col gap-0.5 px-1.5 pb-3">
+                          {docHeadings.map(h => (
+                            <SideRow
+                              key={h.id}
+                              level={Math.max(0, Math.min(3, h.level - 1))}
+                              onClick={() => jumpHeading(h.id)}
+                              title={h.text}
+                            >
+                              <Marquee text={h.text} />
+                            </SideRow>
+                          ))}
+                        </div>
+                      </aside>
+                    ) : null}
                   </div>
                 </div>
               }
@@ -447,6 +670,8 @@ export function OverviewTab({
                         level={0}
                         expanded={expandedDirs}
                         onToggle={toggleDir}
+                        onSelectFile={openTreeFile}
+                        onOpenFileWith={openFileWith}
                       />
                     ))
                   ) : (
@@ -482,6 +707,7 @@ export function OverviewTab({
                           onClick={() => openMarkdownDoc(plan.path)}
                           lead={<FileMark path={plan.path} size={14} />}
                           tail={DOC_CATEGORY_LABELS[plan.category] ?? plan.category}
+                          actions={<OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + plan.name} onOpen={appId => openFileWith(appId, plan.path)} />}
                           title={plan.path}
                         >
                           <Marquee text={plan.path} />
@@ -534,6 +760,7 @@ export function OverviewTab({
                           onClick={() => openMarkdownDoc(res.path)}
                           lead={<FileMark path={res.path} size={14} />}
                           below={<Marquee text={res.path} className="font-mono text-micro text-muted-foreground" />}
+                          actions={<OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + res.name} onOpen={appId => openFileWith(appId, res.path)} />}
                           title={res.path}
                         >
                           <Marquee text={res.name} />
@@ -547,6 +774,39 @@ export function OverviewTab({
           />
         ) : null}
       </div>
+      <Sheet
+        open={Boolean(previewPath)}
+        onOpenChange={open => { if (!open) setPreviewPath(null); }}
+        size="lg"
+        scrollable
+        title={previewFile?.name ?? previewPath?.split("/").pop() ?? "文件预览"}
+        subtitle={previewPath ?? undefined}
+        footer={previewPath ? (
+          <div className="flex w-full items-center justify-between gap-2">
+            {previewFile ? (
+              <CopyButton
+                size="compact"
+                label="复制内容"
+                onCopy={() => copyCode(previewFile.content)}
+              />
+            ) : <span />}
+            <OpenWithMenu targetKind="file" onOpen={appId => openFileWith(appId, previewPath)} />
+          </div>
+        ) : undefined}
+      >
+        {previewLoading ? (
+          <EmptyState message="正在读取文件内容…" />
+        ) : previewError ? (
+          <Banner tone="warn">{previewError}</Banner>
+        ) : previewFile ? (
+          <div className="flex flex-col gap-2">
+            {previewFile.truncated ? (
+              <span className="text-micro text-muted-foreground">{"文件较大，当前仅预览前 256 KB，完整查看请点击右下角外部编辑器打开。"}</span>
+            ) : null}
+            <CodeBlock text={previewFile.content} aria-label={previewFile.path} />
+          </div>
+        ) : null}
+      </Sheet>
     </div>
   );
 }

@@ -67,7 +67,7 @@ export function Figure({ text, unit, size, unknown = "未知", animated = true }
 /** A value that opens something: it reads exactly like the text around it (size, weight, colour, no padding), underlines on hover. */
 export function ValueButton({ onClick, children, "aria-label": label }: { onClick: () => void; children: ReactNode; "aria-label"?: string }) {
   return <button type="button" aria-label={label} onClick={onClick} data-value-button
-    className="inline-flex cursor-pointer items-baseline gap-1 rounded-lg text-inherit underline-offset-4 outline-none hover:underline hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring">
+    className="inline-flex max-w-full min-w-0 cursor-pointer items-baseline gap-1 rounded-lg text-inherit underline-offset-4 outline-none hover:underline hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring">
     {children}
   </button>;
 }
@@ -77,12 +77,18 @@ const dots: Record<string, string> = {
   gemini: "bg-agent-gemini", cursor: "bg-agent-cursor", zcode: "bg-agent-zcode", deepseek: "bg-agent-deepseek", antigravity: "bg-agent-antigravity",
   copilot: "bg-agent-copilot", cline: "bg-agent-cline", pi: "bg-agent-pi", "continue": "bg-agent-continue", kilo: "bg-agent-kilo", qwen: "bg-agent-qwen", kimi: "bg-agent-kimi", qoder: "bg-agent-qoder",
 };
-const marks = { 16: "h-4 w-4 min-w-4 max-w-none", 20: "h-5 w-5 min-w-5 max-w-none", 24: "h-6 w-6 min-w-6 max-w-none" };
+const marks = {
+  12: "h-3 w-3 min-w-3 max-w-none",
+  14: "h-3.5 w-3.5 min-w-3.5 max-w-none",
+  16: "h-4 w-4 min-w-4 max-w-none",
+  20: "h-5 w-5 min-w-5 max-w-none",
+  24: "h-6 w-6 min-w-6 max-w-none",
+};
 type CatalogWindow = Window & {
   __HELM_ASSET_BASE__?: string;
   agentCatalog?: { agents: Record<string, { name: string; icon: string }>; markTone?: Record<string, string> };
 };
-export function AgentMark({ agent, variant, size = 20 }: { agent: string; variant: "icon" | "dot"; size?: 16 | 20 | 24 }) {
+export function AgentMark({ agent, variant, size = 20 }: { agent: string; variant: "icon" | "dot"; size?: 12 | 14 | 16 | 20 | 24 }) {
   const win = window as CatalogWindow;
   const catalog = win.agentCatalog;
   const meta = catalog?.agents[agent];

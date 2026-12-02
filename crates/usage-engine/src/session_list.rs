@@ -125,6 +125,14 @@ pub struct SessionRow {
     pub perf: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_stats: Vec<SessionModelStat>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_subagent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_role: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -340,6 +348,13 @@ pub(crate) fn select_row(
         .collect::<Result<_, _>>()?;
     let perf = select_perf(&raw["perf"]);
     let model_stats = select_model_stats(&raw["modelStats"])?;
+    let parent_key = raw["parentKey"]
+        .as_str()
+        .filter(|pk| valid_key(pk) && *pk != key)
+        .map(str::to_owned);
+    let parent_id = text(&raw["parentId"], 200).map(str::to_owned);
+    let subagent_role = text(&raw["subagentRole"], 120).map(str::to_owned);
+    let is_subagent = raw["isSubagent"].as_bool() == Some(true) || parent_key.is_some();
     Ok(SessionRow {
         key: key.to_owned(),
         agent: agent.to_owned(),
@@ -355,6 +370,10 @@ pub(crate) fn select_row(
         days,
         perf,
         model_stats,
+        is_subagent,
+        parent_key,
+        parent_id,
+        subagent_role,
     })
 }
 

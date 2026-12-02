@@ -15,17 +15,19 @@
   const header=contract.selectSessions({...source,sessions:[]},catalog),one=contract.createSelector(catalog),strings=[],arrays=[],usage=[],rows=[],days=[],seen=new Map(),arrayIds=new Map(),usageIds=new Map(),agents=new Set(Object.keys(header.unattributed));
   const string=value=>{if(value===null)return -1;if(!seen.has(value)){seen.set(value,strings.length);strings.push(value);}return seen.get(value);};
   const array=value=>{const signature=JSON.stringify(value);if(!arrayIds.has(signature)){arrayIds.set(signature,arrays.length);arrays.push(value.map(string));}return arrayIds.get(signature);};
-  const dayPerf=[],rowPerf=[],rowModelStats=[];
+  const dayPerf=[],rowPerf=[],rowModelStats=[],rowSubagents=[];
   for(const raw of source.sessions){if(rows.length>=50000)invalid();const rowIndex=rows.length,s=one(raw);agents.add(s.agent);const begin=days.length;
    for(const d of s.days){const signature=JSON.stringify(d.knownUsage);if(!usageIds.has(signature)){usageIds.set(signature,usage.length);usage.push(d.knownUsage);}if(d.perf&&Object.keys(d.perf).length>0)dayPerf.push([days.length,d.perf]);days.push([string(d.date),...fields.map(key=>d[key]),usageIds.get(signature)]);}
    if(s.perf&&Object.keys(s.perf).length>0)rowPerf.push([rowIndex,s.perf]);
    if(s.modelStats&&s.modelStats.length>0)rowModelStats.push([rowIndex,s.modelStats]);
+   if(s.isSubagent||s.parentKey||s.parentId||s.subagentRole)rowSubagents.push([rowIndex,string(s.parentKey??null),string(s.parentId??null),string(s.subagentRole??null)]);
    rows.push([string(s.key),string(s.agent),array(s.entries),array(s.models),string(s.start),string(s.end),string(s.id),string(s.cwd),string(s.title),string(s.project),s.resumable,begin,days.length-begin]);
   }
   delete header.sessions;const frame={schemaVersion:'SessionListWireV1',header,agents:[...agents],strings,arrays,usage,rows,days};
   if(dayPerf.length>0)frame.dayPerf=dayPerf;
   if(rowPerf.length>0)frame.rowPerf=rowPerf;
   if(rowModelStats.length>0)frame.rowModelStats=rowModelStats;
+  if(rowSubagents.length>0)frame.rowSubagents=rowSubagents;
   return {schemaVersion:'SessionListBytesV1',sessionBytes:new TextEncoder().encode(JSON.stringify(frame)).buffer};
  }
  function* decode(wire){
@@ -48,6 +50,15 @@
   const dayPerfMap=decodePairs(frame.dayPerf,frame.days.length,false),rowPerfMap=decodePairs(frame.rowPerf,frame.rows.length,false),rowModelStatsMap=decodePairs(frame.rowModelStats,frame.rows.length,true);
   const catalog=Object.fromEntries(frame.agents.map(agent=>[agent,{}])),header=contract.selectSessions({...frame.header,sessions:[]},catalog),selectedArrays=new Map(),usageMaps=new Map();
   const string=index=>{if(index===-1)return null;if(!Number.isSafeInteger(index)||index<0||index>=frame.strings.length||typeof frame.strings[index]!=='string')invalid();return frame.strings[index];};
+  const rowSubagentsMap=new Map();
+  if(frame.rowSubagents!==undefined){
+   if(!Array.isArray(frame.rowSubagents)||frame.rowSubagents.length>frame.rows.length)invalid();
+   for(const tuple of frame.rowSubagents){
+    if(!Array.isArray(tuple)||tuple.length!==4)invalid();
+    const idx=tuple[0];if(!Number.isSafeInteger(idx)||idx<0||idx>=frame.rows.length||rowSubagentsMap.has(idx))invalid();
+    rowSubagentsMap.set(idx,[string(tuple[1]),string(tuple[2]),string(tuple[3])]);
+   }
+  }
   const one=contract.createSelector(catalog,(index,select)=>{
     // An entry and a model can refer to the same dictionary index. Apply the
     // field's own whitelist once, then share only the immutable selected value.
@@ -66,6 +77,7 @@
    const rawRow={key:string(row[0]),agent:string(row[1]),entries:row[2],models:row[3],start:string(row[4]),end:string(row[5]),id:string(row[6]),cwd:string(row[7]),title:string(row[8]),project:string(row[9]),resumable:row[10],days:[]};
    if(rowPerfMap.has(index)){rawRow.perf=rowPerfMap.get(index);rowPerfMap.delete(index);}
    if(rowModelStatsMap.has(index)){rawRow.modelStats=rowModelStatsMap.get(index);rowModelStatsMap.delete(index);}
+   if(rowSubagentsMap.has(index)){const [pk,pid,role]=rowSubagentsMap.get(index);rawRow.isSubagent=true;if(pk!==null)rawRow.parentKey=pk;if(pid!==null)rawRow.parentId=pid;if(role!==null)rawRow.subagentRole=role;rowSubagentsMap.delete(index);}
    const s=one(rawRow);
    for(let at=cursor;at<cursor+row[12];at++){
     const d=frame.days[at];if(!Array.isArray(d)||d.length!==fields.length+2||!Number.isSafeInteger(d.at(-1))||d.at(-1)<0||d.at(-1)>=frame.usage.length)invalid();

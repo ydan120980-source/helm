@@ -78,6 +78,22 @@ export interface ProjectDocContent {
   sizeBytes: number;
 }
 
+export interface ProjectImageData {
+  path: string;
+  mime: string;
+  dataUrl: string;
+  sizeBytes: number;
+}
+
+export interface OpenWithApp {
+  id: string;
+  label: string;
+  category: "ide" | "editor" | "tool" | "system";
+  supportsFile: boolean;
+  supportsDir: boolean;
+  supportsLine: boolean;
+}
+
 export interface GitWorktreeInfo {
   id: string;
   path: string;
@@ -370,6 +386,10 @@ export interface ProjectBridge {
   remove(projectId: string): Promise<ProjectListReply>;
   overview(projectId: string): Promise<{ ok: true; overview: ProjectOverview } | { ok: false; error: string }>;
   readDoc(projectId: string, relPath: string): Promise<{ ok: true; doc: ProjectDocContent } | { ok: false; error: string }>;
+  readFile?(projectId: string, relPath: string, worktreeId?: string | null): Promise<{ ok: true; file: ProjectDocContent } | { ok: false; error: string }>;
+  readImage?(projectId: string, docRelPath: string | null, imgSrc: string, worktreeId?: string | null): Promise<{ ok: true; image: ProjectImageData } | { ok: false; error: string }>;
+  openWithApps?(): Promise<{ ok: boolean; apps: OpenWithApp[] }>;
+  openWith?(projectId: string, appId: string, options?: { relPath?: string | null; worktreeId?: string | null; line?: number | null }): Promise<{ ok: boolean; error?: string }>;
   gitState(projectId: string, options?: { worktreeId?: string | null; branch?: string | null; query?: string | null; limit?: number }): Promise<{ ok: true; git: GitState } | { ok: false; error: string }>;
   gitCommit(projectId: string, hash: string, worktreeId?: string | null): Promise<{ ok: true; detail: GitCommitDetail } | { ok: false; error: string }>;
   gitDiff(projectId: string, filePath: string, options?: { worktreeId?: string | null; staged?: boolean; commit?: string | null }): Promise<{ ok: true; diff: GitFileDiff } | { ok: false; error: string }>;

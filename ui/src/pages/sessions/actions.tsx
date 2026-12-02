@@ -1,7 +1,66 @@
 import { useRef, useState } from "react";
 import { IconCopy, IconFolder, IconInfoCircle, IconMessages } from "@tabler/icons-react";
-import { Button, CopyButton, IconButton } from "@ui/kit";
+import { Button, CopyButton, IconButton, OpenWithMenu } from "@ui/kit";
 import type { SessionRow } from "@ui/data";
+
+/** Opens a session workspace directory or changed file in a detected local editor/IDE/Explorer. */
+export async function openSessionWith(
+  sessionKey: string,
+  appId: string,
+  options?: { filePath?: string | null; line?: number | null; kind?: "row" | "project" | "inspector" },
+): Promise<void> {
+  if (!sessionKey) return;
+  const bridge = window.usageBridge;
+  if (bridge?.openWith) {
+    try {
+      const reply = await bridge.openWith(sessionKey, appId, {
+        filePath: options?.filePath ?? null,
+        line: options?.line ?? null,
+      });
+      if (reply && !reply.ok) {
+        window.appShell?.toast("无法使用所选程序打开目标路径。");
+      }
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      window.appShell?.toast(message.includes("NOT_FOUND") ? "目标文件或目录已不存在。" : "无法使用所选程序打开目标路径。");
+      return;
+    }
+  }
+  if (!options?.filePath && window.sessionsHost?.openFolder) {
+    await window.sessionsHost.openFolder(sessionKey, options?.kind ?? "row");
+  }
+}
+
+export function SessionOpenWith({
+  sessionKey,
+  enabled,
+  targetKind = "dir",
+  filePath,
+  line,
+  iconOnly = true,
+  kind = "row",
+  title,
+}: {
+  sessionKey?: string;
+  enabled: boolean;
+  targetKind?: "file" | "dir";
+  filePath?: string | null;
+  line?: number | null;
+  iconOnly?: boolean;
+  kind?: "row" | "project" | "inspector";
+  title?: string;
+}) {
+  return (
+    <OpenWithMenu
+      targetKind={targetKind}
+      iconOnly={iconOnly}
+      disabled={!enabled || !sessionKey}
+      title={title ?? (targetKind === "dir" ? "用本机编辑器打开目录" : "用本机编辑器打开文件")}
+      onOpen={appId => openSessionWith(sessionKey ?? "", appId, { filePath, line, kind })}
+    />
+  );
+}
 
 // Opens a session's or project's working directory in Explorer through the host (one request at a time).
 export function FolderAction({ sessionKey, enabled, kind = "row", title }: { sessionKey?: string; enabled: boolean; kind?: "row" | "project" | "inspector"; title: string }) {

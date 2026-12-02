@@ -16,8 +16,10 @@ export type SessionDuration = { unit: "s" | "m"; value: number } | { unit: "h"; 
 export interface SessionModelDetail { key: string; provider: string; model: string; rawModel: string; tokens: string; records: string; output: string | null; cacheRate: string | null; estimate: SessionEstimate; perf: PerfView | null }
 export interface SessionInspector extends SessionView { parts: SessionBreakdown; rate: NullableNumber; totals: SessionTotals; perf?: PerfView | null; modelDetails?: SessionModelDetail[]; project: string; metadata: string; coverageText: string; rateText: string | null; rangeLabel: string; partsRows: { key: string; label: string; note: string; part: SessionPart; text: string }[]; days: (SessionDay & { tokens: string; estimate: SessionEstimate })[] }
 export interface SessionsSummaryView { list: SessionGroup[]; sessions: number; cost: NullableNumber; upper: NullableNumber; total: number; label: string; start: string; end: string; missing: number; coverage: NullableNumber; tokens: string; agent: string; estimate: SessionEstimate }
+export interface SessionParentRef { key: string | null; id: string | null; name: string; session: SessionRow | null }
 export interface SessionsViewModel {
  sessionName(session: Session): string | null; pinned(session: Session): boolean; collections(): { name: string; count: number }[];
+ parentOf(session: Session): SessionParentRef | null; childrenOf(sessionKey: string): SessionRow[];
  demoList(): SessionList; within(session: Session, start: string, end: string): SessionTotals | null; format(time: string, withDate: boolean): string; span(session: Session): string;
  durationParts(ms: number): SessionDuration; durationText(start: string | null, end: string | null): string; durationBadge(start: string | null, end: string | null): string;
  breakdown(session: Session): SessionBreakdown; cacheRate(parts: SessionBreakdown): NullableNumber; tokenTip(session: SessionRow): string; groups(): SessionGroup[]; groupFor(key: string): SessionGroup | null;

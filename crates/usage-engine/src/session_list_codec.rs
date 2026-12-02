@@ -81,7 +81,8 @@ pub fn pack_iterable<Row: Borrow<Value>>(
     let header = session_list::select_header(source, catalog)?;
     let mut agents: IndexSet<String> = header.unattributed.keys().cloned().collect();
     let mut dictionary = Dictionaries::default();
-    let (mut rows, mut days, mut day_perf, mut row_perf, mut row_model_stats) = (
+    let (mut rows, mut days, mut day_perf, mut row_perf, mut row_model_stats, mut row_subagents) = (
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -115,6 +116,14 @@ pub fn pack_iterable<Row: Borrow<Value>>(
         if !row.model_stats.is_empty() {
             let stats = serde_json::to_value(row.model_stats).map_err(|_| InvalidSessionList)?;
             row_model_stats.push(json!([row_index, stats]));
+        }
+        if row.is_subagent || row.parent_key.is_some() || row.parent_id.is_some() || row.subagent_role.is_some() {
+            row_subagents.push(json!([
+                row_index,
+                dictionary.string(row.parent_key),
+                dictionary.string(row.parent_id),
+                dictionary.string(row.subagent_role),
+            ]));
         }
         rows.push(json!([
             dictionary.string(Some(row.key)),
@@ -168,6 +177,9 @@ pub fn pack_iterable<Row: Borrow<Value>>(
     if !row_model_stats.is_empty() {
         frame_map.insert("rowModelStats".to_owned(), Value::Array(row_model_stats));
     }
+    if !row_subagents.is_empty() {
+        frame_map.insert("rowSubagents".to_owned(), Value::Array(row_subagents));
+    }
     let frame = Value::Object(frame_map);
     Ok(SessionListBytes {
         schema_version: BYTE_SCHEMA,
@@ -192,6 +204,8 @@ struct Frame {
     row_perf: Option<Value>,
     #[serde(default)]
     row_model_stats: Option<Value>,
+    #[serde(default)]
+    row_subagents: Option<Value>,
 }
 
 fn index(value: &Value) -> Option<usize> {
@@ -286,6 +300,37 @@ fn decode_model_stats_pairs(
     Ok(map)
 }
 
+fn decode_subagent_tuples(
+    raw: Option<Value>,
+    limit: usize,
+    strings: &[Value],
+) -> Result<std::collections::HashMap<usize, (Value, Value, Value)>, InvalidSessionList> {
+    let mut map = std::collections::HashMap::new();
+    let Some(raw) = raw else {
+        return Ok(map);
+    };
+    let list = raw
+        .as_array()
+        .filter(|list| list.len() <= limit)
+        .ok_or(InvalidSessionList)?;
+    for entry in list {
+        let tuple = entry
+            .as_array()
+            .filter(|tuple| tuple.len() == 4)
+            .ok_or(InvalidSessionList)?;
+        let idx = index(&tuple[0])
+            .filter(|idx| *idx < limit)
+            .ok_or(InvalidSessionList)?;
+        let parent_key = string(&tuple[1], strings)?.clone();
+        let parent_id = string(&tuple[2], strings)?.clone();
+        let role = string(&tuple[3], strings)?.clone();
+        if map.insert(idx, (parent_key, parent_id, role)).is_some() {
+            return Err(InvalidSessionList);
+        }
+    }
+    Ok(map)
+}
+
 /// Decode a complete frame, with no partial result after a validation failure.
 pub fn unpack(schema_version: &str, bytes: &[u8]) -> Result<SessionList, InvalidSessionList> {
     if schema_version != BYTE_SCHEMA {
@@ -303,6 +348,7 @@ pub fn unpack(schema_version: &str, bytes: &[u8]) -> Result<SessionList, Invalid
         day_perf,
         row_perf,
         row_model_stats,
+        row_subagents,
     } = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
         .map_err(|_| InvalidSessionList)?;
     if schema_version != FRAME || rows.len() > MAX_SESSIONS {
@@ -312,6 +358,7 @@ pub fn unpack(schema_version: &str, bytes: &[u8]) -> Result<SessionList, Invalid
     let mut day_perf_map = decode_perf_pairs(day_perf, total_days)?;
     let mut row_perf_map = decode_perf_pairs(row_perf, rows.len())?;
     let mut row_model_stats_map = decode_model_stats_pairs(row_model_stats, rows.len())?;
+    let mut row_subagents_map = decode_subagent_tuples(row_subagents, rows.len(), &strings)?;
     let catalog: Map<_, _> = agents
         .iter()
         .map(|agent| {
@@ -348,6 +395,18 @@ pub fn unpack(schema_version: &str, bytes: &[u8]) -> Result<SessionList, Invalid
             }
             if let Some(stats) = row_model_stats_map.remove(&row_index) {
                 obj.insert("modelStats".to_owned(), stats);
+            }
+            if let Some((parent_key, parent_id, role)) = row_subagents_map.remove(&row_index) {
+                obj.insert("isSubagent".to_owned(), Value::Bool(true));
+                if !parent_key.is_null() {
+                    obj.insert("parentKey".to_owned(), parent_key);
+                }
+                if !parent_id.is_null() {
+                    obj.insert("parentId".to_owned(), parent_id);
+                }
+                if !role.is_null() {
+                    obj.insert("subagentRole".to_owned(), role);
+                }
             }
         }
         let mut selected = session_list::select_row(&header, &catalog)?;

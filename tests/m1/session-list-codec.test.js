@@ -75,3 +75,27 @@ test('session codec preserves dayPerf, rowPerf, rowModelStats, strips legacy out
   await assert.rejects(unpackAsync(badWire),/INVALID_SESSION_LIST/);
  }
 });
+
+test('session codec preserves optional rowSubagents attribution and rejects malformed tuples',async()=>{
+ const base=list(2);
+ const parentKey=base.sessions[0].key;
+ base.sessions[1].isSubagent=true;
+ base.sessions[1].parentKey=parentKey;
+ base.sessions[1].parentId='own-0';
+ base.sessions[1].subagentRole='Code Reviewer';
+ const wire=pack(base),decoded=unpack(wire),asyncDecoded=await unpackAsync(wire);
+ assert.deepEqual(decoded,selectSessions(base));
+ assert.deepEqual(asyncDecoded,selectSessions(base));
+ assert.equal(decoded.sessions[0].isSubagent,undefined);
+ assert.equal(decoded.sessions[1].isSubagent,true);
+ assert.equal(decoded.sessions[1].parentKey,parentKey);
+ assert.equal(decoded.sessions[1].parentId,'own-0');
+ assert.equal(decoded.sessions[1].subagentRole,'Code Reviewer');
+ const orig=JSON.parse(new TextDecoder().decode(wire.sessionBytes));
+ for(const mutate of [f=>f.rowSubagents='bad',f=>f.rowSubagents=[[999,-1,-1,-1]],f=>f.rowSubagents.push(f.rowSubagents[0]),f=>f.rowSubagents=[[1,999,-1,-1]]]){
+  const bad=structuredClone(orig);mutate(bad);
+  const badWire={schemaVersion:'SessionListBytesV1',sessionBytes:new TextEncoder().encode(JSON.stringify(bad)).buffer};
+  assert.throws(()=>unpack(badWire),/INVALID_SESSION_LIST/);
+  await assert.rejects(unpackAsync(badWire),/INVALID_SESSION_LIST/);
+ }
+});

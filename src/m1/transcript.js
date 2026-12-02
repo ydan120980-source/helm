@@ -731,7 +731,24 @@ function flushAntigravityAttachments(out, attachments, at) {
   for (const label of attachments) out.text('context', label, at, { label: '附件', merge: true });
 }
 
-const RESULT_STEPS = new Set(['RUN_COMMAND', 'CODE_ACTION', 'VIEW_FILE', 'GREP_SEARCH', 'LIST_DIRECTORY', 'GENERIC']);
+const RESULT_STEPS = new Set(['RUN_COMMAND', 'CODE_ACTION', 'VIEW_FILE', 'GREP_SEARCH', 'LIST_DIRECTORY', 'GENERIC', 'EDIT_FILE', 'WRITE_FILE', 'FIND_BY_NAME', 'MCP_TOOL']);
+function decodeAntigravityScalar(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try { const parsed = JSON.parse(trimmed); if (typeof parsed === 'string') return parsed; } catch { /* keep raw */ }
+  } else if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try { const parsed = JSON.parse(trimmed); if (parsed && typeof parsed === 'object') return parsed; } catch { /* keep raw */ }
+  } else if (trimmed === 'true') return true;
+  else if (trimmed === 'false') return false;
+  return value;
+}
+function decodeAntigravityArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return decodeAntigravityScalar(args);
+  const out = {};
+  for (const [k, v] of Object.entries(args)) out[k] = decodeAntigravityScalar(v);
+  return out;
+}
 function antigravity(objects, options = {}) {
   const steps = new Map();
   for (const row of objects) if (Number.isInteger(row?.step_index)) steps.set(row.step_index, row);
@@ -740,7 +757,12 @@ function antigravity(objects, options = {}) {
     const content = typeof step.content === 'string' ? step.content : '', at = step.created_at, attachments = [];
     // A model step lists its calls; their results follow in order as steps of their own.
     if (step.type === 'PLANNER_RESPONSE') for (const call of Array.isArray(step.tool_calls) ? step.tool_calls : []) {
-      if (call?.name === 'write_to_file' && typeof call.args?.TargetFile === 'string' && typeof call.args.CodeContent === 'string') written.set(call.args.TargetFile.replace(/\\/g, '/').toLowerCase(), call.args.CodeContent);
+      if (call?.name === 'write_to_file' || call?.name === 'write_file') {
+        const wargs = decodeAntigravityArgs(call.args);
+        const wpath = typeof wargs?.TargetFile === 'string' ? wargs.TargetFile : typeof wargs?.Path === 'string' ? wargs.Path : null;
+        const wbody = typeof wargs?.CodeContent === 'string' ? wargs.CodeContent : typeof wargs?.Content === 'string' ? wargs.Content : null;
+        if (wpath && wbody !== null) written.set(wpath.replace(/\\/g, '/').toLowerCase(), wbody);
+      }
       if (call && typeof call.name === 'string') calls.push(call);
     }
     if (step.type === 'USER_INPUT') {
@@ -774,10 +796,13 @@ function antigravity(objects, options = {}) {
       emitAntigravityMedia(out, step.media, 'assistant', at, options.sourceFile, attachments);
       flushAntigravityAttachments(out, attachments, at);
     } else {
-      const call = RESULT_STEPS.has(step.type) ? calls.shift() : null, changed = step.type === 'CODE_ACTION' ? fromAntigravity(content, written) : null;
-      const args = call?.args && typeof call.args === 'object' ? call.args : {};
+      const call = RESULT_STEPS.has(step.type) ? calls.shift() : null;
+      const decodedArgs = decodeAntigravityArgs(call?.args);
+      const args = decodedArgs && typeof decodedArgs === 'object' ? decodedArgs : {};
       const name = call?.name ?? (typeof step.type === 'string' ? step.type.toLowerCase() : 'step');
-      const said = [args.CommandLine, args.TargetFile, args.AbsolutePath, args.Query, args.DirectoryPath].find(value => typeof value === 'string' && value.trim());
+      const changed = (step.type === 'CODE_ACTION' ? fromAntigravity(content, written) : null)
+        ?? (call && step.status !== 'ERROR' ? changeOf(name, args) : null);
+      const said = [args.CommandLine, args.TargetFile, args.Path, args.path, args.file_path, args.AbsolutePath, args.Query, args.query, args.DirectoryPath, args.toolSummary].find(value => typeof value === 'string' && value.trim());
       const item = out.call(null, name, null, at, changed ? undefined : oneLine(said ?? (content || JSON.stringify(step))), changed);
       // A shell command's failure is only in its text; the step's status stays DONE.
       if (item) out.attach(item, content || JSON.stringify(step, null, 2), step.status === 'ERROR' || (step.type === 'RUN_COMMAND' && /The command failed with exit code: \d+/.test(content)));
@@ -787,7 +812,7 @@ function antigravity(objects, options = {}) {
   });
   // A call the record has no result step for (still running, or a kind of step not paired above) is still a call it made.
   if (!calls.length) return value;
-  for (const call of calls) out.call(null, call.name, call.args ?? null, null);
+  for (const call of calls) out.call(null, call.name, decodeAntigravityArgs(call.args ?? null), null);
   return out.value();
 }
 

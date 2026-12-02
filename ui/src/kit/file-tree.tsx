@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { IconFolder, IconFolderOpen } from "@tabler/icons-react";
 import { Marquee } from "./marquee";
 import { FileMark, FileStatus, TreeChevron } from "./side-list";
@@ -121,6 +121,7 @@ function TreeBranchRows({
   selectedStaged,
   onToggleDir,
   onSelect,
+  renderActions,
 }: {
   nodes: FileTreeNode[];
   depth: number;
@@ -129,6 +130,7 @@ function TreeBranchRows({
   selectedStaged?: boolean;
   onToggleDir: (key: string) => void;
   onSelect: (entry: FileTreeEntry) => void;
+  renderActions?: (entry: FileTreeEntry) => ReactNode;
 }) {
   return (
     <>
@@ -159,6 +161,7 @@ function TreeBranchRows({
                     selectedStaged={selectedStaged}
                     onToggleDir={onToggleDir}
                     onSelect={onSelect}
+                    renderActions={renderActions}
                   />
                 </div>
               ) : null}
@@ -172,22 +175,22 @@ function TreeBranchRows({
         const added = entry.added ?? 0;
         const removed = entry.removed ?? 0;
 
-        return (
+        const rowButton = (
           <button
-            key={node.key}
+            key={renderActions ? undefined : node.key}
             type="button"
             role="treeitem"
             aria-selected={isSelected}
-            data-selected={isSelected ? "true" : undefined}
+            data-selected={!renderActions && isSelected ? "true" : undefined}
             data-file-tree-row={entry.path}
-            className="pj-file-row"
+            className={"pj-file-row" + (renderActions ? " min-w-0 flex-1" : "")}
             style={{ paddingLeft: `${8 + depth * 12}px` }}
             onClick={() => onSelect(entry)}
             title={entry.path}
           >
             {statusKind ? <FileStatus kind={statusKind} /> : null}
             <FileMark path={entry.path} size={14} />
-            <Marquee text={node.label} className="min-w-0 flex-1" />
+            <span className="min-w-0 flex-1 truncate">{node.label}</span>
             {entry.status === "unmerged" ? (
               <span className="pj-pill pj-pill-error">冲突</span>
             ) : added || removed ? (
@@ -197,6 +200,13 @@ function TreeBranchRows({
               </span>
             ) : null}
           </button>
+        );
+        if (!renderActions) return rowButton;
+        return (
+          <div key={node.key} className="pj-file-row-wrap" data-selected={isSelected ? "true" : undefined}>
+            {rowButton}
+            <span className="shrink-0">{renderActions(entry)}</span>
+          </div>
         );
       })}
     </>
@@ -208,6 +218,7 @@ export const FileTree = memo(function FileTree({
   selectedPath,
   selectedStaged,
   onSelect,
+  renderActions,
   keyPrefix = "",
   ariaLabel = "文件变更树",
   emptyMessage = "没有变更文件。",
@@ -216,6 +227,7 @@ export const FileTree = memo(function FileTree({
   selectedPath?: string | null;
   selectedStaged?: boolean;
   onSelect: (entry: FileTreeEntry) => void;
+  renderActions?: (entry: FileTreeEntry) => ReactNode;
   keyPrefix?: string;
   ariaLabel?: string;
   emptyMessage?: string;
@@ -246,6 +258,7 @@ export const FileTree = memo(function FileTree({
         selectedStaged={selectedStaged}
         onToggleDir={toggleDir}
         onSelect={onSelect}
+        renderActions={renderActions}
       />
     </div>
   );

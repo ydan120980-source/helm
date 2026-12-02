@@ -189,8 +189,53 @@ fn kimi_event(
 pub fn antigravity_result(kind: &str) -> bool {
     matches!(
         kind,
-        "RUN_COMMAND" | "CODE_ACTION" | "VIEW_FILE" | "GREP_SEARCH" | "LIST_DIRECTORY" | "GENERIC"
+        "RUN_COMMAND"
+            | "CODE_ACTION"
+            | "VIEW_FILE"
+            | "GREP_SEARCH"
+            | "LIST_DIRECTORY"
+            | "GENERIC"
+            | "EDIT_FILE"
+            | "WRITE_FILE"
+            | "FIND_BY_NAME"
+            | "MCP_TOOL"
     )
+}
+
+pub(super) fn decode_antigravity_scalar(value: &Value) -> Value {
+    let Some(raw) = value.as_str() else {
+        return value.clone();
+    };
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        if let Ok(inner) = serde_json::from_str::<String>(trimmed) {
+            return Value::String(inner);
+        }
+    } else if (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('{') && trimmed.ends_with('}'))
+    {
+        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            if parsed.is_array() || parsed.is_object() {
+                return parsed;
+            }
+        }
+    } else if trimmed == "true" {
+        return Value::Bool(true);
+    } else if trimmed == "false" {
+        return Value::Bool(false);
+    }
+    value.clone()
+}
+
+pub(super) fn decode_antigravity_args(args: &Value) -> Value {
+    let Some(map) = args.as_object() else {
+        return decode_antigravity_scalar(args);
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (k, v) in map {
+        out.insert(k.clone(), decode_antigravity_scalar(v));
+    }
+    Value::Object(out)
 }
 
 fn emit_antigravity_media(
@@ -315,33 +360,56 @@ pub(super) fn antigravity(
         }
         _ => {
             let call = call.unwrap_or(&Value::Null);
-            let args = &call["args"];
+            let decoded_args = decode_antigravity_args(&call["args"]);
             let written = written.and_then(|call| {
-                call["args"]["TargetFile"]
+                let wargs = decode_antigravity_args(&call["args"]);
+                wargs["TargetFile"]
                     .as_str()
-                    .zip(call["args"]["CodeContent"].as_str())
+                    .or_else(|| wargs["Path"].as_str())
+                    .map(str::to_owned)
+                    .zip(
+                        wargs["CodeContent"]
+                            .as_str()
+                            .or_else(|| wargs["Content"].as_str())
+                            .map(str::to_owned),
+                    )
             });
+            let name = call["name"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| step["type"].as_str().map(str::to_lowercase))
+                .unwrap_or_else(|| "step".to_owned());
             let changes = (kind == "CODE_ACTION")
                 .then(|| {
                     let files = written
                         .into_iter()
-                        .map(|(path, text)| {
-                            (path.replace('\\', "/").to_lowercase(), text.to_owned())
-                        })
+                        .map(|(path, text)| (path.replace('\\', "/").to_lowercase(), text))
                         .collect::<HashMap<_, _>>();
                     transcript_changes::from_antigravity(content, &files)
                 })
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    if !call.is_null() && step["status"] != "ERROR" {
+                        transcript_changes::change(&name, &decoded_args)
+                    } else {
+                        None
+                    }
+                });
             let summary = changes.is_none().then(|| {
                 let provided = [
                     "CommandLine",
                     "TargetFile",
+                    "Path",
+                    "path",
+                    "file_path",
                     "AbsolutePath",
                     "Query",
+                    "query",
                     "DirectoryPath",
+                    "toolSummary",
                 ]
                 .iter()
-                .filter_map(|key| args[*key].as_str())
+                .filter_map(|key| decoded_args[*key].as_str())
                 .find(|value| !js_trim(value).is_empty());
                 match provided {
                     Some(text) => line(text, 240),
@@ -349,11 +417,6 @@ pub(super) fn antigravity(
                     None => line(&js_json::stringify(step), 240),
                 }
             });
-            let name = call["name"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| step["type"].as_str().map(str::to_lowercase))
-                .unwrap_or_else(|| "step".to_owned());
             let id = json!("\0antigravity-step");
             out.tool(&id, &name, &Value::Null, summary, changes, None);
             let failed = step["status"] == "ERROR"
@@ -378,7 +441,8 @@ pub(super) fn antigravity(
 
 pub(super) fn antigravity_pending(call: &Value) -> RowEvents {
     let mut out = RowEvents::default();
-    out.call(&Value::Null, string(&call["name"]), &call["args"]);
+    let decoded = decode_antigravity_args(&call["args"]);
+    out.call(&Value::Null, string(&call["name"]), &decoded);
     out
 }
 

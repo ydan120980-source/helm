@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconArrowLeft, IconArrowsMinimize, IconBook2, IconBrain, IconChevronDown, IconChevronUp, IconFileDownload, IconLayoutSidebarRight, IconPin, IconPinnedOff, IconListTree, IconPaperclip, IconPhoto, IconRefresh, IconRobot, IconSearch, IconTerminal2, IconTool, IconX } from "@tabler/icons-react";
-import { WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, DiffBlock, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, TipCard, type RailMark, SideRow, TreeChevron } from "@ui/kit";
+import { WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, firstDiffLine, type RailMark, SideRow, TreeChevron } from "@ui/kit";
 import { getGlobals, useSessionsHost, type SessionReading, type SessionRow, type Transcript, type TranscriptFind, type TranscriptItem } from "@ui/data";
 import { Part } from "../cost/detail";
 import { ComparePanel, COMPARE_OTHERS, useSessionRow } from "./compare";
@@ -12,6 +12,7 @@ import { PaneCell, PaneGhost, PaneGrid, usePaneDrag, type PaneColumns, type Pane
 import { COLUMN_PANES, columnOf, movePane, paneWidthBand, paneWidthThresholds, placePane, reconcile, type PaneMove } from "./pane-layout";
 import { CommandsTab, FailuresTab, FilesTab } from "./side-tabs";
 import { SessionFacts } from "./detail";
+import { SessionOpenWith, openSessionWith } from "./actions";
 import { buildTurns, changedFiles, isShell, processExpansion, processParts, segmentOf, shortTokens, turnLabel, turnMoments, turnName, turnSegments, turnWeight, type ChangedFile, type ReaderTurn, type TurnMoment, type TurnSegment } from "./turns";
 
 // The reading view (docs/m2/SESSIONS-READER-20261101.md), after CC Switch's reader (MIT): the whole
@@ -46,13 +47,14 @@ const errorCode = (error: unknown) => String((error as Error)?.message ?? "").ma
 const kb = (bytes: number) => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB";
 
 interface Context {
-  agent: string; revision: string; needle: string; current: number | null;
+  agent: string; revision: string; split: boolean; needle: string; current: number | null;
   opened: Set<number>; toggle(index: number, open: boolean): void;
   full: Record<string, Full>; more(index: number, field: Field, through?: string): void;
   images: Record<number, string>; image(index: number): void;
   previewImage(src: string, meta?: string): void;
   runs: Set<string>; toggleRun(key: string, open: boolean): void;
   link(url: string): void; copy(turn: ReaderTurn): void; copyItem(index: number): Promise<boolean>; copyCode(text: string): Promise<boolean>;
+  openWith(appId: string, filePath?: string | null, line?: number | null): Promise<void>;
 }
 
 const More = memo(function More({ item, full, field, ctx, index }: { item: TranscriptItem; full: Full | undefined; field: Field; ctx: Context; index: number }) {
@@ -125,15 +127,36 @@ const ToolView = memo(function ToolView({ item, index, ctx }: { item: Transcript
   const added = change?.files.reduce((sum, file) => sum + file.added, 0) ?? 0, removed = change?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const showOutput = !change || tool.error || (ctx.needle && output?.toLowerCase().includes(ctx.needle));
   return <div data-turn="tool" data-tool-error={tool.error || undefined} data-tool-change={change ? "" : undefined}>
-    <Disclosure open={opened} onOpenChange={open => ctx.toggle(index, open)} summary={<span className="flex min-w-0 items-center gap-2 text-caption">
+    <Disclosure open={opened} onOpenChange={open => ctx.toggle(index, open)} summary={<span className="flex min-w-0 flex-1 items-center gap-2 pr-2 text-caption">
       {shell ? <IconTerminal2 size={14} className="shrink-0 text-muted-foreground" aria-hidden /> : <IconTool size={14} className="shrink-0 text-muted-foreground" aria-hidden />}
       <span className="shrink-0 font-medium text-foreground">{tool.name}</span>
-      <span className="min-w-0 truncate font-mono text-muted-foreground"><Highlight text={tool.summary} query={ctx.needle} current={ctx.current === index} /></span>
+      <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground"><Highlight text={tool.summary} query={ctx.needle} current={ctx.current === index} /></span>
       {change ? <span className="shrink-0 tabular-nums text-muted-foreground" data-tool-change-count>{"+" + added + " −" + removed}</span> : null}
       {tool.error ? <Badge tone="warn">{"失败"}</Badge> : null}
     </span>}>
       <div className="flex flex-col gap-2">
-        {change ? diff ? <><DiffBlock text={diff.text} query={ctx.needle} current={ctx.current === index} /><More item={item} full={diff} field="diff" ctx={ctx} index={index} /></> : <span className="text-caption text-muted-foreground">{"正在读取改动…"}</span> : null}
+        {change ? diff ? <>
+          <SplitDiff
+            text={diff.text}
+            filePath={change.files.length === 1 ? change.files[0].path : undefined}
+            title={change.files.length > 1 ? `${change.files.length} 个文件改动` : undefined}
+            added={added}
+            removed={removed}
+            defaultMode={ctx.split || Boolean(ctx.needle) ? "unified" : "split"}
+            query={ctx.needle}
+            current={ctx.current === index}
+            embedded
+            actions={change.files.length === 1 ? (
+              <OpenWithMenu
+                iconOnly
+                targetKind="file"
+                title={"用本机编辑器打开 " + change.files[0].path}
+                onOpen={appId => ctx.openWith(appId, change.files[0].path, firstDiffLine(diff.text))}
+              />
+            ) : undefined}
+          />
+          <More item={item} full={diff} field="diff" ctx={ctx} index={index} />
+        </> : <span className="text-caption text-muted-foreground">{"正在读取改动…"}</span> : null}
         {!showOutput ? null : output !== null ? <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-surface-2 p-4 font-mono text-caption text-foreground"><Highlight text={output} query={ctx.needle} current={ctx.current === index} /></pre> :
           <span className="text-caption text-muted-foreground">{"没有记录输出"}</span>}
         {showOutput ? <More item={item} full={full} field="output" ctx={ctx} index={index} /> : null}
@@ -253,7 +276,9 @@ function SideFold({ list, title, items, mono = false, onSelect }: { list: string
 // it ran, the files it changed, what failed, where it compacted, what the person attached and what the reply cited.
 type SideTab = "facts" | "commands" | "files" | "failures" | "compare";
 const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready, failure, turns, turnOf, onGo, files, file, onFile, onAllFiles, tab, onTab, others, onOthers, canOpen, historyAsk, slot }: { onGoTurn: (turn: number) => void; historyAsk: number; slot: number; sessionKey: string; items: TranscriptItem[]; ready: boolean; failure?: string; turns: ReaderTurn[]; turnOf: Int32Array; onGo: (index: number) => void; files: ChangedFile[]; file: string | null; onFile: (path: string) => void; onAllFiles: () => void; tab: SideTab; onTab: (tab: SideTab) => void; others: string[]; onOthers: (others: string[]) => void; canOpen: boolean }) {
+  const host = useSessionsHost();
   const { model, found } = useSessionRow(sessionKey);
+  const childSessions = useMemo(() => model.childrenOf(sessionKey), [model, sessionKey]);
   const scrollRoot = useRef<HTMLDivElement>(null);
   const { failures, compacts, attached, cited, agents } = useMemo(() => {
     const failures: number[] = [], compacts: number[] = [], attached: { index: number; name: string; path?: string }[] = [], cited: { index: number; path: string; lines: string; note: string }[] = [], agents = new Set<string>();
@@ -275,8 +300,19 @@ const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready
     <div className="flex flex-col" data-reader-side-list="record">
       <LabelRow title="轮次" value={String(asked)} />
       <LabelRow title="工具调用" value={String(tools)} />
-      {agents.size ? <LabelRow title="子 Agent" value={String(agents.size)} /> : null}
+      {agents.size || childSessions.length ? <LabelRow title="子 Agent" value={String(childSessions.length || agents.size)} /> : null}
     </div>
+    {childSessions.length ? <SideFold list="subagents" title="拉起的子 Agent 会话" onSelect={key => {
+      const target = childSessions.find(c => c.key === key);
+      if (target && host.readable(target.agent)) {
+        if (canOpen) host.readAlso(target);
+        else host.readInSlot(slot, target);
+      }
+    }} items={childSessions.map(child => ({
+      key: child.key,
+      label: child.name || child.subagentRole || model.span(child),
+      meta: [model.short(child.totals.total) + " Token", child.totals.cost !== null ? "$" + child.totals.cost.toFixed(2) : "", model.durationBadge(child.start, child.end)].filter(Boolean).join(" · "),
+    }))} /> : null}
     {heavy.length > 1 ? <SideFold list="heavy" title="Token 最多的轮次" onSelect={key => onGoTurn(Number(key))} items={heavy.map(turn => ({ key: String(turn.index), label: turnLabel(items, turn), meta: turnName(turn) + " · " + shortTokens(turn.tokens!) }))} /> : null}
     {compacts.length ? <SideFold list="compacts" title="上下文压缩" onSelect={key => onGo(Number(key))} items={compacts.map(index => ({ key: String(index), label: turnName(turns[turnOf[index]]) + (items[index].compact?.before ? " · 压缩前 " + shortTokens(items[index].compact!.before!) + " Token" : "") }))} /> : null}
     {attached.length ? <SideFold list="attached" title="附带的文件" mono onSelect={key => onGo(Number(key.split(":")[0]))} items={attached.slice(0, SIDE_ROWS).map((entry, at) => ({ key: entry.index + ":" + at, label: entry.name, meta: turnName(turns[turnOf[entry.index]]) }))} /> : null}
@@ -466,10 +502,15 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     }).catch(error => { if (requestEpoch.current === generation) failed(error); }).finally(() => pendingParts.current.delete(token));
   }, [host, failed]);
   const previewImage = useCallback((src: string, meta?: string) => setLightbox({ src, meta }), []);
+  const openWith = useCallback((appId: string, filePath?: string | null, line?: number | null) => {
+    const key = latest.current.key;
+    if (!key) return Promise.resolve();
+    return openSessionWith(key, appId, { filePath, line });
+  }, []);
   const ctx: Context = useMemo(() => ({
-    agent: transcript?.agent ?? "", revision: transcript?.stamp ?? "", needle, current: found?.hits[hit]?.index ?? null, opened, full, images,
-    toggle, more, image, previewImage, runs, toggleRun, link, copy, copyItem, copyCode,
-  }), [transcript, needle, found, hit, opened, full, images, runs, toggle, more, image, previewImage, toggleRun, link, copy, copyItem, copyCode]);
+    agent: transcript?.agent ?? "", revision: transcript?.stamp ?? "", split, needle, current: found?.hits[hit]?.index ?? null, opened, full, images,
+    toggle, more, image, previewImage, runs, toggleRun, link, copy, copyItem, copyCode, openWith,
+  }), [transcript, split, needle, found, hit, opened, full, images, runs, toggle, more, image, previewImage, toggleRun, link, copy, copyItem, copyCode, openWith]);
   // Opening one turn's process folds nothing else, so the handler stays the same for every turn.
   const onOpenTurn = useCallback((index: number, open: boolean) => setProcesses(previous => { const next = new Set(previous); if (open) next.add(index); else next.delete(index); return next; }), []);
   // A jump keeps correcting while the conversation moves under it: a turn not yet drawn stands at an estimated
@@ -651,7 +692,14 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     window.addEventListener("keydown", keyboard); return () => window.removeEventListener("keydown", keyboard);
   });
   const agentName = reading ? catalog[reading.agent]?.name ?? reading.agent : "";
-  const title = reading?.name || reading?.project || agentName + " 会话", session = data.list?.sessions.find(item => item.key === reading?.key) ?? null;
+  const allPool = data.all?.sessions ?? data.list?.sessions ?? [];
+  const session = allPool.find(item => item.key === reading?.key) ?? null;
+  const parentSession = session?.parentKey ? (allPool.find(item => item.key === session.parentKey) ?? null) : null;
+  const parentLabel = parentSession
+    ? (data.labels[parentSession.key]?.alias || parentSession.title || parentSession.project || "父会话")
+    : (session?.parentId ? (session.parentId.length > 14 ? session.parentId.slice(0, 8) + "…" + session.parentId.slice(-4) : session.parentId) : null);
+  const isSubagentSession = Boolean(session?.isSubagent || session?.parentKey || session?.parentId);
+  const title = reading?.name || session?.subagentRole || reading?.project || agentName + " 会话";
   const facts = [agentName, reading?.project && reading.project !== title ? reading.project : "", ...(transcript ? [turns.filter(turn => turn.question.length).length + " 轮", transcript.tools + " 次工具调用", transcript.failed ? transcript.failed + " 次失败" : ""] : [])].filter(Boolean).join(" · ");
   const hits = found?.hits ?? [];
   // A conversation that moved in the last hour may still be running.
@@ -709,8 +757,22 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
       {split ? <AgentMark agent={reading.agent} variant="icon" size={16} /> : <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted"><AgentMark agent={reading.agent} variant="icon" size={20} /></span>}
       <span className={"flex min-w-0 flex-1 " + (split ? "" : "min-w-40")} {...(split ? bind("facts", <TipCard title={title} note={facts} />, "above") : {})}>
         <Appear key={reading.key} className="flex min-w-0 flex-1 flex-col">
-          <h2 className={split ? "text-caption font-medium text-foreground" : "text-subtitle font-semibold text-foreground"} data-reader-title><Marquee text={title} /></h2>
-          {split ? null : <span className="truncate text-caption text-muted-foreground">{facts}</span>}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {isSubagentSession ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
+            <h2 className={"min-w-0 flex-1 " + (split ? "text-caption font-medium text-foreground" : "text-subtitle font-semibold text-foreground")} data-reader-title><Marquee text={title} /></h2>
+          </div>
+          {split ? null : <span className="flex min-w-0 items-center gap-2 truncate text-caption text-muted-foreground">
+            <span className="truncate">{facts}</span>
+            {isSubagentSession && parentLabel ? (
+              parentSession && host.readable(parentSession.agent) ? (
+                <Button variant="tertiary" size="compact" leadingIcon={IconArrowLeft} onClick={() => host.readInSlot(reading.slot, parentSession)}>
+                  {"由「" + parentLabel + "」拉取"}
+                </Button>
+              ) : (
+                <span className="shrink-0">{"· 由「" + parentLabel + "」拉取"}</span>
+              )
+            ) : null}
+          </span>}
         </Appear>
       </span>
       {split ? null : <span className="flex items-center gap-1" data-reader-siblings>
@@ -723,6 +785,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
       <span className="flex items-center gap-1" data-reader-tools>
         <span title={load?.state === "loading" ? "正在读取对话…" : "重新读取对话"}><IconButton icon={IconRefresh} size="compact" label="重新读取对话" loading={load?.state === "loading"} disabled={load?.state === "loading"} onClick={reloadTranscript} /></span>
         {transcript ? <span title="查找  /"><IconButton icon={IconSearch} size="compact" label="查找" onClick={() => finding ? closeFind() : openFind()} /></span> : null}
+        {!split && session?.cwd ? <SessionOpenWith sessionKey={reading.key} enabled targetKind="dir" title={"用本机编辑器打开工作目录：" + session.cwd} /> : null}
         {transcript && !split ? <Menu trigger={<IconButton icon={IconFileDownload} size="compact" label="导出 Markdown" onClick={() => {}} />} items={exports} /> : null}
       </span>
       {split ? follow ? <span data-reader-follow data-on={follow}><Button variant="primary" size="compact" onClick={() => setFollow(false)}>{"跟随中"}</Button></span> : null :

@@ -35,6 +35,18 @@ function observe(agent, session, cwd, salt, name = null) {
   const id = rawId(session), key = id && sessionKey(agent, id, salt);
   return key ? { key, id, cwd: directory(cwd), title: title(name) } : null;
 }
+function withSubagent(entry, agent, parentId, role, salt) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const next = { ...entry, isSubagent: true };
+  const pid = rawId(parentId);
+  if (pid) {
+    next.parentId = pid;
+    next.parentKey = sessionKey(agent, pid, salt);
+  }
+  const cleanRole = title(role);
+  if (cleanRole) next.subagentRole = cleanRole;
+  return next;
+}
 // Files that mention the same session (copies, archives) merge; a later file can
 // fill a directory the first one lacked but never replaces one it reported. A later
 // title replaces an earlier one: a rename is appended after the title it replaces.
@@ -44,6 +56,13 @@ function merge(map, entries) {
     const merged = old ? { key: entry.key, id: old.id, cwd: old.cwd ?? entry.cwd, title: entry.title ?? old.title ?? null } : { key: entry.key, id: entry.id, cwd: entry.cwd, title: entry.title ?? null };
     const at = typeof old?.at === 'string' && typeof entry.at === 'string' ? (entry.at > old.at ? entry.at : old.at) : (typeof entry.at === 'string' ? entry.at : typeof old?.at === 'string' ? old.at : null);
     if (at) merged.at = at;
+    if (entry.isSubagent === true || old?.isSubagent === true) merged.isSubagent = true;
+    const parentKey = (typeof entry.parentKey === 'string' && entry.parentKey) ? entry.parentKey : (typeof old?.parentKey === 'string' && old.parentKey ? old.parentKey : null);
+    if (parentKey) merged.parentKey = parentKey;
+    const parentId = (typeof entry.parentId === 'string' && entry.parentId) ? entry.parentId : (typeof old?.parentId === 'string' && old.parentId ? old.parentId : null);
+    if (parentId) merged.parentId = parentId;
+    const subagentRole = (typeof entry.subagentRole === 'string' && entry.subagentRole) ? entry.subagentRole : (typeof old?.subagentRole === 'string' && old.subagentRole ? old.subagentRole : null);
+    if (subagentRole) merged.subagentRole = subagentRole;
     map.set(entry.key, merged);
   }
   return map;
@@ -64,4 +83,4 @@ function resumeCommand(agent, session) {
   const command = build(session.id);
   return session.cwd ? "Set-Location -LiteralPath '" + session.cwd.replace(/['‘-‛]/g, '$&$&') + "'; " + command : command;
 }
-module.exports = { observe, merge, projectName, resumeCommand, directory, title };
+module.exports = { observe, withSubagent, merge, projectName, resumeCommand, directory, title };

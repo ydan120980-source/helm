@@ -55,7 +55,7 @@ export interface SessionDay {
   inputUncached: NullableNumber; output: NullableNumber; cacheRead: NullableNumber; cacheWrite: NullableNumber; reasoning: NullableNumber;
   estimatedCostUsd: NullableNumber; estimatedCostUpperUsd: NullableNumber; knownUsage: Partial<Record<UsageField, number>>; perf?: PerfCounters;
 }
-export interface Session { key: string; agent: string; entries: string[]; models: string[]; start: Timestamp; end: Timestamp; id: string | null; cwd: string | null; title?: string | null; project: string | null; resumable: boolean; days: SessionDay[]; perf?: PerfCounters; modelStats?: SessionModelStat[] }
+export interface Session { key: string; agent: string; entries: string[]; models: string[]; start: Timestamp; end: Timestamp; id: string | null; cwd: string | null; title?: string | null; project: string | null; resumable: boolean; days: SessionDay[]; perf?: PerfCounters; modelStats?: SessionModelStat[]; isSubagent?: boolean; parentKey?: string | null; parentId?: string | null; subagentRole?: string | null }
 /** Names and pins the person gives sessions, keyed by the hashed session key (SESSIONS-NEXT-20261101.md). */
 export type SessionLabels = Record<string, { alias?: string; pinned?: boolean; turn?: number; group?: string }>;
 /** One session's conversation for the reading view (SESSIONS-READER-20261101.md); never stored. */

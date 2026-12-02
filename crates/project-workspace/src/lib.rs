@@ -7,6 +7,7 @@ mod discovery;
 mod git;
 mod git_fast;
 mod github;
+mod open_with;
 mod overview;
 mod paths;
 mod storage;
@@ -21,9 +22,11 @@ pub use git::{
 };
 pub use git_fast::{fast_git_summary, fast_worktree_branch, git_common_dir, git_common_dir_fast, FastGitSummary};
 pub use github::{create_github_pr, inspect_project_github, CreatePrRequest, GithubInspectOptions};
+pub use open_with::{detect_open_with_apps, launch_open_with, OpenWithApp};
 pub use overview::{
-    inspect_project_overview, read_project_doc, DetectedResultRef, LanguageStat, ProjectDirNode,
-    ProjectDocContent, ProjectDocEntry, ProjectOverview, ProjectStackItem, ProjectTestSuite,
+    inspect_project_overview, read_project_doc, read_project_file, read_project_image,
+    DetectedResultRef, LanguageStat, ProjectDirNode, ProjectDocContent, ProjectDocEntry,
+    ProjectImageData, ProjectOverview, ProjectStackItem, ProjectTestSuite,
 };
 pub use paths::{
     is_safe_openable_url, is_sensitive_name, is_sensitive_path, normalize_path, normalize_raw_path,
@@ -155,6 +158,49 @@ mod tests {
             inspect_git_file_diff(&main_repo, ".env", false).err().as_deref(),
             Some("PROJECT_PATH_REJECTED")
         );
+    }
+
+    #[test]
+    fn project_file_image_and_open_with_guards_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let outside_img = tmp.path().join("escape.png");
+        fs::create_dir_all(root.join("assets")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+
+        let png_stub: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        fs::write(root.join("assets/logo.png"), png_stub).unwrap();
+        fs::write(&outside_img, png_stub).unwrap();
+        fs::write(root.join("assets/icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        fs::write(root.join("src/main.ts"), "export const answer = 42;\n").unwrap();
+        fs::write(root.join("src/bin.dat"), [0u8, 1, 2, 3, 0, 255]).unwrap();
+        fs::write(root.join(".env"), "SECRET=abc\n").unwrap();
+
+        let img = read_project_image(&root, None, "assets/logo.png").unwrap();
+        assert_eq!(img.mime, "image/png");
+        assert!(img.data_url.starts_with("data:image/png;base64,"));
+        let rel_img = read_project_image(&root, Some("docs/README.md"), "../assets/logo.png").unwrap();
+        assert_eq!(rel_img.mime, "image/png");
+        let svg = read_project_image(&root, None, "assets/icon.svg").unwrap();
+        assert_eq!(svg.mime, "image/svg+xml");
+        assert!(read_project_image(&root, None, "../escape.png").is_err());
+        assert!(read_project_image(&root, None, "src/main.ts").is_err());
+
+        let file = read_project_file(&root, "src/main.ts").unwrap();
+        assert!(file.content.contains("answer = 42"));
+        assert!(!file.truncated);
+        assert_eq!(
+            read_project_file(&root, "src/bin.dat").err().as_deref(),
+            Some("PROJECT_BINARY_FILE")
+        );
+        assert_eq!(
+            read_project_file(&root, ".env").err().as_deref(),
+            Some("PROJECT_PATH_REJECTED")
+        );
+
+        let apps = detect_open_with_apps();
+        assert!(apps.iter().any(|a| a.id == "explorer" && a.supports_dir && a.supports_file));
+        assert!(apps.iter().any(|a| a.id == "system" && a.supports_dir && a.supports_file));
     }
 }
 

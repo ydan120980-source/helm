@@ -74,6 +74,7 @@ export interface UsageBridge {
   copyResume(key: string): Promise<{ copied: true }>;
   copyText(text: string): Promise<{ copied: true }>;
   openFolder(key: string): Promise<{ opened: true; path: string }>;
+  openWith?(key: string, appId: string, options?: { filePath?: string | null; line?: number | null }): Promise<{ ok: boolean }>;
   workbench(selection?: T.WorkbenchSelection): Promise<T.Workbench>;
   requestLogs?(query?: T.RequestLogQuery): Promise<T.RequestLogsPage>;
   saveWorkbench(value: T.WorkbenchSave): Promise<T.Workbench>;
@@ -110,6 +111,7 @@ export interface WindowBridge {
   menu(name: "app" | "statistics" | "appearance" | "about"): Promise<true>;
   theme(value: "light" | "dark"): Promise<true>;
   state(): Promise<T.WindowState>;
+  toggleMini?(): Promise<{ open: boolean }>;
   onCommand(callback: (command: string) => void): T.Unsubscribe;
   onState(callback: (state: T.WindowState) => void): T.Unsubscribe;
 }
@@ -317,6 +319,13 @@ function installTauriReader(api: TauriApi) {
     copyResume: (key: string) => invoke<{ copied: true }>("usage_copy_resume", { key }),
     openLink: (url: string) => invoke<{ opened: true }>("usage_open_link", { url }),
     openFolder: (key: string) => invoke<{ opened: true; path: string }>("usage_open_folder", { key }),
+    openWith: (key: string, appId: string, options?: { filePath?: string | null; line?: number | null }) =>
+      invoke<{ ok: boolean }>("usage_open_with", {
+        key,
+        appId,
+        filePath: options?.filePath ?? null,
+        line: options?.line ?? null,
+      }),
   };
   Object.defineProperty(window, "usageTransport", { enumerable: true, value: Object.freeze(transport) });
   Object.defineProperty(window, "previewUsage", { enumerable: true, value: Object.freeze({
@@ -331,6 +340,7 @@ function installTauriReader(api: TauriApi) {
     }),
     theme: (value: "light" | "dark") => invoke<true>("desktop_theme", { value }),
     state: () => invoke<T.WindowState>("desktop_state"),
+    toggleMini: () => invoke<{ open: boolean }>("desktop_toggle_mini"),
     onCommand: callback => {
       let live = true;
       const consume = () => { void invoke<string | null>("desktop_take_open_command").then(command => {
@@ -419,6 +429,16 @@ function installTauriReader(api: TauriApi) {
     remove: projectId => invoke("project_remove", { projectId }),
     overview: projectId => invoke("project_overview", { projectId }),
     readDoc: (projectId, relPath) => invoke("project_read_doc", { projectId, relPath }),
+    readFile: (projectId, relPath, worktreeId) => invoke("project_read_file", { projectId, relPath, worktreeId: worktreeId ?? null }),
+    readImage: (projectId, docRelPath, imgSrc, worktreeId) => invoke("project_read_image", { projectId, docRelPath, imgSrc, worktreeId: worktreeId ?? null }),
+    openWithApps: () => invoke("project_open_with_apps"),
+    openWith: (projectId, appId, options) => invoke("project_open_with", {
+      projectId,
+      appId,
+      relPath: options?.relPath ?? null,
+      worktreeId: options?.worktreeId ?? null,
+      line: options?.line ?? null,
+    }),
     gitState: (projectId, options) => invoke("project_git_state", { projectId, options: options ?? null }),
     gitCommit: (projectId, hash, worktreeId) => invoke("project_git_commit", { projectId, hash, worktreeId: worktreeId ?? null }),
     gitDiff: (projectId, filePath, options) => invoke("project_git_diff", { projectId, filePath, options: options ?? null }),

@@ -161,14 +161,69 @@ async function workspace(file, audit) {
     return { cwd, title: typeof rows[0].title === 'string' ? rows[0].title : null };
   } catch { return none; }
 }
+function decodeAgQuoted(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try { const inner = JSON.parse(trimmed); if (typeof inner === 'string' && inner.trim()) return inner.trim(); } catch { /* keep raw */ }
+  }
+  return trimmed;
+}
+const AG_SENDER_RE = /\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
+const AG_CONV_ID_RE = /(?:"conversationId"|"conversation_id"|conversationId|Conversation ID)\s*[:=]\s*"?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
+const AG_UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+function extractAgMessageRole(content) {
+  const idx = content.indexOf('content=');
+  if (idx < 0) return null;
+  const line = content.slice(idx + 8).split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith('</SYSTEM_MESSAGE>'));
+  if (!line) return null;
+  const cleaned = line.replace(/^[#*\->\s]+/, '').trim();
+  return cleaned ? [...cleaned].slice(0, 64).join('') : null;
+}
+
 async function parse(objects, file, salt, audit) {
   const { id, product } = locate(file);
   const deduped = new Map();
+  let hasUserInput = false, childParentId = null, childRoleHint = null, sendMsgRecipient = null;
+  const pendingSpawns = [], spawnedChildren = [];
   for (const row of objects) {
-    if (row && typeof row === 'object' && row.type === 'PLANNER_RESPONSE' && number(row.input_tokens) !== null && Number.isSafeInteger(row.step_index)) {
+    if (!row || typeof row !== 'object') continue;
+    if (row.type === 'USER_INPUT') { hasUserInput = true; continue; }
+    if (row.type === 'SYSTEM_MESSAGE') {
+      if (!childParentId && typeof row.content === 'string') {
+        const m = AG_SENDER_RE.exec(row.content);
+        if (m && m[1] !== id) { childParentId = m[1]; childRoleHint = extractAgMessageRole(row.content); }
+      }
+      continue;
+    }
+    if (row.type === 'GENERIC') {
+      if (pendingSpawns.length && typeof row.content === 'string') {
+        const m = AG_CONV_ID_RE.exec(row.content);
+        if (m && m[1] !== id) {
+          const [, role] = pendingSpawns.shift();
+          spawnedChildren.push([m[1], role]);
+        }
+      }
+      continue;
+    }
+    if (row.type !== 'PLANNER_RESPONSE') continue;
+    if (Array.isArray(row.tool_calls)) {
+      for (const call of row.tool_calls) {
+        if (call?.name === 'invoke_subagent') {
+          const role = decodeAgQuoted(call.args?.Role) ?? decodeAgQuoted(call.args?.TypeName);
+          pendingSpawns.push([call.name, role]);
+        } else if (call?.name === 'send_message' && !sendMsgRecipient) {
+          const rec = decodeAgQuoted(call.args?.Recipient);
+          if (rec && AG_UUID_RE.test(rec) && rec !== id) sendMsgRecipient = rec;
+        }
+      }
+    }
+    if (number(row.input_tokens) !== null && Number.isSafeInteger(row.step_index)) {
       deduped.set(row.step_index, row);
     }
   }
+  if (!childParentId && !hasUserInput) childParentId = sendMsgRecipient;
   const calls = [...deduped.values()].sort((a, b) => a.step_index - b.step_index);
   const metas = calls.length ? await models(file, audit) : null;
   const pairedByLen = Array.isArray(metas) && metas.length === calls.length;
@@ -200,8 +255,20 @@ async function parse(objects, file, salt, audit) {
     return record ? [record] : [];
   });
   if (calls.length && anyMissingModel) records.warnings = ['ANTIGRAVITY_MODEL_UNPAIRED'];
-  const place = calls.length ? await workspace(file, audit) : null, entry = place ? sessions.observe('antigravity', id, place.cwd, salt, place.title) : null;
-  records.sessions = entry ? [entry] : [];
+  const place = (calls.length || spawnedChildren.length) ? await workspace(file, audit) : null;
+  const outSessions = [];
+  if (place && calls.length) {
+    let entry = sessions.observe('antigravity', id, place.cwd, salt, place.title);
+    if (entry && childParentId) entry = sessions.withSubagent(entry, 'antigravity', childParentId, childRoleHint, salt);
+    if (entry) outSessions.push(entry);
+  }
+  if (place) {
+    for (const [childId, role] of spawnedChildren) {
+      const childEntry = sessions.observe('antigravity', childId, place.cwd, salt, null);
+      if (childEntry) outSessions.push(sessions.withSubagent(childEntry, 'antigravity', id, role, salt));
+    }
+  }
+  records.sessions = outSessions;
   return records;
 }
 module.exports = { allowed, canonical, companions: file => { const { database, summaries } = locate(file); return [database, summaries]; }, message, parse };

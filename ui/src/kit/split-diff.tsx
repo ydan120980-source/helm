@@ -1,8 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import { IconButton, Segmented } from "./controls";
 import { DiffBlock } from "./diff-block";
-import { Marquee } from "./marquee";
 import { FileMark } from "./side-list";
 import { EmptyState } from "./surfaces";
 
@@ -163,9 +162,11 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
   capped: boolean;
 } {
   const rows: SplitLine[] = [];
-  const raw = text.replace(/\r\n?/g, "\n").split("\n");
-  let oldLine = 0;
-  let newLine = 0;
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const raw = normalized.endsWith("\n") ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
+  let oldLine = 1;
+  let newLine = 1;
+  let inHunk = false;
   let hunkCount = 0;
   let hasOldContent = false;
   let hasNewContent = false;
@@ -227,8 +228,9 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
     const hunk = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@(.*)$/.exec(line);
     if (hunk) {
       flushPairs();
-      oldLine = Number(hunk[1]);
-      newLine = Number(hunk[2]);
+      oldLine = Math.max(1, Number(hunk[1]));
+      newLine = Math.max(1, Number(hunk[2]));
+      inHunk = true;
       rows.push({
         kind: "hunk",
         hunkIndex: hunkCount++,
@@ -239,15 +241,17 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
       continue;
     }
     if (line.startsWith("-")) {
+      inHunk = true;
       dels.push({ num: oldLine++, text: line.slice(1) });
     } else if (line.startsWith("+")) {
+      inHunk = true;
       adds.push({ num: newLine++, text: line.slice(1) });
     } else if (line.startsWith("\\")) {
       continue;
     } else {
       flushPairs();
       const body = line.startsWith(" ") ? line.slice(1) : line;
-      if (oldLine > 0 || newLine > 0) {
+      if (inHunk) {
         hasContext = true;
         rows.push({
           kind: "pair",
@@ -279,6 +283,14 @@ function renderSegments(text: string, segments: WordSegment[] | null | undefined
   );
 }
 
+export function firstDiffLine(diffText: string): number | null {
+  if (!diffText) return null;
+  const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(diffText);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 export const SplitDiff = memo(function SplitDiff({
   text,
   title,
@@ -287,6 +299,10 @@ export const SplitDiff = memo(function SplitDiff({
   removed,
   truncated = false,
   defaultMode = "split",
+  query,
+  current,
+  embedded = false,
+  actions,
 }: {
   text: string;
   title?: string;
@@ -295,10 +311,18 @@ export const SplitDiff = memo(function SplitDiff({
   removed?: number;
   truncated?: boolean;
   defaultMode?: DiffViewMode;
+  query?: string;
+  current?: boolean;
+  embedded?: boolean;
+  actions?: ReactNode;
 }) {
-  const [mode, setMode] = useState<DiffViewMode>(defaultMode);
+  const [mode, setMode] = useState<DiffViewMode>(query ? "unified" : defaultMode);
   const [activeHunk, setActiveHunk] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (query) setMode("unified");
+  }, [query]);
 
   const slicedText = useMemo(() => {
     if (!text) return "";
@@ -334,11 +358,13 @@ export const SplitDiff = memo(function SplitDiff({
   const displayTitle = filePath || title || "变更差异";
 
   return (
-    <div className="pj-diff-root" data-split-diff>
+    <div className={"pj-diff-root" + (embedded ? " pj-diff-embedded" : "")} data-split-diff>
       <div className="pj-diff-toolbar">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {filePath ? <FileMark path={filePath} size={14} /> : null}
-          <Marquee text={displayTitle} className="min-w-0 flex-1 font-mono text-caption font-medium text-foreground" />
+          <span className="min-w-0 flex-1 truncate font-mono text-caption font-medium text-foreground" title={displayTitle}>
+            {displayTitle}
+          </span>
           {mode === "split" && pureSide ? (
             <span className="pj-pill shrink-0">
               {pureSide === "add" ? "新增文件 · 全宽" : "已删除文件 · 全宽"}
@@ -372,12 +398,13 @@ export const SplitDiff = memo(function SplitDiff({
               { value: "unified", label: "Unified" },
             ]}
           />
+          {actions}
         </div>
       </div>
 
       {mode === "unified" ? (
         <div ref={scrollerRef} className="pj-diff-scroll">
-          <DiffBlock text={slicedText} fill />
+          <DiffBlock text={slicedText} query={query} current={current} fill={!embedded} />
         </div>
       ) : splitRows.length === 0 ? (
         <div className="pj-split-diff flex items-center justify-center p-6">
@@ -402,7 +429,7 @@ export const SplitDiff = memo(function SplitDiff({
                   </tr>
                 ) : (
                   <tr key={idx} className="pj-split-row">
-                    <td className="pj-split-num">{pureSide === "add" ? row.newNum : row.oldNum}</td>
+                    <td className={"pj-split-num " + (pureSide === "add" ? "pj-split-add" : "pj-split-del")}>{pureSide === "add" ? row.newNum : row.oldNum}</td>
                     <td className={"pj-split-code " + (pureSide === "add" ? "pj-split-add" : "pj-split-del")}>
                       {pureSide === "add"
                         ? renderSegments(row.newText, row.newSegments, "pj-word-add")
@@ -440,11 +467,11 @@ export const SplitDiff = memo(function SplitDiff({
                   </tr>
                 ) : (
                   <tr key={idx} className="pj-split-row">
-                    <td className={"pj-split-num " + (!row.oldNum && !row.oldKind ? "pj-split-empty" : "")}>{row.oldNum}</td>
+                    <td className={"pj-split-num " + (row.oldKind === "del" ? "pj-split-del" : !row.oldNum && !row.oldKind ? "pj-split-empty" : "")}>{row.oldNum}</td>
                     <td className={"pj-split-code " + (row.oldKind === "del" ? "pj-split-del" : !row.oldNum && !row.oldKind ? "pj-split-empty" : "")}>
                       {renderSegments(row.oldText, row.oldSegments, "pj-word-del")}
                     </td>
-                    <td className={"pj-split-num pj-split-divider " + (!row.newNum && !row.newKind ? "pj-split-empty" : "")}>{row.newNum}</td>
+                    <td className={"pj-split-num pj-split-divider " + (row.newKind === "add" ? "pj-split-add" : !row.newNum && !row.newKind ? "pj-split-empty" : "")}>{row.newNum}</td>
                     <td className={"pj-split-code " + (row.newKind === "add" ? "pj-split-add" : !row.newNum && !row.newKind ? "pj-split-empty" : "")}>
                       {renderSegments(row.newText, row.newSegments, "pj-word-add")}
                     </td>

@@ -355,9 +355,12 @@ fn link_antigravity(
                     pick: Pick::Call(index),
                 };
                 pending.push_back(reference);
-                if name == "write_to_file" && call["args"]["CodeContent"].is_string() {
-                    if let Some(path) = call["args"]["TargetFile"].as_str() {
-                        written.insert(path.replace('\\', "/").to_lowercase(), reference);
+                if name == "write_to_file" || name == "write_file" {
+                    let wargs = transcript_more::decode_antigravity_args(&call["args"]);
+                    if wargs["CodeContent"].is_string() || wargs["Content"].is_string() {
+                        if let Some(path) = wargs["TargetFile"].as_str().or_else(|| wargs["Path"].as_str()) {
+                            written.insert(path.replace('\\', "/").to_lowercase(), reference);
+                        }
                     }
                 }
             }

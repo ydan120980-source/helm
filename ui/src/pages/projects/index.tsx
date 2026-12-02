@@ -22,6 +22,7 @@ import {
   Form,
   IconButton,
   Marquee,
+  OpenWithMenu,
   SearchField,
   Select,
   Sheet,
@@ -732,6 +733,20 @@ export function ProjectsPage() {
                 {"添加项目"}
               </Button>
             )}
+            {selectedProject ? (
+              <OpenWithMenu
+                targetKind="dir"
+                onOpen={async appId => {
+                  if (!bridge?.openWith) {
+                    if (appId === "explorer") void bridge?.openFolder(selectedProject.id, activeWorktree?.id);
+                    else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
+                    return;
+                  }
+                  const reply = await bridge.openWith(selectedProject.id, appId, { worktreeId: activeWorktree?.id ?? null });
+                  if (!reply.ok) toast.show(projectErrorMessage(reply.error, "打开项目失败"), { tone: "warn" });
+                }}
+              />
+            ) : null}
             {selectedProject ? (
               <IconButton
                 icon={IconFolder}
