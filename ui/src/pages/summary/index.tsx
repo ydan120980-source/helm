@@ -26,8 +26,8 @@ const md = (day: string) => Number(day.slice(5, 7)) + " 月 " + Number(day.slice
 const byAgent = (rows: UsageRow[]) => [...new Set(rows.map(row => row.agent))].map(agent => { const own = rows.filter(row => row.agent === agent); return { agent, tokens: tokens(own), cost: cost(own) }; });
 
 function Frame({ title, sub, action, children }: { title: string; sub?: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="flex min-h-full flex-1 flex-col gap-5 p-4 pb-6" data-summary-card>
-    <header className="flex items-center justify-between gap-2">
+  return <section className="flex min-h-full w-full min-w-0 flex-1 flex-col gap-5 p-4 pb-8" data-summary-card>
+    <header className="flex min-w-0 items-center justify-between gap-2">
       <div className="flex min-w-0 items-baseline gap-2">
         <h2 className="shrink-0 text-subtitle font-semibold text-foreground">{title}</h2>
         {sub ? <span className="truncate text-caption text-muted-foreground">{sub}</span> : null}
@@ -38,11 +38,11 @@ function Frame({ title, sub, action, children }: { title: string; sub?: string; 
   </section>;
 }
 function Lead({ figure, unit, unknown, caption }: { figure: string | null; unit?: string; unknown?: "未定价"; caption?: ReactNode }) {
-  return <div className="flex flex-col gap-1" data-summary-lead><Figure text={figure} size="md" unit={unit} unknown={unknown} />{caption ? <span className="text-caption text-muted-foreground">{caption}</span> : null}</div>;
+  return <div className="flex min-w-0 flex-col gap-1" data-summary-lead><Figure text={figure} size="md" unit={unit} unknown={unknown} />{caption ? <span className="text-caption text-muted-foreground">{caption}</span> : null}</div>;
 }
 function Part({ title, action, grow = false, children }: { title: string; action?: ReactNode; grow?: boolean; children: ReactNode }) {
-  return <div className={grow ? "flex min-h-32 flex-1 flex-col gap-2.5" : "flex flex-col gap-2.5"} data-summary-part={title}>
-    <div className="flex items-center justify-between gap-2"><span className="text-caption font-semibold text-muted-foreground">{title}</span>{action}</div>
+  return <div className={grow ? "flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2.5" : "flex w-full min-w-0 flex-col gap-2.5"} data-summary-part={title}>
+    <div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-caption font-semibold text-muted-foreground">{title}</span>{action ? <div className="shrink-0">{action}</div> : null}</div>
     {children}
   </div>;
 }
@@ -76,13 +76,13 @@ function Line({ agent, name, detail, detailTail, value, valueTone = "default", s
         onClick={onClick}
         data-summary-line
         data-active={active || undefined}
-        className="summary-line-btn flex flex-col gap-1.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="summary-line-btn flex w-full min-w-0 flex-col gap-1.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {inner}
       </button>
     );
   }
-  return <div className="flex flex-col gap-1.5" data-summary-line>{inner}</div>;
+  return <div className="flex w-full min-w-0 flex-col gap-1.5" data-summary-line>{inner}</div>;
 }
 function WindowGroup({ agent, name, children }: { agent: string; name: string; children: ReactNode }) {
   return <div className="flex flex-col gap-2" data-summary-group={name}>
@@ -481,7 +481,7 @@ function StatsSummary() {
       {active?.fallbackTokens ? <Note>{"全部历史中有 " + money(active.fallbackUsd) + " 为保底估算"}</Note> : null}
       {active?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(active.floorUsd) + " 仅按已报告字段估算"}</p> : null}
 
-      <div className="mt-auto flex items-center gap-2 border-t border-border pt-3.5" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3.5 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); }}>
           {"刷新统计"}
         </Button>
@@ -632,7 +632,7 @@ function QuotaSummary() {
           </div>
         </Part>
       ) : null}
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.quotaUi?.refreshAll(); }}>
           {"刷新额度"}
         </Button>
@@ -672,7 +672,7 @@ function SessionsSummary() {
     <Part title="最近会话">{view.recent.length ? <div className="flex flex-col gap-0.5">{view.recent.map(row => <Line key={row.session.key} agent={row.session.agent} name={window.sessionsHost?.labels()[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"} detail={row.session.models[0] ?? "模型未记录"} detailTail={short(row.tokens) + " Token"} value={money(row.cost)} onClick={() => openSummarySession(row.session)} />)}</div> : <Note>还没有会话</Note>}</Part>
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconSearch} onClick={() => { window.dispatchEvent(new Event("quick-switch")); }}>
           {"快速切换"}
         </Button>
@@ -707,7 +707,7 @@ function SourcesSummary() {
     }) : <Note>还没有来源</Note>}</Part>
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); void window.sourcesHost?.load(true); }}>
           {"重新采集"}
         </Button>
@@ -741,7 +741,7 @@ function ProjectsSummary() {
     </Part> : <Note>可在项目页按自然周期设置预算提醒</Note>}
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
-      <div className="mt-auto flex items-center gap-2 pt-2 pb-1" data-summary-dock-actions>
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconFolder} onClick={() => showView("projects")}>
           {"打开项目页"}
         </Button>
@@ -767,7 +767,7 @@ export function PageSummary({ view, animateSwitch = true }: { view: string; anim
   const Page = PAGES[view];
   return Page ? (
     <SummaryReveal viewKey={view} animate={animateSwitch}>
-      <div className="flex min-h-full flex-1 flex-col" data-page-summary={view} data-fill=""><Page /></div>
+      <div className="flex min-h-full w-full min-w-0 flex-1 flex-col" data-page-summary={view} data-fill=""><Page /></div>
     </SummaryReveal>
   ) : null;
 }

@@ -13,14 +13,20 @@ mod paths;
 mod storage;
 mod worktree;
 
-pub use discovery::{group_project_candidates, project_source_label, read_saved_roots, Candidate, ProjectGroup};
+pub use discovery::{
+    group_project_candidates, project_source_label, read_saved_roots, resolve_renamed_repo_root,
+    Candidate, ProjectGroup,
+};
 pub use git::{
     git_fetch, inspect_git_commit, inspect_git_file_diff, inspect_git_file_diff_at,
     inspect_project_git, layout_commit_graph, CommitFileStat, GitBranchInfo, GitCommitDetail,
     GitCommitEdge, GitCommitNode, GitCommitRefBadge, GitFileDiff, GitInspectOptions, GitStashInfo,
     GitState, GitTagInfo, RawCommitInput,
 };
-pub use git_fast::{fast_git_summary, fast_worktree_branch, git_common_dir, git_common_dir_fast, FastGitSummary};
+pub use git_fast::{
+    fast_git_summary, fast_worktree_branch, git_common_dir, git_common_dir_fast,
+    git_config_remote_repos, FastGitSummary,
+};
 pub use github::{create_github_pr, inspect_project_github, CreatePrRequest, GithubInspectOptions};
 pub use open_with::{detect_open_with_apps, launch_open_with, OpenWithApp};
 pub use overview::{

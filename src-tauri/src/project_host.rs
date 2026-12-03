@@ -296,6 +296,7 @@ fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
             "behind": behind,
             "remoteRepo": remote_repo,
             "worktreePaths": worktree_paths,
+            "aliasPaths": group.alias_paths,
             "latestSessionAt": group.latest_session_at,
         });
         sort_keys.push((

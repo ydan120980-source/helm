@@ -244,8 +244,12 @@ fn open_internal(
     state.opening.store(false, Ordering::Release);
     let Ok(card) = result else { return };
 
+    #[cfg(windows)]
+    if let Ok(hwnd) = card.hwnd() {
+        mini_chrome::install(hwnd, dark);
+    }
     apply_native_chrome(&card, dark);
-    let _ = place(&card, initial_width, initial_height);
+    let _ = place(&card, initial_width, initial_height, true);
 
     let app_events = app.clone();
     card.on_window_event(move |event| match event {
@@ -265,8 +269,84 @@ fn open_internal(
     let _ = card.set_focus();
 }
 
+#[cfg(windows)]
+mod mini_chrome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::{
+            CreateSolidBrush, DeleteObject, FillRect, RedrawWindow, HDC, RDW_ALLCHILDREN,
+            RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
+        },
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{GetClientRect, WM_ERASEBKGND, WM_NCDESTROY},
+        },
+    };
+
+    const SUBCLASS_ID: usize = 2;
+    static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+    fn bg_colorref(dark: bool) -> COLORREF {
+        // COLORREF is 0x00BBGGRR matching tokens.css --bg (#111112 dark, #ececee light).
+        if dark {
+            COLORREF(0x0012_1111)
+        } else {
+            COLORREF(0x00ee_ecec)
+        }
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        if msg == WM_NCDESTROY {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        }
+        if msg == WM_ERASEBKGND {
+            let hdc = HDC(wparam.0 as *mut _);
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                let brush = unsafe { CreateSolidBrush(bg_colorref(DARK_MODE.load(Ordering::Acquire))) };
+                if !brush.is_invalid() {
+                    let _ = unsafe { FillRect(hdc, &rect, brush) };
+                    let _ = unsafe { DeleteObject(brush.into()) };
+                    return LRESULT(1);
+                }
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub(super) fn install(hwnd: HWND, dark: bool) {
+        DARK_MODE.store(dark, Ordering::Release);
+        let _ = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+    }
+
+    pub(super) fn set_dark(hwnd: HWND, dark: bool) {
+        DARK_MODE.store(dark, Ordering::Release);
+        repaint(hwnd);
+    }
+
+    pub(super) fn repaint(hwnd: HWND) {
+        let _ = unsafe {
+            RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            )
+        };
+    }
+}
+
 /// Applies native Windows 11 DWM rounded corners, drop shadow, and subtle hairline border,
-/// completely eliminating the black opaque corner artifacts of undecorated WebView2 popups.
+/// completely eliminating the black/white opaque edge artifacts of undecorated WebView2 popups.
 #[cfg(windows)]
 fn apply_native_chrome(card: &WebviewWindow, dark: bool) {
     use std::mem::size_of;
@@ -301,6 +381,7 @@ fn apply_native_chrome(card: &WebviewWindow, dark: bool) {
             size_of::<u32>() as u32,
         );
     }
+    mini_chrome::set_dark(hwnd, dark);
 }
 
 #[cfg(not(windows))]
@@ -410,7 +491,12 @@ pub(crate) fn outer_rect_for_inner(
     )
 }
 
-fn place(card: &WebviewWindow, logical_width: f64, logical_height: f64) -> tauri::Result<()> {
+fn place(
+    card: &WebviewWindow,
+    logical_width: f64,
+    logical_height: f64,
+    final_frame: bool,
+) -> tauri::Result<()> {
     let state = card.state::<TrayCard>();
     let anchor = state.anchor.lock().ok().and_then(|anchor| *anchor);
     let Some(anchor) = anchor else { return Ok(()) };
@@ -444,14 +530,14 @@ fn place(card: &WebviewWindow, logical_width: f64, logical_height: f64) -> tauri
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
         };
         let (nc_left, nc_top, nc_w, nc_h) = non_client_frame(card);
         let (outer_size, outer_pos) =
             outer_rect_for_inner(inner_size, inner_pos, nc_left, nc_top, nc_w, nc_h);
         if let Ok(hwnd) = card.hwnd() {
-            // Single atomic move+resize with non-client compensation keeps exact logical inner width
-            // (zero left-edge clipping) and locks the right edge pixel-perfectly during drawer glide.
+            // Single atomic move+resize with SWP_NOCOPYBITS prevents Win32 from blitting stale
+            // white/black edge strips while expanding or collapsing the dual-column drawer.
             let ok = unsafe {
                 SetWindowPos(
                     hwnd,
@@ -460,11 +546,14 @@ fn place(card: &WebviewWindow, logical_width: f64, logical_height: f64) -> tauri
                     outer_pos.y,
                     outer_size.width as i32,
                     outer_size.height as i32,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
                 )
             }
             .is_ok();
             if ok {
+                if final_frame {
+                    mini_chrome::repaint(hwnd);
+                }
                 return Ok(());
             }
         }
@@ -541,13 +630,22 @@ fn item_amounts_and_percent(item: &Value) -> Option<(f64, Option<f64>, Option<f6
             let left = remaining_amount?;
             let cap = total?;
             Some((left / cap * 100.0).clamp(0.0, 100.0))
+        })
+        .or_else(|| {
+            // Pure spendable balance (e.g. currency wallet without a cap) carries exact remaining_amount.
+            if remaining_amount.is_some() && item["unit"].as_str() == Some("currency") {
+                Some(100.0)
+            } else {
+                None
+            }
         })?;
     Some(((pct + 0.5).floor(), remaining_amount, total, computed_used))
 }
 
 /// Projects account observations into rich mini-window rows:
-/// - Keeps all quota windows plus bounded spendable credit/package balances (WorkBuddy/Qoder).
-/// - Carries exact credit amounts & package labels so credit-based quotas are crystal-clear.
+/// - Keeps percentage quota windows first (urgent lowest remaining first).
+/// - Keeps spendable credit/package/currency balances (WorkBuddy/Qoder/DeepSeek) with kind=`credit`/`balance`.
+/// - Aggregates identical promo credit packs per account so 10x identical packs display as one clean row.
 /// - Disambiguates duplicate accounts cleanly (never emits `WorkBuddy · WorkBuddy`).
 pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
     let catalog = builtin_agents();
@@ -559,12 +657,14 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
         raw_alias: Option<String>,
         pool_label: Option<String>,
         window: String,
+        kind: &'static str,
         unit: Option<String>,
         currency: Option<String>,
         remaining: f64,
         remaining_amount: Option<f64>,
         total_amount: Option<f64>,
         used_amount: Option<f64>,
+        pack_count: usize,
         resets_at: Option<String>,
         expires_at: Option<String>,
         fresh: bool,
@@ -613,12 +713,14 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                 if item["availability"].as_str() == Some("unavailable") || item_id == "frozen" {
                     return;
                 }
+                let unit_str = item["unit"].as_str().unwrap_or("");
                 if from_balance {
-                    let unit = item["unit"].as_str().unwrap_or("");
-                    if !matches!(unit, "credits" | "requests" | "tokens" | "currency") {
+                    if !matches!(unit_str, "credits" | "requests" | "tokens" | "currency") {
                         return;
                     }
-                    if parse_numeric(&item["total"]).is_none_or(|t| t <= 0.0) {
+                    let has_total = parse_numeric(&item["total"]).is_some_and(|t| t > 0.0);
+                    let has_remaining = parse_numeric(&item["remaining"]).is_some_and(|r| r >= 0.0);
+                    if !has_total && !(unit_str == "currency" && has_remaining) {
                         return;
                     }
                 }
@@ -626,6 +728,13 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                     item_amounts_and_percent(item)
                 else {
                     return;
+                };
+                let kind = if unit_str == "currency" {
+                    "balance"
+                } else if from_balance || matches!(unit_str, "credits" | "requests" | "tokens") {
+                    "credit"
+                } else {
+                    "percent"
                 };
                 let window = item_window_label(item, pool).to_owned();
                 let clean_pool_label = pool_label.as_ref().and_then(|label| {
@@ -652,12 +761,14 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                     raw_alias: raw_alias.clone(),
                     pool_label: clean_pool_label,
                     window,
+                    kind,
                     unit: item["unit"].as_str().map(str::to_owned),
                     currency: item["currency"].as_str().map(str::to_owned),
                     remaining,
                     remaining_amount,
                     total_amount,
                     used_amount,
+                    pack_count: 1,
                     resets_at: item["resetsAt"].as_str().map(str::to_owned),
                     expires_at: item["expiresAt"].as_str().map(str::to_owned),
                     fresh,
@@ -677,20 +788,76 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
         }
     }
 
+    // Aggregate identical credit package titles within the same account (e.g. 10x identical promo packs)
+    // so mini-window credit display remains compact and readable like the main card.
+    let mut merged_rows: Vec<RawRow> = Vec::with_capacity(raw_rows.len());
+    let mut credit_group_index: HashMap<(String, String, Option<String>), usize> = HashMap::new();
+    for row in raw_rows {
+        if row.kind == "credit" && row.total_amount.is_some() && row.remaining_amount.is_some() {
+            let title_key = row
+                .pool_label
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.window.as_str())
+                .to_owned();
+            let dedup_key = (row.account.clone(), title_key, row.unit.clone());
+            if let Some(&idx) = credit_group_index.get(&dedup_key) {
+                let target = &mut merged_rows[idx];
+                let next_rem = target.remaining_amount.unwrap_or(0.0) + row.remaining_amount.unwrap_or(0.0);
+                let next_tot = target.total_amount.unwrap_or(0.0) + row.total_amount.unwrap_or(0.0);
+                let next_used = target.used_amount.unwrap_or(0.0) + row.used_amount.unwrap_or(0.0);
+                target.remaining_amount = Some(next_rem);
+                target.total_amount = Some(next_tot);
+                target.used_amount = Some(next_used);
+                if next_tot > 0.0 {
+                    target.remaining = ((next_rem / next_tot * 100.0).clamp(0.0, 100.0) + 0.5).floor();
+                }
+                target.pack_count += 1;
+                target.fresh = target.fresh || row.fresh;
+                if let Some(ref exp) = row.expires_at {
+                    if target.expires_at.as_deref().is_none_or(|prev| exp.as_str() < prev) {
+                        target.expires_at = Some(exp.clone());
+                    }
+                }
+                if let Some(ref rst) = row.resets_at {
+                    if target.resets_at.as_deref().is_none_or(|prev| rst.as_str() < prev) {
+                        target.resets_at = Some(rst.clone());
+                    }
+                }
+                continue;
+            }
+            credit_group_index.insert(dedup_key, merged_rows.len());
+        }
+        merged_rows.push(row);
+    }
+    let mut raw_rows = merged_rows;
+
     raw_rows.sort_by(|left, right| {
-        left.remaining.total_cmp(&right.remaining).then_with(|| {
-            collate::compare(
-                left.resets_at
-                    .as_deref()
-                    .or(left.expires_at.as_deref())
-                    .unwrap_or("null"),
-                right
-                    .resets_at
-                    .as_deref()
-                    .or(right.expires_at.as_deref())
-                    .unwrap_or("null"),
-            )
-        })
+        let left_rank = if left.kind == "percent" { 0u8 } else { 1u8 };
+        let right_rank = if right.kind == "percent" { 0u8 } else { 1u8 };
+        left_rank
+            .cmp(&right_rank)
+            .then_with(|| {
+                if left_rank == 0 {
+                    left.remaining.total_cmp(&right.remaining)
+                } else {
+                    collate::compare(&left.agent_name, &right.agent_name)
+                        .then_with(|| collate::compare(&left.account, &right.account))
+                }
+            })
+            .then_with(|| {
+                collate::compare(
+                    left.resets_at
+                        .as_deref()
+                        .or(left.expires_at.as_deref())
+                        .unwrap_or("null"),
+                    right
+                        .resets_at
+                        .as_deref()
+                        .or(right.expires_at.as_deref())
+                        .unwrap_or("null"),
+                )
+            })
     });
 
     // Stable account disambiguation per agent: never duplicate `Agent · Agent`; number colliding accounts.
@@ -751,12 +918,14 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                 "alias": alias,
                 "poolLabel": row.pool_label,
                 "window": row.window,
+                "kind": row.kind,
                 "unit": row.unit,
                 "currency": row.currency,
                 "remaining": row.remaining,
                 "remainingAmount": row.remaining_amount,
                 "totalAmount": row.total_amount,
                 "usedAmount": row.used_amount,
+                "packCount": if row.pack_count > 1 { Some(row.pack_count) } else { None },
                 "resetsAt": row.resets_at,
                 "expiresAt": row.expires_at,
                 "fresh": row.fresh,
@@ -893,9 +1062,10 @@ pub async fn tray_size(
                     *h = cur_h;
                 }
                 let c = card.clone();
+                let is_last = step == STEPS;
                 let _ = card.run_on_main_thread(move || {
                     if c.state::<TrayCard>().resize_gen.load(Ordering::Acquire) == gen {
-                        let _ = place(&c, cur_w, cur_h);
+                        let _ = place(&c, cur_w, cur_h, is_last);
                     }
                 });
             }
@@ -908,7 +1078,7 @@ pub async fn tray_size(
     if let Ok(mut h) = state.last_height.lock() {
         *h = target_h;
     }
-    place(&window, target_w, target_h).map_err(|_| "TRAY_WINDOW_FAILED")?;
+    place(&window, target_w, target_h, true).map_err(|_| "TRAY_WINDOW_FAILED")?;
     Ok(true)
 }
 
@@ -1157,18 +1327,20 @@ mod tests {
             }),
         ];
         let rows = build_mini_quota_rows(&accounts);
-        assert_eq!(rows.len(), 5);
-        // Antigravity English labels localized cleanly
+        // wb-1 has 2 items in pool "个人月度包" (merged into 1 credit row for that pool), wb-2 has 1, ag-1 has 2 percent rows = 4 total.
+        assert_eq!(rows.len(), 4);
+        // Percentage windows always sort ahead of credit/balance rows, with English labels localized cleanly.
+        assert_eq!(rows[0]["kind"], "percent");
         assert_eq!(rows[0]["window"], "每周");
         assert!(rows[0]["alias"].is_null());
         // WorkBuddy duplicate aliases become 账号 1 / 账号 2 (never WorkBuddy · WorkBuddy)
         let wb_rows: Vec<&Value> = rows.iter().filter(|r| r["agent"] == "workbuddy").collect();
-        assert_eq!(wb_rows.len(), 3);
-        assert!(wb_rows.iter().all(|r| r["alias"] != "WorkBuddy"));
-        let wb_addon = wb_rows.iter().find(|r| r["key"] == "wb-1/package-0/addon").unwrap();
-        assert_eq!(wb_addon["remaining"], 60.0);
-        assert_eq!(wb_addon["remainingAmount"], 300.0);
-        assert_eq!(wb_addon["totalAmount"], 500.0);
-        assert_eq!(wb_addon["poolLabel"], "个人月度包");
+        assert_eq!(wb_rows.len(), 2);
+        assert!(wb_rows.iter().all(|r| r["alias"] != "WorkBuddy" && r["kind"] == "credit"));
+        let wb1 = wb_rows.iter().find(|r| r["account"] == "wb-1").unwrap();
+        assert_eq!(wb1["remainingAmount"], 1356.0);
+        assert_eq!(wb1["totalAmount"], 1700.0);
+        assert_eq!(wb1["packCount"], 2);
+        assert_eq!(wb1["poolLabel"], "个人月度包");
     }
 }

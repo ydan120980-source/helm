@@ -170,7 +170,7 @@ function decodeAgQuoted(raw) {
   }
   return trimmed;
 }
-const AG_SENDER_RE = /\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
+const AG_SENDER_RE = /\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:\s|$)/;
 const AG_CONV_ID_RE = /(?:"conversationId"|"conversation_id"|conversationId|Conversation ID)\s*[:=]\s*"?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
 const AG_UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 function extractAgMessageRole(content) {
@@ -191,7 +191,7 @@ async function parse(objects, file, salt, audit) {
     if (!row || typeof row !== 'object') continue;
     if (row.type === 'USER_INPUT') { hasUserInput = true; continue; }
     if (row.type === 'SYSTEM_MESSAGE') {
-      if (!childParentId && typeof row.content === 'string') {
+      if (!hasUserInput && !childParentId && typeof row.content === 'string') {
         const m = AG_SENDER_RE.exec(row.content);
         if (m && m[1] !== id) { childParentId = m[1]; childRoleHint = extractAgMessageRole(row.content); }
       }
@@ -223,7 +223,18 @@ async function parse(objects, file, salt, audit) {
       deduped.set(row.step_index, row);
     }
   }
-  if (!childParentId && !hasUserInput) childParentId = sendMsgRecipient;
+  if (hasUserInput) {
+    childParentId = null;
+    childRoleHint = null;
+  } else {
+    if (childParentId && spawnedChildren.some(([cid]) => cid === childParentId)) {
+      childParentId = null;
+      childRoleHint = null;
+    }
+    if (!childParentId && sendMsgRecipient && !spawnedChildren.some(([cid]) => cid === sendMsgRecipient)) {
+      childParentId = sendMsgRecipient;
+    }
+  }
   const calls = [...deduped.values()].sort((a, b) => a.step_index - b.step_index);
   const metas = calls.length ? await models(file, audit) : null;
   const pairedByLen = Array.isArray(metas) && metas.length === calls.length;
@@ -260,6 +271,7 @@ async function parse(objects, file, salt, audit) {
   if (place && calls.length) {
     let entry = sessions.observe('antigravity', id, place.cwd, salt, place.title);
     if (entry && childParentId) entry = sessions.withSubagent(entry, 'antigravity', childParentId, childRoleHint, salt);
+    else if (entry && hasUserInput) entry = { ...entry, isSubagent: false };
     if (entry) outSessions.push(entry);
   }
   if (place) {

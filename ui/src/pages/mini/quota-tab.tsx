@@ -131,6 +131,98 @@ function groupConsecutive(rows: MiniQuotaRow[]): AgentGroup[] {
   return groups;
 }
 
+function isCreditOrBalanceRow(row: MiniQuotaRow): boolean {
+  if (row.kind === "credit" || row.kind === "balance") return true;
+  return (
+    (row.unit === "credits" || row.unit === "currency" || row.unit === "requests" || row.unit === "tokens") &&
+    row.remainingAmount != null &&
+    Number.isFinite(row.remainingAmount)
+  );
+}
+
+function CreditBalanceRowView({
+  row,
+  measure,
+  nowMs,
+  onOpenQuota,
+}: {
+  row: MiniQuotaRow;
+  measure: "remaining" | "used";
+  nowMs: number;
+  onOpenQuota: () => void;
+}) {
+  const winLabel = localizeWindowLabel(row.window);
+  const poolLabel = row.poolLabel?.trim() || "";
+  const rowTitle = poolLabel
+    ? poolLabel.includes(winLabel) || winLabel === "周期积分" || winLabel === "积分包"
+      ? poolLabel
+      : poolLabel + " · " + winLabel
+    : winLabel;
+  const hasCap = row.totalAmount != null && Number.isFinite(row.totalAmount) && row.totalAmount > 0;
+  const unitSuffix =
+    row.unit === "currency"
+      ? row.currency && row.currency !== "USD" && row.currency !== "CNY"
+        ? " " + row.currency
+        : ""
+      : row.unit && UNIT_LABELS[row.unit]
+        ? " " + UNIT_LABELS[row.unit]
+        : "";
+  const formatVal = (n: number) => {
+    if (row.unit === "currency") {
+      const fixed = n.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      if (row.currency === "CNY") return "¥" + fixed;
+      if (row.currency === "USD") return "$" + fixed;
+      return fixed;
+    }
+    return formatAmount(n, row.unit, row.currency);
+  };
+  const remVal = row.remainingAmount ?? 0;
+  const shownVal =
+    hasCap && measure === "used"
+      ? (row.usedAmount ?? Math.max(0, (row.totalAmount ?? 0) - remVal))
+      : remVal;
+  const valueText = hasCap && row.totalAmount != null
+    ? (measure === "used" ? "已用 " : "") + formatVal(shownVal) + " / " + formatVal(row.totalAmount) + unitSuffix
+    : formatVal(shownVal) + unitSuffix;
+  const timingNote = formatResetCountdown(row.resetsAt, nowMs) || formatExpiryDate(row.expiresAt);
+  const subParts = [
+    row.packCount && row.packCount > 1 ? `共 ${row.packCount} 个包` : "",
+    timingNote ? (row.packCount && row.packCount > 1 ? "最早 " + timingNote : timingNote) : "",
+    row.fresh ? "" : "读数较旧",
+  ].filter(Boolean);
+  const low = hasCap && row.fresh && row.remaining <= 15;
+
+  return (
+    <div
+      className="mini-credit-row"
+      role="button"
+      tabIndex={0}
+      data-tray-row={row.agent}
+      data-quota-key={row.key}
+      data-quota-kind={row.kind ?? "credit"}
+      onClick={onOpenQuota}
+      onKeyDown={event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpenQuota();
+        }
+      }}
+    >
+      <div className="mini-credit-meta">
+        <span className="mini-credit-title" title={rowTitle}>
+          {rowTitle}
+        </span>
+        {subParts.length ? (
+          <span className="mini-credit-sub">{subParts.join(" · ")}</span>
+        ) : null}
+      </div>
+      <span className="mini-credit-val" data-low={low ? "true" : undefined}>
+        {valueText}
+      </span>
+    </div>
+  );
+}
+
 function QuotaRowView({
   row,
   measure,
@@ -146,42 +238,28 @@ function QuotaRowView({
   onToggleDockPin: (key: string) => void;
   onOpenQuota: () => void;
 }) {
+  if (isCreditOrBalanceRow(row)) {
+    return (
+      <CreditBalanceRowView
+        row={row}
+        measure={measure}
+        nowMs={nowMs}
+        onOpenQuota={onOpenQuota}
+      />
+    );
+  }
   const displayPct = measure === "used" ? Math.max(0, Math.round(100 - row.remaining)) : Math.round(row.remaining);
   const word = measure === "used" ? "已用" : "剩余";
   const low = row.fresh && row.remaining <= 20;
   const winLabel = localizeWindowLabel(row.window);
   const poolLabel = row.poolLabel?.trim() || "";
   const rowTitle = poolLabel
-    ? poolLabel.includes(winLabel) || winLabel === "周期积分" || winLabel === "积分包"
+    ? poolLabel.includes(winLabel)
       ? poolLabel
       : poolLabel + " · " + winLabel
     : winLabel;
-  const isBoundedCredit =
-    (row.unit === "credits" || row.unit === "currency" || row.unit === "requests" || row.unit === "tokens") &&
-    row.totalAmount != null &&
-    Number.isFinite(row.totalAmount) &&
-    row.totalAmount > 0 &&
-    row.remainingAmount != null &&
-    Number.isFinite(row.remainingAmount);
-  const unitSuffix =
-    row.unit === "currency"
-      ? row.currency && row.currency !== "USD"
-        ? " " + row.currency
-        : ""
-      : row.unit && UNIT_LABELS[row.unit]
-        ? " " + UNIT_LABELS[row.unit]
-        : "";
-  const shownAmount = isBoundedCredit
-    ? measure === "used"
-      ? row.usedAmount ?? Math.max(0, (row.totalAmount ?? 0) - (row.remainingAmount ?? 0))
-      : (row.remainingAmount ?? 0)
-    : null;
   const timingNote = formatResetCountdown(row.resetsAt, nowMs) || formatExpiryDate(row.expiresAt);
-  const noteParts = [
-    isBoundedCredit ? word + " " + displayPct + "%" : "",
-    timingNote,
-    row.fresh ? "" : "读数较旧",
-  ].filter(Boolean);
+  const noteParts = [timingNote, row.fresh ? "" : "读数较旧"].filter(Boolean);
   const eyeLabel = pinned
     ? "取消在任务栏显示 " + row.agentName + " " + rowTitle
     : "在任务栏显示 " + row.agentName + " " + rowTitle;
@@ -190,9 +268,7 @@ function QuotaRowView({
     : row.fresh
       ? "font-semibold text-foreground"
       : "font-medium text-muted-foreground";
-  const rightAria = isBoundedCredit && shownAmount != null && row.totalAmount != null
-    ? word + " " + formatAmount(shownAmount, row.unit, row.currency) + " / " + formatAmount(row.totalAmount, row.unit, row.currency) + unitSuffix + " (" + displayPct + "%)"
-    : word + " " + displayPct + "%";
+  const rightAria = word + " " + displayPct + "%";
 
   return (
     <MiniWarnStrip active={low}>
@@ -218,19 +294,7 @@ function QuotaRowView({
               {rowTitle}
             </span>
             <span className={low ? "shrink-0 tabular-nums text-warn-text" : "shrink-0 tabular-nums text-muted-foreground"}>
-              {isBoundedCredit && shownAmount != null && row.totalAmount != null ? (
-                <>
-                  {measure === "used" ? "已用 " : ""}
-                  <b className={pctClass}>{formatAmount(shownAmount, row.unit, row.currency)}</b>
-                  {" / "}
-                  {formatAmount(row.totalAmount, row.unit, row.currency)}
-                  {unitSuffix}
-                </>
-              ) : (
-                <>
-                  {word} <b className={pctClass}>{displayPct}%</b>
-                </>
-              )}
+              {word} <b className={pctClass}>{displayPct}%</b>
             </span>
           </div>
           <WidgetCells
@@ -273,11 +337,18 @@ export function QuotaTab({
     return () => window.clearInterval(timer);
   }, []);
 
-  const primaryRows = useMemo(() => rows.slice(0, PRIMARY_VISIBLE_ROWS), [rows]);
-  const extraRows = useMemo(() => rows.slice(PRIMARY_VISIBLE_ROWS), [rows]);
+  const percentRows = useMemo(() => rows.filter(r => !isCreditOrBalanceRow(r)), [rows]);
+  const creditRows = useMemo(() => rows.filter(r => isCreditOrBalanceRow(r)), [rows]);
+  const orderedRows = useMemo(() => [...percentRows, ...creditRows], [percentRows, creditRows]);
+  const primaryRows = useMemo(() => orderedRows.slice(0, PRIMARY_VISIBLE_ROWS), [orderedRows]);
+  const extraRows = useMemo(() => orderedRows.slice(PRIMARY_VISIBLE_ROWS), [orderedRows]);
   const primaryGroups = useMemo(() => groupConsecutive(primaryRows), [primaryRows]);
   const extraGroups = useMemo(() => groupConsecutive(extraRows), [extraRows]);
-  const nextAt = useMemo(() => nextResetClock(rows, nowMs), [rows, nowMs]);
+  const nextAt = useMemo(() => nextResetClock(percentRows, nowMs), [percentRows, nowMs]);
+
+  const extraPercentCount = useMemo(() => extraRows.filter(r => !isCreditOrBalanceRow(r)).length, [extraRows]);
+  const extraCreditCount = extraRows.length - extraPercentCount;
+  const extraUnitLabel = extraPercentCount > 0 && extraCreditCount > 0 ? " 项" : extraCreditCount > 0 ? " 项积分/余额" : " 个窗口";
 
   if (!rows.length) {
     return (
@@ -298,7 +369,17 @@ export function QuotaTab({
     <>
       <div className="mini-panel-bar">
         <span className="mini-panel-meta">
-          {rows.length} 个窗口{nextAt ? <> · 下次恢复 <b className="font-semibold text-foreground">{nextAt}</b></> : null}
+          {percentRows.length ? <span className="whitespace-nowrap">{percentRows.length} 窗口</span> : null}
+          {percentRows.length && creditRows.length ? " · " : ""}
+          {creditRows.length ? <span className="whitespace-nowrap">{creditRows.length} 积分/余额</span> : null}
+          {nextAt ? (
+            <>
+              {" · "}
+              <span className="whitespace-nowrap">
+                下次恢复 <b className="font-semibold text-foreground">{nextAt}</b>
+              </span>
+            </>
+          ) : null}
         </span>
         <div className="mini-seg-inline">
           <Segmented
@@ -354,7 +435,8 @@ export function QuotaTab({
             summary={
               "其余 " +
               extraRows.length +
-              " 个窗口 · " +
+              extraUnitLabel +
+              " · " +
               [...new Set(extraRows.map(r => r.agentName))].slice(0, 3).join(" · ")
             }
           >

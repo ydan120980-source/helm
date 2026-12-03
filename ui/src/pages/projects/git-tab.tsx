@@ -232,7 +232,7 @@ export function GitTab({
     if (!commitDetail || !allSessions.length) return [];
     const commitMs = Date.parse(commitDetail.date);
     if (Number.isNaN(commitMs)) return [];
-    const roots = [project.root, ...project.worktreePaths].map(normalizePathKey).filter(Boolean);
+    const roots = [project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])].map(normalizePathKey).filter(Boolean);
     const WINDOW_MS = 45 * 60 * 1000;
     return allSessions
       .filter(s => {
@@ -249,7 +249,7 @@ export function GitTab({
         return da - db;
       })
       .slice(0, 3);
-  }, [commitDetail, allSessions, project.root, project.worktreePaths]);
+  }, [commitDetail, allSessions, project.root, project.worktreePaths, project.aliasPaths]);
 
   const handleRemoveWorktree = async (wt: GitWorktreeInfo, force = false) => {
     if (!bridge) return;

@@ -240,6 +240,7 @@ fn project(
         "schemaVersion": "SessionListV1", "sequence": store.state["sequence"], "timezone": timezone,
         "today": today, "unattributed": unattributed
     });
+    let mut rename_cache: HashMap<String, Option<String>> = HashMap::new();
     let rows = groups.into_iter().map(move |(key, group)| {
         let mut entries = IndexSet::<String>::new();
         let mut models = IndexSet::<String>::new();
@@ -364,16 +365,43 @@ fn project(
             .get(&key)
             .filter(|meta| meta["agent"] == group.agent)
             .unwrap_or(&Value::Null);
-        let parent_key = meta["parentKey"]
+        let raw_parent_key = meta["parentKey"]
             .as_str()
             .filter(|pk| !pk.is_empty() && *pk != key);
+        // Break any direct or short cycle (e.g. legacy poisoned parent <-> child pointers).
+        let parent_key = raw_parent_key.filter(|pk| {
+            let mut cursor = Some(*pk);
+            for _ in 0..8 {
+                let Some(cur) = cursor else { break };
+                if cur == key {
+                    return false;
+                }
+                cursor = saved
+                    .get(cur)
+                    .filter(|m| m["agent"] == group.agent)
+                    .and_then(|m| m["parentKey"].as_str())
+                    .filter(|next| !next.is_empty());
+            }
+            true
+        });
         let parent_meta = parent_key
             .and_then(|pk| saved.get(pk))
             .filter(|pm| pm["agent"] == group.agent);
-        let effective_cwd = meta["cwd"]
+        let raw_cwd = meta["cwd"]
             .as_str()
             .filter(|s| !s.is_empty())
             .or_else(|| parent_meta.and_then(|pm| pm["cwd"].as_str()).filter(|s| !s.is_empty()));
+        let remapped_cwd = raw_cwd.and_then(|cwd| {
+            let cache_key = cwd.to_ascii_lowercase();
+            rename_cache
+                .entry(cache_key)
+                .or_insert_with(|| {
+                    project_workspace::resolve_renamed_repo_root(std::path::Path::new(cwd))
+                        .map(|(canonical, _)| canonical.to_string_lossy().to_string())
+                })
+                .clone()
+        });
+        let effective_cwd = remapped_cwd.as_deref().or(raw_cwd);
         let mut row = json!({
             "key": key, "agent": group.agent, "entries": entries, "models": models, "start": group.start, "end": group.end,
             "id": meta["id"], "cwd": effective_cwd, "title": meta["title"], "project": project_name(effective_cwd),
@@ -386,10 +414,14 @@ fn project(
             row["parentKey"] = json!(pk);
         }
         if let Some(pid) = meta["parentId"].as_str().filter(|s| !s.is_empty()) {
-            row["parentId"] = json!(pid);
+            if parent_key.is_some() || meta["isSubagent"].as_bool() == Some(true) {
+                row["parentId"] = json!(pid);
+            }
         }
         if let Some(role) = meta["subagentRole"].as_str().filter(|s| !s.is_empty()) {
-            row["subagentRole"] = json!(role);
+            if parent_key.is_some() || meta["isSubagent"].as_bool() == Some(true) {
+                row["subagentRole"] = json!(role);
+            }
         }
         if !row_perf.is_empty() {
             row["perf"] = Value::Object(row_perf);

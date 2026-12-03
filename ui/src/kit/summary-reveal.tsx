@@ -10,15 +10,15 @@ export function SummaryReveal({ viewKey, animate = true, children }: { viewKey: 
   const useAnim = animate && (full || fade);
   const initial = useAnim ? (full ? { opacity: 0, y: 5 } : { opacity: 0 }) : false;
   const exit = useAnim
-    ? (full ? { opacity: 0, y: -3, transition: spring.moderate.exit } : { opacity: 0, transition: reducedFade })
+    ? (full ? { opacity: 0, y: -2, transition: spring.fast.exit } : { opacity: 0, transition: reducedFade })
     : { opacity: 0, transition: instant };
   const transition = useAnim ? (full ? data.update : reducedFade) : instant;
 
   return (
-    <AnimatePresence mode="popLayout" initial={false}>
+    <AnimatePresence mode="wait" initial={false}>
       <motion.div
         key={viewKey}
-        className="flex min-h-full flex-1 flex-col"
+        className="flex min-h-full w-full min-w-0 flex-1 flex-col"
         initial={initial}
         animate={{ opacity: 1, y: 0 }}
         exit={exit}

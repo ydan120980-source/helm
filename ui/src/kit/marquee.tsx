@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { animate, motion, useAnimationControls, useMotionValue } from "motion/react";
-import { marquee, reducedFade, spring } from "@ui/design/motion";
+import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue } from "motion/react";
+import { instant, marquee, reducedFade, sidebarPopover, spring } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
 
 // A list can mount hundreds of names at once. Native sizes arrive together;
@@ -81,4 +81,56 @@ export function SlideIn({ from, skip = false, children }: { from: "left" | "righ
   // so Motion never has to resolve it from the newly mounted page's style.
   const initial = skip ? false : full ? { x: from === "left" ? "-100%" : "100%", opacity: 1 } : fade ? { x: 0, opacity: 0 } : false;
   return <motion.div className="h-full min-w-0" initial={initial} animate={{ x: 0, opacity: 1 }} transition={full ? spring.slow : reducedFade}>{children}</motion.div>;
+}
+/** Cross-fading sub-tab body with subtle spring settle in full motion. */
+export function TabPanel({ panelKey, className, children }: { panelKey: string; className?: string; children: ReactNode }) {
+  const { full, fade } = useKitMotion();
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key={panelKey}
+        className={className}
+        initial={full ? { opacity: 0, y: 4 } : fade ? { opacity: 0 } : false}
+        animate={{ opacity: 1, y: 0 }}
+        exit={full ? { opacity: 0, y: -2, transition: spring.fast.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
+        transition={full ? spring.fast : fade ? reducedFade : instant}
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+/** Anchored dropdown surface animated with critically damped sidebarPopover motion. */
+export function DropdownPanel({
+  open,
+  role = "dialog",
+  "aria-label": label,
+  className,
+  children,
+}: {
+  open: boolean;
+  role?: string;
+  "aria-label"?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const { full, fade } = useKitMotion();
+  return (
+    <AnimatePresence>
+      {open ? (
+        <motion.div
+          key="dropdown"
+          role={role}
+          aria-label={label}
+          className={className}
+          initial={full ? { opacity: 0, y: -4, scale: 0.985 } : fade ? { opacity: 0 } : false}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={full ? { opacity: 0, y: -3, scale: 0.985 } : fade ? { opacity: 0 } : undefined}
+          transition={full ? sidebarPopover : fade ? reducedFade : instant}
+        >
+          {children}
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  );
 }

@@ -18,6 +18,7 @@ import {
   Banner,
   Button,
   Disclosure,
+  DropdownPanel,
   EmptyState,
   Form,
   IconButton,
@@ -570,8 +571,7 @@ export function ProjectsPage() {
                 <IconChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
-              {switcherOpen ? (
-                <div className="pj-switcher-panel" role="dialog" aria-label="切换本地项目">
+              <DropdownPanel open={switcherOpen} className="pj-switcher-panel" role="dialog" aria-label="切换本地项目">
                   <div className="p-2">
                     <SearchField
                       value={projectQuery}
@@ -584,7 +584,7 @@ export function ProjectsPage() {
                   <div className="pj-switcher-list" data-project-sidebar-list role="listbox" aria-label="项目列表">
                     {filteredProjects.map(project => {
                       const isSelected = selectedProject?.id === project.id;
-                      const agents = agentsForProject([project.root, ...project.worktreePaths]);
+                      const agents = agentsForProject([project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])]);
                       return (
                         <SideRow
                           key={project.id}
@@ -659,8 +659,7 @@ export function ProjectsPage() {
                       </Button>
                     </div>
                   </div>
-                </div>
-              ) : null}
+              </DropdownPanel>
             </div>
 
             {selectedProject?.isGit && git?.worktrees?.length ? (

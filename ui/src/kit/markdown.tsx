@@ -1,8 +1,11 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { IconPhoto, IconX } from "@tabler/icons-react";
+import { instant, reducedFade, spring } from "@ui/design/motion";
 import { CopyButton } from "./extended-controls";
 import { codeTokens } from "./code-tokens";
+import { useKitMotion } from "./motion-mode";
 
 // Markdown as the Agents write it (SESSIONS-READER-20261101.md), rendered to elements: never parsed as HTML.
 // An http(s) link, written as one or bare, is opened through onLink when clicked (the address in its title);
@@ -713,6 +716,7 @@ export const Markdown = memo(function Markdown({
 }) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const { full, fade } = useKitMotion();
 
   useEffect(() => {
     if (!lightbox) return;
@@ -745,28 +749,44 @@ export const Markdown = memo(function Markdown({
           return <BlockView key={index} block={block} query={query} current={current} opts={opts} onCopyCode={onCopyCode} headingId={hid} />;
         })}
       </div>
-      {lightbox && typeof document !== "undefined" ? createPortal(
-        <div
-          className="ff-md-lightbox fixed inset-0 z-50 flex items-center justify-center p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-label={lightbox.alt || "预览图片"}
-          data-md-lightbox
-          onClick={() => setLightbox(null)}
-        >
-          <div className="relative flex max-h-full max-w-full flex-col items-center gap-2" onClick={e => e.stopPropagation()}>
-            <button
-              type="button"
-              aria-label="关闭大图预览"
+      {typeof document !== "undefined" ? createPortal(
+        <AnimatePresence>
+          {lightbox ? (
+            <motion.div
+              key="md-lightbox"
+              className="ff-md-lightbox fixed inset-0 z-50 flex items-center justify-center p-6"
+              role="dialog"
+              aria-modal="true"
+              aria-label={lightbox.alt || "预览图片"}
+              data-md-lightbox
+              initial={full || fade ? { opacity: 0 } : false}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={full || fade ? reducedFade : instant}
               onClick={() => setLightbox(null)}
-              className="absolute -right-2 -top-2 flex size-8 cursor-pointer items-center justify-center rounded-full bg-popover text-foreground shadow-card"
             >
-              <IconX size={16} aria-hidden="true" />
-            </button>
-            <img src={lightbox.src} alt={lightbox.alt} className="ff-md-lightbox-img rounded-2xl bg-card object-contain shadow-card" />
-            {lightbox.alt ? <span className="rounded-lg bg-popover/90 px-3 py-1 text-caption text-foreground">{lightbox.alt}</span> : null}
-          </div>
-        </div>,
+              <motion.div
+                className="relative flex max-h-full max-w-full flex-col items-center gap-2"
+                initial={full ? { opacity: 0, scale: 0.94, y: 6 } : fade ? { opacity: 0 } : false}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={full ? { opacity: 0, scale: 0.96, y: 4, transition: spring.fast.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
+                transition={full ? spring.fast : fade ? reducedFade : instant}
+                onClick={e => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  aria-label="关闭大图预览"
+                  onClick={() => setLightbox(null)}
+                  className="absolute -right-2 -top-2 flex size-8 cursor-pointer items-center justify-center rounded-full bg-popover text-foreground shadow-card"
+                >
+                  <IconX size={16} aria-hidden="true" />
+                </button>
+                <img src={lightbox.src} alt={lightbox.alt} className="ff-md-lightbox-img rounded-2xl bg-card object-contain shadow-card" />
+                {lightbox.alt ? <span className="rounded-lg bg-popover/90 px-3 py-1 text-caption text-foreground">{lightbox.alt}</span> : null}
+              </motion.div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>,
         document.body,
       ) : null}
     </>

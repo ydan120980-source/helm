@@ -48,7 +48,7 @@ function Group({ group, columns }: { group: FoldGroup; columns: FoldColumn[] }) 
         {group.rows.map(row => <div key={row.key} data-fold-row={row.key} {...row.attributes}
           className={"grid min-h-12 grid-cols-12 items-center gap-x-3 rounded-xl px-2 " + (row.onOpen ? "cursor-pointer hover:bg-hover" : "")}
           onClick={row.onOpen ? event => { if (!(event.target as Element).closest(interactive)) row.onOpen!(); } : undefined}>
-          <Cells columns={columns} cells={row.cells} first={<span className="flex min-w-0 items-center gap-2 pl-6">{row.cells[columns[0].key]}</span>} />
+          <Cells columns={columns} cells={row.cells} first={<span className="flex w-full min-w-0 items-center gap-2 pl-6">{row.cells[columns[0].key]}</span>} />
         </div>)}
         {group.footer ? <div className="pb-2 pl-8">{group.footer}</div> : null}
       </motion.div> : null}

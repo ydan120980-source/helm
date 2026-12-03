@@ -17,6 +17,7 @@ export interface ProjectEntry {
   behind: number;
   remoteRepo: string | null;
   worktreePaths: string[];
+  aliasPaths?: string[];
   latestSessionAt: string | null;
 }
 
@@ -443,6 +444,7 @@ export function matchProjectForCwd(projects: ProjectEntry[], cwd: string | null 
   for (const project of projects) {
     if (normalizePathKey(project.root) === key) return project;
     if (project.worktreePaths.some(p => normalizePathKey(p) === key)) return project;
+    if (project.aliasPaths?.some(p => normalizePathKey(p) === key)) return project;
   }
   for (const project of projects) {
     const rootKey = normalizePathKey(project.root);
@@ -450,6 +452,10 @@ export function matchProjectForCwd(projects: ProjectEntry[], cwd: string | null 
     if (project.worktreePaths.some(p => {
       const wp = normalizePathKey(p);
       return Boolean(wp) && key.startsWith(wp + "/");
+    })) return project;
+    if (project.aliasPaths?.some(p => {
+      const ap = normalizePathKey(p);
+      return Boolean(ap) && key.startsWith(ap + "/");
     })) return project;
   }
   return null;

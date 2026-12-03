@@ -2218,18 +2218,23 @@ impl Store {
                     if truthy(entry.get("at")) {
                         meta["at"] = entry["at"].clone();
                     }
-                    let is_sub = entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
-                        || existing_val.as_ref().and_then(|v| v.get("isSubagent")).and_then(Value::as_bool).unwrap_or(false);
+                    let explicit_main = entry.get("isSubagent").and_then(Value::as_bool) == Some(false);
+                    let is_sub = if explicit_main {
+                        false
+                    } else {
+                        entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
+                            || existing_val.as_ref().and_then(|v| v.get("isSubagent")).and_then(Value::as_bool).unwrap_or(false)
+                    };
                     if is_sub {
                         meta["isSubagent"] = json!(true);
-                    }
-                    for field in ["parentKey", "parentId", "subagentRole"] {
-                        if let Some(val) = entry
-                            .get(field)
-                            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                            .or_else(|| existing_val.as_ref().and_then(|v| v.get(field)).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
-                        {
-                            meta[field] = val.clone();
+                        for field in ["parentKey", "parentId", "subagentRole"] {
+                            if let Some(val) = entry
+                                .get(field)
+                                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                                .or_else(|| existing_val.as_ref().and_then(|v| v.get(field)).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+                            {
+                                meta[field] = val.clone();
+                            }
                         }
                     }
                     let next_raw = stringify(&meta);

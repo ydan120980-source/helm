@@ -18,7 +18,7 @@ const sorts: { value: SessionSort; label: string }[] = [
 type SearchScope = "sessions" | "content";
 const scopes: { value: SearchScope; label: string }[] = [{ value: "sessions", label: "会话" }, { value: "content", label: "对话内容" }];
 const subagentModes: { value: SubagentDisplayMode; label: string }[] = [
-  { value: "nested", label: "嵌套子 Agent" },
+  { value: "nested", label: "嵌套" },
   { value: "flat", label: "平铺" },
   { value: "parents", label: "仅主会话" },
 ];
@@ -169,8 +169,7 @@ export function SessionsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <AgentFilter display="icon" aria-label="会话 Agent 筛选" value={agent} onChange={id => { setAgent(id); reset(); }}
           agents={agentOptions} />
-        {content ? null : <div className="flex flex-wrap items-center gap-3">
-          {hasAnySubagents ? <div data-session-subagent-mode><Segmented size="compact" value={subagentMode} onChange={changeSubagentMode} items={subagentModes} aria-label="子 Agent 显示方式" /></div> : null}
+        {content ? null : <div className="flex flex-wrap items-center gap-2.5">
           <Segmented value={grouping} onChange={value => { setGrouping(value); reset(); }} items={groupings} aria-label="会话分组" />
           <div data-session-sort><Select value={sort} onChange={setSort} options={sorts} aria-label="会话排序" /></div>
         </div>}
@@ -184,10 +183,11 @@ export function SessionsPage() {
         {grouping === "project" ? <><b className="font-semibold tabular-nums text-foreground">{list.filter(group => group.kind === "project").length}</b>{" 个项目 · "}</> : null}<Value value={summary.tokens} />{" Token · "}<Estimate value={summary.estimate} />
         {summary.missing ? <span title="这些记录在来源里没有会话标识，只计入用量页">{" · 另有 " + summary.missing + " 条记录无会话标识"}</span> : null}
       </p>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         {notice.count ? <span className="flex items-center gap-2 text-caption text-muted-foreground" data-session-notice>
           {notice.text}<Button variant="tertiary" size="compact" onClick={() => insights.openAttention("sessions")}>{"在 Agent 管理中处理"}</Button>
         </span> : null}
+        {hasAnySubagents ? <div data-session-subagent-mode><Segmented size="compact" value={subagentMode} onChange={changeSubagentMode} items={subagentModes} aria-label="子 Agent 显示方式" /></div> : null}
         {list.length ? <span data-session-pick><Button variant={picking ? "primary" : "secondary"} size="compact" onClick={() => picking ? stopPicking() : setPicking(true)}>{picking ? "完成" : "选择"}</Button></span> : null}
         {list.length ? <Button variant="secondary" size="compact" onClick={() => { setTouched(true); setOpened(allOpen ? new Set() : new Set(list.map(group => group.id))); }}>
           {allOpen ? "全部折叠" : "全部展开"}

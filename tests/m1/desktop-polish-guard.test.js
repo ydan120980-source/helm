@@ -159,3 +159,18 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   const uiDoc = read('docs/UI-SYSTEM.md');
   assert.ok(uiDoc.includes('tests/m1/ui-design-guard.test.js') && uiDoc.includes('tests/m1/desktop-polish-guard.test.js'), 'docs/UI-SYSTEM.md must reference active UI guard tests');
 });
+
+test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, and Projects polish stay guarded', () => {
+  const trayCard = read('src-tauri/src/tray_card.rs');
+  assert.ok(trayCard.includes('WM_ERASEBKGND') && trayCard.includes('SWP_NOCOPYBITS'), 'tray_card.rs must paint Win32 WM_ERASEBKGND with exact theme bg and use SWP_NOCOPYBITS');
+  const miniQuota = read('ui/src/pages/mini/quota-tab.tsx');
+  assert.ok(miniQuota.includes('CreditBalanceRowView'), 'mini quota-tab must render credit/balance agents cleanly without progress bars');
+  const shellCss = read('ui/src/theme/shell.css');
+  assert.ok(!shellCss.includes('.right-rail-popover'), 'abrupt right-rail focus popover must stay removed in favor of per-agent rings');
+  assert.ok(shellCss.includes('.right-rail-rings') && shellCss.includes('.right-rail-ring-arc-inner'), 'right-rail must style single and concentric double agent quota rings');
+  assert.ok(shellCss.includes('.summary-panel-scroll') && shellCss.includes('min-height: 0;') && shellCss.includes('max-height: inherit;'), 'summary-panel-scroll must inherit max-height and scroll cleanly to prevent bottom button clipping');
+  const openWith = read('ui/src/kit/open-with.tsx');
+  assert.ok(!openWith.includes('variant="secondary"'), 'OpenWithMenu split trigger must use ghost surface inside unified .ff-open-with-split pill');
+  const projectsCss = read('ui/src/theme/projects.css');
+  assert.ok(projectsCss.includes('.pj-doc-toc::before') && !projectsCss.includes('@keyframes pj-pop-in'), 'Projects TOC must use feathered hairline separator and delegate switcher motion to Kit UI');
+});

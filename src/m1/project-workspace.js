@@ -161,6 +161,87 @@ async function gitCommonDir(dir) {
   return normalizePath(abs);
 }
 
+function gitConfigRemoteRepos(configPath) {
+  try {
+    const cfg = fs.readFileSync(configPath, 'utf8');
+    let currentRemote = null, originRepo = null;
+    const allRepos = [];
+    for (const line of cfg.split(/\r?\n/)) {
+      const t = line.trim();
+      if (t.startsWith('[') && t.endsWith(']')) {
+        const inner = t.slice(1, -1).trim();
+        const m = /^remote\s+"?([^"\]]+)"?$/i.exec(inner);
+        currentRemote = m ? m[1].trim() : null;
+        continue;
+      }
+      if (!currentRemote) continue;
+      const urlMatch = /^url\s*=\s*(.+)$/.exec(t);
+      if (!urlMatch) continue;
+      const rawUrl = urlMatch[1].trim();
+      const repo = parseGitRemoteRepo(rawUrl);
+      if (repo) {
+        if (currentRemote === 'origin' && !originRepo) originRepo = repo;
+        if (!allRepos.some(r => r.toLowerCase() === repo.toLowerCase())) allRepos.push(repo);
+      } else {
+        const tail = rawUrl.replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '').trim();
+        if (tail && !allRepos.some(r => r.toLowerCase() === tail.toLowerCase())) allRepos.push(tail);
+      }
+    }
+    return { preferred: originRepo || allRepos.find(r => r.includes('/')) || null, allRepos };
+  } catch {
+    return { preferred: null, allRepos: [] };
+  }
+}
+
+function resolveRenamedRepoRoot(dir) {
+  if (!dir || typeof dir !== 'string' || !path.isAbsolute(dir)) return null;
+  try {
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory() && gitCommonDirSync(dir).commonDir) return null;
+  } catch {}
+  let probe = path.resolve(dir), legacyRoot = null;
+  for (let i = 0; i < 6; i++) {
+    const parent = path.dirname(probe);
+    if (!parent || parent === probe) break;
+    let parentIsDir = false;
+    try { parentIsDir = fs.statSync(parent).isDirectory(); } catch {}
+    if (parentIsDir) {
+      try { if (fs.statSync(probe).isDirectory() && gitCommonDirSync(probe).commonDir) return null; } catch {}
+      if (!gitCommonDirSync(parent).commonDir) {
+        legacyRoot = probe;
+        const pName = path.basename(parent).toLowerCase();
+        if (['worktrees', '.claude', 'src', 'crates'].includes(pName)) {
+          probe = parent;
+          continue;
+        }
+        break;
+      }
+    }
+    probe = parent;
+  }
+  if (!legacyRoot) return null;
+  const parent = path.dirname(legacyRoot), oldName = path.basename(legacyRoot).trim();
+  if (!oldName || oldName.startsWith('.')) return null;
+  const oldNorm = normalizePath(legacyRoot), matched = [];
+  try {
+    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const sib = path.join(parent, entry.name);
+      if (normalizePath(sib) === oldNorm) continue;
+      const cfgPath = path.join(sib, '.git', 'config');
+      if (!fs.existsSync(cfgPath)) continue;
+      const { allRepos } = gitConfigRemoteRepos(cfgPath);
+      const remoteMatches = allRepos.some(repo => (repo.split('/').pop() || repo).toLowerCase() === oldName.toLowerCase());
+      if (remoteMatches) {
+        matched.push(sib);
+        if (matched.length > 1) return null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return matched.length === 1 ? { canonical: matched[0], legacyRoot } : null;
+}
+
 function fastGitSummary(commonDir, fallbackRoot, projectId) {
   if (!commonDir || !fs.existsSync(commonDir)) return null;
   const commonPath = path.resolve(commonDir);
@@ -177,12 +258,7 @@ function fastGitSummary(commonDir, fallbackRoot, projectId) {
     if (m) branch = m[1].trim();
   } catch {}
 
-  let remoteRepo = null;
-  try {
-    const cfg = fs.readFileSync(path.join(commonPath, 'config'), 'utf8');
-    const urlMatch = /^\s*url\s*=\s*(.+)$/m.exec(cfg);
-    if (urlMatch) remoteRepo = parseGitRemoteRepo(urlMatch[1].trim());
-  } catch {}
+  const remoteRepo = gitConfigRemoteRepos(path.join(commonPath, 'config')).preferred;
 
   const worktreesById = new Map();
   const worktreePaths = [];
@@ -1399,6 +1475,8 @@ module.exports = {
   isSensitiveName,
   safeResolveInside,
   parseGitRemoteRepo,
+  gitConfigRemoteRepos,
+  resolveRenamedRepoRoot,
   gitCommonDir,
   gitCommonDirSync,
   fastGitSummary,

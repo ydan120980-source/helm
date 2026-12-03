@@ -12,12 +12,14 @@ export interface MiniQuotaRow {
   alias?: string | null;
   poolLabel?: string | null;
   window: string;
+  kind?: "percent" | "credit" | "balance";
   unit?: string | null;
   currency?: string | null;
   remaining: number;
   remainingAmount?: number | null;
   totalAmount?: number | null;
   usedAmount?: number | null;
+  packCount?: number | null;
   resetsAt?: string | null;
   expiresAt?: string | null;
   fresh: boolean;

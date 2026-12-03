@@ -41,7 +41,7 @@ export { MiniBars, WidgetCard, WidgetPlace, WidgetFigure, WidgetPill, WidgetDeta
 export type { DetailRow, WidgetColorMode, WidgetSurface } from "./widgets";
 export { Markdown, Highlight, parseMarkdown, extractMarkdownHeadings } from "./markdown";
 export type { MarkdownHeading } from "./markdown";
-export { Marquee, SlideIn, Appear, ViewportAppear } from "./marquee";
+export { Marquee, SlideIn, Appear, ViewportAppear, TabPanel, DropdownPanel } from "./marquee";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 
 export { WindowedList, WindowedItem } from "./windowed-list";

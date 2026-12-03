@@ -222,12 +222,16 @@ async fn usage_open_folder(app: AppHandle, key: String) -> Result<Value, String>
         })
     })
     .await?;
-    let path = usage_engine::pathx::std_path(&directory);
+    let raw_path = usage_engine::pathx::std_path(&directory);
+    let path = project_workspace::resolve_renamed_repo_root(raw_path)
+        .map(|(canonical, _)| canonical)
+        .unwrap_or_else(|| raw_path.to_path_buf());
     if !path.is_dir() {
         return Err("DIRECTORY_MISSING".to_owned());
     }
+    let resolved_str = path.to_string_lossy().to_string();
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|_| "DIRECTORY_OPEN_FAILED")?;
-    Ok(json!({"opened": true, "path": directory}))
+    Ok(json!({"opened": true, "path": resolved_str}))
 }
 
 #[tauri::command]
@@ -242,7 +246,12 @@ async fn usage_open_with(
         return Err("SESSION_NOT_FOUND".to_owned());
     }
     blocking(app, move |reader| {
-        let directory = reader.with_store(|store| Ok(store.directory(&key)))?;
+        let directory = reader.with_store(|store| Ok(store.directory(&key)))?.map(|dir| {
+            let p = usage_engine::pathx::std_path(&dir);
+            project_workspace::resolve_renamed_repo_root(&p)
+                .map(|(canonical, _)| canonical.to_string_lossy().to_string())
+                .unwrap_or(dir)
+        });
         let target = project_host::resolve_allowed_session_target(
             reader,
             directory.as_deref(),

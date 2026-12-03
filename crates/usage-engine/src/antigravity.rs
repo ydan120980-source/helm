@@ -469,7 +469,7 @@ fn decode_ag_quoted(raw: Option<&Value>) -> Option<String> {
 
 fn ag_sender_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").unwrap())
+    RE.get_or_init(|| Regex::new(r"\[Message\][^\n]*?\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:\s|$)").unwrap())
 }
 
 fn ag_conv_id_re() -> &'static Regex {
@@ -523,7 +523,10 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
             continue;
         }
         if kind == "SYSTEM_MESSAGE" {
-            if child_parent_id.is_none() {
+            // Only a conversation that has NOT started with USER_INPUT can receive its parent assignment
+            // via an incoming SYSTEM_MESSAGE. Parent conversations also receive SYSTEM_MESSAGE replies
+            // from their own subagents, which must never mark the parent as a subagent.
+            if !has_user_input && child_parent_id.is_none() {
                 if let Some(content) = row.get("content").and_then(Value::as_str) {
                     if let Some(caps) = ag_sender_re().captures(content) {
                         if let Some(sender) = caps.get(1).map(|m| m.as_str()) {
@@ -584,8 +587,23 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
         };
         deduped.insert(step as i64, row);
     }
-    if child_parent_id.is_none() && !has_user_input {
-        child_parent_id = send_msg_recipient;
+    if has_user_input {
+        child_parent_id = None;
+        child_role_hint = None;
+    } else {
+        if let Some(ref pid) = child_parent_id {
+            if spawned_children.iter().any(|(cid, _)| cid == pid) {
+                child_parent_id = None;
+                child_role_hint = None;
+            }
+        }
+        if child_parent_id.is_none() {
+            if let Some(ref rec) = send_msg_recipient {
+                if !spawned_children.iter().any(|(cid, _)| cid == rec) {
+                    child_parent_id = Some(rec.clone());
+                }
+            }
+        }
     }
     let mut calls_with_step: Vec<(i64, &Value)> = deduped.into_iter().collect();
     calls_with_step.sort_by_key(|(step, _)| *step);
@@ -659,6 +677,9 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
             if let Some(mut entry) = observe("antigravity", Some(&json!(located.id)), place.get("cwd"), salt, place.get("title")) {
                 if let Some(ref pid) = child_parent_id {
                     entry = with_subagent(entry, "antigravity", Some(pid.as_str()), child_role_hint.as_deref(), salt);
+                } else if has_user_input {
+                    // Explicit authoritative primary-session marker heals any previously poisoned subagent rows in store.
+                    entry["isSubagent"] = json!(false);
                 }
                 parsed.sessions.push(entry);
             }
@@ -752,6 +773,8 @@ mod tests {
                 }]
             }),
             json!({"type":"GENERIC","created_at":"2026-12-02T10:00:03Z","content":format!(r#"{{"conversationId":"{child_id}"}}"#)}),
+            // Subagent replies back to the parent via SYSTEM_MESSAGE; parent must NEVER be marked as a subagent.
+            json!({"type":"SYSTEM_MESSAGE","created_at":"2026-12-02T10:00:06Z","content":format!("[Message] timestamp=2026-12-02T10:00:06Z sender={child_id} content=done")}),
         ];
         let child_objects = vec![
             json!({"type":"SYSTEM_MESSAGE","created_at":"2026-12-02T10:00:03Z","content":format!("[Message] timestamp=2026-12-02T10:00:03Z sender={parent_id} content=check ui")}),
@@ -768,6 +791,14 @@ mod tests {
         let mut audit = Audit::new();
         let parent_parsed = parse(&parent_objects, &parent_log.to_string_lossy(), salt, &mut audit);
         let child_parsed = parse(&child_objects, &child_log.to_string_lossy(), salt, &mut audit);
+
+        let parent_self = parent_parsed
+            .sessions
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(parent_id))
+            .expect("parent should emit its own primary session");
+        assert_eq!(parent_self.get("isSubagent").and_then(Value::as_bool), Some(false));
+        assert!(parent_self.get("parentKey").is_none());
 
         let spawned = parent_parsed
             .sessions

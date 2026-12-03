@@ -166,7 +166,7 @@ export function OpenWithMenu({
   return (
     <span className="ff-open-with-split" data-open-with="split">
       <Button
-        variant="secondary"
+        variant="ghost"
         size="compact"
         leadingIcon={IconExternalLink}
         disabled={disabled}

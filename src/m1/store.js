@@ -9,6 +9,7 @@ const {csvIdentity} = require('./extended-sources');
 const {digest} = require('./normalize');
 const {selectUsageSnapshot,keepIdentity} = require('./usage-snapshot');
 const {projectName,resumeCommand} = require('./sessions');
+const {resolveRenamedRepoRoot} = require('./project-workspace');
 const scope = require('./source-scope');
 const registry = require('./source-registry');
 const {addSession} = require('./session-aggregate');
@@ -326,10 +327,11 @@ class Store {
       // A new observation replaces the session's metadata completely.
       for (const entry of result.sessions || []) {
         const prev = this.state.sessions[entry.key];
-        const isSubagent = entry.isSubagent === true || prev?.isSubagent === true;
-        const parentKey = entry.parentKey || prev?.parentKey || null;
-        const parentId = entry.parentId || prev?.parentId || null;
-        const subagentRole = entry.subagentRole || prev?.subagentRole || null;
+        const explicitMain = entry.isSubagent === false;
+        const isSubagent = explicitMain ? false : (entry.isSubagent === true || prev?.isSubagent === true);
+        const parentKey = isSubagent ? (entry.parentKey || prev?.parentKey || null) : null;
+        const parentId = isSubagent ? (entry.parentId || prev?.parentId || null) : null;
+        const subagentRole = isSubagent ? (entry.subagentRole || prev?.subagentRole || null) : null;
         this.state.sessions[entry.key] = {
           agent,
           id: entry.id,
@@ -466,6 +468,7 @@ class Store {
     function* sessions(){
       const lex=(a,b)=>a<b?-1:a>b?1:0;
       const fields=['inputUncached','output','cacheRead','cacheWrite','reasoning'];
+      const renameCache=new Map();
       for(const [key,session]of selected){
         const entries=new Set(),models=new Set(),days=new Map(session.days),rowPerf={},modelAcc=new Map();
         for(const record of session.records??[]){
@@ -487,15 +490,29 @@ class Store {
         session.records=null;
         const modelStats=[...modelAcc.values()].flatMap(m=>[...m.values()]).sort((a,b)=>(b.totalTokens-a.totalTokens)||lex(a.provider,b.provider)||lex(a.model,b.model)).map(acc=>{if(Object.keys(acc.perf).length===0)delete acc.perf;return acc;});
         const saved=store.state.sessions[key],meta=saved?.agent===session.agent?saved:null;
-        const parentKey=meta?.parentKey&&meta.parentKey!==key?meta.parentKey:null;
+        let parentKey=meta?.parentKey&&meta.parentKey!==key?meta.parentKey:null;
+        if(parentKey){
+          let cursor=parentKey;
+          for(let hop=0;hop<8&&cursor;hop++){
+            if(cursor===key){parentKey=null;break;}
+            const cur=store.state.sessions[cursor];
+            cursor=cur?.agent===session.agent&&cur.parentKey?cur.parentKey:null;
+          }
+        }
         const parentMeta=parentKey&&store.state.sessions[parentKey]?.agent===session.agent?store.state.sessions[parentKey]:null;
-        const effectiveCwd=meta?.cwd||parentMeta?.cwd||null;
+        const rawCwd=meta?.cwd||parentMeta?.cwd||null;
+        let effectiveCwd=rawCwd;
+        if(rawCwd){
+          const ck=rawCwd.toLowerCase();
+          if(!renameCache.has(ck))renameCache.set(ck,resolveRenamedRepoRoot(rawCwd)?.canonical??null);
+          effectiveCwd=renameCache.get(ck)||rawCwd;
+        }
         const row={key,agent:session.agent,entries:[...entries].sort(),models:[...models].sort(),start:session.start,end:session.end,
           id:meta?.id??null,cwd:effectiveCwd,title:meta?.title??null,project:projectName(effectiveCwd),resumable:resumeCommand(session.agent,meta)!==null,days:[...days.values()].sort((a,b)=>a.date.localeCompare(b.date))};
         if(meta?.isSubagent||parentKey)row.isSubagent=true;
         if(parentKey)row.parentKey=parentKey;
-        if(meta?.parentId)row.parentId=meta.parentId;
-        if(meta?.subagentRole)row.subagentRole=meta.subagentRole;
+        if(meta?.parentId&&(parentKey||meta?.isSubagent))row.parentId=meta.parentId;
+        if(meta?.subagentRole&&(parentKey||meta?.isSubagent))row.subagentRole=meta.subagentRole;
         if(Object.keys(rowPerf).length>0)row.perf=rowPerf;
         if(modelStats.length>0)row.modelStats=modelStats;
         yield row;

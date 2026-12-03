@@ -2120,7 +2120,7 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
     outcome
 }
 
-const SCAN_CACHE_VERSION: u32 = 7;
+const SCAN_CACHE_VERSION: u32 = 8;
 const SOURCE_SCAN_TIMEOUT_MS: i64 = 180_000;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

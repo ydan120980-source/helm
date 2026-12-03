@@ -37,7 +37,7 @@ export function SessionsBudgetTab({
   const rawSessions = (sessionsHost.get().all ?? sessionsHost.get().list)?.sessions ?? [];
   const projectSessions = useMemo(() => {
     if (!project) return [];
-    const roots = [project.root, ...project.worktreePaths]
+    const roots = [project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])]
       .map(normalizePathKey)
       .filter(Boolean);
     return (rawSessions as SessionRow[])

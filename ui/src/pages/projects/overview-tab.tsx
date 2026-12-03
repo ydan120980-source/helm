@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCheck, IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
-import { Banner, Button, CodeBlock, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SideRow, SplitPane, StackBar, SubTabs, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
+import { Banner, Button, CodeBlock, Collapse, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SidePanel, SideRow, SplitPane, StackBar, SubTabs, TabPanel, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
 import { getProjectBridge, projectErrorMessage, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectOverview, type ProjectStackItem } from "@ui/data";
 
 type OverviewSubTab = "docs" | "stack" | "plans";
@@ -87,19 +87,19 @@ function TreeItem({
       >
         <Marquee text={node.name} />
       </SideRow>
-      {isDir && isOpen && node.children?.length
-        ? node.children.map(child => (
-            <TreeItem
-              key={child.path}
-              node={child}
-              level={level + 1}
-              expanded={expanded}
-              onToggle={onToggle}
-              onSelectFile={onSelectFile}
-              onOpenFileWith={onOpenFileWith}
-            />
-          ))
-        : null}
+      <Collapse open={Boolean(isDir && isOpen && node.children?.length)} id={"pj-tree-" + node.path}>
+        {node.children?.map(child => (
+          <TreeItem
+            key={child.path}
+            node={child}
+            level={level + 1}
+            expanded={expanded}
+            onToggle={onToggle}
+            onSelectFile={onSelectFile}
+            onOpenFileWith={onOpenFileWith}
+          />
+        ))}
+      </Collapse>
     </>
   );
 }
@@ -132,6 +132,7 @@ export function OverviewTab({
   const [docFindIdx, setDocFindIdx] = useState(0);
   const [docFindCount, setDocFindCount] = useState(0);
   const [tocOpen, setTocOpen] = useState(false);
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const docScrollRef = useRef<HTMLDivElement>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<ProjectDocContent | null>(null);
@@ -324,9 +325,31 @@ export function OverviewTab({
   };
 
   const jumpHeading = (id: string) => {
+    setActiveHeadingId(id);
     const el = docScrollRef.current?.querySelector<HTMLElement>(`[id="${id}"]`);
-    el?.scrollIntoView({ block: "start", behavior: "smooth" });
+    el?.scrollIntoView({ block: "start", behavior: document.body.getAttribute("data-motion") === "full" ? "smooth" : "auto" });
   };
+
+  useEffect(() => {
+    if (!tocOpen || docHeadings.length <= 1) {
+      setActiveHeadingId(null);
+      return;
+    }
+    setActiveHeadingId(prev => (prev && docHeadings.some(h => h.id === prev) ? prev : docHeadings[0]?.id ?? null));
+    const scroller = docScrollRef.current;
+    if (!scroller) return;
+    const onScroll = () => {
+      const top = scroller.getBoundingClientRect().top + 28;
+      let current = docHeadings[0]?.id ?? null;
+      for (const h of docHeadings) {
+        const el = scroller.querySelector<HTMLElement>(`[id="${h.id}"]`);
+        if (el && el.getBoundingClientRect().top <= top) current = h.id;
+      }
+      setActiveHeadingId(current);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [tocOpen, docHeadings]);
 
   if (error) {
     return (
@@ -452,7 +475,7 @@ export function OverviewTab({
         ) : null}
       </div>
 
-      <div className="pj-subpage-body">
+      <TabPanel panelKey={subTab} className="pj-subpage-body">
         {subTab === "docs" ? (
           overview.docs.length ? (
             <SplitPane
@@ -524,7 +547,7 @@ export function OverviewTab({
                       ) : null}
                       {docHeadings.length > 1 ? (
                         <Button
-                          variant={tocOpen ? "primary" : "ghost"}
+                          variant={tocOpen ? "secondary" : "ghost"}
                           size="compact"
                           leadingIcon={IconListTree}
                           onClick={() => setTocOpen(open => !open)}
@@ -540,7 +563,7 @@ export function OverviewTab({
                       ) : null}
                     </div>
                   </div>
-                  {docFindOpen ? (
+                  <Collapse open={docFindOpen} id="pj-doc-find-bar" aria-label="文档内查找">
                     <div className="pj-pane-bar flex items-center gap-2" data-doc-find-bar>
                       <div className="min-w-0 flex-1">
                         <SearchField
@@ -558,7 +581,7 @@ export function OverviewTab({
                       <IconButton icon={IconChevronDown} size="compact" label="下一个匹配" disabled={!docFindCount} onClick={() => jumpDocFind(1)} />
                       <IconButton icon={IconX} size="compact" label="关闭查找" onClick={() => { setDocFindOpen(false); setDocFindQuery(""); }} />
                     </div>
-                  ) : null}
+                  </Collapse>
                   <div className="flex min-h-0 flex-1 overflow-hidden">
                     <div ref={docScrollRef} className="pj-pane-scroll min-w-0 flex-1 p-4">
                       {docLoading ? (
@@ -581,14 +604,15 @@ export function OverviewTab({
                         <EmptyState message="从左侧选择一篇 README 或计划文档开始阅读。" />
                       )}
                     </div>
-                    {tocOpen && docHeadings.length > 1 ? (
-                      <aside className="flex w-52 shrink-0 flex-col border-l border-border bg-surface-1" aria-label="文档目录大纲" data-doc-toc>
+                    <SidePanel open={tocOpen && docHeadings.length > 1} className="pj-doc-toc">
+                      <aside className="pj-doc-toc-inner" aria-label="文档目录大纲" data-doc-toc>
                         <div className="px-3 py-2 text-micro font-semibold text-muted-foreground">{"目录大纲"}</div>
                         <div className="pj-pane-scroll flex flex-col gap-0.5 px-1.5 pb-3">
                           {docHeadings.map(h => (
                             <SideRow
                               key={h.id}
                               level={Math.max(0, Math.min(3, h.level - 1))}
+                              selected={activeHeadingId === h.id}
                               onClick={() => jumpHeading(h.id)}
                               title={h.text}
                             >
@@ -597,7 +621,7 @@ export function OverviewTab({
                           ))}
                         </div>
                       </aside>
-                    ) : null}
+                    </SidePanel>
                   </div>
                 </div>
               }
@@ -773,7 +797,7 @@ export function OverviewTab({
             }
           />
         ) : null}
-      </div>
+      </TabPanel>
       <Sheet
         open={Boolean(previewPath)}
         onOpenChange={open => { if (!open) setPreviewPath(null); }}

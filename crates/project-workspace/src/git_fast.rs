@@ -144,6 +144,59 @@ pub fn fast_worktree_branch(wt_root: &Path) -> Option<String> {
     })
 }
 
+/// Parses all GitHub/Git remote `owner/repo` pairs from a `.git/config` file, preferring `origin` first.
+pub fn git_config_remote_repos(config_path: &Path) -> (Option<String>, Vec<String>) {
+    let Ok(cfg) = fs::read_to_string(config_path) else {
+        return (None, Vec::new());
+    };
+    let mut current_remote: Option<String> = None;
+    let mut origin_repo: Option<String> = None;
+    let mut all_repos: Vec<String> = Vec::new();
+    for line in cfg.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            let inner = t[1..t.len() - 1].trim();
+            if let Some(rest) = inner.strip_prefix("remote ") {
+                let name = rest.trim().trim_matches('"').trim();
+                current_remote = (!name.is_empty()).then(|| name.to_owned());
+            } else {
+                current_remote = None;
+            }
+            continue;
+        }
+        if current_remote.is_none() {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("url") {
+            let rest = rest.trim_start();
+            if let Some(url) = rest.strip_prefix('=') {
+                let raw_url = url.trim();
+                if let Some(repo) = parse_git_remote_repo(raw_url) {
+                    if current_remote.as_deref() == Some("origin") && origin_repo.is_none() {
+                        origin_repo = Some(repo.clone());
+                    }
+                    if !all_repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+                        all_repos.push(repo);
+                    }
+                } else if let Some(tail) = raw_url
+                    .trim_end_matches('/')
+                    .rsplit(['/', ':'])
+                    .next()
+                    .map(|s| s.trim_end_matches(".git").trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    let fallback = tail.to_owned();
+                    if !all_repos.iter().any(|r| r.eq_ignore_ascii_case(&fallback)) {
+                        all_repos.push(fallback);
+                    }
+                }
+            }
+        }
+    }
+    let preferred = origin_repo.or_else(|| all_repos.iter().find(|r| r.contains('/')).cloned());
+    (preferred, all_repos)
+}
+
 pub fn fast_git_summary(common_dir: &str, fallback_root: &Path, project_id: &str) -> Option<FastGitSummary> {
     let common_path = Path::new(common_dir);
     if !common_path.is_dir() {
@@ -173,22 +226,7 @@ pub fn fast_git_summary(common_dir: &str, fallback_root: &Path, project_id: &str
                 .map(|b| b.trim().to_owned())
         });
 
-    let remote_repo = fs::read_to_string(common_path.join("config"))
-        .ok()
-        .and_then(|cfg| {
-            for line in cfg.lines() {
-                let t = line.trim();
-                if let Some(rest) = t.strip_prefix("url") {
-                    let rest = rest.trim_start();
-                    if let Some(url) = rest.strip_prefix('=') {
-                        if let Some(repo) = parse_git_remote_repo(url.trim()) {
-                            return Some(repo);
-                        }
-                    }
-                }
-            }
-            None
-        });
+    let (remote_repo, _) = git_config_remote_repos(&common_path.join("config"));
 
     let mut worktrees_by_id = HashMap::new();
     let mut worktree_paths = Vec::new();
