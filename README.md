@@ -1,43 +1,76 @@
 # Helm
 
-> **Local-first Windows desktop workbench for AI coding agents** — read-only token usage analytics, API-equivalent cost estimation, multi-session transcript reader, Git/worktree project workbench, local configuration management, and explicit account quota monitoring (Tauri v2 + Rust + React, MIT licensed).
+> **Local-first Windows desktop workbench for AI coding agents** — see what every agent costs, how much quota is left, and what actually happened in each session, without uploading anything. (Tauri v2 + Rust + React, MIT licensed.)
 
-Windows 本地 AI 编码 Agent 桌面工作台：只读解析本机多款 AI 编码 Agent 的会话记录与本地数据库，提供 Token 用量统计、API 等价费用估算、多会话并排阅读、Git/Worktree 项目工作台、本地配置管理与显式账号额度监控。本地优先，用量统计离线可用，零遥测上传。
+> Windows 本地 AI 编码 Agent 桌面工作台：用量、费用、额度、会话记录，一个地方看全；数据不出本机，零遥测。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![Desktop](https://img.shields.io/badge/desktop-Tauri%20v2%20%2B%20Rust-orange)
 ![Node](https://img.shields.io/badge/node-%3E%3D22.15.0-green)
 
+## Why Helm / 为什么需要 Helm
+
+If you use more than one AI coding agent — Codex, Claude Code, Cursor, OpenCode, Qoder, Antigravity — your usage is scattered across a dozen local folders, your costs are guesses, and quota limits only show up when you hit them.
+
+Helm reads those local records, **read-only**, and turns them into one dashboard: how many tokens each agent used, what that would cost at API prices, how much quota is left, and what each session actually did. Nothing leaves your machine.
+
+如果你同时用好几个 AI 编程 Agent，用量散在十几个本地目录里，费用靠猜，额度总在用完时才发现。Helm 只读解析这些本地记录，汇总成一个面板：每个 Agent 用了多少 Token、按 API 价算多少钱、额度还剩多少、每次会话到底做了什么。数据不出本机。
+
+## Features / 功能
+
+### Usage Analytics / 用量统计
+
+- **18 built-in agents + custom JSONL** — see the [supported agents](#supported-agents-18-built-in--custom-jsonl) table.
+- Total / today / 7-day / 30-day ranges; daily trends, yearly activity heatmap, per-model and per-agent breakdowns.
+- **Incremental collection**: file watch + change stamps — unchanged sources are not re-parsed.
+- Switching time ranges takes ~70 ms (median) on 20,000 records / 100 models in synthetic-data tests.
+
+### Cost Estimation / 费用估算
+
+- **API-equivalent cost** from built-in pricing snapshots, shown as an interval — never a false single number.
+- Dedicated Cost page: composition per 1M tokens and per $100, monthly estimates with month-over-month comparison, subscription comparison (your monthly fee vs. API-equivalent cost), cache hit rate and estimated savings, and CSV export of aggregate tables.
+- **Honest accounting**: unknown token fields stay `null` (never zero-filled); unpriced models are listed explicitly (never treated as free).
+
+### Quota Monitoring / 额度监控
+
+- Codex via the official CLI; Claude Code via official CLI OAuth / passive statusline; more agents via experimental web routes (see table).
+- **System notifications** when quota is near exhaustion, near reset, or recovered — thresholds adjustable, and Helm only reads existing readings, never fires extra requests.
+- The **tray icon and mini card show the tightest quota at a glance**; closing the window keeps Helm in the tray; optional launch at startup.
+
+### Transcript Reader / 会话阅读
+
+- Per-round reading with a table of contents, position bar, find, follow-along on live sessions, copy, and Markdown export.
+- **Up to 3 sessions side by side**; drag to rearrange; cross-session search ("which other sessions touched this file"); `Ctrl+K` quick switch.
+- Records in formats Helm does not recognize fold away instead of disappearing.
+
+### Project Workbench & Local Config / 项目工作台与本地配置
+
+- **Git / worktree project workbench**: browse projects, worktrees, and file changes across sessions.
+- Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
+- **Source management**: per-source status, add local directories, disable or exclude locations. Disabling a source stops collection; history is kept.
+
 ## Download & Verification / 下载与校验
 
-- **Official Downloads**: Download Windows x64 installers exclusively from [GitHub Releases](https://github.com/ydan120980-source/helm/releases) (never redistribute unsigned installers via messaging apps).
-- **Verify SHA-256**: Every release includes 
-sis-receipt.json alongside the installer. Verify integrity before installing:
+- **Official downloads**: Windows x64 installers exclusively from [GitHub Releases](https://github.com/ydan120980-source/helm/releases). Never redistribute installers via messaging apps.
+- **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
 Get-FileHash .\Helm_0.1.9-preview.1_x64-setup.exe -Algorithm SHA256
 ```
 
-- **Preview Signing Notice**: Early preview installers are built reproducibly on GitHub Actions and are currently unsigned while [SignPath Foundation](https://signpath.org/) open-source Authenticode code signing onboarding is in progress. Windows Defender SmartScreen or Windows 11 Smart App Control may warn or block unsigned previews until signed releases ship.
+- Current release: **v0.1.9-preview.1**.
 
-## Code Signing Policy / 代码签名策略
-
-Official Windows x64 release installers distributed through [GitHub Releases](https://github.com/ydan120980-source/helm/releases) are built exclusively via GitHub Actions (`.github/workflows/release-tauri.yml`) and designed for Authenticode code signing:
-
-- **Free code signing provided by:** [SignPath.io](https://signpath.io/)
-- **Certificate issued by:** [SignPath Foundation](https://signpath.org/)
-
-See [docs/CODE-SIGNING-POLICY.md](docs/CODE-SIGNING-POLICY.md) for signing scope, GitHub Actions build provenance, team roles, and verification steps, and [docs/SIGNING-AND-RELEASE.md](docs/SIGNING-AND-RELEASE.md) for the release & two-layer signing runbook.
-
-## Security & Privacy Boundaries
+## Privacy & Security / 隐私与安全
 
 Helm enforces four strict local-first invariants (see [SECURITY.md](SECURITY.md) and [docs/PRIVACY.md](docs/PRIVACY.md)):
 
-1. **Usage collection never reads auth files**: Collector whitelists reject `auth`, `credentials`, `config`, `settings`, `storage`, and `token` files. Explicit quota connections only read documented credentials after user action.
-2. **Read-only source access**: Source SQLite databases (including committed WAL pages) are read into isolated read-only snapshots without opening write locks, running migrations, or checkpointing source files.
-3. **No telemetry or automatic uploads**: Usage statistics and session transcripts stay on the local machine. Optional GitHub private-repo sync uploads only daily aggregate counts when explicitly triggered by the user.
-4. **No model inference calls**: Account quota adapters query read-only billing/quota endpoints only and never send prompts or tool calls.
+1. **Usage collection never reads auth files**: collector whitelists reject `auth`, `credentials`, `config`, `settings`, `storage`, and `token` files. Explicit quota connections only read documented credentials after user action.
+2. **Read-only source access**: source SQLite databases (including committed WAL pages) are read into isolated read-only snapshots without opening write locks, running migrations, or checkpointing source files.
+3. **No telemetry or automatic uploads**: usage statistics and session transcripts stay on the local machine. Optional GitHub private-repo sync uploads only daily aggregate counts when explicitly triggered by the user.
+4. **No model inference calls**: account quota adapters query read-only billing/quota endpoints only and never send prompts or tool calls.
+
+The `@tokscale` native binary is verified against a fixed SHA-256 before every spawn and rejected with `NATIVE_BINARY_MISMATCH` on mismatch.
 
 ## Supported Agents (18 Built-In + Custom JSONL)
 
@@ -62,7 +95,7 @@ Helm enforces four strict local-first invariants (see [SECURITY.md](SECURITY.md)
 | Kimi | `~/.kimi/sessions`, `~/.kimi-code/sessions` (`wire.jsonl`) | Experimental API |
 | Qoder | `~/.qoder`, `~/.qoder-cn` (JSONL & local DB) | Experimental web (Global & CN isolated) |
 
-## Pricing Semantics
+## Pricing Semantics / 计价口径
 
 Built-in pricing snapshots (`src/m1/models-dev-prices.json` and `src/m1/prices.json`) follow strict accounting rules:
 
@@ -70,10 +103,11 @@ Built-in pricing snapshots (`src/m1/models-dev-prices.json` and `src/m1/prices.j
 - Unpriced models are listed explicitly (never treated as free).
 - Pricing snapshot sync workflow is documented in [docs/m1/PRICING-SYNC-20261004.md](docs/m1/PRICING-SYNC-20261004.md); run `npm run pricing:check` to check drift and `npm run pricing:sync` to regenerate.
 
-## Architecture
+## Architecture / 架构
 
 ```text
-crates/usage-engine/        Rust usage collector, ledger store, pricing, transcript reader, project workspace
+crates/usage-engine/        Rust usage collector, pricing, transcript reader, project workspace
+                            — usage ledger stored in local SQLite (WAL) with an incremental snapshot cache
 crates/quota-engine/        Rust provider catalog, quota adapters, DPAPI vault, GitHub & update clients
 src-tauri/                  Tauri v2 Windows desktop host, IPC commands, WebView2 login, tray, updater
 ui/                         React 19 + TypeScript + Tailwind v4 frontend source
@@ -82,6 +116,8 @@ src/m1/, src/quota/         Reference JS implementation & parity baseline
 scripts/m1/                 Build, staging, audit, and verification scripts
 tests/m1/                   Unit and contract tests
 ```
+
+The Rust engine is the source of truth for collection and pricing; the JS implementation in `src/m1/` / `src/quota/` is the reference and parity baseline. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Development & Verification (Windows 10 / 11 x64)
 
@@ -102,15 +138,17 @@ cargo test --workspace --locked -j 1
 pwsh -NoProfile -File scripts/m1/package-tauri-release-windows.ps1 -CheckOnly
 ```
 
-## Documentation
+## Documentation / 文档
 
-- [Code Signing Policy](docs/CODE-SIGNING-POLICY.md)
-- [Signing & Release Runbook](docs/SIGNING-AND-RELEASE.md)
 - [Privacy & Data Handling](docs/PRIVACY.md)
 - [Security Policy](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Data Contract](docs/m1/DATA-CONTRACT.md)
 - [Upstream Provenance](docs/UPSTREAM-PROVENANCE.md)
+
+## Contributing / 参与贡献
+
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Helm is a public preview: bug reports with reproduction steps are the most helpful contribution right now.
 
 ## License & Attribution
 
