@@ -174,7 +174,6 @@ export function OpenWithMenu({
       >
         {label ?? primary.label}
       </Button>
-      <span className="ff-open-with-sep" aria-hidden="true" />
       <Menu
         trigger={
           <IconButton

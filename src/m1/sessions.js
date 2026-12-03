@@ -56,13 +56,18 @@ function merge(map, entries) {
     const merged = old ? { key: entry.key, id: old.id, cwd: old.cwd ?? entry.cwd, title: entry.title ?? old.title ?? null } : { key: entry.key, id: entry.id, cwd: entry.cwd, title: entry.title ?? null };
     const at = typeof old?.at === 'string' && typeof entry.at === 'string' ? (entry.at > old.at ? entry.at : old.at) : (typeof entry.at === 'string' ? entry.at : typeof old?.at === 'string' ? old.at : null);
     if (at) merged.at = at;
-    if (entry.isSubagent === true || old?.isSubagent === true) merged.isSubagent = true;
-    const parentKey = (typeof entry.parentKey === 'string' && entry.parentKey) ? entry.parentKey : (typeof old?.parentKey === 'string' && old.parentKey ? old.parentKey : null);
-    if (parentKey) merged.parentKey = parentKey;
-    const parentId = (typeof entry.parentId === 'string' && entry.parentId) ? entry.parentId : (typeof old?.parentId === 'string' && old.parentId ? old.parentId : null);
-    if (parentId) merged.parentId = parentId;
-    const subagentRole = (typeof entry.subagentRole === 'string' && entry.subagentRole) ? entry.subagentRole : (typeof old?.subagentRole === 'string' && old.subagentRole ? old.subagentRole : null);
-    if (subagentRole) merged.subagentRole = subagentRole;
+    const explicitMain = entry.isSubagent === false || old?.isSubagent === false;
+    if (explicitMain) {
+      merged.isSubagent = false;
+    } else {
+      if (entry.isSubagent === true || old?.isSubagent === true) merged.isSubagent = true;
+      const parentKey = (typeof entry.parentKey === 'string' && entry.parentKey) ? entry.parentKey : (typeof old?.parentKey === 'string' && old.parentKey ? old.parentKey : null);
+      if (parentKey) merged.parentKey = parentKey;
+      const parentId = (typeof entry.parentId === 'string' && entry.parentId) ? entry.parentId : (typeof old?.parentId === 'string' && old.parentId ? old.parentId : null);
+      if (parentId) merged.parentId = parentId;
+      const subagentRole = (typeof entry.subagentRole === 'string' && entry.subagentRole) ? entry.subagentRole : (typeof old?.subagentRole === 'string' && old.subagentRole ? old.subagentRole : null);
+      if (subagentRole) merged.subagentRole = subagentRole;
+    }
     map.set(entry.key, merged);
   }
   return map;

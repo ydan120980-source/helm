@@ -166,10 +166,12 @@ export function SessionsPage() {
         </div>
         {host.snapshotOnly ? null : <div data-session-search-scope><Segmented value={scope} onChange={chooseScope} items={scopes} aria-label="搜索范围" /></div>}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <AgentFilter display="icon" aria-label="会话 Agent 筛选" value={agent} onChange={id => { setAgent(id); reset(); }}
-          agents={agentOptions} />
-        {content ? null : <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex items-center justify-between gap-3" data-session-filter-bar>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <AgentFilter scrollable display="icon" aria-label="会话 Agent 筛选" value={agent} onChange={id => { setAgent(id); reset(); }}
+            agents={agentOptions} />
+        </div>
+        {content ? null : <div className="flex shrink-0 items-center gap-2">
           <Segmented value={grouping} onChange={value => { setGrouping(value); reset(); }} items={groupings} aria-label="会话分组" />
           <div data-session-sort><Select value={sort} onChange={setSort} options={sorts} aria-label="会话排序" /></div>
         </div>}

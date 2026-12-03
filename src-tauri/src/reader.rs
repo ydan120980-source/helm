@@ -279,13 +279,17 @@ async fn desktop_toggle_mini(window: WebviewWindow) -> Result<Value, String> {
             crate::tray_card::close(&app);
             return Ok(json!({ "open": false }));
         }
-        let open_app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            ensure_mini_cache_loaded(&open_app);
-            let reader = open_app.state::<Reader>();
+        let gui_app = app.clone();
+        let bg_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let reader = gui_app.state::<Reader>();
             let profile = reader.profile_dir.join("WebView2");
             let args = browser_arguments(reader.probe);
-            crate::tray_card::open_at_bottom_right(&open_app, &profile, &args);
+            crate::tray_card::open_at_bottom_right(&gui_app, &profile, &args);
+        });
+        tauri::async_runtime::spawn_blocking(move || {
+            ensure_mini_cache_loaded(&bg_app);
+            let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
         });
         Ok(json!({ "open": true }))
     }
@@ -1999,19 +2003,24 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
                         crate::tray_card::close(&app);
                         return;
                     }
-                    tauri::async_runtime::spawn_blocking(move || {
-                        ensure_mini_cache_loaded(&app);
-                        let reader = app.state::<Reader>();
-                        let anchor = tauri::Rect {
-                            position: tauri::PhysicalPosition::new(x, y).into(),
-                            size: tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32).into(),
-                        };
+                    let gui_app = app.clone();
+                    let bg_app = app.clone();
+                    let anchor = tauri::Rect {
+                        position: tauri::PhysicalPosition::new(x, y).into(),
+                        size: tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32).into(),
+                    };
+                    let _ = app.run_on_main_thread(move || {
+                        let reader = gui_app.state::<Reader>();
                         crate::tray_card::toggle(
-                            &app,
+                            &gui_app,
                             anchor,
                             &reader.profile_dir.join("WebView2"),
                             &browser_arguments(reader.probe),
                         );
+                    });
+                    tauri::async_runtime::spawn_blocking(move || {
+                        ensure_mini_cache_loaded(&bg_app);
+                        let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
                     });
                 }),
                 on_open_main: std::sync::Arc::new(move || {
@@ -2078,15 +2087,20 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
                         crate::tray_card::close(&app);
                         return;
                     }
-                    tauri::async_runtime::spawn_blocking(move || {
-                        ensure_mini_cache_loaded(&app);
-                        let reader = app.state::<Reader>();
+                    let gui_app = app.clone();
+                    let bg_app = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let reader = gui_app.state::<Reader>();
                         crate::tray_card::toggle(
-                            &app,
+                            &gui_app,
                             rect,
                             &reader.profile_dir.join("WebView2"),
                             &browser_arguments(reader.probe),
                         );
+                    });
+                    tauri::async_runtime::spawn_blocking(move || {
+                        ensure_mini_cache_loaded(&bg_app);
+                        let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
                     });
                 }
                 #[cfg(not(windows))]
@@ -2547,6 +2561,10 @@ pub fn run() -> Result<(), String> {
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {
+                if matches!(event, WindowEvent::Focused(true)) {
+                    #[cfg(windows)]
+                    crate::tray_card::dismiss_if_unpinned(window.app_handle());
+                }
                 if matches!(event, WindowEvent::Focused(_) | WindowEvent::Resized(_)) {
                     window_shell::publish_state(window);
                 }

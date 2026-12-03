@@ -577,6 +577,35 @@ function QuotaSummary() {
     && githubState.sync.enabled
     && Boolean(githubState.sync.repository);
   const dials = grid.hero?.now?.dials ?? [], warned = grid.live.filter(entry => entry.warn);
+  const dialLabels = useMemo(() => {
+    const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
+    const accountsByAgent = new Map<string, Set<string>>();
+    for (const dial of dials) {
+      let set = accountsByAgent.get(dial.agent);
+      if (!set) accountsByAgent.set(dial.agent, set = new Set());
+      set.add(dial.account);
+    }
+    const ordinals = new Map<string, Map<string, number>>();
+    return dials.map(dial => {
+      const multi = (accountsByAgent.get(dial.agent)?.size ?? 0) > 1;
+      let acctTag = "";
+      if (multi) {
+        let ordMap = ordinals.get(dial.agent);
+        if (!ordMap) ordinals.set(dial.agent, ordMap = new Map());
+        if (!ordMap.has(dial.account)) ordMap.set(dial.account, ordMap.size + 1);
+        const ord = ordMap.get(dial.account)!;
+        const rawAlias = accountById.get(dial.account)?.alias?.trim() ?? "";
+        const distinct =
+          rawAlias &&
+          rawAlias.toLowerCase() !== dial.name.trim().toLowerCase() &&
+          rawAlias.toLowerCase() !== dial.agent.trim().toLowerCase()
+            ? rawAlias
+            : `账号 ${ord}`;
+        acctTag = distinct;
+      }
+      return [dial.name, acctTag, dial.sub].filter(Boolean).join(" · ");
+    });
+  }, [dials, grid.list]);
   const connected = host.get().state.accounts.length || host.get().providerState?.accounts.length;
   const recentSessions = useMemo(() => {
     if (!list?.sessions?.length) return [];
@@ -599,7 +628,7 @@ function QuotaSummary() {
     {next ? <Lead figure={m.clock(next.at).match(/\d{1,2}:\d{2}$/)?.[0] ?? m.clock(next.at)} caption={"下一次恢复 · " + next.who + " " + next.label + " · " + m.span(next.at - Date.now()) + "后"} />
       : <Note>{connected ? "没有额度窗口" : "还没有连接额度"}</Note>}
     {dials.length ? <Part title="额度窗口" action={<span className="text-caption text-muted-foreground" data-summary-measure>{host.get().prefs.measure === "used" ? "已用" : "剩余"}</span>}>
-      <div className="flex flex-col gap-4">{dials.map(dial => <WindowGroup key={dial.account + dial.sub} agent={dial.agent} name={dial.name + (dial.sub ? " · " + dial.sub : "")}>
+      <div className="flex flex-col gap-4">{dials.map((dial, idx) => <WindowGroup key={dial.account + dial.sub} agent={dial.agent} name={dialLabels[idx]}>
         {dial.windows.map(window => <WindowRow key={window.label} label={window.label} when={window.at ? m.clock(window.at) : undefined} value={window.state === "stale" ? "待刷新" : window.text}
           share={window.state === "ok" || window.state === "out" ? (window.value ?? null) === null ? null : Math.max(0, Math.min(1, window.value! / 100)) : undefined} shareTone={tone(dial.agent, 0)} />)}
       </WindowGroup>)}</div>

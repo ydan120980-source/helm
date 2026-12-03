@@ -22,8 +22,8 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
 }
 /** The tiles of a detail card, the cost detail's: a label over a figure, three to a row. */
 export function Tiles({ items, compact = false, "aria-label": label }: { items: { label: string; value: string | null; unknown?: UnknownLabel }[]; compact?: boolean; "aria-label"?: string }) {
-  return <dl aria-label={label} data-session-detail-stats className={"grid grid-cols-3 " + (compact ? "gap-1.5" : "gap-2")}>
-    {items.map(item => <div key={item.label} className={"flex min-w-0 flex-col rounded-xl bg-hover " + (compact ? "gap-0.5 px-2 py-1.5" : "gap-1 px-3 py-2")}>
+  return <dl aria-label={label} data-session-detail-stats className={"grid " + (compact ? "grid-cols-2 gap-2" : "grid-cols-3 gap-2")}>
+    {items.map(item => <div key={item.label} className={"flex min-w-0 flex-col rounded-xl " + (compact ? "gap-1 bg-surface-1 px-3 py-2" : "gap-1 bg-hover px-3 py-2")}>
       <dt className={"text-muted-foreground " + (compact ? "truncate text-micro" : "text-caption")} title={item.label}>{item.label}</dt>
       <dd className={"truncate font-semibold text-foreground tabular-nums " + (compact ? "text-caption" : "text-body")}><Value value={item.value} unknown={item.unknown ?? "—"} /></dd>
     </div>)}
@@ -64,7 +64,7 @@ const sessionPartExplain: Record<string, string> = {
   cacheWrite: "写入上下文缓存的 Token；部分来源不单独记录此项。",
 };
 /** A session's facts, one layout wherever they show: its detail card and the reading page's right column. */
-export function SessionFacts({ session, group, model, after, duration, compact = false }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; after?: ReactNode; duration?: string; compact?: boolean }) {
+export function SessionFacts({ session, group, model, after, duration, compact = false, hideParentNav = false }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; after?: ReactNode; duration?: string; compact?: boolean; hideParentNav?: boolean }) {
   const host = useSessionsHost(), view = model.inspectorView(session, group), name = host.get().labels[session.key]?.alias || session.title || null;
   const parentRef = useMemo(() => model.parentOf(session), [model, session]);
   const childSessions = useMemo(() => model.childrenOf(session.key), [model, session.key]);
@@ -94,17 +94,24 @@ export function SessionFacts({ session, group, model, after, duration, compact =
     { label: "缓存命中", value: view.rateText, unknown: "未报告" },
     { label: "缓存约省下", value: view.totals.savings !== null ? money(view.totals.savings) : null, unknown: "无法估算" },
   ];
-  return <div className={"flex min-w-0 flex-col " + (compact ? "gap-3.5" : "gap-5")} data-session-detail>
+  const metaChips = [isSubagent ? "子 Agent" : null, view.coverageText || null, view.rangeLabel || null].filter(Boolean) as string[];
+  return <div className={"flex min-w-0 flex-col " + (compact ? "gap-4 pt-1" : "gap-5")} data-session-detail>
     <div className="flex flex-col gap-1.5">
-      <div className={(compact ? "text-figure-sm" : "text-figure-lg") + " font-semibold text-foreground tabular-nums"} data-session-detail-amount>
+      <div className={(compact ? "text-figure-sm leading-tight" : "text-figure-lg leading-tight") + " font-semibold text-foreground tabular-nums"} data-session-detail-amount>
         {view.estimate.lower === null ? <span className="text-muted-foreground">{"未定价"}</span> : <CostAmount text={view.estimate.text} />}
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {isSubagent ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
-        {view.coverageText ? <Badge tone="neutral">{view.coverageText}</Badge> : null}
-        {view.rangeLabel ? <Badge tone="neutral">{view.rangeLabel}</Badge> : null}
-      </div>
-      {isSubagent && parentRef ? (
+      {compact ? (
+        metaChips.length ? (
+          <p className="text-micro text-muted-foreground">{metaChips.join(" · ")}</p>
+        ) : null
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {isSubagent ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
+          {view.coverageText ? <Badge tone="neutral">{view.coverageText}</Badge> : null}
+          {view.rangeLabel ? <Badge tone="neutral">{view.rangeLabel}</Badge> : null}
+        </div>
+      )}
+      {!hideParentNav && isSubagent && parentRef ? (
         <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-hover px-3 py-2 text-caption" data-session-detail-parent>
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             <IconRobot size={14} className="shrink-0" aria-hidden="true" />

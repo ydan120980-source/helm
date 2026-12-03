@@ -110,7 +110,7 @@ export function StatsTab({ usage }: { usage: MiniUsageSummary | null }) {
     } else if (cost === null) {
       costSub = "缺少模型定价";
     } else {
-      costSub = period === "7d" ? "近 7 天累计" : period === "30d" ? "近 30 天累计" : "全周期累计";
+      costSub = period === "today" ? "今日累计" : period === "7d" ? "近 7 天累计" : period === "30d" ? "近 30 天累计" : "全周期累计";
     }
 
     const cacheBase = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);

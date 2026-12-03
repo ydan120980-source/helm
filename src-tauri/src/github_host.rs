@@ -9,7 +9,7 @@ use quota_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    env, fs,
+    env,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -968,6 +968,7 @@ pub(crate) fn github_open(window: WebviewWindow, url: String) -> std::result::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn connection_settings_and_dpapi_credential_survive_restart_without_leaking(

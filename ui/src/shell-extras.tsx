@@ -16,7 +16,7 @@ import {
 import { AgentMark } from "@ui/kit";
 import { projectNavigation, useProjectSelection } from "@ui/data";
 import { useSessions, useWidgetQuota } from "@ui/data/widget-data";
-import { data as dataMotion, instant, railIndicator, reducedFade, sidebarDisclosure, spring } from "./design/motion";
+import { data as dataMotion, instant, railIndicator, reducedFade, sidebarDisclosure, sidebarPopover, spring } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
 import { ago } from "./app-shell";
 import type { ViewName } from "./data/types";
@@ -374,14 +374,29 @@ interface AgentRailRing {
   agent: string;
   account: string;
   name: string;
+  accountLabel: string | null;
   outer: RailRingWindow;
   inner: RailRingWindow | null;
   low: boolean;
   minPct: number;
 }
 
-/** Slim right-edge utility rail: individual single/double quota rings per percentage-quota Agent at top,
- *  spring-gliding summary lens dock in the middle, and quick mini-window / refresh / export actions at bottom. */
+interface RailCreditItem {
+  key: string;
+  agent: string;
+  account: string;
+  name: string;
+  valueText: string;
+  note: string;
+  warn: boolean;
+  ratio: number | null;
+}
+
+/** Slim right-edge utility rail:
+ *  - Top: original clean overview ring (click opens credit & balance quotas across all Agents)
+ *  - Middle: spring-gliding summary/page lens switches
+ *  - Lower: scrollable per-account percentage quota rings (single ring for 1 window, concentric double ring for 2+, multi-account aware)
+ *  - Bottom: mini-window toggle, refresh, and export actions. */
 export function RightUtilityRail({
   visible,
   currentView,
@@ -413,11 +428,13 @@ export function RightUtilityRail({
   onRefresh: () => void;
   onExport: () => void;
 }) {
-  const { grid } = useWidgetQuota();
+  const { host: quotaHost, grid } = useWidgetQuota();
   const { full, fade } = useKitMotion();
   const groupRef = useRef<HTMLDivElement>(null);
+  const creditAnchorRef = useRef<HTMLDivElement>(null);
   const [refreshPulse, setRefreshPulse] = useState(false);
-  const [hoveredRing, setHoveredRing] = useState<string | null>(null);
+  const [creditOpen, setCreditOpen] = useState(false);
+  const [hoveredTip, setHoveredTip] = useState<{ ring: AgentRailRing; top: number } | null>(null);
 
   useEffect(() => {
     if (!refreshPulse) return;
@@ -426,14 +443,37 @@ export function RightUtilityRail({
   }, [refreshPulse]);
 
   useEffect(() => {
-    setHoveredRing(null);
+    setHoveredTip(null);
+    setCreditOpen(false);
   }, [currentView]);
 
-  // Build one ring per connected percentage-quota Agent (credits & currency-balance providers are excluded).
-  // Single percentage window -> single ring; 2+ percentage windows -> concentric double ring (outer = tightest, inner = secondary).
+  useEffect(() => {
+    if (!creditOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!creditAnchorRef.current?.contains(event.target as Node)) {
+        setCreditOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setCreditOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [creditOpen]);
+
+  // Build one ring per connected percentage-quota (agent, account) so multi-account Agents
+  // (e.g. Antigravity 账号 1 / 账号 2) each display their own single or concentric double ring.
   const agentRings = useMemo<AgentRailRing[]>(() => {
     const dials = grid.hero?.now?.dials ?? [];
-    const byAgent = new Map<string, { agent: string; account: string; name: string; windows: RailRingWindow[] }>();
+    const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
+    const byAccount = new Map<string, { agent: string; account: string; name: string; windows: RailRingWindow[] }>();
     for (const dial of dials) {
       for (const win of dial.windows) {
         if ((win.state !== "ok" && win.state !== "out") || typeof win.value !== "number" || !Number.isFinite(win.value)) {
@@ -441,7 +481,8 @@ export function RightUtilityRail({
         }
         const pct = Math.max(0, Math.min(100, win.value));
         const label = dial.sub ? `${dial.sub} · ${win.label}` : win.label;
-        const entry = byAgent.get(dial.agent) ?? {
+        const mapKey = `${dial.agent}::${dial.account}`;
+        const entry = byAccount.get(mapKey) ?? {
           agent: dial.agent,
           account: dial.account,
           name: dial.name,
@@ -453,29 +494,119 @@ export function RightUtilityRail({
           low: pct < 20,
           resetText: win.text || "",
         });
-        byAgent.set(dial.agent, entry);
+        byAccount.set(mapKey, entry);
       }
     }
+    const perAgentTotal = new Map<string, number>();
+    for (const group of byAccount.values()) {
+      perAgentTotal.set(group.agent, (perAgentTotal.get(group.agent) ?? 0) + 1);
+    }
+    const perAgentOrdinal = new Map<string, number>();
     const out: AgentRailRing[] = [];
-    for (const group of byAgent.values()) {
+    for (const [mapKey, group] of byAccount.entries()) {
       if (!group.windows.length) continue;
       const sorted = [...group.windows].sort((a, b) => a.pct - b.pct);
       const outer = sorted[0];
       const inner = sorted.length > 1 ? sorted[1] : null;
+      const count = perAgentTotal.get(group.agent) ?? 1;
+      const ordinal = (perAgentOrdinal.get(group.agent) ?? 0) + 1;
+      perAgentOrdinal.set(group.agent, ordinal);
+      const savedAlias = accountById.get(group.account)?.alias?.trim() ?? "";
+      const distinctAlias =
+        savedAlias &&
+        savedAlias.toLowerCase() !== group.name.trim().toLowerCase() &&
+        savedAlias.toLowerCase() !== group.agent.trim().toLowerCase()
+          ? savedAlias
+          : null;
+      const accountLabel = count > 1 ? (distinctAlias ?? `账号 ${ordinal}`) : distinctAlias;
       out.push({
-        key: group.agent,
+        key: mapKey,
         agent: group.agent,
         account: group.account,
         name: group.name,
+        accountLabel,
         outer,
         inner,
         low: outer.low || Boolean(inner?.low),
         minPct: outer.pct,
       });
     }
-    out.sort((a, b) => a.minPct - b.minPct || a.name.localeCompare(b.name));
+    out.sort((a, b) => a.minPct - b.minPct || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     return out;
   }, [grid]);
+
+  // Collect all connected credit & currency-balance Agent accounts for the top original ring popover.
+  const creditItems = useMemo<RailCreditItem[]>(() => {
+    const out: RailCreditItem[] = [];
+    const seen = new Set<string>();
+    const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
+    const formatCreditVal = (raw: string, unit?: string): string => {
+      if (!raw) return "未知";
+      if (unit === "USD" || raw.endsWith(" USD")) {
+        const num = raw.replace(/\s*USD$/, "").trim();
+        return num.startsWith("$") ? num : "$" + num;
+      }
+      if (unit === "CNY" || raw.endsWith(" CNY")) {
+        const num = raw.replace(/\s*CNY$/, "").trim();
+        return num.startsWith("¥") ? num : "¥" + num;
+      }
+      return unit && !raw.includes(unit) ? `${raw} ${unit}` : raw;
+    };
+    const tiles = grid.hero?.wallets?.tiles ?? [];
+    for (const tile of tiles) {
+      const k = `${tile.agent}::${tile.account}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const val = formatCreditVal(tile.value || "", tile.unit);
+      const accAlias = accountById.get(tile.account)?.alias?.trim() ?? "";
+      const distinctAlias =
+        accAlias &&
+        accAlias.toLowerCase() !== tile.name.trim().toLowerCase() &&
+        accAlias.toLowerCase() !== tile.agent.trim().toLowerCase()
+          ? accAlias
+          : "";
+      out.push({
+        key: k,
+        agent: tile.agent,
+        account: tile.account,
+        name: tile.name,
+        valueText: val,
+        note: tile.note || distinctAlias,
+        warn: Boolean(tile.warn || tile.empty),
+        ratio: tile.empty ? 0 : null,
+      });
+    }
+    for (const acc of grid.list) {
+      const k = `${acc.agent}::${acc.id}`;
+      if (seen.has(k) || !acc.quota) continue;
+      const { money } = quotaHost.model.parts(acc.quota);
+      if (!money.length) continue;
+      seen.add(k);
+      const sum = quotaHost.model.creditTotal(acc, money);
+      const lead = sum ?? quotaHost.model.figureOf(money) ?? money[0];
+      if (!lead) continue;
+      const valueText = quotaHost.model.remainingText(lead.item) || quotaHost.model.amount(lead.item) || "未知";
+      const note = quotaHost.model.moneyNote(lead) || "";
+      const rem = Number(lead.item.remaining);
+      const tot = Number(lead.item.total);
+      const ratio = Number.isFinite(rem) && Number.isFinite(tot) && tot > 0 ? Math.max(0, Math.min(1, rem / tot)) : null;
+      const distinctAlias =
+        acc.alias?.trim() && acc.alias.trim().toLowerCase() !== acc.agent.toLowerCase()
+          ? acc.alias.trim()
+          : "";
+      out.push({
+        key: k,
+        agent: acc.agent,
+        account: acc.id,
+        name: distinctAlias || acc.agent,
+        valueText,
+        note,
+        warn: ratio !== null ? ratio < 0.2 : false,
+        ratio,
+      });
+    }
+    return out;
+  }, [grid, quotaHost]);
 
   if (!visible) return null;
 
@@ -490,15 +621,28 @@ export function RightUtilityRail({
     ? (summaryOpen ? activeLens : null)
     : (RAIL_LENSES.find(item => item.view === currentView)?.lens ?? null);
 
-  const openAgentQuota = (ring: AgentRailRing) => {
-    setHoveredRing(null);
+  const openAgentQuota = (agent: string, account?: string) => {
+    setHoveredTip(null);
+    setCreditOpen(false);
     if (currentView !== "quota") {
       onNavigate("quota");
     }
-    window.quotaUi?.openDetails?.(ring.agent, ring.account);
+    window.quotaUi?.openDetails?.(agent, account);
   };
 
   const tipTransition = full ? spring.fast : fade ? reducedFade : instant;
+  const popTransition = full ? sidebarPopover : fade ? reducedFade : instant;
+
+  const TOP_R = 8.5;
+  const TOP_C = 2 * Math.PI * TOP_R;
+  const creditRatios = creditItems.map(i => i.ratio).filter((r): r is number => r !== null);
+  const creditPct = creditItems.length === 0
+    ? 0
+    : creditRatios.length > 0
+      ? Math.max(8, Math.round(Math.min(...creditRatios) * 100))
+      : 72;
+  const creditWarn = creditItems.some(i => i.warn);
+  const topOffset = TOP_C * (1 - creditPct / 100);
 
   const SINGLE_R = 11;
   const SINGLE_C = 2 * Math.PI * SINGLE_R;
@@ -507,151 +651,122 @@ export function RightUtilityRail({
   const INNER_R = 10.1;
   const INNER_C = 2 * Math.PI * INNER_R;
 
+  const showHoverTip = (ring: AgentRailRing, target: HTMLElement) => {
+    const rect = target.getBoundingClientRect();
+    const clampedTop = Math.max(50, Math.min(window.innerHeight - 108, Math.round(rect.top - 2)));
+    setHoveredTip({ ring, top: clampedTop });
+  };
+
   return (
     <aside className="right-rail" aria-label="右侧工具栏">
-      {agentRings.length > 0 ? (
-        <>
-          <div className="right-rail-rings" role="group" aria-label="各 Agent 实时额度圆环">
-            {agentRings.map(ring => {
-              const dual = ring.inner !== null;
-              const outerR = dual ? OUTER_R : SINGLE_R;
-              const outerC = dual ? OUTER_C : SINGLE_C;
-              const outerPct = Math.max(4, ring.outer.pct);
-              const outerOffset = outerC * (1 - outerPct / 100);
-              const innerPct = ring.inner ? Math.max(4, ring.inner.pct) : 0;
-              const innerOffset = INNER_C * (1 - innerPct / 100);
-              const isHover = hoveredRing === ring.key;
-              const ariaText = ring.inner
-                ? `${ring.name}：${ring.outer.label} ${Math.round(ring.outer.pct)}%，${ring.inner.label} ${Math.round(ring.inner.pct)}%`
-                : `${ring.name}：${ring.outer.label} ${Math.round(ring.outer.pct)}%`;
+      {/* Top: original clean design circular ring — click shows all Agent credits & balances */}
+      <div ref={creditAnchorRef} className="right-rail-credit-anchor">
+        <button
+          type="button"
+          className="right-rail-credit-btn"
+          data-tone={creditItems.length === 0 ? "idle" : creditWarn ? "warn" : "ok"}
+          aria-expanded={creditOpen}
+          aria-haspopup="dialog"
+          aria-label={creditItems.length ? `积分与余额额度（${creditItems.length} 项），点击查看` : "积分与余额额度，点击查看"}
+          title={creditItems.length ? `积分与余额额度 · ${creditItems.length} 项` : "积分与余额额度"}
+          onClick={() => {
+            setHoveredTip(null);
+            setCreditOpen(open => !open);
+          }}
+        >
+          <svg viewBox="0 0 22 22" width="22" height="22" fill="none" aria-hidden="true">
+            <circle className="right-rail-ring-track" cx="11" cy="11" r={TOP_R} strokeWidth="2.3" />
+            {creditItems.length > 0 ? (
+              full ? (
+                <motion.circle
+                  className="right-rail-credit-arc"
+                  cx="11"
+                  cy="11"
+                  r={TOP_R}
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeDasharray={TOP_C}
+                  initial={false}
+                  animate={{ strokeDashoffset: topOffset }}
+                  transition={dataMotion.update}
+                  transform="rotate(-90 11 11)"
+                />
+              ) : (
+                <circle
+                  className="right-rail-credit-arc"
+                  cx="11"
+                  cy="11"
+                  r={TOP_R}
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeDasharray={TOP_C}
+                  strokeDashoffset={topOffset}
+                  transform="rotate(-90 11 11)"
+                />
+              )
+            ) : null}
+          </svg>
+        </button>
 
-              return (
-                <div
-                  key={ring.key}
-                  className="right-rail-ring-item"
-                  onMouseEnter={() => setHoveredRing(ring.key)}
-                  onMouseLeave={() => setHoveredRing(prev => (prev === ring.key ? null : prev))}
-                >
+        <AnimatePresence>
+          {creditOpen ? (
+            <motion.div
+              role="dialog"
+              aria-label="各 Agent 积分与余额额度"
+              className="right-rail-credit-popover"
+              data-rail-credit-popover
+              initial={full ? { opacity: 0, x: 6, scale: 0.98 } : fade ? { opacity: 0 } : false}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={full ? { opacity: 0, x: 4, scale: 0.98 } : fade ? { opacity: 0 } : undefined}
+              transition={popTransition}
+            >
+              <div className="right-rail-credit-head">
+                <span className="right-rail-credit-title">{"积分与余额额度"}</span>
+                <span className="right-rail-credit-count">{creditItems.length + " 项"}</span>
+              </div>
+              {creditItems.length > 0 ? (
+                <div className="right-rail-credit-list">
+                  {creditItems.map(item => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className="right-rail-credit-row"
+                      onClick={() => openAgentQuota(item.agent, item.account)}
+                    >
+                      <span className="right-rail-credit-icon" data-ui-root="" aria-hidden="true">
+                        <AgentMark agent={item.agent} variant="icon" size={16} />
+                      </span>
+                      <span className="right-rail-credit-meta">
+                        <span className="right-rail-credit-name">{item.name}</span>
+                        {item.note ? <span className="right-rail-credit-note">{item.note}</span> : null}
+                      </span>
+                      <span className="right-rail-credit-val" data-tone={item.warn ? "warn" : "ok"}>
+                        {item.valueText}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="right-rail-credit-empty">
+                  <span>{"暂未连接积分或余额类 Agent"}</span>
                   <button
                     type="button"
-                    className="right-rail-ring-btn"
-                    data-agent={ring.agent}
-                    data-dual={dual ? "true" : undefined}
-                    data-outer-tone={ring.outer.low ? "warn" : "ok"}
-                    data-inner-tone={ring.inner?.low ? "warn" : "ok"}
-                    aria-label={ariaText}
-                    onFocus={() => setHoveredRing(ring.key)}
-                    onBlur={() => setHoveredRing(prev => (prev === ring.key ? null : prev))}
-                    onClick={() => openAgentQuota(ring)}
+                    className="right-rail-credit-link"
+                    onClick={() => {
+                      setCreditOpen(false);
+                      onNavigate("quota");
+                    }}
                   >
-                    <svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
-                      <circle className="right-rail-ring-track" cx="16" cy="16" r={outerR} strokeWidth={dual ? 2.1 : 2.3} />
-                      {full ? (
-                        <motion.circle
-                          className="right-rail-ring-arc"
-                          cx="16"
-                          cy="16"
-                          r={outerR}
-                          strokeWidth={dual ? 2.1 : 2.3}
-                          strokeLinecap="round"
-                          strokeDasharray={outerC}
-                          initial={false}
-                          animate={{ strokeDashoffset: outerOffset }}
-                          transition={dataMotion.update}
-                          transform="rotate(-90 16 16)"
-                        />
-                      ) : (
-                        <circle
-                          className="right-rail-ring-arc"
-                          cx="16"
-                          cy="16"
-                          r={outerR}
-                          strokeWidth={dual ? 2.1 : 2.3}
-                          strokeLinecap="round"
-                          strokeDasharray={outerC}
-                          strokeDashoffset={outerOffset}
-                          transform="rotate(-90 16 16)"
-                        />
-                      )}
-                      {dual ? (
-                        <>
-                          <circle className="right-rail-ring-track is-inner" cx="16" cy="16" r={INNER_R} strokeWidth="2.0" />
-                          {full ? (
-                            <motion.circle
-                              className="right-rail-ring-arc-inner"
-                              cx="16"
-                              cy="16"
-                              r={INNER_R}
-                              strokeWidth="2.0"
-                              strokeLinecap="round"
-                              strokeDasharray={INNER_C}
-                              initial={false}
-                              animate={{ strokeDashoffset: innerOffset }}
-                              transition={dataMotion.update}
-                              transform="rotate(-90 16 16)"
-                            />
-                          ) : (
-                            <circle
-                              className="right-rail-ring-arc-inner"
-                              cx="16"
-                              cy="16"
-                              r={INNER_R}
-                              strokeWidth="2.0"
-                              strokeLinecap="round"
-                              strokeDasharray={INNER_C}
-                              strokeDashoffset={innerOffset}
-                              transform="rotate(-90 16 16)"
-                            />
-                          )}
-                        </>
-                      ) : null}
-                    </svg>
-                    <span className="right-rail-ring-mark" data-ui-root="" aria-hidden="true">
-                      <AgentMark agent={ring.agent} variant="icon" size={dual ? 12 : 14} />
-                    </span>
+                    {"前往额度页查看"}
                   </button>
-
-                  <AnimatePresence>
-                    {isHover ? (
-                      <motion.div
-                        role="tooltip"
-                        className="right-rail-ring-tip"
-                        data-agent={ring.agent}
-                        initial={full ? { opacity: 0, x: 4, scale: 0.97 } : fade ? { opacity: 0 } : false}
-                        animate={{ opacity: 1, x: 0, scale: 1 }}
-                        exit={full ? { opacity: 0, x: 3, scale: 0.97 } : fade ? { opacity: 0 } : undefined}
-                        transition={tipTransition}
-                      >
-                        <div className="right-rail-tip-head">
-                          <span className="right-rail-tip-title">{ring.name}</span>
-                        </div>
-                        <div className="right-rail-tip-row">
-                          <i className="right-rail-tip-dot is-outer" data-tone={ring.outer.low ? "warn" : "ok"} aria-hidden="true" />
-                          <span className="right-rail-tip-label">{ring.outer.label}</span>
-                          <span className="right-rail-tip-pct" data-tone={ring.outer.low ? "warn" : "ok"}>
-                            {Math.round(ring.outer.pct)}%
-                          </span>
-                        </div>
-                        {ring.inner ? (
-                          <div className="right-rail-tip-row">
-                            <i className="right-rail-tip-dot is-inner" data-tone={ring.inner.low ? "warn" : "ok"} aria-hidden="true" />
-                            <span className="right-rail-tip-label">{ring.inner.label}</span>
-                            <span className="right-rail-tip-pct" data-tone={ring.inner.low ? "warn" : "ok"}>
-                              {Math.round(ring.inner.pct)}%
-                            </span>
-                          </div>
-                        ) : null}
-                      </motion.div>
-                    ) : null}
-                  </AnimatePresence>
                 </div>
-              );
-            })}
-          </div>
-          <span className="right-rail-sep" aria-hidden="true" />
-        </>
-      ) : null}
+              )}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
 
+      {/* Middle-upper: Summary/page lens switches */}
       <div ref={groupRef} className="right-rail-group" role="toolbar" aria-label="概要视图切换" aria-orientation="vertical">
         <RightRailIndicator parent={groupRef} selected={highlightedLens} docked={summaryDocked} />
         {RAIL_LENSES.map(item => {
@@ -679,6 +794,154 @@ export function RightUtilityRail({
           );
         })}
       </div>
+
+      {/* Lower: Per-Agent-Account percentage quota rings (supports multi-account per Agent) */}
+      {agentRings.length > 0 ? (
+        <div className="right-rail-rings" role="group" aria-label="各 Agent 账号实时额度圆环">
+          {agentRings.map(ring => {
+            const dual = ring.inner !== null;
+            const outerR = dual ? OUTER_R : SINGLE_R;
+            const outerC = dual ? OUTER_C : SINGLE_C;
+            const outerPct = Math.max(4, ring.outer.pct);
+            const outerOffset = outerC * (1 - outerPct / 100);
+            const innerPct = ring.inner ? Math.max(4, ring.inner.pct) : 0;
+            const innerOffset = INNER_C * (1 - innerPct / 100);
+            const displayName = ring.accountLabel ? `${ring.name} · ${ring.accountLabel}` : ring.name;
+            const ariaText = ring.inner
+              ? `${displayName}：${ring.outer.label} ${Math.round(ring.outer.pct)}%，${ring.inner.label} ${Math.round(ring.inner.pct)}%`
+              : `${displayName}：${ring.outer.label} ${Math.round(ring.outer.pct)}%`;
+
+            return (
+              <div
+                key={ring.key}
+                className="right-rail-ring-item"
+                onMouseEnter={e => showHoverTip(ring, e.currentTarget)}
+                onMouseLeave={() => setHoveredTip(prev => (prev?.ring.key === ring.key ? null : prev))}
+              >
+                <button
+                  type="button"
+                  className="right-rail-ring-btn"
+                  data-agent={ring.agent}
+                  data-account={ring.account}
+                  data-dual={dual ? "true" : undefined}
+                  data-outer-tone={ring.outer.low ? "warn" : "ok"}
+                  data-inner-tone={ring.inner?.low ? "warn" : "ok"}
+                  aria-label={ariaText}
+                  onFocus={e => showHoverTip(ring, e.currentTarget)}
+                  onBlur={() => setHoveredTip(prev => (prev?.ring.key === ring.key ? null : prev))}
+                  onClick={() => openAgentQuota(ring.agent, ring.account)}
+                >
+                  <svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
+                    <circle className="right-rail-ring-track" cx="16" cy="16" r={outerR} strokeWidth={dual ? 2.1 : 2.3} />
+                    {full ? (
+                      <motion.circle
+                        className="right-rail-ring-arc"
+                        cx="16"
+                        cy="16"
+                        r={outerR}
+                        strokeWidth={dual ? 2.1 : 2.3}
+                        strokeLinecap="round"
+                        strokeDasharray={outerC}
+                        initial={false}
+                        animate={{ strokeDashoffset: outerOffset }}
+                        transition={dataMotion.update}
+                        transform="rotate(-90 16 16)"
+                      />
+                    ) : (
+                      <circle
+                        className="right-rail-ring-arc"
+                        cx="16"
+                        cy="16"
+                        r={outerR}
+                        strokeWidth={dual ? 2.1 : 2.3}
+                        strokeLinecap="round"
+                        strokeDasharray={outerC}
+                        strokeDashoffset={outerOffset}
+                        transform="rotate(-90 16 16)"
+                      />
+                    )}
+                    {dual ? (
+                      <>
+                        <circle className="right-rail-ring-track is-inner" cx="16" cy="16" r={INNER_R} strokeWidth="2.0" />
+                        {full ? (
+                          <motion.circle
+                            className="right-rail-ring-arc-inner"
+                            cx="16"
+                            cy="16"
+                            r={INNER_R}
+                            strokeWidth="2.0"
+                            strokeLinecap="round"
+                            strokeDasharray={INNER_C}
+                            initial={false}
+                            animate={{ strokeDashoffset: innerOffset }}
+                            transition={dataMotion.update}
+                            transform="rotate(-90 16 16)"
+                          />
+                        ) : (
+                          <circle
+                            className="right-rail-ring-arc-inner"
+                            cx="16"
+                            cy="16"
+                            r={INNER_R}
+                            strokeWidth="2.0"
+                            strokeLinecap="round"
+                            strokeDasharray={INNER_C}
+                            strokeDashoffset={innerOffset}
+                            transform="rotate(-90 16 16)"
+                          />
+                        )}
+                      </>
+                    ) : null}
+                  </svg>
+                  <span className="right-rail-ring-mark" data-ui-root="" aria-hidden="true">
+                    <AgentMark agent={ring.agent} variant="icon" size={dual ? 12 : 14} />
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <AnimatePresence>
+        {hoveredTip && !creditOpen ? (
+          <motion.div
+            key={hoveredTip.ring.key}
+            role="tooltip"
+            className="right-rail-ring-tip"
+            data-agent={hoveredTip.ring.agent}
+            style={{ top: hoveredTip.top }}
+            initial={full ? { opacity: 0, x: 4, scale: 0.97 } : fade ? { opacity: 0 } : false}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={full ? { opacity: 0, x: 3, scale: 0.97 } : fade ? { opacity: 0 } : undefined}
+            transition={tipTransition}
+          >
+            <div className="right-rail-tip-head">
+              <span className="right-rail-tip-title">
+                {hoveredTip.ring.accountLabel
+                  ? `${hoveredTip.ring.name} · ${hoveredTip.ring.accountLabel}`
+                  : hoveredTip.ring.name}
+              </span>
+            </div>
+            <div className="right-rail-tip-row">
+              <i className="right-rail-tip-dot is-outer" data-tone={hoveredTip.ring.outer.low ? "warn" : "ok"} aria-hidden="true" />
+              <span className="right-rail-tip-label">{hoveredTip.ring.outer.label}</span>
+              <span className="right-rail-tip-pct" data-tone={hoveredTip.ring.outer.low ? "warn" : "ok"}>
+                {Math.round(hoveredTip.ring.outer.pct)}%
+              </span>
+            </div>
+            {hoveredTip.ring.inner ? (
+              <div className="right-rail-tip-row">
+                <i className="right-rail-tip-dot is-inner" data-tone={hoveredTip.ring.inner.low ? "warn" : "ok"} aria-hidden="true" />
+                <span className="right-rail-tip-label">{hoveredTip.ring.inner.label}</span>
+                <span className="right-rail-tip-pct" data-tone={hoveredTip.ring.inner.low ? "warn" : "ok"}>
+                  {Math.round(hoveredTip.ring.inner.pct)}%
+                </span>
+              </div>
+            ) : null}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <div className="right-rail-bottom">
         {window.windowBridge?.toggleMini ? (

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { IconArrowLeft, IconArrowsMinimize, IconBook2, IconBrain, IconChevronDown, IconChevronUp, IconFileDownload, IconLayoutSidebarRight, IconPin, IconPinnedOff, IconListTree, IconPaperclip, IconPhoto, IconRefresh, IconRobot, IconSearch, IconTerminal2, IconTool, IconX } from "@tabler/icons-react";
-import { WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, firstDiffLine, type RailMark, SideRow, TreeChevron } from "@ui/kit";
+import { IconArrowLeft, IconArrowsMinimize, IconBook2, IconBrain, IconChevronDown, IconChevronUp, IconLayoutSidebarRight, IconListTree, IconPaperclip, IconPhoto, IconRobot, IconSearch, IconTerminal2, IconTool, IconX } from "@tabler/icons-react";
+import { WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, ValueButton, firstDiffLine, useOpenWithApps, type RailMark, SideRow, TreeChevron } from "@ui/kit";
 import { getGlobals, useSessionsHost, type SessionReading, type SessionRow, type Transcript, type TranscriptFind, type TranscriptItem } from "@ui/data";
 import { Part } from "../cost/detail";
 import { ComparePanel, COMPARE_OTHERS, useSessionRow } from "./compare";
@@ -12,7 +12,7 @@ import { PaneCell, PaneGhost, PaneGrid, usePaneDrag, type PaneColumns, type Pane
 import { COLUMN_PANES, columnOf, movePane, paneWidthBand, paneWidthThresholds, placePane, reconcile, type PaneMove } from "./pane-layout";
 import { CommandsTab, FailuresTab, FilesTab } from "./side-tabs";
 import { SessionFacts } from "./detail";
-import { SessionOpenWith, openSessionWith } from "./actions";
+import { openSessionWith } from "./actions";
 import { buildTurns, changedFiles, isShell, processExpansion, processParts, segmentOf, shortTokens, turnLabel, turnMoments, turnName, turnSegments, turnWeight, type ChangedFile, type ReaderTurn, type TurnMoment, type TurnSegment } from "./turns";
 
 // The reading view (docs/m2/SESSIONS-READER-20261101.md), after CC Switch's reader (MIT): the whole
@@ -320,10 +320,10 @@ const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready
   </Part>;
   return <aside aria-label="这次会话" className="flex h-full min-w-0 flex-1 flex-col gap-3 rounded-2xl bg-card p-4 shadow-card" data-reader-side data-tab={tab}>
     <div className="shrink-0" data-reader-side-tabs><Segmented size="compact" value={tab} onChange={onTab} items={tabs} aria-label="这次会话的内容" /></div>
-    <div ref={scrollRoot} className="-mx-2 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg px-2 outline-none focus-visible:ring-1 focus-visible:ring-border" tabIndex={0} data-reader-side-body>
+    <div ref={scrollRoot} className="-mx-2 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg px-2 pt-2 pb-4 outline-none focus-visible:ring-1 focus-visible:ring-border" tabIndex={0} data-reader-side-body>
       <Appear key={tab}>
         {!ready ? <EmptyState message={failure ?? "正在读取对话…"} /> :
-          tab === "facts" ? found ? <SessionFacts session={found.session} group={found.group} model={model} after={record} duration={duration} compact /> : record :
+          tab === "facts" ? found ? <SessionFacts session={found.session} group={found.group} model={model} after={record} duration={duration} compact hideParentNav /> : record :
           tab === "commands" ? <CommandsTab items={items} turns={turns} turnOf={turnOf} onGo={onGo} scrollRoot={scrollRoot} /> :
           tab === "compare" ? <ComparePanel sessionKey={sessionKey} others={others} onChange={onOthers} canOpen={canOpen} /> :
           tab === "files" ? <FilesTab files={files} file={file} onFile={onFile} onAll={onAllFiles} cwd={found?.session.cwd ?? null} project={found?.group.name ?? null} sessionKey={sessionKey} slot={slot} canOpen={canOpen} historyAsk={historyAsk} scrollRoot={scrollRoot} /> :
@@ -700,7 +700,18 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     : (session?.parentId ? (session.parentId.length > 14 ? session.parentId.slice(0, 8) + "…" + session.parentId.slice(-4) : session.parentId) : null);
   const isSubagentSession = Boolean(session?.isSubagent || session?.parentKey || session?.parentId);
   const title = reading?.name || session?.subagentRole || reading?.project || agentName + " 会话";
-  const facts = [agentName, reading?.project && reading.project !== title ? reading.project : "", ...(transcript ? [turns.filter(turn => turn.question.length).length + " 轮", transcript.tools + " 次工具调用", transcript.failed ? transcript.failed + " 次失败" : ""] : [])].filter(Boolean).join(" · ");
+  const questionTurns = transcript ? turns.filter(turn => turn.question.length).length : 0;
+  const facts = [
+    agentName,
+    reading?.project && reading.project !== title ? reading.project : "",
+    ...(transcript
+      ? [
+          questionTurns > 0 ? questionTurns + " 轮" : "",
+          transcript.tools > 0 ? transcript.tools + " 次工具调用" : "",
+          transcript.failed ? transcript.failed + " 次失败" : "",
+        ]
+      : []),
+  ].filter(Boolean).join(" · ");
   const hits = found?.hits ?? [];
   // A conversation that moved in the last hour may still be running.
   const lastTime = useMemo(() => { for (let at = items.length - 1; at >= 0; at--) { const time = items[at].time ? Date.parse(items[at].time!) : NaN; if (!Number.isNaN(time)) return time; } return null; }, [transcript]);
@@ -737,64 +748,102 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     { label: "选择几轮导出", onSelect: () => { setView("all"); openNav("outline"); setPicking({ from: null, to: null }); } },
   ];
   const canFollow = follow || lastMoved;
+  const { apps: dirOpenApps, primary: dirPrimaryApp } = useOpenWithApps("dir");
   const reloadTranscript = () => {
     setChanged(false);
     setReload(count => count + 1);
   };
-  // Side by side the head is one line: the name, what to show, find, and the rest behind the menu.
+  const openDirItems = session?.cwd
+    ? [
+        {
+          label: `用 ${dirPrimaryApp.label} 打开目录`,
+          onSelect: () => {
+            void openSessionWith(reading.key, dirPrimaryApp.id);
+          },
+        },
+        ...dirOpenApps
+          .filter(app => app.id !== dirPrimaryApp.id)
+          .slice(0, 3)
+          .map(app => ({
+            label: `用 ${app.label} 打开目录`,
+            onSelect: () => {
+              void openSessionWith(reading.key, app.id);
+            },
+          })),
+      ]
+    : [];
+  // Consolidated calm overflow menu: session prev/next, reload, open directory, export, follow.
   const headMenu = [
     { label: "上一个会话", disabled: !previous, onSelect: () => { if (previous) go2(previous, "up"); } },
     { label: "下一个会话", disabled: !next, onSelect: () => { if (next) go2(next, "down"); } },
-    { label: "重新读取", disabled: load?.state === "loading", onSelect: reloadTranscript },
+    { label: "重新读取对话", disabled: load?.state === "loading", onSelect: reloadTranscript },
+    ...openDirItems,
     ...(transcript ? exports : []),
-    ...(canFollow ? [{ label: follow ? "停止跟随" : "跟随", onSelect: () => setFollow(!follow) }] : []),
-    ...(session?.resumable ? [{ label: "接着做", onSelect: () => { void host.copyResume(session.key); } }] : []),
+    ...(canFollow ? [{ label: follow ? "停止跟随" : "自动跟随更新", onSelect: () => setFollow(!follow) }] : []),
+    ...(split && session?.resumable ? [{ label: "接着做", onSelect: () => { void host.copyResume(session.key); } }] : []),
     ...moves,
   ];
   return <section ref={page} aria-label={"阅读对话：" + title} className="ff-reader-page flex min-h-0 flex-col overflow-hidden rounded-2xl bg-card shadow-card" data-reader-page data-focused={split ? focused : undefined}>
-    <header className={"ff-pane-head shrink-0 " + (split ? "px-3" : "px-4 pt-2")} data-reader-header onPointerDown={split ? onPress : undefined}>
-      <div className={split ? "flex h-11 min-w-0 items-center gap-1.5" : "flex min-h-12 min-w-0 flex-wrap items-center gap-3"} data-reader-header-row>
-      {split ? <AgentMark agent={reading.agent} variant="icon" size={16} /> : <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted"><AgentMark agent={reading.agent} variant="icon" size={20} /></span>}
-      <span className={"flex min-w-0 flex-1 " + (split ? "" : "min-w-40")} {...(split ? bind("facts", <TipCard title={title} note={facts} />, "above") : {})}>
-        <Appear key={reading.key} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {isSubagentSession ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
-            <h2 className={"min-w-0 flex-1 " + (split ? "text-caption font-medium text-foreground" : "text-subtitle font-semibold text-foreground")} data-reader-title><Marquee text={title} /></h2>
-          </div>
-          {split ? null : <span className="flex min-w-0 items-center gap-2 truncate text-caption text-muted-foreground">
-            <span className="truncate">{facts}</span>
-            {isSubagentSession && parentLabel ? (
-              parentSession && host.readable(parentSession.agent) ? (
-                <Button variant="tertiary" size="compact" leadingIcon={IconArrowLeft} onClick={() => host.readInSlot(reading.slot, parentSession)}>
-                  {"由「" + parentLabel + "」拉取"}
-                </Button>
-              ) : (
-                <span className="shrink-0">{"· 由「" + parentLabel + "」拉取"}</span>
-              )
-            ) : null}
-          </span>}
-        </Appear>
-      </span>
-      {split ? null : <span className="flex items-center gap-1" data-reader-siblings>
-        <span title="上一个会话  ["><IconButton icon={IconChevronUp} size="compact" label="上一个会话" disabled={!previous} onClick={() => { if (previous) go2(previous, "up"); }} /></span>
-        <span title="下一个会话  ]"><IconButton icon={IconChevronDown} size="compact" label="下一个会话" disabled={!next} onClick={() => { if (next) go2(next, "down"); }} /></span>
-      </span>}
-      {transcript ? <div data-reader-views>{split ?
-        <Menu trigger={<Button variant="ghost" size="compact" trailingIcon={IconChevronDown}>{views.find(item => item.value === view)?.label}</Button>} items={views.map(item => ({ label: item.label, onSelect: () => choose(item.value) }))} /> :
-        <Segmented value={view} onChange={choose} items={views} aria-label="显示内容" />}</div> : null}
-      <span className="flex items-center gap-1" data-reader-tools>
-        <span title={load?.state === "loading" ? "正在读取对话…" : "重新读取对话"}><IconButton icon={IconRefresh} size="compact" label="重新读取对话" loading={load?.state === "loading"} disabled={load?.state === "loading"} onClick={reloadTranscript} /></span>
-        {transcript ? <span title="查找  /"><IconButton icon={IconSearch} size="compact" label="查找" onClick={() => finding ? closeFind() : openFind()} /></span> : null}
-        {!split && session?.cwd ? <SessionOpenWith sessionKey={reading.key} enabled targetKind="dir" title={"用本机编辑器打开工作目录：" + session.cwd} /> : null}
-        {transcript && !split ? <Menu trigger={<IconButton icon={IconFileDownload} size="compact" label="导出 Markdown" onClick={() => {}} />} items={exports} /> : null}
-      </span>
-      {split ? follow ? <span data-reader-follow data-on={follow}><Button variant="primary" size="compact" onClick={() => setFollow(false)}>{"跟随中"}</Button></span> : null :
-        canFollow ? <span title={follow ? "停止跟随" : "记录一变就重新读取，读到末尾时跟到最新"} data-reader-follow data-on={follow}><Button variant={follow ? "primary" : "secondary"} onClick={() => setFollow(!follow)}>{follow ? "跟随中" : "跟随"}</Button></span> : null}
-      {!split && session?.resumable ? <span title="复制恢复命令，由你自己在终端里执行" data-reader-resume><Button variant="secondary" leadingIcon={IconTerminal2} onClick={() => { void host.copyResume(session.key); }}>{"接着做"}</Button></span> : null}
-      {split ? <span className="flex items-center gap-1" data-reader-siblings>
-        <span data-reader-more><Menu trigger={<IconButton icon={IconDots} size="compact" label="更多" onClick={() => {}} />} items={headMenu} /></span>
-        <span title="关闭这一栏" data-reader-close-pane><IconButton icon={IconX} size="compact" label="关闭这一栏" onClick={leave} /></span>
-      </span> : null}
+    <header className={"ff-pane-head shrink-0 " + (split ? "px-3 py-2" : "px-4 py-3")} data-reader-header onPointerDown={split ? onPress : undefined}>
+      <div className={split ? "flex min-h-9 min-w-0 items-center gap-2" : "flex min-w-0 items-center justify-between gap-3"} data-reader-header-row>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {split ? <AgentMark agent={reading.agent} variant="icon" size={16} /> : <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-surface-2"><AgentMark agent={reading.agent} variant="icon" size={20} /></span>}
+          <span className="flex min-w-0 flex-1" {...(split ? bind("facts", <TipCard title={title} note={facts} />, "above") : {})}>
+            <Appear key={reading.key} className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {isSubagentSession ? <Badge tone="neutral">{"子 Agent"}</Badge> : null}
+                <h2 className={"min-w-0 flex-1 leading-snug " + (split ? "text-caption font-medium text-foreground" : "text-subtitle font-semibold text-foreground")} data-reader-title><Marquee text={title} /></h2>
+              </div>
+              {split ? null : (
+                <div className="flex min-w-0 items-center gap-2 text-caption leading-5 text-muted-foreground">
+                  {facts ? <span className="min-w-0 truncate">{facts}</span> : null}
+                  {isSubagentSession && parentLabel ? (
+                    parentSession && host.readable(parentSession.agent) ? (
+                      <span className="inline-flex min-w-0 max-w-64 shrink items-center gap-1 text-caption text-foreground/85" data-reader-parent-jump>
+                        {facts ? <span aria-hidden="true" className="shrink-0 text-muted-foreground">{"·"}</span> : null}
+                        <IconArrowLeft size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="min-w-0 truncate">
+                          <ValueButton onClick={() => host.readInSlot(reading.slot, parentSession)} aria-label={"返回父会话：" + parentLabel}>
+                            <span className="block truncate">{"父会话：" + parentLabel}</span>
+                          </ValueButton>
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="min-w-0 max-w-56 shrink truncate" data-reader-parent-jump>
+                        {(facts ? "· " : "") + "父会话：" + parentLabel}
+                      </span>
+                    )
+                  ) : null}
+                </div>
+              )}
+            </Appear>
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2" data-reader-tools>
+          {transcript ? <div data-reader-views>{split ?
+            <Menu trigger={<Button variant="ghost" size="compact" trailingIcon={IconChevronDown}>{views.find(item => item.value === view)?.label}</Button>} items={views.map(item => ({ label: item.label, onSelect: () => choose(item.value) }))} /> :
+            <Segmented size="compact" value={view} onChange={choose} items={views} aria-label="显示内容" />}</div> : null}
+          <span className="flex items-center gap-0.5">
+            {transcript ? <span title="查找  /"><IconButton icon={IconSearch} size="compact" label="查找" onClick={() => finding ? closeFind() : openFind()} /></span> : null}
+            <span data-reader-more><Menu trigger={<IconButton icon={IconDots} size="compact" label="更多操作" onClick={() => {}} />} items={headMenu} /></span>
+          </span>
+          {follow ? (
+            <span data-reader-follow data-on="true">
+              <Button variant="primary" size="compact" onClick={() => setFollow(false)}>{"跟随中"}</Button>
+            </span>
+          ) : null}
+          {!split && session?.resumable ? (
+            <span title="复制恢复命令，由你自己在终端里执行" data-reader-resume>
+              <Button variant="secondary" size="compact" leadingIcon={IconTerminal2} onClick={() => { void host.copyResume(session.key); }}>{"接着做"}</Button>
+            </span>
+          ) : null}
+          {split ? (
+            <span title="关闭这一栏" data-reader-close-pane>
+              <IconButton icon={IconX} size="compact" label="关闭这一栏" onClick={leave} />
+            </span>
+          ) : null}
+        </div>
       </div>
     </header>
     {/* These lie over the paper rather than pushing one pane's paper below the others. */}

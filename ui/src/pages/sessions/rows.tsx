@@ -8,7 +8,7 @@ export type SubagentDisplayMode = "nested" | "flat" | "parents";
 // Name, last activity, Token, estimate, actions (owner 2026-11-02: the row keeps what tells sessions apart; path,
 // model, ID and duration moved to the detail card). Heads and sessions share the columns, so every group lines up.
 export const columns: FoldColumn[] = [
-  { key: "what", span: 6 }, { key: "when", span: 1, align: "end" },
+  { key: "what", span: 5 }, { key: "when", span: 2, align: "end" },
   { key: "tokens", span: 1, align: "end" }, { key: "cost", span: 2, align: "end" }, { key: "actions", span: 2, align: "end" },
 ];
 const PREVIEW = 5;
@@ -33,7 +33,8 @@ function sessionCells({
   // A session without a name reads as its time under its project, and as its project in a list by time.
   const label = session.name || (group.kind === "project" ? view.time : session.project || view.time);
   const action = readable ? "阅读对话" : "查看明细";
-  const isSub = Boolean(session.isSubagent || session.parentKey || session.parentId);
+  // A primary parent session that owns nested children never displays contradictory subagent labels.
+  const isSub = Boolean(session.isSubagent || session.parentKey || session.parentId) && !(childCount > 0 && !nestedChild);
   const parentTitle = parentRef?.name || null;
   const subHint = parentTitle ? `由「${parentTitle}」拉取` : "由父会话拉取";
   const rowTooltip = (label === view.time ? view.timeTip : label + "\n" + view.timeTip) + (isSub ? "\n子 Agent · " + subHint : "");
@@ -88,7 +89,7 @@ function sessionCells({
         ) : null}
       </span>
     </span>,
-    when: label === view.time ? null : <span className="truncate text-caption text-muted-foreground" title={view.timeTip} data-session-ended>{view.ended}</span>,
+    when: label === view.time ? null : <span className="whitespace-nowrap text-caption tabular-nums text-muted-foreground" title={view.timeTip} data-session-ended>{view.ended}</span>,
     tokens: <span className="flex w-full min-w-0 flex-col items-end gap-1" title={view.tokenTitle} data-session-tokens>
       <span className="text-caption text-foreground"><Value value={view.tokens} /></span>
       <span className="w-full" title={view.proportionTitle}>

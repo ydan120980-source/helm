@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconExternalLink,
-  IconLayoutSidebar,
   IconPin,
   IconPinnedFilled,
   IconPower,
@@ -10,7 +9,6 @@ import {
 import {
   Button,
   IconButton,
-  MiniDrawerPanel,
   MiniFrame,
   MiniPanel,
   MiniTabPanel,
@@ -20,41 +18,51 @@ import {
 import { miniStore, useMiniStore } from "@ui/data/mini-host";
 import { QuotaTab } from "./quota-tab";
 import { StatsTab } from "./stats-tab";
-import { WidgetsDrawer } from "./widgets-drawer";
 
 type MiniTab = "quota" | "stats";
-
-const CATEGORY_COMMAND: Record<string, string> = {
-  quota: "show-quota",
-  cost: "show-cost",
-  usage: "show-usage",
-  sessions: "show-sessions",
-  agents: "show-connect",
-};
 
 export function MiniApp() {
   const { snapshot, refreshing, measure, store } = useMiniStore();
   const [tab, setTab] = useState<MiniTab>("quota");
 
+  const pinned = Boolean(snapshot?.pinned);
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
+
   useEffect(() => {
     void miniStore.init();
+    const mountedAt = Date.now();
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) {
         void miniStore.dismiss();
       }
     };
+    const onBlur = () => {
+      if (pinnedRef.current || Date.now() - mountedAt < 300) return;
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (!pinnedRef.current && !document.hasFocus()) {
+          void miniStore.dismiss();
+        }
+      }, 120);
+    };
+    const onFocus = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
-
-  const drawerOpen = Boolean(snapshot?.drawerOpen);
-  const nativeResize = store.isNativeResize();
-  const [drawerMounted, setDrawerMounted] = useState(drawerOpen);
-  if (drawerOpen && !drawerMounted) {
-    setDrawerMounted(true);
-  }
-  const hostExpanded = nativeResize ? drawerOpen : drawerOpen || drawerMounted;
-  const pinned = Boolean(snapshot?.pinned);
   const lightweightMode = snapshot?.lightweightMode ?? true;
   const memoryText =
     snapshot?.memoryMb != null
@@ -64,25 +72,9 @@ export function MiniApp() {
         : "主窗口已释放 · 极致轻量";
 
   return (
-    <MiniFrame
-      drawerOpen={drawerOpen}
-      hostExpanded={hostExpanded}
-      nativeResize={nativeResize}
-      onMeasure={({ width, height, widthChanged }) => {
-        const motionOff = document.body.dataset.motion === "off";
-        void store.reportSize(width, height, nativeResize && widthChanged && !motionOff);
-      }}
-    >
+    <MiniFrame>
       <header className="mini-header">
         <div className="mini-brand">
-          <IconButton
-            icon={IconLayoutSidebar}
-            size="compact"
-            label={drawerOpen ? "收起小组件空间" : "展开小组件空间"}
-            aria-expanded={drawerOpen}
-            className={drawerOpen ? "mini-tool-active" : undefined}
-            onClick={() => store.toggleDrawer()}
-          />
           <span className="mini-wordmark">Helm</span>
         </div>
 
@@ -97,7 +89,7 @@ export function MiniApp() {
           <IconButton
             icon={pinned ? IconPinnedFilled : IconPin}
             size="compact"
-            label={pinned ? "取消固定小窗" : "固定在右下角"}
+            label={pinned ? "取消固定（点击外部自动收起）" : "固定在顶层"}
             className={pinned ? "mini-tool-active" : undefined}
             onClick={() => store.togglePinned()}
           />
@@ -111,18 +103,6 @@ export function MiniApp() {
       </header>
 
       <div className="mini-body">
-        <MiniDrawerPanel
-          open={drawerOpen}
-          nativeResize={nativeResize}
-          onExitComplete={() => setDrawerMounted(false)}
-        >
-          <WidgetsDrawer
-            onOpenPage={category => {
-              void store.openMain(CATEGORY_COMMAND[category] ?? "show-overview");
-            }}
-          />
-        </MiniDrawerPanel>
-
         <div className="mini-right-col">
           <div className="mini-seg-full mini-seg-primary" data-mini-primary-tabs="">
             <Segmented

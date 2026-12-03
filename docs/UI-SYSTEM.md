@@ -66,7 +66,7 @@ ui/src/pages/                             ← Composition-only pages (zero raw l
 | `spring.fast` | `0.10s`, `bounce: 0` | `0.08s` | Instant feedback, focus rings, fills, fades, hover highlights, mini tab swaps |
 | `spring.moderate` | `0.26s`, `bounce: 0` | `0.14s` | Segmented indicators, switch thumbs, dropdowns, disclosures, toasts (critically damped, zero overshoot) |
 | `spring.slow` | `0.32s`, `bounce: 0.12` | `0.20s` | Centered sheets, large panels, carousels |
-| `spring.edge` | `0.32s`, `bounce: 0` | `0.20s` | Edge-attached sheets & mini drawer (zero overshoot against window edge) |
+| `spring.edge` | `0.32s`, `bounce: 0` | `0.20s` | Edge-attached sheets (zero overshoot against window edge) |
 | `spring.momentum` | `0.40s`, `bounce: 0.15` | `0.20s` | Gesture release velocity carry only (`Carousel`, `Sortable`) |
 | `data.enter` / `update` / `sweep` / `reshape` / `follow` | `0.5s` / `0.3s` / `0.9s` / `0.5s` / `0.15s`, `bounce: 0` | — | Charts and `Figure` digits only |
 
@@ -80,7 +80,7 @@ Pages import exclusively from `@ui/kit` (`ui/src/kit/index.ts`):
 
 - **Controls (`controls.tsx`, `extended-controls.tsx`)**: `Button`, `IconButton`, `Segmented`, `SubTabs`, `Select` (supports `error`), `Combobox`, `Menu`, `Switch`, `CheckboxGroup`, `RadioGroup`, `Slider`, `TextField`, `SearchField`, `TextArea`, `Form`, `FileButton`, `AgentFilter`, `CopyButton`, `StatusDot`, `CheckMark`, `CarouselDots`.
 - **Surfaces & Data (`surfaces.tsx`, `data-display.tsx`, `composed-surfaces.tsx`, `fold-list.tsx`)**: `Card`, `Sheet`, `Disclosure`, `Badge`, `Banner`, `DataTable` (`Column.align?: "left" | "right"` aligns both header and tabular cells), `ListRow`, `ResultRow`, `OutlineNav`, `SettingRow`, `PageHeader`, `SectionHeader`, `Value`, `Figure`, `ValueButton`, `AgentMark`, `Avatar`, `Meter`, `EmptyState`, `CodeBlock`, `ScrollArea`, `Toast`, `toast`, `FoldList`, `OpenRow`, `SidePanel`, `SlideOver`, `ResizableBox`, `PaneGroup`, `ActionBar`, `CompareGrid`, `CompareRow`.
-- **Charts & Widgets (`charts/*`, `widgets.tsx`, `mini-shell.tsx`)**: `RingChart`, `BarChart`, `LineChart`, `StackBar`, `StepChart`, `Timeline`, `Heatmap`, `ChartLegend`, `WidgetCard`, `WidgetLine`, `WidgetColumns`, `WidgetMonthLine`, `WidgetShares`, `WidgetHeat`, `WidgetLanes`, `WidgetSpans`, `WidgetGraph`, `MiniFrame`, `MiniPanel`, `MiniSurface`, `MiniDrawerPanel`, `MiniTabPanel`, `MiniKpiGrid`, `MiniTrendColumns`, `MiniShareLegend`, `MiniWarnStrip`, `MiniEyeToggle`.
+- **Charts & Widgets (`charts/*`, `widgets.tsx`, `mini-shell.tsx`)**: `RingChart`, `BarChart`, `LineChart`, `StackBar`, `StepChart`, `Timeline`, `Heatmap`, `ChartLegend`, `WidgetCard`, `WidgetLine`, `WidgetColumns`, `WidgetMonthLine`, `WidgetShares`, `WidgetHeat`, `WidgetLanes`, `WidgetSpans`, `WidgetGraph`, `MiniFrame`, `MiniPanel`, `MiniSurface`, `MiniTabPanel`, `MiniKpiGrid`, `MiniTrendColumns`, `MiniShareLegend`, `MiniWarnStrip`, `MiniEyeToggle`.
 
 ## 6. Automated Guards & Verification
 

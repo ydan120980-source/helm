@@ -48,9 +48,7 @@ export { WindowedList, WindowedItem } from "./windowed-list";
 export { compactTokens, formatBytes, formatUsdSummary, splitBytes } from "./format";
 export { subscribeBodyClass } from "./body-class";
 export {
-  MINI_DUAL_WIDTH,
   MINI_SINGLE_WIDTH,
-  MiniDrawerPanel,
   MiniEyeToggle,
   MiniFrame,
   MiniKpiGrid,

@@ -26,21 +26,16 @@ body.mini-doc {
 
 #mini-app {
   width: 100%;
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
-  justify-content: flex-end;
   background: var(--bg);
+  overflow: hidden;
 }
 
 html.mini-doc.dark,
 body.mini-doc.dark {
   -webkit-font-smoothing: antialiased;
   color-scheme: dark;
-}
-
-body.mini-doc {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .mini-frame {
@@ -51,17 +46,9 @@ body.mini-doc {
   flex-direction: column;
   background: var(--bg);
   color: var(--foreground);
-  width: fit-content;
-  min-width: min(368px, 100vw);
-  max-width: min(672px, 100vw);
-  min-height: 240px;
-  align-self: flex-start;
-}
-
-.mini-frame[data-native-resize="true"] {
-  width: 100vw;
-  min-width: 0;
-  max-width: 100vw;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
 }
 
 /* Topbar directly on --bg window chrome (outer buttons flush with 8px panel grid). */
@@ -116,50 +103,24 @@ body.mini-doc {
   color: var(--foreground);
 }
 
-/* Dual-space body: 8px outer chrome inset + optional 296px (+8px gap) left drawer + fixed 352px right column. */
+/* Unified fixed-size single-column body with 8px outer chrome inset. */
 .mini-body {
   display: flex;
-  flex-direction: row;
-  align-items: stretch;
+  flex-direction: column;
   flex: 1 1 auto;
   padding: 0 8px;
   min-height: 0;
-}
-
-.mini-drawer-pane {
-  width: 304px;
-  flex: none;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.mini-drawer-pane.mini-drawer-native {
-  width: auto;
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: 304px;
-  align-items: flex-end;
-}
-
-.mini-drawer-inner {
-  width: 296px;
-  margin-right: 8px;
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 628px;
   overflow: hidden;
 }
 
 .mini-right-col {
-  width: min(352px, calc(100vw - 16px));
-  flex: none;
+  width: 100%;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+  overflow: hidden;
 }
 
 /* Layer 1: Borderless Apple tonal inset panel on --bg chrome (16px concentric superellipse, zero boxy perimeter line). */
@@ -179,63 +140,8 @@ body.mini-doc {
   flex: 1 1 auto;
   padding: 10px 10px 14px;
   gap: 10px;
-  max-height: 590px;
   overflow-y: auto;
   overflow-x: hidden;
-}
-
-.mini-drawer-panel {
-  flex: 1 1 auto;
-}
-
-.mini-drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 10px 7px 12px;
-  background: var(--panel);
-  border-bottom: 1px solid transparent;
-  transition: border-color 120ms var(--motion-ease);
-  flex: none;
-}
-
-.mini-drawer-head[data-scrolled="true"] {
-  border-bottom-color: var(--hairline);
-}
-
-.mini-drawer-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 6px 10px 14px;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.mini-edit-trigger {
-  height: 26px;
-  padding-inline: 9px;
-  border-radius: 8px;
-  corner-shape: var(--corner);
-  background: var(--fill);
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.mini-edit-trigger:hover {
-  background: var(--fill-strong);
-  color: var(--foreground);
-}
-
-.mini-edit-done {
-  height: 26px;
-  padding-inline: 10px;
-  border-radius: 8px;
-  corner-shape: var(--corner);
-  font-size: 12px;
 }
 
 .mini-panel-bar {
@@ -784,8 +690,7 @@ body[data-motion="off"] *::after {
   animation-delay: 0ms;
 }
 
-body[data-motion="off"] .mini-eye-btn,
-body[data-motion="off"] .mini-drawer-head {
+body[data-motion="off"] .mini-eye-btn {
   transition: none;
 }
 

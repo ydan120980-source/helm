@@ -114,7 +114,7 @@ export function FilesTab({ files, file, onFile, onAll, cwd, project, sessionKey,
   const chosen = file ? files.find(entry => entry.path === file) ?? null : null, open = folds.isOpen(":root"), [flat, setFlat] = useState(flatFiles);
   if (!files.length) return <EmptyState message="这次会话没有通过编辑工具改文件。" />;
   return <section className="flex min-h-full min-w-0 flex-col gap-2" data-reader-side-list="files">
-    {project ? <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 rounded-xl bg-muted px-3 text-caption text-foreground" title={cwd ?? project} data-files-workspace><IconFolder size={16} className="shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate">{project}</span>{cwd ? <SessionOpenWith sessionKey={sessionKey} enabled targetKind="dir" title={"用本机编辑器打开项目目录：" + cwd} /> : null}</div> : null}
+    {project ? <div className="flex min-w-0 shrink-0 items-center gap-2 px-1 py-0.5 text-caption text-foreground" title={cwd ?? project} data-files-workspace><IconFolder size={15} className="shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate font-medium">{project}</span>{cwd ? <SessionOpenWith sessionKey={sessionKey} enabled targetKind="dir" title={"用本机编辑器打开项目目录：" + cwd} /> : null}</div> : null}
     <div className="flex shrink-0 items-center gap-1">
       <div className="min-w-0 flex-1"><SearchField value={query} onChange={value => setQuery(value.slice(0, 120))} maxLength={120} placeholder="筛选文件…" aria-label="筛选文件" variant="filled" /></div>
       <span data-files-layout data-flat={flat || undefined}><IconButton icon={flat ? IconListTree : IconListDetails} label={flat ? "按文件夹显示" : "平铺显示"} onClick={() => { flatFiles = !flat; setFlat(!flat); }} /></span>

@@ -32,15 +32,19 @@ export function TextArea({ label, value, onChange, rows, maxLength, placeholder,
 type FilterAgent = { id: string; name: string; recorded: boolean };
 // How many choices fit a row before the Agents without records step aside.
 const AGENT_ROW = 8;
-export function AgentFilter({ agents, value, onChange, display, allLabel = "全部", "aria-label": label }: {
-  agents: FilterAgent[]; value: string; onChange: (value: string) => void; display: "icon" | "chip"; allLabel?: string; "aria-label": string;
+export function AgentFilter({ agents, value, onChange, display, allLabel = "全部", scrollable = false, "aria-label": label }: {
+  agents: FilterAgent[]; value: string; onChange: (value: string) => void; display: "icon" | "chip"; allLabel?: string; scrollable?: boolean; "aria-label": string;
 }) {
   const root = useRef<HTMLDivElement>(null), { full } = useKitMotion();
   const [rect, setRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const scroller = useRef<HTMLDivElement>(null), [shownAll, setShownAll] = useState(false);
-  const everyone = [{ id: "all", name: allLabel, recorded: true }, ...agents.filter(agent => agent.id !== "all")];
-  // With many Agents, those without records wait behind 更多; the chosen one always stays.
-  const hideable = everyone.length > AGENT_ROW, hidden = hideable ? everyone.filter(agent => !agent.recorded && agent.id !== value).length : 0;
+  const restAgents = agents.filter(agent => agent.id !== "all");
+  const orderedAgents = scrollable
+    ? [...restAgents.filter(a => a.recorded), ...restAgents.filter(a => !a.recorded)]
+    : restAgents;
+  const everyone = [{ id: "all", name: allLabel, recorded: true }, ...orderedAgents];
+  // In scrollable mode every Agent lives in one fixed-width wheel-scrollable rail without a "more" toggle.
+  const hideable = !scrollable && everyone.length > AGENT_ROW, hidden = hideable ? everyone.filter(agent => !agent.recorded && agent.id !== value).length : 0;
   const options = hideable && !shownAll ? everyone.filter(agent => agent.recorded || agent.id === value) : everyone;
   const measured = useRef<typeof rect>(null);
   const signature = options.map(agent => agent.id + ":" + agent.name).join("|");
@@ -101,7 +105,7 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "全�
   };
   // One Agent picker for every page (owner 2026-10-28): a tray holding the marks in their own colours,
   // the chosen one raised on a card-coloured tile that springs between choices.
-  return <div className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-xl bg-track p-1" data-agent-filter-tray>
+  return <div className={(scrollable ? "flex w-full " : "inline-flex ") + "min-w-0 max-w-full items-center gap-1 rounded-xl bg-track p-1"} data-agent-filter-tray data-scrollable={scrollable ? "true" : undefined}>
     <div ref={scroller} className="ff-agent-row relative flex min-w-0 flex-1"><div ref={root} role="radiogroup" aria-label={label} className="relative flex w-max shrink-0 gap-1" onKeyDown={keydown} data-agent-filter>
     {rect ? <motion.span key={full ? "moving" : "direct"} aria-hidden="true" data-agent-indicator className="pointer-events-none absolute left-0 top-0 rounded-lg bg-thumb shadow-thumb"
       initial={false} animate={full ? rect : undefined} style={full ? undefined : rect} transition={spring.moderate} /> : null}

@@ -123,31 +123,57 @@ pub fn merge(map: &mut Map<String, Value>, entries: &[Value]) {
         if let Some(at) = best_at {
             next["at"] = json!(at);
         }
-        let is_sub = entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
-            || old_ref.and_then(|o| o.get("isSubagent")).and_then(Value::as_bool).unwrap_or(false);
-        if is_sub {
-            next["isSubagent"] = json!(true);
-        }
-        if let Some(pk) = entry
-            .get("parentKey")
-            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-            .or_else(|| old_ref.and_then(|o| o.get("parentKey")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
-        {
-            next["parentKey"] = pk.clone();
-        }
-        if let Some(pid) = entry
-            .get("parentId")
-            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-            .or_else(|| old_ref.and_then(|o| o.get("parentId")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
-        {
-            next["parentId"] = pid.clone();
-        }
-        if let Some(role) = entry
-            .get("subagentRole")
-            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-            .or_else(|| old_ref.and_then(|o| o.get("subagentRole")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())))
-        {
-            next["subagentRole"] = role.clone();
+        let explicit_main = entry.get("isSubagent").and_then(Value::as_bool) == Some(false)
+            || old_ref
+                .and_then(|o| o.get("isSubagent"))
+                .and_then(Value::as_bool)
+                == Some(false);
+        if explicit_main {
+            // Preserve explicit primary-session attribution through merge so store.rs can self-heal
+            // previously poisoned subagent rows in statistics.db.
+            next["isSubagent"] = json!(false);
+        } else {
+            let is_sub = entry.get("isSubagent").and_then(Value::as_bool).unwrap_or(false)
+                || old_ref
+                    .and_then(|o| o.get("isSubagent"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            if is_sub {
+                next["isSubagent"] = json!(true);
+            }
+            if let Some(pk) = entry
+                .get("parentKey")
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                .or_else(|| {
+                    old_ref
+                        .and_then(|o| o.get("parentKey"))
+                        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                })
+            {
+                next["parentKey"] = pk.clone();
+            }
+            if let Some(pid) = entry
+                .get("parentId")
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                .or_else(|| {
+                    old_ref
+                        .and_then(|o| o.get("parentId"))
+                        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                })
+            {
+                next["parentId"] = pid.clone();
+            }
+            if let Some(role) = entry
+                .get("subagentRole")
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                .or_else(|| {
+                    old_ref
+                        .and_then(|o| o.get("subagentRole"))
+                        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                })
+            {
+                next["subagentRole"] = role.clone();
+            }
         }
         map.insert(key, next);
     }
@@ -188,5 +214,57 @@ pub fn resume_command(agent: &str, session: Option<&Value>) -> Option<String> {
             Some(format!("Set-Location -LiteralPath '{escaped}'; {command}"))
         }
         None => Some(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_preserves_explicit_primary_and_clears_stale_subagent_fields() {
+        let mut map = Map::new();
+        let poisoned = json!({
+            "key": "k-main",
+            "id": "conv-main",
+            "cwd": "C:\\work\\helm",
+            "title": "Main session",
+            "isSubagent": true,
+            "parentKey": "k-child",
+            "parentId": "conv-child",
+            "subagentRole": "reviewer"
+        });
+        let authoritative = json!({
+            "key": "k-main",
+            "id": "conv-main",
+            "cwd": "C:\\work\\helm",
+            "title": "Main session",
+            "isSubagent": false
+        });
+        merge(&mut map, &[poisoned, authoritative]);
+        let healed = map.get("k-main").expect("merged entry");
+        assert_eq!(healed.get("isSubagent").and_then(Value::as_bool), Some(false));
+        assert!(healed.get("parentKey").is_none());
+        assert!(healed.get("parentId").is_none());
+        assert!(healed.get("subagentRole").is_none());
+
+        // Reverse order: explicit primary first, stale subagent second -> primary still wins.
+        let mut reverse = Map::new();
+        merge(
+            &mut reverse,
+            &[
+                json!({ "key": "k-main", "id": "conv-main", "isSubagent": false }),
+                json!({
+                    "key": "k-main",
+                    "id": "conv-main",
+                    "isSubagent": true,
+                    "parentKey": "k-child",
+                    "parentId": "conv-child"
+                }),
+            ],
+        );
+        let healed_rev = reverse.get("k-main").expect("merged reverse entry");
+        assert_eq!(healed_rev.get("isSubagent").and_then(Value::as_bool), Some(false));
+        assert!(healed_rev.get("parentKey").is_none());
     }
 }

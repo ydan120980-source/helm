@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { type ReactNode } from "react";
+import { motion } from "motion/react";
 import { IconEye, IconEyeOff } from "@tabler/icons-react";
 import { data, instant, reducedFade, spring, staggerDelay } from "@ui/design/motion";
 import { SizeProvider } from "@/lib/size-context";
@@ -7,72 +7,16 @@ import { cn } from "@/lib/utils";
 import { chartTone, type ChartTone } from "./charts/tones";
 import { useKitMotion } from "./motion-mode";
 
-export const MINI_SINGLE_WIDTH = 368;
-export const MINI_DUAL_WIDTH = 672;
+export const MINI_SINGLE_WIDTH = 380;
 
-/** Outer two-layer mini-window root; keeps `#card` id and reports exact logical width/height to host. */
-export function MiniFrame({
-  drawerOpen,
-  hostExpanded,
-  nativeResize = false,
-  onMeasure,
-  children,
-}: {
-  drawerOpen: boolean;
-  hostExpanded?: boolean;
-  nativeResize?: boolean;
-  onMeasure?: (size: { width: number; height: number; widthChanged: boolean }) => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const measureRef = useRef(onMeasure);
-  measureRef.current = onMeasure;
-  const lastSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const expanded = hostExpanded ?? drawerOpen;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const width = expanded ? MINI_DUAL_WIDTH : MINI_SINGLE_WIDTH;
-    let rafId = 0;
-    let heightTimer = 0;
-    const flush = (force = false) => {
-      rafId = 0;
-      const rect = el.getBoundingClientRect();
-      const height = Math.ceil(rect.height || el.offsetHeight);
-      if (height <= 0) return;
-      const prev = lastSizeRef.current;
-      const widthChanged = prev !== null && prev.width !== width;
-      if (!force && prev && prev.width === width && Math.abs(prev.height - height) <= 1) return;
-      lastSizeRef.current = { width, height };
-      measureRef.current?.({ width, height, widthChanged });
-    };
-    const schedule = () => {
-      if (heightTimer) window.clearTimeout(heightTimer);
-      heightTimer = window.setTimeout(() => {
-        heightTimer = 0;
-        if (!rafId) rafId = window.requestAnimationFrame(() => flush(false));
-      }, 24);
-    };
-    flush(true);
-    const observer = new ResizeObserver(schedule);
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      if (rafId) window.cancelAnimationFrame(rafId);
-      if (heightTimer) window.clearTimeout(heightTimer);
-    };
-  }, [expanded]);
-
+/** Unified fixed-viewport mini-window root filling 100% of the native window without dynamic resize churn. */
+export function MiniFrame({ children }: { children: ReactNode }) {
   return (
     <SizeProvider size="compact">
       <main
         id="card"
-        ref={ref}
         className="mini-frame"
         data-mini-root=""
-        data-drawer-open={drawerOpen ? "true" : "false"}
-        data-native-resize={nativeResize ? "true" : "false"}
         aria-label="Helm 小窗"
       >
         {children}
@@ -112,71 +56,6 @@ export function MiniSurface({
     <section className={cn("mini-surface", className)} data-mini-card={tag ?? ""}>
       {children}
     </section>
-  );
-}
-
-/** Leftward expandable DIY widget drawer: syncs with native HWND glide on Tauri, or spring.edge in browser preview. */
-export function MiniDrawerPanel({
-  open,
-  nativeResize = false,
-  onExitComplete,
-  children,
-}: {
-  open: boolean;
-  nativeResize?: boolean;
-  onExitComplete?: () => void;
-  children: ReactNode;
-}) {
-  const { mode, full } = useKitMotion();
-  const off = mode === "off";
-  if (nativeResize) {
-    const glide = off ? instant : reducedFade;
-    return (
-      <AnimatePresence initial={false} onExitComplete={onExitComplete}>
-        {open ? (
-          <motion.aside
-            key="mini-drawer"
-            className="mini-drawer-pane mini-drawer-native"
-            aria-label="小组件空间"
-            data-mini-drawer=""
-            initial={off ? false : { opacity: 0.35 }}
-            animate={{ opacity: 1 }}
-            exit={off ? { opacity: 0 } : { opacity: 0.15, transition: glide }}
-            transition={glide}
-          >
-            <div className="mini-drawer-inner">{children}</div>
-          </motion.aside>
-        ) : null}
-      </AnimatePresence>
-    );
-  }
-  const enter = off ? instant : full ? spring.edge : reducedFade;
-  const exit = off ? instant : full ? spring.edge.exit : reducedFade;
-  return (
-    <AnimatePresence initial={false} onExitComplete={onExitComplete}>
-      {open ? (
-        <motion.aside
-          key="mini-drawer"
-          className="mini-drawer-pane"
-          aria-label="小组件空间"
-          data-mini-drawer=""
-          initial={full ? { width: 0, opacity: 0 } : { opacity: 0 }}
-          animate={full ? { width: 304, opacity: 1 } : { opacity: 1 }}
-          exit={full ? { width: 0, opacity: 0, transition: exit } : { opacity: 0, transition: exit }}
-          transition={enter}
-        >
-          <motion.div
-            className="mini-drawer-inner"
-            initial={full ? { x: 8 } : false}
-            animate={full ? { x: 0 } : undefined}
-            exit={full ? { x: 6, transition: exit } : undefined}
-            transition={enter}
-          >
-            {children}
-          </motion.div>
-        </motion.aside>
-      ) : null}
-    </AnimatePresence>
   );
 }
 

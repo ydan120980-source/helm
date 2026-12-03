@@ -162,15 +162,27 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
 
 test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, and Projects polish stay guarded', () => {
   const trayCard = read('src-tauri/src/tray_card.rs');
-  assert.ok(trayCard.includes('WM_ERASEBKGND') && trayCard.includes('SWP_NOCOPYBITS'), 'tray_card.rs must paint Win32 WM_ERASEBKGND with exact theme bg and use SWP_NOCOPYBITS');
+  assert.ok(trayCard.includes('WM_NCCALCSIZE') && trayCard.includes('WM_ERASEBKGND') && trayCard.includes('SetForegroundWindow') && trayCard.includes('pub fn dismiss_if_unpinned'), 'tray_card.rs must strip non-client frame via WM_NCCALCSIZE, paint WM_ERASEBKGND, and call SetForegroundWindow + dismiss_if_unpinned for reliable blur auto-hide');
+  const readerRs = read('src-tauri/src/reader.rs');
+  assert.ok(readerRs.includes('dismiss_if_unpinned'), 'reader.rs must dismiss unpinned mini window when main window regains focus');
+  assert.ok(!trayCard.includes('non_client_frame') && !trayCard.includes('outer_rect_for_inner'), 'tray_card.rs must stay unified fixed-size without non-client outer_rect compensation');
+  const miniIndex = read('ui/src/pages/mini/index.tsx');
+  assert.ok(!miniIndex.includes('WidgetsDrawer') && !miniIndex.includes('MiniDrawerPanel'), 'mini window must stay single-column fixed size without removed widgets drawer');
   const miniQuota = read('ui/src/pages/mini/quota-tab.tsx');
   assert.ok(miniQuota.includes('CreditBalanceRowView'), 'mini quota-tab must render credit/balance agents cleanly without progress bars');
   const shellCss = read('ui/src/theme/shell.css');
-  assert.ok(!shellCss.includes('.right-rail-popover'), 'abrupt right-rail focus popover must stay removed in favor of per-agent rings');
+  const shellExtras = read('ui/src/shell-extras.tsx');
+  assert.ok(!shellCss.includes('.right-rail-popover'), 'abrupt right-rail focus popover must stay removed');
+  assert.ok(shellCss.includes('.right-rail-credit-btn') && shellCss.includes('.right-rail-credit-popover'), 'right-rail must render top overview ring with credit/balance popover');
   assert.ok(shellCss.includes('.right-rail-rings') && shellCss.includes('.right-rail-ring-arc-inner'), 'right-rail must style single and concentric double agent quota rings');
+  assert.ok(!shellCss.includes('.right-rail-ring-badge') && !shellExtras.includes('right-rail-ring-badge'), 'multi-account rings MUST NOT overlay corner badges onto quota progress arcs (show account details in hover tooltip only)');
   assert.ok(shellCss.includes('.summary-panel-scroll') && shellCss.includes('min-height: 0;') && shellCss.includes('max-height: inherit;'), 'summary-panel-scroll must inherit max-height and scroll cleanly to prevent bottom button clipping');
   const openWith = read('ui/src/kit/open-with.tsx');
   assert.ok(!openWith.includes('variant="secondary"'), 'OpenWithMenu split trigger must use ghost surface inside unified .ff-open-with-split pill');
+  assert.ok(!openWith.includes('ff-open-with-sep') && !openWith.includes('border-l') && !openWith.includes('border-r'), 'OpenWithMenu MUST NOT draw any crude vertical divider inside the split pill');
   const projectsCss = read('ui/src/theme/projects.css');
+  const openWithBlock = projectsCss.match(/\.ff-open-with-split\s*\{[^}]+\}/)?.[0] || '';
+  assert.ok(!projectsCss.includes('.ff-open-with-sep'), 'projects.css MUST NOT define .ff-open-with-sep vertical divider');
+  assert.ok(!openWithBlock.includes('inset 0 0 0 1px') && !openWithBlock.includes('border:'), '.ff-open-with-split MUST stay borderless without outer inset outline (match Fetch button surface)');
   assert.ok(projectsCss.includes('.pj-doc-toc::before') && !projectsCss.includes('@keyframes pj-pop-in'), 'Projects TOC must use feathered hairline separator and delegate switcher motion to Kit UI');
 });

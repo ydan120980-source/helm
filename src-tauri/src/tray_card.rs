@@ -15,10 +15,9 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Mutex,
     },
-    time::Duration,
 };
 use tauri::{
     window::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, Theme,
@@ -27,19 +26,16 @@ use tauri::{
 use usage_engine::{agent_catalog::builtin_agents, collate, time::now_ms};
 
 const PATH: &str = "design/desktop-reference/tray/card.html";
-pub const SINGLE_WIDTH: f64 = 368.0;
-pub const DUAL_WIDTH: f64 = 672.0;
+pub const SINGLE_WIDTH: f64 = 380.0;
+pub const FIXED_HEIGHT: f64 = 560.0;
 
 #[derive(Default)]
 pub struct TrayCard {
     anchor: Mutex<Option<Rect>>,
     opening: AtomicBool,
-    focused: AtomicBool,
     pinned: AtomicBool,
+    opened_at: AtomicI64,
     closed_at: AtomicI64,
-    resize_gen: AtomicU64,
-    last_width: Mutex<f64>,
-    last_height: Mutex<f64>,
 }
 
 fn theme_background(dark: bool) -> Color {
@@ -54,8 +50,6 @@ fn theme_background(dark: bool) -> Color {
 pub fn close(app: &AppHandle) {
     if let Some(card) = app.get_webview_window(CARD) {
         let state = app.state::<TrayCard>();
-        state.resize_gen.fetch_add(1, Ordering::AcqRel);
-        state.focused.store(false, Ordering::Release);
         state.pinned.store(false, Ordering::Release);
         state.closed_at.store(now_ms(), Ordering::Release);
         let _ = card.destroy();
@@ -202,17 +196,7 @@ fn open_internal(
         *saved = Some(anchor);
     }
     let dark = current_dark_theme(app);
-    let drawer_open = app
-        .try_state::<DesktopShell>()
-        .is_some_and(|shell| shell.mini_drawer_open());
-    let initial_width = if drawer_open { DUAL_WIDTH } else { SINGLE_WIDTH };
-    let initial_height = 520.0;
-    if let Ok(mut w) = state.last_width.lock() {
-        *w = initial_width;
-    }
-    if let Ok(mut h) = state.last_height.lock() {
-        *h = initial_height;
-    }
+    state.pinned.store(false, Ordering::Release);
 
     let theme = if dark { "dark" } else { "light" };
     let tauri_theme = if dark { Theme::Dark } else { Theme::Light };
@@ -223,7 +207,7 @@ fn open_internal(
         WebviewUrl::App(format!("{PATH}?theme={theme}").into()),
     )
     .title("Helm")
-    .inner_size(initial_width, initial_height)
+    .inner_size(SINGLE_WIDTH, FIXED_HEIGHT)
     .theme(Some(tauri_theme))
     .background_color(background)
     .decorations(false)
@@ -249,24 +233,37 @@ fn open_internal(
         mini_chrome::install(hwnd, dark);
     }
     apply_native_chrome(&card, dark);
-    let _ = place(&card, initial_width, initial_height, true);
+    let _ = place_fixed(&card);
+    state.opened_at.store(now_ms(), Ordering::Release);
 
     let app_events = app.clone();
-    card.on_window_event(move |event| match event {
-        WindowEvent::Focused(true) => app_events
-            .state::<TrayCard>()
-            .focused
-            .store(true, Ordering::Release),
-        WindowEvent::Focused(false) => {
-            let st = app_events.state::<TrayCard>();
-            if st.focused.load(Ordering::Acquire) && !st.pinned.load(Ordering::Acquire) {
-                close(&app_events);
-            }
+    card.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            dismiss_if_unpinned(&app_events);
         }
-        _ => {}
     });
     let _ = card.show();
+    #[cfg(windows)]
+    if let Ok(hwnd) = card.hwnd() {
+        mini_chrome::focus(hwnd);
+    }
     let _ = card.set_focus();
+}
+
+pub(crate) fn should_dismiss_on_blur(pinned: bool, elapsed_ms: i64) -> bool {
+    !pinned && elapsed_ms >= 250
+}
+
+/// Closes the mini window when it is not pinned and past the initial activation grace window.
+pub fn dismiss_if_unpinned(app: &AppHandle) {
+    if app.get_webview_window(CARD).is_none() {
+        return;
+    }
+    let st = app.state::<TrayCard>();
+    let elapsed = now_ms().saturating_sub(st.opened_at.load(Ordering::Acquire));
+    if should_dismiss_on_blur(st.pinned.load(Ordering::Acquire), elapsed) {
+        close(app);
+    }
 }
 
 #[cfg(windows)]
@@ -280,7 +277,11 @@ mod mini_chrome {
         },
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{GetClientRect, WM_ERASEBKGND, WM_NCDESTROY},
+            WindowsAndMessaging::{
+                BringWindowToTop, GetClientRect, SetForegroundWindow, SetWindowPos,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY,
+            },
         },
     };
 
@@ -308,6 +309,11 @@ mod mini_chrome {
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
         }
+        // Eliminate the invisible Windows non-client border completely so WebView2 owns 100% of
+        // the rounded window surface with zero left/right/bottom black or white edge strips.
+        if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+            return LRESULT(0);
+        }
         if msg == WM_ERASEBKGND {
             let hdc = HDC(wparam.0 as *mut _);
             let mut rect = RECT::default();
@@ -326,6 +332,22 @@ mod mini_chrome {
     pub(super) fn install(hwnd: HWND, dark: bool) {
         DARK_MODE.store(dark, Ordering::Release);
         let _ = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+    }
+
+    pub(super) fn focus(hwnd: HWND) {
+        let _ = unsafe { BringWindowToTop(hwnd) };
+        let _ = unsafe { SetForegroundWindow(hwnd) };
     }
 
     pub(super) fn set_dark(hwnd: HWND, dark: bool) {
@@ -451,52 +473,7 @@ pub(crate) fn card_position(
     )
 }
 
-/// Computes Windows non-client invisible frame delta `(left, top, width, height)` so `SetWindowPos`
-/// preserves the exact requested WebView2 inner client width without clipping the left edge.
-fn non_client_frame(card: &WebviewWindow) -> (i32, i32, u32, u32) {
-    let (nc_w, nc_h) = match (card.outer_size(), card.inner_size()) {
-        (Ok(outer), Ok(inner)) if inner.width > 0 && inner.height > 0 => (
-            outer.width.saturating_sub(inner.width).min(64),
-            outer.height.saturating_sub(inner.height).min(64),
-        ),
-        _ => (0, 0),
-    };
-    let (nc_left, nc_top) = match (card.outer_position(), card.inner_position()) {
-        (Ok(outer), Ok(inner)) => (
-            inner.x.saturating_sub(outer.x).clamp(0, nc_w as i32),
-            inner.y.saturating_sub(outer.y).clamp(0, nc_h as i32),
-        ),
-        _ => ((nc_w / 2) as i32, (nc_h / 2) as i32),
-    };
-    (nc_left, nc_top, nc_w, nc_h)
-}
-
-pub(crate) fn outer_rect_for_inner(
-    inner_size: PhysicalSize<u32>,
-    inner_pos: PhysicalPosition<i32>,
-    nc_left: i32,
-    nc_top: i32,
-    nc_w: u32,
-    nc_h: u32,
-) -> (PhysicalSize<u32>, PhysicalPosition<i32>) {
-    (
-        PhysicalSize::new(
-            inner_size.width.saturating_add(nc_w),
-            inner_size.height.saturating_add(nc_h),
-        ),
-        PhysicalPosition::new(
-            inner_pos.x.saturating_sub(nc_left),
-            inner_pos.y.saturating_sub(nc_top),
-        ),
-    )
-}
-
-fn place(
-    card: &WebviewWindow,
-    logical_width: f64,
-    logical_height: f64,
-    final_frame: bool,
-) -> tauri::Result<()> {
+fn place_fixed(card: &WebviewWindow) -> tauri::Result<()> {
     let state = card.state::<TrayCard>();
     let anchor = state.anchor.lock().ok().and_then(|anchor| *anchor);
     let Some(anchor) = anchor else { return Ok(()) };
@@ -511,9 +488,7 @@ fn place(
     let icon = anchor.position.to_physical::<f64>(scale);
     let size = anchor.size.to_physical::<f64>(scale);
     let area = monitor.work_area();
-    let max_h = ((f64::from(area.size.height) / scale) - 24.0).clamp(240.0, 740.0);
-    let clamped_h = logical_height.clamp(220.0, max_h);
-    let clamped_w = logical_width.clamp(320.0, 720.0);
+    let max_h = ((f64::from(area.size.height) / scale) - 24.0).clamp(320.0, FIXED_HEIGHT);
     let (inner_size, inner_pos) = card_position_sized(
         icon.x,
         icon.y,
@@ -524,40 +499,9 @@ fn place(
         f64::from(area.size.width),
         f64::from(area.size.height),
         scale,
-        clamped_w,
-        clamped_h,
+        SINGLE_WIDTH,
+        max_h,
     );
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
-        };
-        let (nc_left, nc_top, nc_w, nc_h) = non_client_frame(card);
-        let (outer_size, outer_pos) =
-            outer_rect_for_inner(inner_size, inner_pos, nc_left, nc_top, nc_w, nc_h);
-        if let Ok(hwnd) = card.hwnd() {
-            // Single atomic move+resize with SWP_NOCOPYBITS prevents Win32 from blitting stale
-            // white/black edge strips while expanding or collapsing the dual-column drawer.
-            let ok = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    outer_pos.x,
-                    outer_pos.y,
-                    outer_size.width as i32,
-                    outer_size.height as i32,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
-                )
-            }
-            .is_ok();
-            if ok {
-                if final_frame {
-                    mini_chrome::repaint(hwnd);
-                }
-                return Ok(());
-            }
-        }
-    }
     card.set_size(inner_size)?;
     card.set_position(inner_pos)
 }
@@ -979,12 +923,6 @@ pub fn tray_snapshot(window: WebviewWindow) -> Result<Value, String> {
     let dock_pins = shell
         .as_ref()
         .map_or_else(Vec::new, |s| s.dock_pins());
-    let drawer_open = shell
-        .as_ref()
-        .is_some_and(|s| s.mini_drawer_open());
-    let widgets = shell
-        .as_ref()
-        .and_then(|s| s.mini_widgets());
     let usage = app
         .try_state::<MiniCache>()
         .and_then(|cache| cache.get());
@@ -1000,8 +938,8 @@ pub fn tray_snapshot(window: WebviewWindow) -> Result<Value, String> {
         "lightweightMode": lightweight,
         "pinned": pinned,
         "dockPins": dock_pins,
-        "drawerOpen": drawer_open,
-        "widgets": widgets,
+        "drawerOpen": false,
+        "widgets": Value::Null,
         "memoryMb": process_memory_mb(),
         "hostMemoryMb": host_process_memory_mb(),
         "theme": if dark { "dark" } else { "light" },
@@ -1012,73 +950,12 @@ pub fn tray_snapshot(window: WebviewWindow) -> Result<Value, String> {
 #[tauri::command]
 pub async fn tray_size(
     window: WebviewWindow,
-    height: f64,
-    width: Option<f64>,
-    animate: Option<bool>,
+    _height: f64,
+    _width: Option<f64>,
+    _animate: Option<bool>,
 ) -> Result<bool, String> {
     guard(&window)?;
-    let state = window.state::<TrayCard>();
-    let prev_w = state
-        .last_width
-        .lock()
-        .map(|w| if *w >= 320.0 { *w } else { SINGLE_WIDTH })
-        .unwrap_or(SINGLE_WIDTH);
-    let prev_h = state
-        .last_height
-        .lock()
-        .map(|h| if *h >= 220.0 { *h } else { 520.0 })
-        .unwrap_or(520.0);
-    let target_w = width
-        .filter(|v| v.is_finite())
-        .map(|v| v.ceil().clamp(320.0, 720.0))
-        .unwrap_or(prev_w);
-    let target_h = if height.is_finite() {
-        height.ceil().clamp(220.0, 740.0)
-    } else {
-        prev_h
-    };
-    let gen = state.resize_gen.fetch_add(1, Ordering::AcqRel) + 1;
-    let should_glide = animate.unwrap_or(false) && (target_w - prev_w).abs() >= 24.0;
-    if should_glide {
-        let card = window.clone();
-        std::thread::spawn(move || {
-            const STEPS: usize = 16;
-            const FRAME_MS: u64 = 12;
-            for step in 1..=STEPS {
-                std::thread::sleep(Duration::from_millis(FRAME_MS));
-                if card.state::<TrayCard>().resize_gen.load(Ordering::Acquire) != gen {
-                    return;
-                }
-                let t = step as f64 / STEPS as f64;
-                // Smooth Apple ease-out cubic (fast start, gentle zero-overshoot settle).
-                let ease = 1.0 - (1.0 - t).powi(3);
-                let cur_w = prev_w + (target_w - prev_w) * ease;
-                let cur_h = prev_h + (target_h - prev_h) * ease;
-                let st = card.state::<TrayCard>();
-                if let Ok(mut w) = st.last_width.lock() {
-                    *w = cur_w;
-                }
-                if let Ok(mut h) = st.last_height.lock() {
-                    *h = cur_h;
-                }
-                let c = card.clone();
-                let is_last = step == STEPS;
-                let _ = card.run_on_main_thread(move || {
-                    if c.state::<TrayCard>().resize_gen.load(Ordering::Acquire) == gen {
-                        let _ = place(&c, cur_w, cur_h, is_last);
-                    }
-                });
-            }
-        });
-        return Ok(true);
-    }
-    if let Ok(mut w) = state.last_width.lock() {
-        *w = target_w;
-    }
-    if let Ok(mut h) = state.last_height.lock() {
-        *h = target_h;
-    }
-    place(&window, target_w, target_h, true).map_err(|_| "TRAY_WINDOW_FAILED")?;
+    // Mini-window stays at a single unified fixed size to guarantee zero DWM/WebView2 edge tearing.
     Ok(true)
 }
 
@@ -1157,14 +1034,9 @@ pub fn tray_set_pinned(window: WebviewWindow, pinned: bool) -> Result<bool, Stri
 }
 
 #[tauri::command]
-pub async fn tray_set_drawer(window: WebviewWindow, open: bool) -> Result<bool, String> {
+pub async fn tray_set_drawer(window: WebviewWindow, _open: bool) -> Result<bool, String> {
     guard(&window)?;
-    let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<DesktopShell>().set_mini_drawer_open(open)
-    })
-    .await
-    .map_err(|_| "SHELL_STORAGE_FAILED".to_owned())?
+    Ok(false)
 }
 
 #[tauri::command]
@@ -1209,43 +1081,31 @@ mod tests {
     }
 
     #[test]
-    fn card_position_keeps_right_edge_anchored_when_expanding_dual_drawer() {
-        // Bottom-right taskbar at 125% DPI (scale = 1.25), work area 0..1920 x 0..1030
-        let (single_size, single_pos) = card_position_sized(
-            1850.0, 1040.0, 24.0, 24.0, 0.0, 0.0, 1920.0, 1030.0, 1.25, SINGLE_WIDTH, 500.0,
-        );
-        let (dual_size, dual_pos) = card_position_sized(
-            1850.0, 1040.0, 24.0, 24.0, 0.0, 0.0, 1920.0, 1030.0, 1.25, DUAL_WIDTH, 500.0,
-        );
-        assert_eq!(single_size.width, (SINGLE_WIDTH * 1.25) as u32);
-        assert_eq!(dual_size.width, (DUAL_WIDTH * 1.25) as u32);
-        // Right edge stays pinned while expanding leftward
-        assert_eq!(
-            single_pos.x + single_size.width as i32,
-            dual_pos.x + dual_size.width as i32
-        );
-        assert!(dual_pos.x < single_pos.x);
-
-        // Top taskbar on secondary monitor at (-1920, 0), icon near top edge (y = 10)
-        let (_, top_pos) = card_position_sized(
-            -1880.0, 10.0, 24.0, 24.0, -1920.0, 40.0, 1920.0, 1040.0, 1.0, SINGLE_WIDTH, 240.0,
-        );
-        assert_eq!(top_pos.x, -1910);
-        assert_eq!(top_pos.y, 50);
+    fn should_dismiss_on_blur_respects_pin_and_grace_window() {
+        assert!(!should_dismiss_on_blur(false, 0));
+        assert!(!should_dismiss_on_blur(false, 249));
+        assert!(should_dismiss_on_blur(false, 250));
+        assert!(should_dismiss_on_blur(false, 1_500));
+        assert!(!should_dismiss_on_blur(true, 1_500));
     }
 
     #[test]
-    fn outer_rect_for_inner_compensates_non_client_frame_without_clipping() {
-        let inner_size = PhysicalSize::new(460, 625);
-        let inner_pos = PhysicalPosition::new(1448, 390);
-        let (outer_size, outer_pos) = outer_rect_for_inner(inner_size, inner_pos, 7, 0, 14, 7);
-        assert_eq!(outer_size.width, 474);
-        assert_eq!(outer_size.height, 632);
-        assert_eq!(outer_pos.x, 1441);
-        assert_eq!(outer_pos.y, 390);
-        // Resulting client rect remains pixel-exact at inner_pos..inner_pos+inner_size
-        assert_eq!(outer_pos.x + 7, inner_pos.x);
-        assert_eq!(outer_size.width - 14, inner_size.width);
+    fn card_position_anchors_fixed_window_cleanly_within_work_area() {
+        // Bottom-right taskbar at 125% DPI (scale = 1.25), work area 0..1920 x 0..1030
+        let (single_size, single_pos) = card_position_sized(
+            1850.0, 1040.0, 24.0, 24.0, 0.0, 0.0, 1920.0, 1030.0, 1.25, SINGLE_WIDTH, FIXED_HEIGHT,
+        );
+        assert_eq!(single_size.width, (SINGLE_WIDTH * 1.25) as u32);
+        assert_eq!(single_size.height, (FIXED_HEIGHT * 1.25) as u32);
+        assert!(single_pos.x >= 0 && single_pos.x + single_size.width as i32 <= 1920);
+        assert!(single_pos.y >= 0 && single_pos.y + single_size.height as i32 <= 1030);
+
+        // Top taskbar on secondary monitor at (-1920, 0), icon near top edge (y = 10)
+        let (_, top_pos) = card_position_sized(
+            -1880.0, 10.0, 24.0, 24.0, -1920.0, 40.0, 1920.0, 1040.0, 1.0, SINGLE_WIDTH, FIXED_HEIGHT,
+        );
+        assert_eq!(top_pos.x, -1910);
+        assert_eq!(top_pos.y, 50);
     }
 
     #[test]
