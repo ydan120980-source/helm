@@ -58,7 +58,7 @@ export function ProjectsPage() {
   const bridge = getProjectBridge();
   const sel = useProjectSelection();
   const { state: ghAccount } = useGithub();
-  const sessionsHost = useSessionsHost();
+  const sessionsHost = useSessionsHost(active);
   const allSessions = (sessionsHost.get().all ?? sessionsHost.get().list)?.sessions ?? [];
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -973,7 +973,7 @@ export function ProjectsPage() {
                     onOpenFolder={(pid, wtId) => void bridge?.openFolder(pid, wtId)}
                   />
                 ) : sel.tab === "sessions" ? (
-                  <SessionsBudgetTab project={selectedProject} git={git} />
+                  <SessionsBudgetTab project={selectedProject} git={git} active={active && sel.tab === "sessions"} />
                 ) : sel.tab === "github" ? (
                   <GithubTab
                     project={selectedProject}
@@ -1022,6 +1022,7 @@ export function ProjectsPage() {
                     ) : null}
                     {sel.tab === "git" ? (
                       <GitTab
+                        active={active && sel.tab === "git"}
                         project={selectedProject}
                         git={git}
                         loading={gitLoading}

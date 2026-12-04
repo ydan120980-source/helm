@@ -5,8 +5,8 @@ type QuotaWindow = Window & { quotaUi?: { openSource(agent: string): void } };
 
 // A source's account quota: one quiet phrase in its row (opens the quota home when supported), or a
 // short section in the setup sheet.
-export function QuotaLine({ agent, detail = false, prefix = "" }: { agent: string; detail?: boolean; prefix?: string }) {
-  const host = useSourcesHost(), quota = host.connections().snapshot.rows.find(row => row.agent === agent)?.quota;
+export function QuotaLine({ agent, active = true, detail = false, prefix = "" }: { agent: string; active?: boolean; detail?: boolean; prefix?: string }) {
+  const host = useSourcesHost(active), quota = host.connections().snapshot.rows.find(row => row.agent === agent)?.quota;
   if (!quota || (host.catalog()[agent]?.usageOnly && quota.capability !== "supported")) return null;
   const model = window.connectionState, text = model.CAPABILITY_LABELS[quota.capability], description = model.quotaDescription(quota);
   const supported = quota.capability === "supported", stale = host.connections().stale;

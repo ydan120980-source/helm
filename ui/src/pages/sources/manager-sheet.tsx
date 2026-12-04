@@ -20,7 +20,7 @@ export function ManagerSheet({
   open: boolean;
   onClose(): void;
 }) {
-  const host = useSourcesHost(),
+  const host = useSourcesHost(open),
     manager = host.manager(),
     selection = manager.selection,
     kind = selection?.kind,

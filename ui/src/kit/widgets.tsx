@@ -1,9 +1,10 @@
-import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createContext, startTransition, useContext, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconChevronRight } from "@tabler/icons-react";
 import { data, instant, spring, staggerDelay } from "@ui/design/motion";
 import { useSizeVariant } from "@/lib/size-context";
 import { useKitMotion } from "./motion-mode";
+import { cancelShellDeferred, deferUntilShellSettled } from "./shell-transition";
 import { INTERACTIVE } from "./sortable";
 import { chartTone, hasAgentTone, type ChartTone } from "./charts/tones";
 import { useHoverCard } from "./hover-card";
@@ -169,9 +170,12 @@ function useMeasuredWidth(fallback = W) {
       if (next > 0) setWidth(prev => (prev === next ? prev : next));
     };
     update();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(entries => {
+      const next = Math.round(entries[0]?.contentRect.width ?? element.clientWidth);
+      if (next > 0) deferUntilShellSettled(element, () => startTransition(() => setWidth(prev => (prev === next ? prev : next))));
+    });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => { cancelShellDeferred(element); observer.disconnect(); };
   }, []);
   return { ref, width };
 }
@@ -309,7 +313,16 @@ export function WidgetSpans({ lanes, axis, now, summary, "aria-label": label }: 
 /** The machine in the middle and the Agents it reads around it. An edge says how reading that Agent goes; it is not a call graph. */
 export function WidgetGraph({ nodes, tone, flowing, "aria-label": label }: { nodes: { key: string; lead: ReactNode; name: string; sub: string; state: "ok" | "warn" | "stale" }[]; tone: ChartTone; flowing: boolean; "aria-label": string }) {
   const { full } = useKitMotion(), root = useRef<HTMLDivElement>(null), [width, setWidth] = useState(W), height = 248, hub: [number, number] = [width / 2, height / 2];
-  useLayoutEffect(() => { const element = root.current; if (!element) return; const observer = new ResizeObserver(() => setWidth(element.clientWidth || W)); observer.observe(element); return () => observer.disconnect(); }, []);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const observer = new ResizeObserver(entries => {
+      const next = Math.round(entries[0]?.contentRect.width ?? element.clientWidth) || W;
+      deferUntilShellSettled(element, () => startTransition(() => setWidth(prev => (prev === next ? prev : next))));
+    });
+    observer.observe(element);
+    return () => { cancelShellDeferred(element); observer.disconnect(); };
+  }, []);
   const placed = nodes.slice(0, 8).map((node, index, all) => { const angle = -Math.PI / 2 + index / all.length * Math.PI * 2; return { ...node, x: hub[0] + Math.cos(angle) * (width / 2 - 40), y: hub[1] + Math.sin(angle) * (height / 2 - 40) }; });
   const edgeClass = (state: string) => state === "warn" ? "stroke-warn" : state === "stale" ? "stroke-muted-foreground" : chartTone(tone).stroke;
   return <div className="flex flex-col gap-2"><div ref={root} className="relative" style={{ height }} role="img" aria-label={label} data-widget-graph>

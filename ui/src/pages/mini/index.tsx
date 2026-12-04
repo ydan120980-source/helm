@@ -6,15 +6,8 @@ import {
   IconPower,
   IconRefresh,
 } from "@tabler/icons-react";
-import {
-  Button,
-  IconButton,
-  MiniFrame,
-  MiniPanel,
-  MiniTabPanel,
-  Segmented,
-  Switch,
-} from "@ui/kit";
+import { Button, IconButton, Segmented, Switch } from "@ui/kit/core-controls";
+import { MiniFrame, MiniPanel, MiniTabPanel } from "@ui/kit/mini-shell";
 import { miniStore, useMiniStore } from "@ui/data/mini-host";
 import { QuotaTab } from "./quota-tab";
 import { StatsTab } from "./stats-tab";

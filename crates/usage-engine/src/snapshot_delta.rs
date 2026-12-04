@@ -52,11 +52,19 @@ pub fn snapshot_delta(previous: Option<&Value>, next: &Value, base_revision: i64
         }
         Some((rows, order))
     };
-    let prev_daily = previous.get("daily").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let prev_hourly = previous.get("hourly").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let Some((daily_rows, daily_order)) = plan(&prev_daily, next_daily) else { return Ok(None) };
-    let Some((hourly_rows, hourly_order)) = plan(&prev_hourly, next_hourly) else { return Ok(None) };
-    let mut changed_snapshot = next.as_object().cloned().unwrap_or_default();
+    let empty_slice: &[Value] = &[];
+    let prev_daily = previous.get("daily").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(empty_slice);
+    let prev_hourly = previous.get("hourly").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(empty_slice);
+    let Some((daily_rows, daily_order)) = plan(prev_daily, next_daily) else { return Ok(None) };
+    let Some((hourly_rows, hourly_order)) = plan(prev_hourly, next_hourly) else { return Ok(None) };
+    let mut changed_snapshot = serde_json::Map::new();
+    if let Some(obj) = next.as_object() {
+        for (k, v) in obj {
+            if k != "daily" && k != "hourly" {
+                changed_snapshot.insert(k.clone(), v.clone());
+            }
+        }
+    }
     changed_snapshot.insert("daily".into(), json!(daily_rows));
     changed_snapshot.insert("hourly".into(), json!(hourly_rows));
     let mut selected = select_snapshot(&Value::Object(changed_snapshot), catalog)?;

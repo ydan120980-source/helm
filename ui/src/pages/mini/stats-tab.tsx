@@ -1,22 +1,18 @@
 import { useMemo, useState } from "react";
+import { Segmented } from "@ui/kit/core-controls";
+import { EmptyState } from "@ui/kit/core-surfaces";
+import { compactTokens, formatUsdSummary } from "@ui/kit/format";
 import {
-  EmptyState,
   MiniKpiGrid,
   MiniShareLegend,
   MiniSurface,
   MiniTrendColumns,
-  Segmented,
-  WidgetDetails,
-  WidgetShares,
-  compactTokens,
-  formatUsdSummary,
-  widgetTone,
-  type DetailRow,
   type MiniKpiCell,
   type MiniTrendColumn,
-} from "@ui/kit";
-import { getGlobals } from "@ui/data";
-import type { UsageRow } from "@ui/data";
+} from "@ui/kit/mini-shell";
+import { WidgetDetails, WidgetShares, widgetTone, type DetailRow } from "@ui/kit/widgets";
+import { getGlobals } from "@ui/data/globals";
+import type { UsageRow } from "@ui/data/types";
 import type { MiniUsageSummary } from "@ui/data/mini-host";
 
 type Period = "today" | "7d" | "30d" | "all";

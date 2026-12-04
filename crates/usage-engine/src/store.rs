@@ -38,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 fn truthy(value: Option<&Value>) -> bool {
     value.map(crate::normalize::truthy).unwrap_or(false)
@@ -223,6 +224,7 @@ pub struct Store {
     next_seq_order: i64,
     metrics: OperationMetrics,
     snapshot_cache: Option<Value>,
+    selected_snapshot_cache: Option<(String, Arc<Value>, [u8; 32])>,
     projection_basis: Option<(i64, String, String, String)>,
     projection_calendar: Option<Calendar>,
     pricing_core: Option<(String, Pricing)>,
@@ -387,10 +389,18 @@ impl Store {
                 ],
             ),
             snapshot_cache: None,
+            selected_snapshot_cache: None,
             projection_basis: None,
             projection_calendar: None,
             pricing_core: None,
         })
+    }
+
+    pub(crate) fn invalidate_snapshot_caches(&mut self) {
+        self.snapshot_cache = None;
+        self.selected_snapshot_cache = None;
+        self.projection_basis = None;
+        self.workbench_cache = None;
     }
 
     pub fn db(&self) -> &LedgerDb {
@@ -429,9 +439,7 @@ impl Store {
         self.next_seq_order = self.db.replace_all_from_state(&full)?;
         let reloaded = self.db.reload_meta()?;
         self.state = reloaded.state;
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         Ok(())
     }
 
@@ -771,9 +779,7 @@ impl Store {
     }
 
     pub fn reprice(&mut self) -> Result<Value, String> {
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         self.db.clear_snapshot_cache();
         let snapshot = self.snapshot()?;
         Ok(json!({
@@ -1301,6 +1307,7 @@ impl Store {
             let _ = self.metrics.count("snapshotHit");
             self.projection_basis = Some((sequence, timezone, today, price_key));
             self.snapshot_cache = Some(persisted.clone());
+            self.selected_snapshot_cache = None;
             return Ok(persisted);
         }
 
@@ -1332,17 +1339,40 @@ impl Store {
             .put_cached_snapshot(sequence, &timezone, &today, &price_key, &snapshot);
         self.projection_basis = Some((sequence, timezone, today, price_key));
         self.snapshot_cache = Some(snapshot.clone());
+        self.selected_snapshot_cache = None;
         self.workbench_cache = None;
         Ok(snapshot)
     }
 
-    pub fn snapshot_with_fingerprint(&mut self) -> Result<(Value, [u8; 32]), String> {
+    pub fn snapshot_with_fingerprint_arc(&mut self) -> Result<(Arc<Value>, [u8; 32]), String> {
+        let now = now_ms();
+        let timezone = crate::time::normalize_timezone_name(
+            iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()),
+        );
+        let today = local_day(&timezone, now);
+        let sequence = self.state["sequence"].as_i64().unwrap_or(0);
+        let price_key = self.price_basis_key();
+        let cache_key = format!("{sequence}\0{timezone}\0{today}\0{price_key}");
+        if let Some((cached_key, selected, digest)) = &self.selected_snapshot_cache {
+            if cached_key == &cache_key && self.snapshot_cache.is_some() {
+                return Ok((Arc::clone(selected), *digest));
+            }
+        }
         let raw = self.snapshot()?;
-        let selected = crate::local_snapshot::select_snapshot(&raw, Some(&self.catalog()))?;
+        let selected = Arc::new(crate::local_snapshot::select_snapshot(
+            &raw,
+            Some(&self.catalog()),
+        )?);
         let mut hasher = Sha256::new();
         write_statistics(&selected, &mut |text| hasher.update(text.as_bytes()));
         let digest: [u8; 32] = hasher.finalize().into();
+        self.selected_snapshot_cache = Some((cache_key, Arc::clone(&selected), digest));
         Ok((selected, digest))
+    }
+
+    pub fn snapshot_with_fingerprint(&mut self) -> Result<(Value, [u8; 32]), String> {
+        let (selected, digest) = self.snapshot_with_fingerprint_arc()?;
+        Ok(((*selected).clone(), digest))
     }
 
     fn write_backup_if_needed(&self, backed_up: &mut bool, prefix: &str) {
@@ -1450,6 +1480,7 @@ impl Store {
                         .put_cached_snapshot(new_seq, &timezone, &today, &price_key, &snap);
                     self.projection_basis = Some((new_seq, timezone, today, price_key));
                     self.snapshot_cache = Some(snap.clone());
+                    self.selected_snapshot_cache = None;
                     self.workbench_cache = None;
                     return Ok(snap);
                 }
@@ -1463,12 +1494,14 @@ impl Store {
                     .put_cached_snapshot(new_seq, &timezone, &today, &price_key, &prev);
                 self.projection_basis = Some((new_seq, timezone, today, price_key));
                 self.snapshot_cache = Some(prev.clone());
+                self.selected_snapshot_cache = None;
                 self.workbench_cache = None;
                 return Ok(prev);
             }
         }
 
         self.snapshot_cache = None;
+        self.selected_snapshot_cache = None;
         self.workbench_cache = None;
         self.snapshot()
     }
@@ -2527,9 +2560,7 @@ impl Store {
         self.state["statuses"][source_id] = status_val;
         self.state["sequence"] = json!(next_sequence);
         self.state["updatedAt"] = json!(updated_at);
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         Ok(true)
     }
 
@@ -3262,9 +3293,7 @@ impl Store {
         .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.overrides_hash = sha256_text(&stringify(&next));
         self.overrides = next;
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         self.db.clear_snapshot_cache();
         self.pricing(None)
     }
@@ -3311,9 +3340,7 @@ impl Store {
         self.downloaded_catalog = true;
         self.model_catalog = models;
         self.model_catalog_hash = hash;
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         self.db.clear_snapshot_cache();
         Ok(())
     }
@@ -3338,9 +3365,7 @@ impl Store {
         .map_err(|_| "LOCAL_STORAGE_INVALID".to_string())?;
         self.billing_hash = sha256_text(&stringify(&next));
         self.billing = next;
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         self.db.clear_snapshot_cache();
         self.pricing(None)
     }
@@ -3390,9 +3415,7 @@ impl Store {
             self.state["customSources"] = Value::Object(custom);
         }
         self.next_seq_order = 0;
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         Ok(())
     }
 }

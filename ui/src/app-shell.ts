@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { appShell, ownNavigation, showShellView, views } from "./app-store";
 import type { ViewName } from "./data/types";
 import { attachSidebarResize } from "./sidebar-resize";
+import { flushShellDeferred, glideShellTransition, measureShellMain } from "./kit/shell-transition";
+import { subscribeAgeTick } from "./data/age-tick";
 
 // Current shared presentation policy. Source, account and credential capabilities
 // remain with their data hosts.
@@ -42,7 +44,7 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     if (!appShell.get().ready) { history.current = [next]; index.current = 0; pendingTop.current = 0; }
     else if (!traveling) { history.current.splice(index.current + 1); history.current.push(next); index.current++; pendingTop.current = 0; }
     setHistoryIndex(index.current); setHistoryLength(history.current.length);
-    setFloating(false); showShellView(next, pendingTop.current);
+    setFloating(false); setPeek(false); showShellView(next, pendingTop.current);
   };
   const travel = (delta: number) => {
     const next = index.current + delta;
@@ -77,27 +79,42 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     presentation.uiMotion?.indicators();
     return () => cancelAnimationFrame(restoreFrame.current);
   }, [ready, view]);
+  const prevGeometryRef = useRef<{ collapsed: boolean; dock: boolean; projects: boolean } | null>(null);
   useLayoutEffect(() => {
-    setPeek(false);
-    document.body.classList.toggle("projects-workbench", view === "projects");
-  }, [view]);
-  useLayoutEffect(() => {
+    const isProjects = view === "projects";
+    const prev = prevGeometryRef.current;
+    const geometryChanged = prev !== null && (
+      prev.collapsed !== collapsed || prev.dock !== dock || prev.projects !== isProjects
+    );
+    const sidebarChanged = prev !== null && prev.collapsed !== collapsed;
+    const beforeRect = geometryChanged && integrated ? measureShellMain() : null;
+    prevGeometryRef.current = { collapsed, dock, projects: isProjects };
+
+    document.body.classList.toggle("projects-workbench", isProjects);
     document.body.classList.toggle("integrated-titlebar", integrated);
     document.body.classList.toggle("sidebar-collapsed", integrated && collapsed);
-    document.body.classList.toggle("summary-docked", dock); document.body.classList.toggle("summary-floating", float);
+    document.body.classList.toggle("summary-docked", dock);
+    document.body.classList.toggle("summary-floating", float);
     document.body.classList.toggle("window-inactive", inactive);
     document.body.classList.toggle("dark", dark);
     presentation.uiDetail?.cancelScroll();
+
+    if (geometryChanged && beforeRect) {
+      glideShellTransition(beforeRect, sidebarChanged);
+    }
     const frame = requestAnimationFrame(() => presentation.uiMotion?.indicators());
     return () => cancelAnimationFrame(frame);
-  }, [integrated, collapsed, dock, float, inactive, dark]);
+  }, [integrated, collapsed, dock, float, inactive, dark, view]);
   useEffect(() => { setFloating(false); }, [wide]);
   const collapseSidebarRef = useRef(() => {});
   collapseSidebarRef.current = () => {
     if (autoRail) setPeek(false);
     else { remember("agentusage.sidebar.v1", "collapsed"); setCollapsed(true); }
   };
-  useEffect(() => attachSidebarResize({ onCollapse: () => collapseSidebarRef.current() }), []);
+  useEffect(() => attachSidebarResize({
+    onCollapse: () => collapseSidebarRef.current(),
+    onDragEnd: () => flushShellDeferred(),
+  }), []);
   useEffect(() => {
     window.uiShell = Object.freeze({
       summaryAttention(count: number, label: string) { setAttention(previous => previous.count === count && previous.label === label ? previous : { count, label }); },
@@ -105,64 +122,72 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     });
     return () => { delete window.uiShell; };
   }, []);
+  const handlersRef = useRef({ travel, navigate, toggleSummary, toggleSidebar, float });
+  handlersRef.current = { travel, navigate, toggleSummary, toggleSidebar, float };
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (presentation.uiKeyboard.guard(event)) return;
-      if (event.altKey && !event.ctrlKey && !event.metaKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); travel(event.key === "ArrowLeft" ? -1 : 1); }
+      const h = handlersRef.current;
+      if (event.altKey && !event.ctrlKey && !event.metaKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); h.travel(event.key === "ArrowLeft" ? -1 : 1); }
       if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && !presentation.uiKeyboard.editable(event.target)) {
-        const n = Number(event.key); if (n >= 1 && n <= views.length) { event.preventDefault(); navigate(views[n - 1]); }
+        const n = Number(event.key); if (n >= 1 && n <= views.length) { event.preventDefault(); h.navigate(views[n - 1]); }
       }
-      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "b") { event.preventDefault(); toggleSummary(); }
-      if (event.key === "Escape" && float && !document.querySelector('dialog[open], [data-ui-portal] [role="dialog"]')) { setFloating(false); document.getElementById("windowSummary")?.focus(); }
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "b") { event.preventDefault(); h.toggleSummary(); }
+      if (event.key === "Escape" && h.float && !document.querySelector('dialog[open], [data-ui-portal] [role="dialog"]')) { setFloating(false); document.getElementById("windowSummary")?.focus(); }
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (float && !target.closest('#summaryPanel, #windowSummary, .right-rail, [data-ui-portal]')) setFloating(false);
+      if (handlersRef.current.float && !target.closest('#summaryPanel, #windowSummary, .right-rail, [data-ui-portal]')) setFloating(false);
     };
     window.addEventListener("keydown", keyboard); document.addEventListener("pointerdown", outside);
     return () => { window.removeEventListener("keydown", keyboard); document.removeEventListener("pointerdown", outside); };
-  });
+  }, []);
   useEffect(() => {
     const bridge = window.windowBridge; if (!bridge || !ready) return;
     const command = (action: string) => {
       if (presentation.uiKeyboard.isComposing()) return;
-      if (action === "back") travel(-1); if (action === "forward") travel(1); if (action === "sidebar") toggleSidebar(); if (action === "summary") toggleSummary();
+      const h = handlersRef.current;
+      if (action === "back") h.travel(-1); if (action === "forward") h.travel(1); if (action === "sidebar") h.toggleSidebar(); if (action === "summary") h.toggleSummary();
       if (action === "theme") window.settingsHost?.theme.set(document.body.classList.contains("dark") ? "light" : "dark");
-      if (action === "settings" || action === "show-settings") navigate("settings");
-      if (action === "show-quota" || action === "show-connect" || action === "show-overview") navigate("quota");
+      if (action === "settings" || action === "show-settings") h.navigate("settings");
+      if (action === "show-quota" || action === "show-connect" || action === "show-overview") h.navigate("quota");
       if (action === "show-connect") window.dispatchEvent(new Event("first-run-guide"));
-      if (action === "show-usage") { appShell.setStatsTab("usage"); navigate("stats"); }
-      if (action === "show-cost") { appShell.setStatsTab("cost"); navigate("stats"); }
-      if (action === "show-sessions") navigate("sessions");
+      if (action === "show-usage") { appShell.setStatsTab("usage"); h.navigate("stats"); }
+      if (action === "show-cost") { appShell.setStatsTab("cost"); h.navigate("stats"); }
+      if (action === "show-sessions") h.navigate("sessions");
       if (action.startsWith("motion-")) presentation.uiMotion.setPreference(action.slice(7));
       if (action.startsWith("theme-")) window.settingsHost?.theme.set(action.slice(6) as "system" | "light" | "dark");
-      if (action === "export") { appShell.setStatsTab("usage"); navigate("stats"); window.settingsUi?.openExport(); }
+      if (action === "export") { appShell.setStatsTab("usage"); h.navigate("stats"); window.settingsUi?.openExport(); }
       if (action === "refresh") {
         const current = appShell.get().view;
         if (current === "quota") { void window.quotaUi?.refreshAll(); return; }
         if (current === "sources") { void window.sourcesHost?.load(true); return; }
         if (current === "sessions") { void window.usageHost?.refresh(); void window.sessionsHost?.load(); return; }
-        if (current === "settings") navigate("stats");
+        if (current === "settings") h.navigate("stats");
         void window.usageHost?.refresh();
       }
     };
     const stopCommand = bridge.onCommand(command), stopState = bridge.onState(state => setInactive(!state.focused));
     let alive = true; void bridge.state().then(state => { if (alive) setInactive(!state.focused); }).catch(() => {});
     return () => { alive = false; stopCommand(); stopState(); };
-  }, [ready, view, collapsed, reading, wide]);
+  }, [ready]);
   useEffect(() => { if (integrated) void window.windowBridge?.theme(dark ? "dark" : "light").catch(() => {}); }, [integrated, dark]);
   return { integrated, collapsed, narrow, wide, reading, summaryOffered, dock, float, inactive, attention, historyIndex, historyLength, navigate, travel, toggleSidebar, toggleSummary, setSummaryOpen };
 }
 declare global { interface Window { uiShell?: { summaryAttention(count: number, label: string): void; reading(open: boolean): void } } }
 
-/** The collection state the title bar's status reads; refreshes its age every 30s. */
+/** The collection state the title bar's status reads; shares the visibility-aware 30s age clock. */
 export function useCollection(ready: boolean) {
   const [revision, update] = useState(0);
   useEffect(() => {
     if (!ready) return;
-    const changed = () => update(value => value + 1), timer = setInterval(changed, 30000);
-    window.addEventListener("usage-collection", changed); changed();
-    return () => { window.removeEventListener("usage-collection", changed); clearInterval(timer); };
+    const changed = () => update(value => value + 1);
+    window.addEventListener("usage-collection", changed);
+    const stopAge = subscribeAgeTick(changed);
+    return () => {
+      window.removeEventListener("usage-collection", changed);
+      stopAge();
+    };
   }, [ready]);
   void revision;
   return ready && window.usageBridge ? presentation.usageData?.collection() : null;

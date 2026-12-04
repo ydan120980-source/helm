@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { flushSync } from "react-dom";
 import {
   IconAppWindow,
   IconChartBar,
@@ -43,7 +42,7 @@ interface SidebarProjectItem {
 
 /** Scrollable live workspace lists (Active Projects + Recent Sessions) that fill the
  *  expanded sidebar with genuine 1-click navigation and smooth spring disclosures. */
-export function SidebarWorkspace({
+export const SidebarWorkspace = memo(function SidebarWorkspace({
   currentView,
   collapsed,
   onNavigate,
@@ -59,6 +58,7 @@ export function SidebarWorkspace({
   const [sessionsOpen, setSessionsOpen] = useState(true);
 
   const recentSessions = useMemo(() => {
+    if (collapsed) return [];
     const list = sessionsData?.sessions;
     if (!list?.length) return [];
     const labels = window.sessionsHost?.labels() ?? {};
@@ -69,13 +69,15 @@ export function SidebarWorkspace({
         session,
         title: labels[session.key]?.alias || session.title || session.project || "未命名会话",
       }));
-  }, [sessionsData]);
+  }, [collapsed, sessionsData]);
 
   const activeProjects = useMemo<SidebarProjectItem[]>(() => {
-    const byKey = new Map<string, SidebarProjectItem>();
+    if (collapsed) return [];
+    const items: SidebarProjectItem[] = [];
+    const byCwd = new Map<string, SidebarProjectItem>();
+    const byName = new Map<string, SidebarProjectItem>();
     for (const project of projectSel.projects) {
-      const k = (project.root || project.id).toLowerCase();
-      byKey.set(k, {
+      const item: SidebarProjectItem = {
         key: project.id,
         projectId: project.id,
         name: project.name,
@@ -83,33 +85,38 @@ export function SidebarWorkspace({
         dirtyCount: project.dirtyCount,
         conflictCount: project.conflictCount,
         sessionCount: 0,
-      });
+      };
+      items.push(item);
+      if (project.root) byCwd.set(project.root.toLowerCase(), item);
+      byName.set(project.name.toLowerCase(), item);
     }
     const list = sessionsData?.sessions ?? [];
     for (const session of list) {
       const projectName = session.project;
       if (!projectName) continue;
-      const cwdKey = (session.cwd || projectName).toLowerCase();
-      const existing = [...byKey.values()].find(item =>
-        (item.cwd && session.cwd && item.cwd.toLowerCase() === cwdKey)
-        || item.name.toLowerCase() === projectName.toLowerCase(),
-      );
+      const cwdKey = session.cwd ? session.cwd.toLowerCase() : null;
+      const nameKey = projectName.toLowerCase();
+      const existing = (cwdKey ? byCwd.get(cwdKey) : undefined) ?? byName.get(nameKey);
       if (existing) {
         existing.sessionCount += 1;
       } else {
-        byKey.set(cwdKey, {
-          key: "s:" + cwdKey,
+        const key = cwdKey || nameKey;
+        const item: SidebarProjectItem = {
+          key: "s:" + key,
           projectId: null,
           name: projectName,
           cwd: session.cwd || null,
           dirtyCount: 0,
           conflictCount: 0,
           sessionCount: 1,
-        });
+        };
+        items.push(item);
+        if (cwdKey) byCwd.set(cwdKey, item);
+        byName.set(nameKey, item);
       }
     }
-    return [...byKey.values()].slice(0, 4);
-  }, [projectSel.projects, sessionsData]);
+    return items.slice(0, 4);
+  }, [collapsed, projectSel.projects, sessionsData]);
 
   const openProject = (item: SidebarProjectItem) => {
     projectNavigation.focusProject({
@@ -133,10 +140,10 @@ export function SidebarWorkspace({
     host.read(session);
   };
 
-  const groupInitial = full ? { height: 0, opacity: 0 } : fade ? { opacity: 0 } : false;
-  const groupAnimate = full ? { height: "auto", opacity: 1 } : { opacity: 1 };
+  const groupInitial = full ? { opacity: 0, y: -4 } : fade ? { opacity: 0 } : false;
+  const groupAnimate = { opacity: 1, y: 0 };
   const groupExit = full
-    ? { height: 0, opacity: 0, transition: sidebarDisclosure.exit }
+    ? { opacity: 0, y: -3, transition: sidebarDisclosure.exit }
     : fade
       ? { opacity: 0, transition: reducedFade }
       : { opacity: 0, transition: instant };
@@ -280,7 +287,7 @@ export function SidebarWorkspace({
       ) : null}
     </AnimatePresence>
   );
-}
+});
 
 const RAIL_LENSES: { lens: SummaryLens; view: ViewName; label: string; icon: typeof IconGauge }[] = [
   { lens: "quota", view: "quota", label: "额度概要", icon: IconGauge },
@@ -307,7 +314,9 @@ function RightRailIndicator({
   useEffect(() => {
     const root = parent.current;
     if (!root) return;
+    let frame = 0;
     const measure = () => {
+      frame = 0;
       if (!root.getClientRects().length) return;
       const next = new Map<string, Rect>();
       for (const child of root.children) {
@@ -322,7 +331,7 @@ function RightRailIndicator({
           });
         }
       }
-      flushSync(() => setRects(previous =>
+      setRects(previous =>
         previous.size === next.size
         && [...next].every(([key, value]) => {
           const old = previous.get(key);
@@ -330,15 +339,19 @@ function RightRailIndicator({
         })
           ? previous
           : next,
-      ));
+      );
+    };
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(measure);
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(schedule);
     observer.observe(root);
     for (const child of root.children) {
       if (child.tagName === "BUTTON") observer.observe(child);
     }
-    return () => observer.disconnect();
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [parent]);
 
   const rect = selected ? rects.get(selected) : null;
@@ -397,7 +410,7 @@ interface RailCreditItem {
  *  - Middle: spring-gliding summary/page lens switches
  *  - Lower: scrollable per-account percentage quota rings (single ring for 1 window, concentric double ring for 2+, multi-account aware)
  *  - Bottom: mini-window toggle, refresh, and export actions. */
-export function RightUtilityRail({
+export const RightUtilityRail = memo(function RightUtilityRail({
   visible,
   currentView,
   summaryOffered,
@@ -981,4 +994,4 @@ export function RightUtilityRail({
       </div>
     </aside>
   );
-}
+});

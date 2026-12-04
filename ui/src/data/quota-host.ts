@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type * as T from "./types";
 export type QuotaCapability = T.ProviderCapability & { login?: { note?: string } };
 export type QuotaRoute = T.ProviderCapability["adapters"][number];
@@ -35,5 +35,16 @@ export interface QuotaConnect {route:QuotaRoute;method:string;id:string|null;ali
 export interface QuotaHost {version():number;gridVersion():number;get():QuotaSnapshot;state():QuotaSnapshot["state"];providers():T.ProviderState|null;codex():T.QuotaAccount<T.AccountQuotaV2>[];model:QuotaModel;available:boolean;accountStatus(account:T.QuotaAccount<T.AccountQuotaV1>):string;disabledRefresh(account:T.QuotaAccount<T.AccountQuotaV1>):boolean;load():Promise<void>;loadProviders():Promise<void>;refreshAll():Promise<void>;copySummary():Promise<boolean>;toggleExample():void;canAdd():boolean;login(alias:string):Promise<void>;closeLogin():Promise<void>;choose():void;refresh(id:string):void;remove(id:string):void;setAuto(value:string):void;setPreference<K extends "measure"|"range"|"filter"|"slide">(key:K,value:QuotaPrefs[K]):void;rename(key:string,value:string):void;move(key:string,step:number):void;toggleHidden(key:string):void;showHidden():void;allLanes():void;reorder(keys:string[],focused?:string):void;providerAction(kind:string,id:string):Promise<void>;connectProvider(input:QuotaConnect):Promise<{ok:boolean;error:string;manual?:boolean}>;cancelProvider():void;guide(id:string):Promise<string>;setMessage(text:string):void }
 export interface QuotaUi {state:QuotaHost["state"];refreshAll():Promise<void>;openSource(agent:string):void;add():void;connect(agent:string,id?:string):void;openDetails(agent:string,account?:string):void;locate(kind:"attention"|"old"):void}
 declare global {interface Window {quotaHost:QuotaHost;quotaUi?:QuotaUi;providerQuotaUi?:{state:QuotaHost["providers"];codex:QuotaHost["codex"]};quotaModel:{create(context:{prefs:QuotaPrefs;showHidden?:boolean;allLanes?:boolean;live?:QuotaGridItem[]},globals:Window):QuotaModel;parsePrefs(raw:string|null):QuotaPrefs};}}
+const noopSubscribe=()=>()=>{};
 const subscribe=(listener:()=>void)=>{window.addEventListener("quota-change",listener);return()=>window.removeEventListener("quota-change",listener);};
-export function useQuotaHost(){useSyncExternalStore(subscribe,()=>window.quotaHost.version());return window.quotaHost;}
+export function useQuotaHost(active=true){
+  const frozen=useRef<number|null>(null);
+  useSyncExternalStore(
+    active?subscribe:noopSubscribe,
+    ()=>{
+      if(active){const version=window.quotaHost.version();frozen.current=version;return version;}
+      return frozen.current??(frozen.current=window.quotaHost.version());
+    },
+  );
+  return window.quotaHost;
+}

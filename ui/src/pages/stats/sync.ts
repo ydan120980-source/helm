@@ -11,6 +11,19 @@ export function useStatsSync(usageHost: UsageHost, costHost: CostHost) {
   const prevCost = useRef(costHost.get().state);
 
   useEffect(() => {
+    const initialUsage = usageHost.get().state;
+    const initialCost = costHost.get().state;
+    if (
+      initialUsage.selectedDay
+      && (initialCost.custom?.from !== initialUsage.selectedDay || initialCost.custom?.to !== initialUsage.selectedDay)
+    ) {
+      syncing.current = true;
+      try {
+        costHost.selectRange(initialUsage.selectedDay, initialUsage.selectedDay);
+      } finally {
+        syncing.current = false;
+      }
+    }
     prevUsage.current = usageHost.get().state;
     prevCost.current = costHost.get().state;
 

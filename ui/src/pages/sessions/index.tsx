@@ -35,8 +35,8 @@ function readSubagentMode(): SubagentDisplayMode {
 // box over sessions or conversation text, Agent picker with grouping and sort, then one card that starts
 // with the summary line. A row opens its conversation. Figures, groups and wording come from sessions-model.js.
 export function SessionsPage() {
-  const host = useSessionsHost(), data = host.get(), insights = useInsightsHost(), catalog = getGlobals().agentCatalog.agents;
   const active = useViewActive("sessions");
+  const host = useSessionsHost(active), data = host.get(), insights = useInsightsHost(), catalog = getGlobals().agentCatalog.agents;
   const [agent, setAgent] = useState("all"), [range, setRange] = useState<SessionRange>("today");
   const [sort, setSort] = useState<SessionSort>("recent"), [query, setQuery] = useState(""), [scope, setScope] = useState<SearchScope>("sessions"), [grouping, setGrouping] = useState<SessionGrouping>("project");
   const [subagentMode, setSubagentMode] = useState<SubagentDisplayMode>(readSubagentMode);

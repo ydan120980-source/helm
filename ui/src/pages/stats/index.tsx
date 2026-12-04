@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IconDownload, IconRefresh, IconX } from "@tabler/icons-react";
 import { AgentMark, Button, IconButton, PageHeader, Segmented, SubTabs } from "@ui/kit";
+import { useViewActive } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
 import { useUsageHost } from "@ui/data/usage-host";
-import { appShell, useShell } from "../../app-store";
+import { appShell, useShellSelector, type StatsTab } from "../../app-store";
 import { CostPage } from "../cost";
 import { UsagePage } from "../usage";
 import { RequestLogsPane } from "./request-logs";
@@ -20,11 +21,79 @@ const PERIODS = [
 type Pill = { key: string; label: string; agent?: string; clear: () => void };
 
 export function StatsPage() {
-  const shell = useShell();
-  const statsTab = shell.statsTab;
-  const usageHost = useUsageHost();
-  const costHost = useCostHost();
+  const active = useViewActive("stats");
+  const statsTab = useShellSelector(state => state.statsTab);
+  const usageHost = useUsageHost(active);
+  const costHost = useCostHost(active);
   useStatsSync(usageHost, costHost);
+
+  const [mountedTabs, setMountedTabs] = useState<Record<StatsTab, boolean>>(() => ({
+    usage: statsTab === "usage",
+    cost: statsTab === "cost",
+    logs: statsTab === "logs",
+  }));
+  if (!mountedTabs[statsTab]) {
+    setMountedTabs(prev => (prev[statsTab] ? prev : { ...prev, [statsTab]: true }));
+  }
+  const pendingCostCalls = useRef<(() => void)[]>([]);
+  const pendingUsageCalls = useRef<(() => void)[]>([]);
+
+  // Lazy forwarding proxies keep cross-page window.costUi / window.usageUi calls working
+  // before the user has visited the corresponding sub-tab.
+  useEffect(() => {
+    if (mountedTabs.cost) {
+      if (pendingCostCalls.current.length) {
+        const queued = pendingCostCalls.current.splice(0);
+        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    if (window.costUi) return;
+    const queue = (fn: () => void) => {
+      pendingCostCalls.current.push(fn);
+      setMountedTabs(prev => (prev.cost ? prev : { ...prev, cost: true }));
+    };
+    const proxy = Object.freeze({
+      render: () => window.costHost?.invalidate(),
+      state: () => window.costHost?.state(),
+      projects: () => appShell.navigate("projects"),
+      analysis: () => appShell.navigate("cost"),
+      locate: (target: "month" | "composition" | "coverage" | "analysis") => queue(() => window.costUi?.locate(target)),
+      agent: (id: string) => queue(() => window.costUi?.agent(id)),
+    });
+    const pageProxy = Object.freeze({ render: proxy.render, state: proxy.state });
+    window.costUi = proxy;
+    window.costPage = pageProxy;
+    return () => {
+      if (window.costUi === proxy) delete window.costUi;
+      if (window.costPage === pageProxy) delete window.costPage;
+    };
+  }, [mountedTabs.cost]);
+
+  useEffect(() => {
+    if (mountedTabs.usage) {
+      if (pendingUsageCalls.current.length) {
+        const queued = pendingUsageCalls.current.splice(0);
+        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    if (window.usageUi) return;
+    const proxy = Object.freeze({
+      filters: () => window.usageHost?.filters() ?? { period: "all", agent: "all", source: "all", model: "all" },
+      render: () => window.usageHost?.invalidate(),
+      locate: (target: "day" | "calendar" | "trend") => {
+        pendingUsageCalls.current.push(() => window.usageUi?.locate(target));
+        setMountedTabs(prev => (prev.usage ? prev : { ...prev, usage: true }));
+      },
+    });
+    window.usageUi = proxy;
+    return () => {
+      if (window.usageUi === proxy) delete window.usageUi;
+    };
+  }, [mountedTabs.usage]);
 
   const usageSnap = usageHost.get();
   const costSnap = costHost.get();
@@ -219,13 +288,13 @@ export function StatsPage() {
         </div>
       ) : null}
       <div className="w-full min-w-0" hidden={statsTab !== "usage"} data-stats-pane="usage">
-        <UsagePage embedded />
+        {mountedTabs.usage ? <UsagePage embedded /> : null}
       </div>
       <div className="w-full min-w-0" hidden={statsTab !== "cost"} data-stats-pane="cost">
-        <CostPage embedded />
+        {mountedTabs.cost ? <CostPage embedded /> : null}
       </div>
       <div className="w-full min-w-0" hidden={statsTab !== "logs"} data-stats-pane="logs">
-        <RequestLogsPane active={statsTab === "logs"} />
+        {mountedTabs.logs ? <RequestLogsPane active={active && statsTab === "logs"} /> : null}
       </div>
     </div>
   );

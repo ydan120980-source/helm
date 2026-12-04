@@ -35,6 +35,9 @@ export function patchShell(patch: Partial<ShellSnapshot>) {
   for (const listener of listeners) listener();
 }
 export function useShell() { return useSyncExternalStore(subscribe, read); }
+export function useShellSelector<T>(select: (state: ShellSnapshot) => T): T {
+  return useSyncExternalStore(subscribe, () => select(snapshot));
+}
 export function showShellView(view: ViewName, restoreTop = 0) {
   if (snapshot.view !== view) patchShell({ view, visit: { restoreTop } });
 }

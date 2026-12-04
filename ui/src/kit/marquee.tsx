@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { startTransition, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue } from "motion/react";
 import { instant, marquee, reducedFade, sidebarPopover, spring } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
+import { cancelShellDeferred, deferUntilShellSettled } from "./shell-transition";
 
 // A list can mount hundreds of names at once. Native sizes arrive together;
 // publish overflow after all reads, rather than forcing layout in each ref.
@@ -19,11 +19,19 @@ function observeMarquee(box: Element, text: Element, publish: MarqueeMeasure["pu
       else current.textWidth = Math.round(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
       changed.add(current);
     }
-    if (changed.size) flushSync(() => { for (const current of changed) if (marqueeMeasures.get(current.box) === current) current.publish(current.textWidth > current.boxWidth + 1, current.textWidth); });
+    if (!changed.size) return;
+    for (const current of changed) {
+      deferUntilShellSettled(current.box, () => startTransition(() => {
+        if (marqueeMeasures.get(current.box) === current) {
+          current.publish(current.textWidth > current.boxWidth + 1, current.textWidth);
+        }
+      }));
+    }
   });
   marqueeMeasures.set(box, measure); marqueeMeasures.set(text, measure);
   marqueeObserver.observe(box); marqueeObserver.observe(text);
   return () => {
+    cancelShellDeferred(box);
     marqueeMeasures.delete(box); marqueeMeasures.delete(text); marqueeObserver?.unobserve(box); marqueeObserver?.unobserve(text);
     if (!marqueeMeasures.size) { marqueeObserver?.disconnect(); marqueeObserver = undefined; }
   };

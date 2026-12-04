@@ -133,9 +133,7 @@ impl Store {
         self.state["statuses"]["codex"] = status;
         self.state["sequence"] = json!(sequence);
         self.state["updatedAt"] = json!(now);
-        self.snapshot_cache = None;
-        self.projection_basis = None;
-        self.workbench_cache = None;
+        self.invalidate_snapshot_caches();
         self.persisted_digest = None;
         Ok(())
     }

@@ -40,6 +40,11 @@ test('mini-ui bundle stays strictly leaner than full app bundle and scopes every
   const miniJs = fs.statSync(path.join(TRAY, 'mini-ui.js')).size;
   const fullCss = fs.statSync(path.join(DESIGN, 'ui/agent-ui.css')).size;
   const miniCss = fs.statSync(path.join(TRAY, 'mini-ui.css')).size;
+  const miniJsText = fs.readFileSync(path.join(TRAY, 'mini-ui.js'), 'utf8');
+  assert.ok(miniJs < 560 * 1024, `mini-ui.js (${miniJs}) must stay under 560 KiB after tree-shaking unused icons & Dialog`);
+  for (const forbidden of ['pipette', 'chevrons-up-down', 'sliders-horizontal', 'corner-down-right', 'DialogContent', 'DialogOverlay']) {
+    assert.ok(!miniJsText.includes(forbidden), `mini-ui.js must not bundle unused main-app symbol: ${forbidden}`);
+  }
   assert.ok(miniJs < fullJs * 0.75, `mini-ui.js (${miniJs}) should stay strictly leaner than agent-ui.js (${fullJs})`);
   assert.ok(miniCss < fullCss * 0.75, `mini-ui.css (${miniCss}) should stay strictly leaner than agent-ui.css (${fullCss})`);
 

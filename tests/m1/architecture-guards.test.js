@@ -299,12 +299,12 @@ test('cross-stack builtin Agent SSOT parity across JS catalog, Rust, CSS tokens,
   assert.deepEqual(agentTones, builtin, 'ui/src/kit/charts/tones.ts agent:* entries must match agent-catalog.js');
   assert.deepEqual(seriesTones, builtin, 'ui/src/kit/charts/tones.ts series:* entries must match agent-catalog.js');
 
-  const dataDisplay = fs.readFileSync(path.join(ROOT, 'ui/src/kit/data-display.tsx'), 'utf8');
-  const dotIds = [...dataDisplay.matchAll(/["']?([a-z0-9]+)["']?:\s*"bg-agent-([a-z0-9-]+)"/g)]
+  const agentMark = fs.readFileSync(path.join(ROOT, 'ui/src/kit/agent-mark.tsx'), 'utf8');
+  const dotIds = [...agentMark.matchAll(/["']?([a-z0-9]+)["']?:\s*"bg-agent-([a-z0-9-]+)"/g)]
     .filter(m => m[1] === m[2])
     .map(m => m[1])
     .sort();
-  assert.deepEqual(dotIds, builtin, 'ui/src/kit/data-display.tsx AgentDot dots map must match agent-catalog.js');
+  assert.deepEqual(dotIds, builtin, 'ui/src/kit/agent-mark.tsx AgentMark dots map must match agent-catalog.js');
 
   const tokensCss = fs.readFileSync(path.join(ROOT, 'design/desktop-reference/tokens.css'), 'utf8');
   const indexCss = fs.readFileSync(path.join(ROOT, 'ui/src/theme/index.css'), 'utf8');

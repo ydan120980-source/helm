@@ -402,6 +402,7 @@ struct Reader {
 struct SnapshotVersion {
     revision: u64,
     fingerprint: Option<[u8; 32]>,
+    last_selected: Option<(u64, std::sync::Arc<Value>)>,
 }
 
 #[derive(Default)]
@@ -498,10 +499,10 @@ impl Reader {
         read(owner.as_mut().ok_or("READER_STORAGE_FAILED")?)
     }
 
-    fn collect_with_revision(&self, known_revision: Option<u64>) -> Result<Value, String> {
+    fn collect_with_revision_packed(&self, known_revision: Option<u64>) -> Result<Value, String> {
         self.collect_data(false, None)?;
         self.collection_wake.notify_one();
-        self.with_store(|store| self.usage_state_for(store, known_revision))
+        self.with_store(|store| self.usage_state_packed_for(store, known_revision))
     }
 
     fn collect_with_preferences(&self, require_enabled: bool) -> Result<Value, String> {
@@ -699,7 +700,7 @@ impl Reader {
     }
 
     fn usage_state_for(&self, store: &mut Store, known_revision: Option<u64>) -> Result<Value, String> {
-        let (snapshot, fingerprint) = store.snapshot_with_fingerprint()?;
+        let (snapshot, fingerprint) = store.snapshot_with_fingerprint_arc()?;
         let revision = {
             let mut version = self
                 .snapshot_version
@@ -711,6 +712,7 @@ impl Reader {
             } else if version.revision == 0 {
                 version.revision = 1;
             }
+            version.last_selected = Some((version.revision, std::sync::Arc::clone(&snapshot)));
             version.revision
         };
         let status = self
@@ -730,7 +732,91 @@ impl Reader {
         Ok(json!({
             "snapshotRevision": revision,
             "checkedAt": checked_at,
-            "snapshot": if unchanged { Value::Null } else { snapshot },
+            "snapshot": if unchanged { Value::Null } else { (*snapshot).clone() },
+            "enabled": store.settings["enabled"] != false,
+            "refreshIntervalMs": store.refresh_interval_ms(),
+            "subscriptions": store.subscriptions(),
+            "collecting": self.collection.try_lock().is_err(),
+            "error": error,
+            "diagnostic": status.failure.as_ref().map(|failure| &failure.diagnostic),
+            "audit": null
+        }))
+    }
+
+    /// Packed/delta Tauri IPC snapshot transport: sends `null` when unchanged,
+    /// `LocalUsageDeltaV1` when incremental from `known_revision`, or `LocalUsageColumnsV1`
+    /// on first hydration/revision mismatch. Decoded transparently by `usage-data.js`.
+    fn usage_state_packed_for(&self, store: &mut Store, known_revision: Option<u64>) -> Result<Value, String> {
+        let (snapshot, fingerprint) = store.snapshot_with_fingerprint_arc()?;
+        let (revision, previous_base) = {
+            let mut version = self
+                .snapshot_version
+                .lock()
+                .map_err(|_| "READER_STORAGE_FAILED")?;
+            let prev = version.last_selected.clone();
+            if version.fingerprint.as_ref() != Some(&fingerprint) {
+                version.revision = version.revision.saturating_add(1).max(1);
+                version.fingerprint = Some(fingerprint);
+            } else if version.revision == 0 {
+                version.revision = 1;
+            }
+            version.last_selected = Some((version.revision, std::sync::Arc::clone(&snapshot)));
+            (version.revision, prev)
+        };
+        let status = self
+            .collection_status
+            .lock()
+            .map_err(|_| "READER_STORAGE_FAILED")?;
+        let error = status
+            .failure
+            .as_ref()
+            .map(|failure| failure.error)
+            .or_else(|| status.partial_error.then_some("部分来源读取失败，保留历史数据"));
+        let checked_at = status
+            .checked_at
+            .clone()
+            .or_else(|| snapshot["collectedAt"].as_str().map(str::to_owned));
+        let unchanged = known_revision == Some(revision);
+        let packed = if unchanged {
+            Value::Null
+        } else {
+            let delta = match (known_revision, previous_base) {
+                (Some(known), Some((prev_rev, prev_snap))) if known == prev_rev => {
+                    let catalog = store.catalog();
+                    usage_engine::snapshot_delta::snapshot_delta(
+                        Some(prev_snap.as_ref()),
+                        snapshot.as_ref(),
+                        prev_rev as i64,
+                        Some(&catalog),
+                    )
+                    .ok()
+                    .flatten()
+                }
+                _ => None,
+            };
+            let encoded = delta.unwrap_or_else(|| usage_engine::snapshot_codec::pack(&snapshot));
+            if self.probe {
+                struct ByteCounter(u64);
+                impl std::io::Write for ByteCounter {
+                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                        self.0 += buf.len() as u64;
+                        Ok(buf.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+                }
+                let mut counter = ByteCounter(0);
+                if serde_json::to_writer(&mut counter, &encoded).is_ok() {
+                    if let Ok(mut stats) = self.statistics.lock() {
+                        stats.requests.packed_snapshot_bytes = counter.0;
+                    }
+                }
+            }
+            encoded
+        };
+        Ok(json!({
+            "snapshotRevision": revision,
+            "checkedAt": checked_at,
+            "snapshotPacked": packed,
             "enabled": store.settings["enabled"] != false,
             "refreshIntervalMs": store.refresh_interval_ms(),
             "subscriptions": store.subscriptions(),
@@ -803,6 +889,7 @@ fn import_legacy_usage(
     let _ = fs::remove_file(reader.usage_dir.join("scan-cache-v1.zst"));
     if let Ok(mut version) = reader.snapshot_version.lock() {
         version.fingerprint = None;
+        version.last_selected = None;
     }
     drop(owner);
     drop(_collection);
@@ -924,7 +1011,7 @@ async fn usage_set_refresh_interval(window: WebviewWindow, value: Value) -> Resu
 async fn usage_get(app: AppHandle, revision: Option<u64>) -> Result<Value, String> {
     app.state::<Reader>().count_probe_read(0);
     blocking(app, move |reader| {
-        reader.with_store(|store| reader.usage_state_for(store, revision))
+        reader.with_store(|store| reader.usage_state_packed_for(store, revision))
     })
     .await
 }
@@ -932,7 +1019,7 @@ async fn usage_get(app: AppHandle, revision: Option<u64>) -> Result<Value, Strin
 #[tauri::command]
 async fn usage_refresh(app: AppHandle, revision: Option<u64>) -> Result<Value, String> {
     app.state::<Reader>().count_probe_read(1);
-    let state = blocking(app.clone(), move |reader| reader.collect_with_revision(revision)).await?;
+    let state = blocking(app.clone(), move |reader| reader.collect_with_revision_packed(revision)).await?;
     app.emit_to(MAIN, "usage:update", ())
         .map_err(|_| "READER_EVENT_FAILED")?;
     Ok(state)
@@ -1553,8 +1640,18 @@ fn reader_roots(args: impl IntoIterator<Item = String>, fixture: bool) -> Result
 }
 
 fn browser_arguments(probe: bool) -> String {
-    let mut arguments =
-        "--js-flags=--max-old-space-size=128 --disable-features=msWebOOUI,msPdfOOUI".to_owned();
+    let mut arguments = concat!(
+        "--js-flags=--max-old-space-size=128 ",
+        "--disable-background-networking ",
+        "--disable-component-update ",
+        "--disable-sync ",
+        "--disable-default-apps ",
+        "--disable-extensions ",
+        "--disk-cache-size=16777216 ",
+        "--renderer-process-limit=2 ",
+        "--disable-features=msWebOOUI,msPdfOOUI,Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions"
+    )
+    .to_owned();
     if probe {
         arguments.push_str(" --remote-debugging-port=0 --remote-debugging-address=127.0.0.1");
     }
@@ -1686,6 +1783,9 @@ fn release_store_inner(app: &AppHandle) {
         }
         if let Ok(mut scan) = reader.scan_cache.lock() {
             scan.take();
+        }
+        if let Ok(mut version) = reader.snapshot_version.lock() {
+            version.last_selected = None;
         }
         crate::mini_cache::reclaim_process_memory();
     }
@@ -2887,6 +2987,65 @@ mod tests {
         assert_eq!(s5["snapshotRevision"], json!(rev4));
         assert_eq!(s5["snapshot"], Value::Null);
 
+        Ok(())
+    }
+
+    #[test]
+    fn packed_and_delta_snapshot_transport_matches_full_snapshot_across_revisions() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let reader = test_reader(root.path());
+        let mut store = Store::new(reader.directory_name()?, &json!({}))?;
+        let salt = store.state["salt"].as_str().ok_or("salt")?.to_owned();
+
+        let mut scan1 = Scan::new();
+        let rec1 = usage_engine::normalize::normalize(
+            "codex",
+            &json!({"input_tokens": 1_000, "output_tokens": 500, "total_tokens": 1_500}),
+            &json!({"time": "2026-11-20T08:00:00Z", "model": "gpt-4.1", "id": "p1", "session": "s1"}),
+            &salt,
+            "inclusive",
+        )
+        .ok_or("normalize rec1")?;
+        scan1.insert("codex".into(), AgentResult { detected: true, records: vec![rec1], ..Default::default() });
+        reader.commit_scan(&mut store, "s-pack-1".into(), Some(&scan1))?;
+
+        // Initial load: columnar LocalUsageColumnsV1
+        let p1 = reader.usage_state_packed_for(&mut store, None)?;
+        let rev1 = p1["snapshotRevision"].as_u64().ok_or("rev1")?;
+        assert_eq!(p1["snapshotPacked"]["codec"], json!("LocalUsageColumnsV1"));
+        let decoded1 = usage_engine::snapshot_codec::unpack(&p1["snapshotPacked"], None, None)?;
+        let full1 = reader.usage_state_for(&mut store, None)?["snapshot"].clone();
+        assert_eq!(decoded1["daily"], full1["daily"]);
+        assert_eq!(decoded1["hourly"], full1["hourly"]);
+
+        // Unchanged read: null payload
+        let same = reader.usage_state_packed_for(&mut store, Some(rev1))?;
+        assert_eq!(same["snapshotRevision"], json!(rev1));
+        assert_eq!(same["snapshotPacked"], Value::Null);
+
+        // Incremental scan on next day -> LocalUsageDeltaV1 with baseRevision == rev1
+        let mut scan2 = Scan::new();
+        let rec2 = usage_engine::normalize::normalize(
+            "codex",
+            &json!({"input_tokens": 2_000, "output_tokens": 800, "total_tokens": 2_800}),
+            &json!({"time": "2026-11-21T09:00:00Z", "model": "gpt-4.1", "id": "p2", "session": "s2"}),
+            &salt,
+            "inclusive",
+        )
+        .ok_or("normalize rec2")?;
+        scan2.insert("codex".into(), AgentResult { detected: true, records: vec![rec2], ..Default::default() });
+        reader.commit_scan(&mut store, "s-pack-2".into(), Some(&scan2))?;
+
+        let p2 = reader.usage_state_packed_for(&mut store, Some(rev1))?;
+        let rev2 = p2["snapshotRevision"].as_u64().ok_or("rev2")?;
+        assert!(rev2 > rev1);
+        assert_eq!(p2["snapshotPacked"]["codec"], json!("LocalUsageDeltaV1"));
+        assert_eq!(p2["snapshotPacked"]["baseRevision"], json!(rev1));
+        let decoded2 = usage_engine::snapshot_codec::unpack(&p2["snapshotPacked"], Some(&decoded1), Some(rev1 as i64))?;
+        let full2 = reader.usage_state_for(&mut store, None)?["snapshot"].clone();
+        assert_eq!(decoded2["daily"], full2["daily"]);
+        assert_eq!(decoded2["hourly"], full2["hourly"]);
+        assert_eq!(decoded2["coverageStart"], full2["coverageStart"]);
         Ok(())
     }
 

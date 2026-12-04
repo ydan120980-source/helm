@@ -7,7 +7,7 @@ export function CustomSheet({
   open: boolean;
   onClose(): void;
 }) {
-  const host = useSourcesHost(),
+  const host = useSourcesHost(open),
     custom = host.custom(),
     form = custom.form,
     model = sourcesModel(),

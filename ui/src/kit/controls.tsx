@@ -1,129 +1,33 @@
-import { forwardRef, useDeferredValue, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+import { forwardRef, useDeferredValue, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type ReactElement, type FormEvent, type KeyboardEvent } from "react";
 import { IconSearch, IconX } from "@tabler/icons-react";
-import { Button as FluidButton } from "@/components/ui/button";
-import { Tabs, TabsList, TabItem } from "@/components/ui/tabs";
 import { TabsSubtle, TabsSubtleItem } from "@/components/ui/tabs-subtle";
 import { Select as FluidSelect, SelectTrigger, SelectContent, SelectItem, triggerVariants } from "@/components/ui/select";
 import { DropdownMenu, DropdownTrigger, DropdownContent, DropdownSearch, DropdownEmpty } from "@/components/ui/dropdown";
 import { MenuItem } from "@/components/ui/menu-item";
-import { Switch as FluidSwitch } from "@/components/ui/switch";
 import { CheckboxGroup as FluidCheckboxGroup, CheckboxItem } from "@/components/ui/checkbox-group";
 import { RadioGroup as FluidRadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { Slider as FluidSlider } from "@/components/ui/slider";
 import { InputGroup, InputField } from "@/components/ui/input-group";
 import { CarouselDots as FluidCarouselDots } from "@/components/ui/carousel-dots";
-import type { IconComponent } from "@/lib/icon-context";
 import { useSize } from "@/lib/size-context";
 import { useShape } from "@/lib/shape-context";
 import { cn } from "@/lib/utils";
 import type { ComponentProps } from "react";
 import { isComposing } from "./ime";
+import {
+  Button,
+  IconButton,
+  Segmented,
+  Switch,
+  buttonElement,
+  iconButtonElement,
+  type ButtonProps,
+  type ControlSize as Size,
+  type IconButtonProps,
+} from "./core-controls";
 
-type Size = "default" | "compact";
-export interface ButtonProps {
-  variant: "primary" | "secondary" | "tertiary" | "ghost";
-  tone?: "danger";
-  size?: Size;
-  trimLabel?: boolean;
-  type?: "button" | "submit";
-  leadingIcon?: IconComponent;
-  trailingIcon?: IconComponent;
-  loading?: boolean;
-  disabled?: boolean;
-  className?: string;
-  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void | Promise<any>;
-  children: ReactNode;
-  "aria-label"?: string; "aria-expanded"?: boolean; "aria-controls"?: string;
-}
-
-// Construct the native fluid element once so Radix can compose its own trigger
-// attributes without widening the public kit Button API.
-function buttonElement({ variant, tone, size = "default", trimLabel, type = "button", leadingIcon, trailingIcon, loading, disabled, className, onClick, children, "aria-label": label, "aria-expanded": expanded, "aria-controls": controls }: ButtonProps) {
-  return <FluidButton type={type} variant={tone === "danger" ? "ghost" : variant} size={size}
-    className={cn(tone === "danger" ? "text-destructive hover:text-destructive" : undefined, className)}
-    leadingIcon={leadingIcon} trailingIcon={trailingIcon} loading={loading} disabled={disabled} trimLabel={trimLabel}
-    aria-busy={loading || undefined} aria-label={label} aria-expanded={expanded} aria-controls={controls} onClick={onClick}>{children}</FluidButton>;
-}
-export function Button(props: ButtonProps) {
-  const [asyncBusy, setAsyncBusy] = useState(false);
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
-  const loading = props.loading !== undefined ? props.loading : asyncBusy;
-  const handleClick = props.onClick ? (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (props.disabled || loading) return;
-    const result = props.onClick!(event);
-    if (result && typeof (result as any).then === "function") {
-      setAsyncBusy(true);
-      (result as Promise<any>).finally(() => {
-        if (mounted.current) setAsyncBusy(false);
-      });
-    }
-  } : undefined;
-
-  return buttonElement({
-    ...props,
-    loading,
-    disabled: props.disabled || loading,
-    onClick: handleClick,
-  });
-}
-
-export interface IconButtonProps {
-  icon: IconComponent;
-  label: string;
-  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void | Promise<any>;
-  size?: Size;
-  disabled?: boolean;
-  loading?: boolean;
-  className?: string;
-  "aria-expanded"?: boolean;
-  "aria-controls"?: string;
-}
-function iconButtonElement({ icon: Icon, label, onClick, size = "default", disabled, loading, className }: IconButtonProps) {
-  return <FluidButton type="button" variant="ghost" size={size === "compact" ? "icon-compact" : "icon"}
-    aria-label={label} onClick={onClick} disabled={disabled} loading={loading} aria-busy={loading || undefined} className={className}><Icon size={size === "compact" ? 14 : 16} /></FluidButton>;
-}
-export function IconButton(props: IconButtonProps) {
-  const [asyncBusy, setAsyncBusy] = useState(false);
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
-  const loading = props.loading !== undefined ? props.loading : asyncBusy;
-  const handleClick = props.onClick ? (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (props.disabled || loading) return;
-    const result = props.onClick!(event);
-    if (result && typeof (result as any).then === "function") {
-      setAsyncBusy(true);
-      (result as Promise<any>).finally(() => {
-        if (mounted.current) setAsyncBusy(false);
-      });
-    }
-  } : undefined;
-
-  return iconButtonElement({
-    ...props,
-    loading,
-    disabled: props.disabled || loading,
-    onClick: handleClick,
-  });
-}
-
-export function Segmented<T extends string>({ value, onChange, items, size = "default", "aria-label": label }: {
-  value: T; onChange: (value: T) => void; items: { value: T; label: string; count?: string | number; icon?: IconComponent; disabled?: boolean }[]; size?: Size; "aria-label": string;
-}) {
-  const list = useRef<HTMLDivElement>(null);
-  const hasSelection = items.some(item => item.value === value && !item.disabled);
-  useLayoutEffect(() => {
-    if (!hasSelection) list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.setAttribute("tabindex", "0");
-  }, [hasSelection, items]);
-  return <Tabs value={value} onValueChange={next => { const item = items.find(item => item.value === next); if (item && !item.disabled) onChange(item.value); }} size={size}>
-    <TabsList ref={list} aria-label={label} onKeyDown={event => {
-      if (isComposing(event) || !["Home", "End"].includes(event.key)) return;
-      const enabled = items.filter(item => !item.disabled), item = event.key === "Home" ? enabled[0] : enabled.at(-1);
-      if (item) onChange(item.value);
-    }}>{items.map(item => <TabItem key={item.value} value={item.value} label={item.label} count={item.count} icon={item.icon} disabled={item.disabled} />)}</TabsList>
-  </Tabs>;
-}
+export { Button, IconButton, Segmented, Switch, type ButtonProps, type IconButtonProps };
 
 export function SubTabs({ value, onChange, items, idPrefix }: { value: number; onChange: (index: number) => void; items: string[]; idPrefix: string }) {
   return <TabsSubtle selectedIndex={value} onSelect={onChange} idPrefix={idPrefix}>
@@ -190,11 +94,6 @@ export function Menu({ trigger, items }: { trigger: ReactElement; items: { label
     <DropdownContent>{items.map((item, index) => <MenuItem key={item.label} index={index} label={item.label}
       onSelect={item.onSelect} disabled={item.disabled} className={item.tone === "danger" ? "text-destructive **:text-destructive" : undefined} />)}</DropdownContent>
   </DropdownMenu>;
-}
-
-// labelHidden: the label names the switch for assistive technology only (a list row already says what it switches).
-export function Switch({ checked, onChange, label, disabled, labelHidden = false }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean; labelHidden?: boolean }) {
-  return <FluidSwitch checked={checked} onToggle={() => onChange(!checked)} label={label} disabled={disabled} className={labelHidden ? "ff-switch-quiet" : undefined} />;
 }
 
 type Choice = { value: string; label: string };

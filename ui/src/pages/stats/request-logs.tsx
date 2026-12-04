@@ -119,8 +119,8 @@ function rowBreakdownParts(row: RequestLogRow): BreakdownPart[] {
 }
 
 export function RequestLogsPane({ active }: { active: boolean }) {
-  const usageHost = useUsageHost();
-  const costHost = useCostHost();
+  const usageHost = useUsageHost(active);
+  const costHost = useCostHost(active);
   const uState = usageHost.get().state;
   const today = costHost.today();
   const catalog = getGlobals().agentCatalog.agents;
@@ -148,10 +148,11 @@ export function RequestLogsPane({ active }: { active: boolean }) {
   }, [uState.agent, uState.model, uState.period, uState.selectedDay]);
 
   useEffect(() => {
+    if (!active) return;
     const onUpdate = () => setRefreshTick(t => t + 1);
     window.addEventListener("usage-host-change", onUpdate);
     return () => window.removeEventListener("usage-host-change", onUpdate);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;

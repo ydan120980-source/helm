@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { PerfView, Session, SessionDay, SessionLabels, SessionList, SessionSelection, SessionSummary, NullableNumber, Transcript, TranscriptFacts, TranscriptSearch, TranscriptPart, TranscriptPartRequest, TranscriptFind } from "./types";
 export type SessionRange = "today" | "7" | "30" | "all";
 export type SessionSort = "cost" | "tokens" | "recent";
@@ -37,18 +37,36 @@ export interface SessionsHost { holdAll(): () => void; fileHistory(request: { ke
 export interface SessionsUi { drillDown(agent?: string, range?: string, query?: string | null): void; readonly loaded: boolean; reload(): Promise<void>; list(): SessionList | null; count(selection?: SessionSelection): number | null }
 declare global { interface Window { sessionsHost: SessionsHost; sessionsUi?: SessionsUi; sessionsModel: SessionsModel } }
 let revision = 0;
+let wired = false;
 const listeners = new Set<() => void>();
 const events = ["sessions-change", "source-catalog"];
 function changed() { revision++; for (const listener of listeners) listener(); }
-function subscribe(listener: () => void) {
-  if (!listeners.size) for (const name of events) window.addEventListener(name, changed);
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size) for (const name of events) window.removeEventListener(name, changed);
-  };
+function ensureWired() {
+  if (wired) return;
+  wired = true;
+  for (const name of events) window.addEventListener(name, changed);
 }
-export function useSessionsHost(){useSyncExternalStore(subscribe,()=>revision);return window.sessionsHost;}
+function subscribe(listener: () => void) {
+  ensureWired();
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+const noopSubscribe = () => () => {};
+export function useSessionsHost(active = true) {
+  ensureWired();
+  const frozen = useRef<number | null>(null);
+  useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        frozen.current = revision;
+        return revision;
+      }
+      return frozen.current ?? (frozen.current = revision);
+    },
+  );
+  return window.sessionsHost;
+}
 export function createSessionsModel(state:SessionsViewState){return window.sessionsModel.create(state,window);}
 // The original session model column disappears at this viewport breakpoint.
 export function useSessionNarrow(){return useSyncExternalStore(listener=>{const media=matchMedia("(max-width: 700px)");media.addEventListener("change",listener);return ()=>media.removeEventListener("change",listener);},()=>matchMedia("(max-width: 700px)").matches);}

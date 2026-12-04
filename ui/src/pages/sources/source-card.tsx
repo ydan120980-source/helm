@@ -7,8 +7,8 @@ import { openEditor, openFix } from "../settings/pricing/store";
 import { QuotaLine } from "./quota-line";
 
 /** A problem on its own Agent, in plain words: what it is, what it costs, and the one thing that can be done. */
-function Issue({ row, lookOpen, onLook }: { row: AttentionCardRow; lookOpen: boolean; onLook: () => void }) {
-  const insights = useInsightsHost(), busy = insights.get().busy;
+function Issue({ row, active, lookOpen, onLook }: { row: AttentionCardRow; active: boolean; lookOpen: boolean; onLook: () => void }) {
+  const insights = useInsightsHost(active), busy = insights.get().busy;
   const price = () => { window.settingsUi?.openSection("pricing"); requestAnimationFrame(() => { if (row.models.length === 1) void openEditor(row.models[0]); else openFix(); }); };
   return <div className="flex flex-wrap items-center gap-3 rounded-xl bg-hover px-3 py-2.5" data-source-issue={row.kind}>
     <span className={"size-2 shrink-0 rounded-full " + (row.kind === "accept" ? "bg-muted-foreground/45" : "bg-warn")} aria-hidden="true" />
@@ -26,11 +26,11 @@ function Issue({ row, lookOpen, onLook }: { row: AttentionCardRow; lookOpen: boo
 }
 
 // One Agent: whether it reads, how it has gone lately, its problems, and its read locations and coverage folded.
-export function SourceCard({ id, section, issues, spark, today, pathsOpen, capOpen, togglePaths, toggleCap, changePath, onDemo }: {
-  id: string; section: string; issues: AttentionCardRow[]; spark: (number | null)[]; today: string; pathsOpen: boolean; capOpen: boolean;
+export function SourceCard({ id, active = true, section, issues, spark, today, pathsOpen, capOpen, togglePaths, toggleCap, changePath, onDemo }: {
+  id: string; active?: boolean; section: string; issues: AttentionCardRow[]; spark: (number | null)[]; today: string; pathsOpen: boolean; capOpen: boolean;
   togglePaths: () => void; toggleCap: () => void; changePath: (action: string, agent: string, path?: string) => void; onDemo: (agent: string) => void;
 }) {
-  const host = useSourcesHost(), state = host.get(), model = sourcesModel(), insights = useInsightsHost(), meta = host.catalog()[id];
+  const host = useSourcesHost(active), state = host.get(), model = sourcesModel(), insights = useInsightsHost(active), meta = host.catalog()[id];
   const row = model.sourceRow(state, id, meta, host.demo), capability = insights.capabilityView(id);
   const program = model.programStatus(host.installers().snapshot?.rows.find(item => item.agent === id), (row.status?.observedRecords ?? 0) > 0);
   const line = [model.create(state, host.catalog()).sourceLine(row.source, row.status), program].filter(Boolean).join(" · ");
@@ -52,9 +52,9 @@ export function SourceCard({ id, section, issues, spark, today, pathsOpen, capOp
         <span className="min-w-0 text-body font-semibold text-foreground" data-source-today>{today}</span>
         <MiniBars values={spark} aria-label={meta.name + " 近 14 天每天的 Token"} />
       </div>
-      <p className="break-words text-caption text-muted-foreground" data-source-reading title={meta.hint}><span>{line}</span><QuotaLine agent={id} prefix={line ? " · " : ""} /></p>
+      <p className="break-words text-caption text-muted-foreground" data-source-reading title={meta.hint}><span>{line}</span><QuotaLine agent={id} active={active} prefix={line ? " · " : ""} /></p>
     </div>
-    {issues.map(item => <Issue key={item.key} row={item} lookOpen={pathsOpen} onLook={togglePaths} />)}
+    {issues.map(item => <Issue key={item.key} row={item} active={active} lookOpen={pathsOpen} onLook={togglePaths} />)}
     <div className="flex flex-wrap items-center gap-2">
       <span data-source-paths><PillToggle open={pathsOpen} onToggle={togglePaths} controls={"source-paths-" + id}>{"读取位置 " + count}</PillToggle></span>
       {capability ? <span data-source-capability><PillToggle open={capOpen} onToggle={toggleCap} controls={"source-cap-" + id}>{"字段覆盖"}</PillToggle></span> : null}

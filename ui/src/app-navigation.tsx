@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useRef, useState, type RefObject } from "react";
 import { motion } from "motion/react";
-import { flushSync } from "react-dom";
 import { spring } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
 import { isComposing } from "./kit/ime";
@@ -9,44 +8,56 @@ import { useQuotaGrid } from "./pages/quota/shared";
 
 const icons = { quota: "layout-grid", stats: "chart-line", projects: "folder", sessions: "history", sources: "database", settings: "settings" };
 type View = typeof views[number];
-function SelectionIndicator({ parent, selected }: { parent: RefObject<HTMLElement | null>; selected: string }) {
+function SelectionIndicator({ parent, selected, layoutKey }: { parent: RefObject<HTMLElement | null>; selected: string; layoutKey?: boolean | string }) {
   type Rect = { x: number; y: number; width: number; height: number };
   const [rects, setRects] = useState(new Map<string, Rect>()), { full } = useKitMotion();
   useEffect(() => {
     const root = parent.current; if (!root) return;
+    let frame = 0;
     const measure = () => {
+      frame = 0;
       if (!root.getClientRects().length) return;
       const next = new Map<string, Rect>();
       for (const child of root.children) if (child instanceof HTMLElement && child.tagName === "BUTTON") {
         const key = child.dataset.view ?? child.dataset.filter; if (!key) continue;
         next.set(key, { x: child.offsetLeft, y: child.offsetTop, width: child.offsetWidth, height: child.offsetHeight });
       }
-      // Selection uses already measured button geometry. A page change does
-      // not synchronously lay out the newly mounted page just to move a pill.
-      flushSync(() => setRects(previous => previous.size === next.size && [...next].every(([key, value]) => { const old = previous.get(key); return old && old.x === value.x && old.y === value.y && old.width === value.width && old.height === value.height; }) ? previous : next));
+      // Coalesce geometry updates without synchronous flushSync layout thrashing.
+      setRects(previous => previous.size === next.size && [...next].every(([key, value]) => {
+        const old = previous.get(key);
+        return old && old.x === value.x && old.y === value.y && old.width === value.width && old.height === value.height;
+      }) ? previous : next);
     };
-    const observer = new ResizeObserver(measure); observer.observe(root);
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(measure);
+    };
+    measure();
+    const observer = new ResizeObserver(schedule); observer.observe(root);
     for (const child of root.children) if (child.tagName === "BUTTON") observer.observe(child);
-    const children = new MutationObserver(() => { for (const child of root.children) if (child.tagName === "BUTTON") observer.observe(child); });
+    const children = new MutationObserver(() => {
+      for (const child of root.children) if (child.tagName === "BUTTON") observer.observe(child);
+      schedule();
+    });
     children.observe(root, { childList: true });
-    return () => { observer.disconnect(); children.disconnect(); };
-  }, [parent]);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); children.disconnect(); };
+  }, [parent, layoutKey]);
   const rect = rects.get(selected);
   if (!rect) return null;
   const { x, y, width, height } = rect;
   return full ? <motion.span aria-hidden="true" className="motion-indicator" initial={false} style={{ width, height }} animate={{ x, y }} transition={spring.moderate} /> :
     <span aria-hidden="true" className="motion-indicator" style={{ width, height, transform: `translate(${x}px,${y}px)` }} />;
 }
-export function Navigation({ view, collapsed, badges, onNavigate }: { view: View; collapsed: boolean; badges: Record<string, { count: number; title: string }>; onNavigate(view: View): void }) {
+export const Navigation = memo(function Navigation({ view, collapsed, badges, onNavigate }: { view: View; collapsed: boolean; badges: Record<string, { count: number; title: string }>; onNavigate(view: View): void }) {
   const root = useRef<HTMLElement>(null);
   return <nav ref={root} aria-label="主导航" className="motion-group motion-ready">
     {views.map((name, index) => {
       const count = badges[name]?.count ?? 0, title = [collapsed ? viewNames[name] : "", count ? badges[name].title : ""].filter(Boolean).join(" · ");
       return <NavItem key={name} view={name} index={index} current={view === name} title={title} count={count} badgeTitle={count ? badges[name].title : undefined} onClick={() => onNavigate(name)} />;
     })}
-    <SelectionIndicator parent={root} selected={view} />
+    <SelectionIndicator parent={root} selected={view} layoutKey={collapsed} />
   </nav>;
-}
+});
 function NavItem({ view, index, current, title, count, badgeTitle, onClick }: { view: View; index: number; current: boolean; title: string; count: number; badgeTitle?: string; onClick(): void }) {
   return <>
     {index === 0 || index === 4 ? <span className="nav-caption" aria-hidden="true">{index === 0 ? "工作" : "管理"}</span> : null}

@@ -57,10 +57,10 @@ export function useAgentAdmin() {
 // docs/m2/UI-AGENT-ADMIN-TABLE-20261105.md): the page holds what can be done, as the pricing page does. A summary with one click, a
 // search, and a row for each thing that opens in place. Nothing is read until the person presses check; nothing is written
 // without a preview, and every write can be restored from 恢复记录.
-export function AgentsTab({ section, admin }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin> }) {
-  return window.usageBridge ? <AgentsPane section={section} admin={admin} bridge={window.usageBridge} /> : <EmptyState message="本机配置管理在桌面应用中可用。" />;
+export function AgentsTab({ section, admin, active = true }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin>; active?: boolean }) {
+  return window.usageBridge ? <AgentsPane section={section} admin={admin} pageActive={active} bridge={window.usageBridge} /> : <EmptyState message="本机配置管理在桌面应用中可用。" />;
 }
-function AgentsPane({ section, admin, bridge }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin>; bridge: UsageBridge }) {
+function AgentsPane({ section, admin, pageActive, bridge }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin>; pageActive: boolean; bridge: UsageBridge }) {
   const { state, message, setMessage, take, check, items } = admin;
   const [only, setOnly] = useState("all"), [query, setQuery] = useState(""), [show, setShow] = useState<"all" | "look" | "off">("all"), [opened, setOpened] = useState(() => new Set<string>()), [records, setRecords] = useState<AgentRestoreRecord[]>([]);
   const [use, setUse] = useState<Map<string, AgentUseRow> | null>(null), [using, setUsing] = useState<{ searched: number; total: number } | null>(null), useRun = useRef(0);
@@ -161,7 +161,7 @@ function AgentsPane({ section, admin, bridge }: { section: AdminSection; admin: 
         {groups.map(group => <Row key={group.key} group={group} open={opened.has(group.key)} onToggle={() => toggleRow(group.key)} used={usedText(group)} {...rows} />)}
       </div> : <EmptyState message={query || only !== "all" || show !== "all" ? "没有符合条件的项。" : "没有发现这一类配置。"} />}
     </>}
-    {section !== "history" ? <Disclosure summary={<span className="text-body text-muted-foreground" data-config-advanced>按目录逐项检查和编辑</span>}><ConfigSection /></Disclosure> : null}
+    {section !== "history" ? <Disclosure summary={<span className="text-body text-muted-foreground" data-config-advanced>按目录逐项检查和编辑</span>}><ConfigSection active={pageActive} /></Disclosure> : null}
     <RepairSheet open={repairing} plan={plan} bridge={bridge} nameOf={nameOf} onClose={() => setRepairing(false)} onDone={async value => { take(value); setMessage(value.failed.length ? value.failed.map(row => row.name + "：" + failed(row.error)).join("；") : ""); setRepairing(false); await check(); }} onError={code => setMessage(failed(code))} />
     <Sheet scrollable open={Boolean(editing)} onOpenChange={open => { if (!open) { setEditing(null); setPending(null); } }} title={editing?.name ?? ""} size="lg"
       footer={pending && editing ? <PreviewBar pending={pending} busy={busy} onCancel={() => setPending(null)} onApply={() => void apply()} /> : undefined}>

@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { startTransition, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { data, instant, spring, staggerDelay } from "@ui/design/motion";
 import { useKitMotion } from "../motion-mode";
 import { isComposing } from "../ime";
+import { cancelShellDeferred, deferUntilShellSettled } from "../shell-transition";
 import { chartTone, type ChartTone } from "./tones";
 import { useSharedChartTooltip, sharedTooltipId } from "./common";
 
@@ -29,12 +30,12 @@ export function StackBar({ segments, height, variant = "continuous", width = "fu
     const svg = root.current; if (!svg) return;
     const resize = width === "full" ? new ResizeObserver(([entry]) => {
       const next = Math.round(entry.contentRect.width);
-      if (next > 0) setWidth(next);
+      if (next > 0) deferUntilShellSettled(svg, () => startTransition(() => setWidth(prev => (prev === next ? prev : next))));
     }) : null;
     resize?.observe(svg);
     const intersection = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= .25)) { setEntered(true); intersection.disconnect(); } }, { threshold: .25 });
     intersection.observe(svg);
-    return () => { resize?.disconnect(); intersection.disconnect(); };
+    return () => { cancelShellDeferred(svg); resize?.disconnect(); intersection.disconnect(); };
   }, [width]);
   useEffect(() => { if (entered && !full) previous.current = true; }, [entered, full]);
   const initial = !previous.current, tier = initial ? data.enter : data.update;

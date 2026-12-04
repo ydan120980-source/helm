@@ -1,13 +1,16 @@
-import { memo, useDeferredValue, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
 import { Segmented } from "@ui/kit";
-import { useShell, viewNames } from "./app-store";
+import { appShell, useShell, viewNames } from "./app-store";
 import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
 import { reducedFade, sidebarPopover } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
 import { SettingsPage } from "./pages/settings";
+import { PriceEditorSheet } from "./pages/settings/pricing/editor-sheet";
+import { QuickFixSheet } from "./pages/settings/pricing/quick-fix-sheet";
+import { startPricing, usePricing } from "./pages/settings/pricing/store";
 import { QuotaPage, QuotaAfter } from "./pages/quota";
 import { TitleReadout } from "./pages/widgets";
 import { PageSummary } from "./pages/summary";
@@ -25,11 +28,19 @@ import {
   defaultLensForView,
   type SummaryLens,
 } from "./shell-extras";
+import type { SourceReadStatus, SourcesState } from "./data/sources-host";
 import type { ViewName } from "./data/types";
 
 const Quota = memo(QuotaPage), AfterQuota = memo(QuotaAfter), Stats = memo(StatsPage), Projects = memo(ProjectsPage);
 const Sessions = memo(SessionsPage), Sources = memo(SourcesPage), Settings = memo(SettingsPage);
 const Readout = memo(TitleReadout), Summary = memo(PageSummary);
+const PricingOverlay = memo(function PricingOverlay() {
+  const { editor, fixOpen } = usePricing();
+  const [everOpened, setEverOpened] = useState(false);
+  if ((editor.open || fixOpen) && !everOpened) setEverOpened(true);
+  if (!everOpened) return null;
+  return <div data-ui-root="" className="contents"><PriceEditorSheet /><QuickFixSheet /></div>;
+});
 function Image({ name }: { name: string }) { return <img src={"assets/ui/" + name + ".svg"} alt="" />; }
 
 type TodayPulse = { tokens: string; cost: string; activeAgents: number };
@@ -60,8 +71,26 @@ function Brand() {
 export function App() {
   const state = useShell(), shell = useShellBehavior(state.view, state.ready, state.dark), collection = useCollection(state.ready);
   const projectSel = useProjectSelection();
+  const [mountedViews, setMountedViews] = useState<Partial<Record<ViewName, boolean>>>({});
+  if (state.ready && !mountedViews[state.view]) {
+    setMountedViews(prev => (prev[state.view] ? prev : { ...prev, [state.view]: true }));
+  }
+  useEffect(() => {
+    if (state.ready) startPricing();
+  }, [state.ready]);
   const [summaryLens, setSummaryLens] = useState<SummaryLens | null>(null);
-  useEffect(() => { setSummaryLens(null); }, [state.view]);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const navigateRef = useRef(shell.navigate);
+  navigateRef.current = shell.navigate;
+  const navigateAndReset = useCallback((next: ViewName) => {
+    setSummaryLens(null);
+    setAccountMenuOpen(false);
+    navigateRef.current(next);
+  }, []);
+  useEffect(() => {
+    setSummaryLens(prev => (prev === null ? prev : null));
+    setAccountMenuOpen(prev => (prev ? false : prev));
+  }, [state.view]);
   const lastSummaryView = useRef(state.view);
   if (state.view !== "settings" && state.view !== "projects") lastSummaryView.current = state.view;
   const baseSummaryView = (state.view === "settings" || state.view === "projects") ? lastSummaryView.current : state.view;
@@ -70,6 +99,19 @@ export function App() {
   // next view finishes preparing so switching views never flashes an empty panel.
   const deferredSummaryView = useDeferredValue(activeSummaryView);
   const summaryOpen = shell.dock || shell.float;
+  const [summaryMounted, setSummaryMounted] = useState(summaryOpen);
+  useEffect(() => {
+    if (summaryOpen) {
+      setSummaryMounted(true);
+      return;
+    }
+    if (document.body.dataset.motion === "off") {
+      setSummaryMounted(false);
+      return;
+    }
+    const timer = setTimeout(() => setSummaryMounted(false), 260);
+    return () => clearTimeout(timer);
+  }, [summaryOpen]);
   const wasSummaryOpen = useRef(summaryOpen);
   const summaryView = wasSummaryOpen.current ? deferredSummaryView : activeSummaryView;
   const summaryAnimateSwitch = wasSummaryOpen.current && summaryOpen;
@@ -77,34 +119,171 @@ export function App() {
   const summaryScrollRef = useRef<HTMLDivElement>(null);
   const activeRailLens = summaryLens ?? defaultLensForView(state.view);
   const activeProjectName = projectSel.projects.find(p => p.id === projectSel.selectedId)?.name ?? null;
-  const handleSelectLens = (lens: SummaryLens, targetView: ViewName) => {
-    if (!shell.summaryOffered) {
-      shell.navigate(targetView);
+
+  // Lazy global UI proxies keep window.settingsUi, window.sourcesUi, window.costUi,
+  // window.costPage, and window.usageUi callable before first page visit.
+  const pendingSettings = useRef<(() => void)[]>([]);
+  const pendingSources = useRef<(() => void)[]>([]);
+  const pendingStats = useRef<(() => void)[]>([]);
+  useEffect(() => {
+    if (!state.ready) return;
+    if (mountedViews.settings) {
+      if (pendingSettings.current.length) {
+        const queued = pendingSettings.current.splice(0);
+        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
+        return () => cancelAnimationFrame(frame);
+      }
       return;
     }
-    const pageDefault = defaultLensForView(state.view);
-    if (!summaryOpen) {
+    if (window.settingsUi) return;
+    const wake = (fn: () => void) => {
+      pendingSettings.current.push(fn);
+      setMountedViews(prev => (prev.settings ? prev : { ...prev, settings: true }));
+    };
+    const proxy = Object.freeze({
+      openProfile: () => wake(() => window.settingsUi?.openProfile()),
+      openExport: () => wake(() => window.settingsUi?.openExport()),
+      openSection: (section: Parameters<NonNullable<Window["settingsUi"]>["openSection"]>[0]) => {
+        appShell.navigate("settings");
+        wake(() => window.settingsUi?.openSection(section));
+      },
+    });
+    window.settingsUi = proxy;
+    return () => {
+      if (window.settingsUi === proxy) delete window.settingsUi;
+    };
+  }, [state.ready, mountedViews.settings]);
+
+  useEffect(() => {
+    if (!state.ready) return;
+    if (mountedViews.sources) {
+      if (pendingSources.current.length) {
+        const queued = pendingSources.current.splice(0);
+        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    if (window.sourcesUi) return;
+    const wake = (fn: () => void) => {
+      pendingSources.current.push(fn);
+      setMountedViews(prev => (prev.sources ? prev : { ...prev, sources: true }));
+    };
+    const sourcesProxy = Object.freeze({
+      focus: (agent: string) => wake(() => window.sourcesUi?.focus(agent)),
+      refresh: () => { void window.sourcesHost?.load(true); },
+      reload: (collect?: boolean) => window.sourcesHost?.load(collect) ?? Promise.resolve(),
+      render: (statuses?: SourceReadStatus[]) => {
+        if (statuses !== undefined) window.sourcesHost?.update(statuses);
+        else window.sourcesHost?.update();
+      },
+      collection: (value: SourcesState["collection"]) => {
+        window.sourcesHost?.collection(value);
+      },
+      notice: (value: string) => { window.sourcesHost?.notice(value); },
+      openAttention: (kind?: string) => wake(() => window.sourcesUi?.openAttention?.(kind)),
+      openSetup: (agent: string) => wake(() => window.sourcesUi?.openSetup?.(agent)),
+    });
+    const connProxy = Object.freeze({
+      reload: () => window.sourcesHost?.loadConnections() ?? Promise.resolve(),
+    });
+    const setupProxy = Object.freeze({
+      open: (agent: string) => wake(() => window.agentSetupUi?.open(agent)),
+    });
+    window.sourcesUi = sourcesProxy;
+    if (!window.sourceConnectionsUi) window.sourceConnectionsUi = connProxy;
+    if (!window.agentSetupUi) window.agentSetupUi = setupProxy;
+    return () => {
+      if (window.sourcesUi === sourcesProxy) delete window.sourcesUi;
+      if (window.sourceConnectionsUi === connProxy) delete window.sourceConnectionsUi;
+      if (window.agentSetupUi === setupProxy) delete window.agentSetupUi;
+    };
+  }, [state.ready, mountedViews.sources]);
+
+  useEffect(() => {
+    if (!state.ready) return;
+    if (mountedViews.stats) {
+      if (pendingStats.current.length) {
+        const queued = pendingStats.current.splice(0);
+        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    const wake = (fn: () => void) => {
+      pendingStats.current.push(fn);
+      setMountedViews(prev => (prev.stats ? prev : { ...prev, stats: true }));
+    };
+    const costProxy = Object.freeze({
+      render: () => window.costHost?.invalidate(),
+      state: () => window.costHost?.state(),
+      projects: () => appShell.navigate("projects"),
+      analysis: () => appShell.navigate("cost"),
+      locate: (target: "month" | "composition" | "coverage" | "analysis") => wake(() => window.costUi?.locate(target)),
+      agent: (id: string) => wake(() => window.costUi?.agent(id)),
+    });
+    const costPageProxy = Object.freeze({ render: costProxy.render, state: costProxy.state });
+    const usageProxy = Object.freeze({
+      filters: () => window.usageHost?.filters() ?? { period: "all", agent: "all", source: "all", model: "all" },
+      render: () => window.usageHost?.invalidate(),
+      locate: (target: "day" | "calendar" | "trend") => wake(() => window.usageUi?.locate(target)),
+    });
+    if (!window.costUi) window.costUi = costProxy;
+    if (!window.costPage) window.costPage = costPageProxy;
+    if (!window.usageUi) window.usageUi = usageProxy;
+    return () => {
+      if (window.costUi === costProxy) delete window.costUi;
+      if (window.costPage === costPageProxy) delete window.costPage;
+      if (window.usageUi === usageProxy) delete window.usageUi;
+    };
+  }, [state.ready, mountedViews.stats]);
+
+  const railStateRef = useRef({
+    view: state.view,
+    summaryOffered: shell.summaryOffered,
+    summaryOpen,
+    activeRailLens,
+    setSummaryOpen: shell.setSummaryOpen,
+    navigate: navigateAndReset,
+  });
+  railStateRef.current = {
+    view: state.view,
+    summaryOffered: shell.summaryOffered,
+    summaryOpen,
+    activeRailLens,
+    setSummaryOpen: shell.setSummaryOpen,
+    navigate: navigateAndReset,
+  };
+  const handleSelectLens = useCallback((lens: SummaryLens, targetView: ViewName) => {
+    const cur = railStateRef.current;
+    if (!cur.summaryOffered) {
+      cur.navigate(targetView);
+      return;
+    }
+    const pageDefault = defaultLensForView(cur.view);
+    if (!cur.summaryOpen) {
       setSummaryLens(lens === pageDefault ? null : lens);
-      shell.setSummaryOpen(true);
+      cur.setSummaryOpen(true);
       return;
     }
-    if (activeRailLens === lens) {
-      shell.setSummaryOpen(false);
+    if (cur.activeRailLens === lens) {
+      cur.setSummaryOpen(false);
       return;
     }
     setSummaryLens(lens === pageDefault ? null : lens);
-  };
-  const handleQuickRefresh = () => {
-    if (state.view === "quota") { void window.quotaUi?.refreshAll(); return; }
-    if (state.view === "sources") { void window.sourcesHost?.load(true); void window.usageHost?.refresh?.(); return; }
-    if (state.view === "sessions") { void window.usageHost?.refresh?.(); void window.sessionsHost?.load(); return; }
-    if (state.view === "projects") { void projectNavigation.refreshList(); window.dispatchEvent(new Event("projects-refresh-request")); return; }
+  }, []);
+  const handleQuickRefresh = useCallback(() => {
+    const view = railStateRef.current.view;
+    if (view === "quota") { void window.quotaUi?.refreshAll(); return; }
+    if (view === "sources") { void window.sourcesHost?.load(true); void window.usageHost?.refresh?.(); return; }
+    if (view === "sessions") { void window.usageHost?.refresh?.(); void window.sessionsHost?.load(); return; }
+    if (view === "projects") { void projectNavigation.refreshList(); window.dispatchEvent(new Event("projects-refresh-request")); return; }
     void window.usageHost?.refresh?.();
-  };
-  const handleQuickExport = () => {
+  }, []);
+  const handleQuickExport = useCallback(() => {
     if (window.settingsUi?.openExport) { window.settingsUi.openExport(); return; }
-    shell.navigate("settings");
-  };
+    railStateRef.current.navigate("settings");
+  }, []);
   useEffect(() => {
     if (shell.float && shell.summaryOffered && summaryView === activeSummaryView) {
       document.querySelector<HTMLElement>('#summaryPanel button, #summaryPanel [href], #summaryPanel [tabindex]:not([tabindex="-1"])')?.focus();
@@ -128,23 +307,17 @@ export function App() {
       }
     : state.profile;
   const { full } = useKitMotion();
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [pulse, setPulse] = useState<TodayPulse>(() => readTodayPulse());
   const [themePref, setThemePref] = useState<string>(() => window.settingsHost?.theme.get() ?? "system");
   const accountAnchorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!accountMenuOpen) return;
     const syncPulse = () => setPulse(readTodayPulse());
     syncPulse();
+    setThemePref(window.settingsHost?.theme.get() ?? (state.dark ? "dark" : "light"));
     window.addEventListener("usage-host-change", syncPulse);
     return () => window.removeEventListener("usage-host-change", syncPulse);
-  }, [state.ready]);
-  useEffect(() => {
-    if (accountMenuOpen) {
-      setPulse(readTodayPulse());
-      setThemePref(window.settingsHost?.theme.get() ?? (state.dark ? "dark" : "light"));
-    }
   }, [accountMenuOpen, state.dark]);
-  useEffect(() => { setAccountMenuOpen(false); }, [state.view]);
   useEffect(() => {
     if (!accountMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -215,8 +388,8 @@ export function App() {
     </div></header>
     <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
       <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
-      <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={shell.navigate} />
-      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={shell.navigate} /> : null}
+      <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={navigateAndReset} />
+      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={navigateAndReset} /> : null}
       <div className="top-actions" ref={accountAnchorRef}>
         <AnimatePresence>
           {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
@@ -330,16 +503,17 @@ export function App() {
         <p id="quotaHiddenLine" className="quota-hidden-line" hidden />
         <div data-ui-root="" data-page-root="quota-after">{state.ready ? <AfterQuota /> : null}</div>
       </section>
-      <section id="stats" hidden={state.view !== "stats"} data-motion-surface="page"><div data-ui-root="" data-page-root="stats">{state.ready ? <Stats /> : null}</div></section>
-      <section id="projects" hidden={state.view !== "projects"} data-motion-surface="page"><div data-ui-root="" data-page-root="projects">{state.ready ? <Projects /> : null}</div></section>
-      <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready ? <Sessions /> : null}</div></section>
-      <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready ? <Sources /> : null}</div></section>
-      <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready ? <Settings /> : null}</div></section>
+      <section id="stats" hidden={state.view !== "stats"} data-motion-surface="page"><div data-ui-root="" data-page-root="stats">{state.ready && mountedViews.stats ? <Stats /> : null}</div></section>
+      <section id="projects" hidden={state.view !== "projects"} data-motion-surface="page"><div data-ui-root="" data-page-root="projects">{state.ready && mountedViews.projects ? <Projects /> : null}</div></section>
+      <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready && mountedViews.sessions ? <Sessions /> : null}</div></section>
+      <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready && mountedViews.sources ? <Sources /> : null}</div></section>
+      <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready && mountedViews.settings ? <Settings /> : null}</div></section>
       <footer hidden><span>Helm · 本地 AI Agent 工作台</span><span id="collectionState">{state.collectionState}</span></footer>
     </main>
     <div id="panelFrame" className="panel-frame" aria-hidden="true" />
-    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen}><div ref={summaryScrollRef} className="summary-panel-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative w-full min-w-0" data-ui-root="" data-page-root="widgets">{state.ready ? <Summary view={summaryView} animateSwitch={summaryAnimateSwitch} /> : null}</div></div></aside>
-    {state.ready ? <RightUtilityRail visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} collectionBusy={Boolean(collection?.collecting)} collectionCheckedAt={collection?.checkedAt ?? null} onSelectLens={handleSelectLens} onNavigate={shell.navigate} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
+    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen}><div ref={summaryScrollRef} className="summary-panel-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative w-full min-w-0" data-ui-root="" data-page-root="widgets">{state.ready && summaryMounted ? <Summary view={summaryView} animateSwitch={summaryAnimateSwitch} /> : null}</div></div></aside>
+    {state.ready ? <RightUtilityRail visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} collectionBusy={Boolean(collection?.collecting)} collectionCheckedAt={collection?.checkedAt ?? null} onSelectLens={handleSelectLens} onNavigate={navigateAndReset} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
+    {state.ready ? <PricingOverlay /> : null}
     <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
   </>;
 }

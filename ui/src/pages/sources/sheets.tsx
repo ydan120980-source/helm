@@ -7,8 +7,8 @@ import { InstallSheet } from "./install-sheet";
 import { CustomSheet } from "./custom-sheet";
 import { DemoSheet } from "./demo-sheet";
 const kinds = ["mcp", "hooks", "skills"];
-export function ConfigSection() {
-  const host = useSourcesHost(),
+export function ConfigSection({ active = true }: { active?: boolean } = {}) {
+  const host = useSourcesHost(active),
     config = host.config(),
     [agent, setAgent] = useState("codex"),
     [scope, setScope] = useState("home"),
@@ -125,17 +125,23 @@ export function ConfigSection() {
   </section>;
 }
 export function SourceSheets({
+  active = true,
+  setupActive = false,
+  onSetupClosed,
   sheet,
   setSheet,
   demoAgent
 }: {
+  active?: boolean;
+  setupActive?: boolean;
+  onSetupClosed?: () => void;
   sheet: 'install' | 'custom' | 'demo' | null;
   setSheet(value: 'install' | 'custom' | 'demo' | null): void;
   demoAgent: string;
 }) {
-  const host = useSourcesHost();
+  const host = useSourcesHost(active || sheet !== null);
   return <>
-    <SetupSheet />
+    <SetupSheet active={active || setupActive} onClosed={onSetupClosed} />
     <InstallSheet
       open={sheet === 'install'}
       onClose={() => setSheet(null)}

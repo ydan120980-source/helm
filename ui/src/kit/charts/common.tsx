@@ -6,6 +6,7 @@ import { data, dataSettle, reducedFade, spring, staggerDelay } from "@ui/design/
 import { useKitMotion } from "../motion-mode";
 import { isComposing } from "../ime";
 import { useSettled } from "../settled";
+import { cancelShellDeferred, deferUntilShellSettled, isShellTransitioning } from "../shell-transition";
 import { positionTooltip, type Point } from "./geometry";
 
 type NativeGraphic<T extends "path" | "rect"> = Omit<ComponentPropsWithoutRef<T>, "onDrag" | "onDragStart" | "onDragEnd" | "onAnimationStart" | "values" | "from">;
@@ -32,20 +33,30 @@ let plotWidthObserver: ResizeObserver | undefined;
 function observePlotWidth(root: Element, publish: (width: number) => void, initialWidth: number, deferOffscreen: boolean) {
   const subscription = { width: initialWidth, publish, deferOffscreen };
   plotWidthObserver ??= new ResizeObserver(entries => {
-    const changed: (() => void)[] = [], background: (() => void)[] = [];
+    const initial: (() => void)[] = [], resized: (() => void)[] = [];
+    const shellMoving = isShellTransitioning();
     for (const entry of entries) {
       const current = plotWidths.get(entry.target), width = Math.round(entry.contentRect.width);
       if (!current || width <= 0 || current.width === width) continue;
+      const wasUnmeasured = current.width === 0;
       current.width = width;
-      const box = current.deferOffscreen ? entry.target.getBoundingClientRect() : null;
-      const target = box && (box.top > innerHeight + 128 || box.bottom < -128) ? background : changed;
-      target.push(() => { if (plotWidths.get(entry.target) === current) current.publish(width); });
+      const commit = () => { if (plotWidths.get(entry.target) === current) current.publish(width); };
+      if (wasUnmeasured) {
+        const box = current.deferOffscreen ? entry.target.getBoundingClientRect() : null;
+        if (box && (box.top > innerHeight + 128 || box.bottom < -128)) resized.push(commit);
+        else initial.push(commit);
+      } else if (shellMoving) {
+        deferUntilShellSettled(entry.target, commit);
+      } else {
+        resized.push(commit);
+      }
     }
-    if (changed.length) flushSync(() => { for (const publish of changed) publish(); });
-    if (background.length) startTransition(() => { for (const publish of background) publish(); });
+    if (initial.length) flushSync(() => { for (const commit of initial) commit(); });
+    if (resized.length) startTransition(() => { for (const commit of resized) commit(); });
   });
   plotWidths.set(root, subscription); plotWidthObserver.observe(root);
   return () => {
+    cancelShellDeferred(root);
     if (plotWidths.get(root) !== subscription) return;
     plotWidths.delete(root); plotWidthObserver?.unobserve(root);
     if (!plotWidths.size) { plotWidthObserver?.disconnect(); plotWidthObserver = undefined; }

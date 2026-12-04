@@ -1,11 +1,13 @@
 import { Button, ListRow, StackBar, Value } from "@ui/kit";
 import { sourcesModel, useSourcesHost, type SourceInstallerRow } from "@ui/data";
 export function Program({
-  row
+  row,
+  active = true,
 }: {
   row: SourceInstallerRow;
+  active?: boolean;
 }) {
-  const host = useSourcesHost(),
+  const host = useSourcesHost(active),
     installers = host.installers(),
     model = sourcesModel(),
     display = model.installerView(row),

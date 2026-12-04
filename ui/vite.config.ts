@@ -31,6 +31,9 @@ export default defineConfig(({ mode }) => ({
   // Vendored fluid-functionalism files keep their upstream "@/..." imports.
   resolve: {
     alias: [
+      ...(process.env.VITE_QUOTADOCK_TAURI_READER === "1"
+        ? [{ find: /^\.\/dev\/fixtures$/, replacement: path.resolve(__dirname, "src/dev/fixtures-tauri.ts") }]
+        : []),
       { find: /^@\/components\/ui\//, replacement: vendor + "/components/" },
       { find: /^@\/lib\//, replacement: vendor + "/lib/" },
       { find: /^@\/hooks\//, replacement: vendor + "/hooks/" },

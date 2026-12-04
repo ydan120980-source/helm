@@ -7,8 +7,6 @@ import { QuotaSettings } from "./quota";
 import { AccountSection } from "./account";
 import { CollectionSection } from "./collection";
 import { PricingSection } from "./pricing/section";
-import { PriceEditorSheet } from "./pricing/editor-sheet";
-import { QuickFixSheet } from "./pricing/quick-fix-sheet";
 import { startPricing } from "./pricing/store";
 import { Privacy } from "./privacy";
 import { About } from "./about";
@@ -61,7 +59,5 @@ export function SettingsPage() {
     </SearchProvider>
     <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
     <ExportSheet open={exportOpen} onOpenChange={setExportOpen} />
-    <PriceEditorSheet />
-    <QuickFixSheet />
   </div>;
 }

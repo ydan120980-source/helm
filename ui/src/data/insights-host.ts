@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { Workbench, Attention, WorkbenchSelection, WorkbenchIssue, WorkbenchTotal, BudgetOverview } from "./types";
 
 export interface InsightsSnapshot {
@@ -34,7 +34,19 @@ const subscribe = (listener: () => void) => {
   window.addEventListener("insights-change", listener);
   return () => window.removeEventListener("insights-change", listener);
 };
-export function useInsightsHost() {
-  useSyncExternalStore(subscribe, () => window.insightsHost.version());
+const noopSubscribe = () => () => {};
+export function useInsightsHost(active = true) {
+  const frozen = useRef<number | null>(null);
+  useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        const current = window.insightsHost.version();
+        frozen.current = current;
+        return current;
+      }
+      return frozen.current ?? (frozen.current = window.insightsHost.version());
+    },
+  );
   return window.insightsHost;
 }

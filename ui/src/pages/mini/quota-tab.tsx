@@ -1,16 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  AgentMark,
-  Button,
-  Disclosure,
-  EmptyState,
-  MiniEyeToggle,
-  MiniSurface,
-  MiniWarnStrip,
-  Segmented,
-  WidgetCells,
-  widgetTone,
-} from "@ui/kit";
+import { useMemo, useSyncExternalStore } from "react";
+import { Button, Segmented } from "@ui/kit/core-controls";
+import { Disclosure, EmptyState } from "@ui/kit/core-surfaces";
+import { AgentMark } from "@ui/kit/agent-mark";
+import { MiniEyeToggle, MiniSurface, MiniWarnStrip } from "@ui/kit/mini-shell";
+import { WidgetCells, widgetTone } from "@ui/kit/widgets";
+import { getAgeTick, subscribeAgeTick } from "@ui/data/age-tick";
 import type { MiniQuotaRow } from "@ui/data/mini-host";
 
 const PRIMARY_VISIBLE_ROWS = 4;
@@ -331,11 +325,8 @@ export function QuotaTab({
   onOpenQuota: () => void;
   onOpenConnect: () => void;
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const ageTick = useSyncExternalStore(subscribeAgeTick, getAgeTick);
+  const nowMs = useMemo(() => Date.now(), [ageTick]);
 
   const percentRows = useMemo(() => rows.filter(r => !isCreditOrBalanceRow(r)), [rows]);
   const creditRows = useMemo(() => rows.filter(r => isCreditOrBalanceRow(r)), [rows]);

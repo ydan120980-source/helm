@@ -185,4 +185,11 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   assert.ok(!projectsCss.includes('.ff-open-with-sep'), 'projects.css MUST NOT define .ff-open-with-sep vertical divider');
   assert.ok(!openWithBlock.includes('inset 0 0 0 1px') && !openWithBlock.includes('border:'), '.ff-open-with-split MUST stay borderless without outer inset outline (match Fetch button surface)');
   assert.ok(projectsCss.includes('.pj-doc-toc::before') && !projectsCss.includes('@keyframes pj-pop-in'), 'Projects TOC must use feathered hairline separator and delegate switcher motion to Kit UI');
+  assert.ok(shellCss.includes('--shell-glide: 240ms cubic-bezier(0.22, 1, 0.36, 1);'), 'shell-glide CSS clock must match 240ms shellGlide WAAPI timing');
+  assert.ok(!shellCss.includes('will-change: right'), 'docked summary-panel must animate GPU transform, never layout right with permanent will-change');
+  assert.ok(!shellCss.includes('transition: right var(--shell-glide)'), 'docked summary-panel must transition transform, not layout right');
+  assert.ok(shellCss.includes('.integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench):not(.shell-gliding) .panel-frame'), 'docked .panel-frame rules must yield to .shell-gliding union box');
+  const appTsx = read('ui/src/app.tsx');
+  assert.ok(appTsx.includes('useState<Partial<Record<ViewName, boolean>>>({})') && appTsx.includes('if (state.ready && !mountedViews[state.view])'), 'lazy mountedViews must wait for state.ready so StatsPage is never eagerly mounted at startup');
+  assert.ok(appTsx.includes('if (state.ready) startPricing();') && appTsx.includes('<PricingOverlay />'), 'App must initialize startPricing and mount lazy PricingOverlay on state.ready so uiPricingEditor works before visiting Settings');
 });

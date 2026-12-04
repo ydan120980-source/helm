@@ -10,7 +10,7 @@ body {
   --right-rail: 42px;
   --summary-width: 288px;
   --summary-gap: 10px;
-  --shell-glide: 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  --shell-glide: 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Prevent 11px horizontal layout jump between scrollable pages and full-bleed pages. */
@@ -32,14 +32,17 @@ body.integrated-titlebar {
 /* Isolate main's stacking context so internal z-10 controls (Segmented tabs, charts) never pierce
    .panel-frame (z-index: 4) or .summary-panel (z-index: 6 / 30). Portals render outside <main>. */
 .integrated-titlebar main {
+  position: relative;
+  z-index: 1;
   isolation: isolate;
 }
 
-/* Seamless borderless Apple tonal surface: outline masks overflow to --bg without boxy perimeter seams. */
+/* Seamless borderless Apple tonal surface: bounded 420px outline covers max sidebar/summary gutters
+   with ~25x fewer GPU fill pixels than 100vmax while preserving crisp 16px rounded corners. */
 .integrated-titlebar .panel-frame {
   border-radius: var(--panel-radius);
   box-shadow: none;
-  outline: 100vmax solid var(--bg);
+  outline: 420px solid var(--bg);
 }
 
 /* Flush Projects & concentric Session Reader inside the outer 16px rounded frame. */
@@ -125,7 +128,7 @@ body[data-motion='off'] :is(.brand-wordmark, .brand-rule) { transition: none; }
 body[data-motion='full'] .sidebar-resizer:hover .sidebar-resizer-tip, body[data-motion='full'] .sidebar-resizer[data-dragging] .sidebar-resizer-tip { opacity: 1; transform: translateY(-50%) translateX(0); }
 .sidebar-collapsed .sidebar-resizer { display: none; }
 @media (max-width: 800px) { .sidebar-resizer, .sidebar-resizer-tip { display: none; } }
-body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar, main, .panel-frame) { transition: width var(--shell-glide), margin var(--shell-glide), left var(--shell-glide), right var(--shell-glide), background-color var(--motion-theme) var(--motion-ease); }
+body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar, main, .panel-frame) { transition: background-color var(--motion-theme) var(--motion-ease); }
 .sidebar-resizing .topbar, .sidebar-resizing main, .sidebar-resizing .panel-frame { transition: none !important; }
 .topbar nav { display: flex; flex-direction: column; gap: 2px; }
 .topbar nav .nav-caption { margin: 16px 10px 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
@@ -317,22 +320,22 @@ body.integrated-titlebar:not(.sidebar-collapsed) .shell-crumb-sep { display: non
 .integrated-titlebar main {
   margin-right: var(--right-rail);
 }
-.integrated-titlebar .panel-frame {
+.integrated-titlebar:not(.shell-gliding) .panel-frame {
   right: var(--right-rail);
 }
 .integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench) main {
   padding-inline: 28px;
   margin-right: calc(var(--summary-width) + var(--right-rail) + var(--summary-gap));
 }
-.integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench) .panel-frame {
+.integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench):not(.shell-gliding) .panel-frame {
   right: calc(var(--summary-width) + var(--right-rail) + var(--summary-gap));
 }
 .integrated-titlebar.summary-docked.session-reading main,
 .integrated-titlebar.summary-docked.projects-workbench main {
   margin-right: var(--right-rail);
 }
-.integrated-titlebar.summary-docked.session-reading .panel-frame,
-.integrated-titlebar.summary-docked.projects-workbench .panel-frame {
+.integrated-titlebar.summary-docked.session-reading:not(.shell-gliding) .panel-frame,
+.integrated-titlebar.summary-docked.projects-workbench:not(.shell-gliding) .panel-frame {
   right: var(--right-rail);
 }
 .integrated-titlebar .summary-panel {
@@ -379,33 +382,37 @@ body.integrated-titlebar:not(.sidebar-collapsed) .shell-crumb-sep { display: non
   background: var(--card);
   box-shadow: var(--pop-shadow);
 }
-/* Lockstep dock slide on the same main-thread right-edge clock as .panel-frame (0px overlap even
-   on rapid mid-flight interrupt); float mode keeps crisp popover transform. */
+/* Pure GPU compositor dock slide locked to the 240ms shell-glide clock (zero layout thrash,
+   zero idle will-change); float mode keeps crisp popover transform. */
 .integrated-titlebar .summary-panel[data-summary-mode='dock'] {
-  transform: none;
-  will-change: right, opacity;
+  right: var(--right-rail);
+  transform: translate3d(0, 0, 0);
+  will-change: auto;
 }
 .integrated-titlebar .summary-panel[data-summary-mode='dock'][data-open='false'] {
-  right: calc(var(--right-rail) - var(--summary-width) - var(--summary-gap));
-  transform: none;
+  right: var(--right-rail);
+  transform: translate3d(calc(var(--summary-width) + var(--summary-gap)), 0, 0);
 }
 body[data-motion='reduced'].integrated-titlebar .summary-panel[data-summary-mode='dock'][data-open='false'] {
-  right: var(--right-rail);
+  transform: none;
 }
 .integrated-titlebar .summary-panel[data-summary-mode='float'][data-open='false'] {
   transform: translate3d(14px, -4px, 0) scale(0.985);
 }
+.integrated-titlebar.shell-gliding .summary-panel[data-summary-mode='dock'] {
+  will-change: transform, opacity;
+}
 body[data-motion='full'] .summary-panel[data-summary-mode='dock'][data-open='true'] {
-  transition: right var(--shell-glide), opacity 220ms var(--ease-out), visibility 0ms linear 0ms;
+  transition: transform var(--shell-glide), opacity 200ms var(--ease-out), visibility 0ms linear 0ms;
 }
 body[data-motion='full'] .summary-panel[data-summary-mode='dock'][data-open='false'] {
-  transition: right var(--shell-glide), opacity 180ms var(--ease-out), visibility 0ms linear 300ms;
+  transition: transform var(--shell-glide), opacity 180ms var(--ease-out), visibility 0ms linear 240ms;
 }
 body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='true'] {
-  transition: transform var(--shell-glide), opacity 220ms var(--ease-out), visibility 0ms linear 0ms;
+  transition: transform var(--shell-glide), opacity 200ms var(--ease-out), visibility 0ms linear 0ms;
 }
 body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='false'] {
-  transition: transform var(--shell-glide), opacity 180ms var(--ease-out), visibility 0ms linear 300ms;
+  transition: transform var(--shell-glide), opacity 180ms var(--ease-out), visibility 0ms linear 240ms;
 }
 .right-rail {
   position: fixed;
@@ -876,13 +883,32 @@ body.dark .right-rail-ring-tip {
   .integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench) main,
   .integrated-titlebar.summary-docked.session-reading main,
   .integrated-titlebar.summary-docked.projects-workbench main { margin-right: var(--panel-inset); }
-  .integrated-titlebar .panel-frame,
-  .integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench) .panel-frame,
-  .integrated-titlebar.summary-docked.session-reading .panel-frame,
-  .integrated-titlebar.summary-docked.projects-workbench .panel-frame { right: var(--panel-inset); }
+  .integrated-titlebar:not(.shell-gliding) .panel-frame,
+  .integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench):not(.shell-gliding) .panel-frame,
+  .integrated-titlebar.summary-docked.session-reading:not(.shell-gliding) .panel-frame,
+  .integrated-titlebar.summary-docked.projects-workbench:not(.shell-gliding) .panel-frame { right: var(--panel-inset); }
   .integrated-titlebar .summary-panel,
   .integrated-titlebar .summary-panel[data-summary-mode='float'],
   .integrated-titlebar.summary-floating .summary-panel { right: calc(2 * var(--panel-inset)); }
+}
+
+/* During a 240ms GPU compositor shell glide, #panelFrame holds the union rounded backdrop
+   clipped on GPU while <main> translates + clips on GPU with zero intermediate layout reflows.
+   Placed after all .panel-frame rules (paired with :not(.shell-gliding)) so union inset always wins. */
+.integrated-titlebar.shell-gliding .panel-frame {
+  top: var(--glide-top, 44px);
+  left: var(--glide-left, var(--sidebar-width));
+  width: var(--glide-width, auto);
+  height: var(--glide-height, auto);
+  right: auto;
+  bottom: auto;
+  z-index: 0;
+  background: var(--panel);
+  outline: none;
+  will-change: clip-path;
+}
+.integrated-titlebar.shell-gliding main {
+  will-change: transform, clip-path;
 }
 
 /* Horizontal scroll bars never show (owner 2026-10-29): wide content shrinks or truncates instead, and
@@ -915,14 +941,14 @@ body.dark .right-rail-ring-tip {
   transform: translateX(calc((1 - var(--sidebar-label-progress, 1)) * -6px));
 }
 body[data-motion='full']:not(.sidebar-collapsed):not(.sidebar-resizing) .topbar nav button .nav-label {
-  animation: sidebar-label-in 200ms var(--ease-out) both;
+  animation: sidebar-label-in 160ms var(--ease-out) both;
 }
 body[data-motion='full'] .topbar nav button[data-nav-index='0'] .nav-label { animation-delay: 0ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='1'] .nav-label { animation-delay: 32ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='2'] .nav-label { animation-delay: 64ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='3'] .nav-label { animation-delay: 96ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='4'] .nav-label { animation-delay: 128ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='5'] .nav-label { animation-delay: 160ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='1'] .nav-label { animation-delay: 10ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='2'] .nav-label { animation-delay: 20ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='3'] .nav-label { animation-delay: 30ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='4'] .nav-label { animation-delay: 40ms; }
+body[data-motion='full'] .topbar nav button[data-nav-index='5'] .nav-label { animation-delay: 50ms; }
 @keyframes sidebar-label-in {
   from { opacity: 0; transform: translateX(-6px); }
   to { opacity: 1; transform: none; }

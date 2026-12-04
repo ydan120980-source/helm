@@ -1,7 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { animate, motion, useMotionValue } from "motion/react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion";
 import { Badge as FluidBadge } from "@/components/ui/badge";
 import { Banner as FluidBanner, bannerMotion } from "@/components/ui/banner";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
@@ -11,6 +10,9 @@ import { spring } from "@ui/design/motion";
 import { isComposing } from "./ime";
 import { subscribeBodyClass } from "./body-class";
 import { useKitMotion } from "./motion-mode";
+import { Disclosure, EmptyState } from "./core-surfaces";
+
+export { Disclosure, EmptyState };
 
 const FOCUSABLE = "input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex=\"-1\"])";
 interface SheetProps {
@@ -59,17 +61,6 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
       {footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{footer}</DialogFooter> : null}
     </DialogContent>
   </Dialog>;
-}
-
-export function Disclosure({ open, defaultOpen = false, onOpenChange, summary, actions, flush = false, highlight = "item", children }: {
-  open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void; summary: ReactNode; actions?: ReactNode; /** Lined up with the rest of its card. */ flush?: boolean; highlight?: "trigger" | "item"; children: ReactNode;
-}) {
-  const [localOpen, setLocalOpen] = useState(defaultOpen), id = useId();
-  const expanded = open ?? localOpen;
-  // fluid sizes an accordion to w-72; a disclosure spans its container.
-  return <Accordion className={"w-full" + (flush ? " ff-disclosure-flush" : "")} type="single" collapsible value={expanded ? id : ""} onValueChange={(value: string) => { const next = value === id; setLocalOpen(next); onOpenChange?.(next); }}>
-    <AccordionItem value={id} highlight={highlight}>{actions ? <div className="flex items-center gap-3"><div className="min-w-0 flex-1"><AccordionTrigger>{summary}</AccordionTrigger></div><div className="flex shrink-0 items-center gap-2">{actions}</div></div> : <AccordionTrigger>{summary}</AccordionTrigger>}<AccordionContent>{children}</AccordionContent></AccordionItem>
-  </Accordion>;
 }
 
 export function Badge({ tone, children }: { tone: "neutral" | "warn"; children: ReactNode }) {
@@ -206,9 +197,6 @@ export function Value({ value, unknown = "未知", className }: {
 }) {
   return <span className={"tabular-nums " + (className ?? "")}
     data-value={value == null ? "unknown" : undefined}>{value ?? unknown}</span>;
-}
-export function EmptyState({ message, action }: { message: string; action?: ReactNode }) {
-  return <div className="flex items-center gap-3 text-body text-muted-foreground"><p>{message}</p>{action}</div>;
 }
 // Read-only multi-line text (a JSON preview). Focusable so the keyboard can scroll it.
 export function CodeBlock({ text, "aria-label": label }: { text: string; "aria-label": string }) {

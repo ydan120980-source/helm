@@ -8,12 +8,13 @@ if(window.usageTransport){
     return fullRequest;
   };
   const unpack=async value=>{
-    if(!Object.hasOwn(value,'snapshotBytes'))return value;
-    const {snapshotBytes,...state}=value,start=performance.now();let snapshot=null;
-    if(snapshotBytes!==null){
+    const hasPacked=Object.hasOwn(value,'snapshotPacked');
+    if(!Object.hasOwn(value,'snapshotBytes')&&!hasPacked)return value;
+    const {snapshotBytes,snapshotPacked,...state}=value,raw=hasPacked?snapshotPacked:snapshotBytes,start=performance.now();let snapshot=null;
+    if(raw!=null){
       if(state.snapshotRevision===revision)snapshot=previous;
       else if(revision===null||state.snapshotRevision>revision){
-        const encoded=JSON.parse(new TextDecoder().decode(snapshotBytes));
+        const encoded=hasPacked?raw:JSON.parse(new TextDecoder().decode(raw));
         if(encoded.codec==='LocalUsageDeltaV1'&&encoded.baseRevision!==revision)return fullSnapshot();
         snapshot=window.snapshotCodec.unpack(encoded,{consume:true,previous,revision});
         previous=snapshot;revision=state.snapshotRevision;

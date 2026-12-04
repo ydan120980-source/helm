@@ -131,3 +131,10 @@ export const sidebarDisclosure = {
   bounce: 0,
   exit: { duration: 0.14 },
 } as const;
+
+// Pure compositor-layer shell glide (sidebar collapse/expand & docked summary toggle):
+// single layout commit + GPU transform/clip-path glide on the Apple ease-out curve.
+export const shellGlide = {
+  durationMs: 240,
+  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+} as const;

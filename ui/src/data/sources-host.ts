@@ -1,5 +1,5 @@
 import type { AttentionItem } from "./insights-host";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { ConnectionRow } from "./types";
 import type { AgentCatalog } from "./globals";
 // Old-side contracts, shaped by the existing bridge results. Host methods perform all actions.
@@ -51,6 +51,34 @@ export interface SourcesModel {
 declare global { interface Window { sourcesHost: SourcesHost; sourcesModel: SourcesModel; sourceConnectionsUi?: { reload(): Promise<void> }; agentSetupUi?: { open(agent: string): void } } }
 // A revision number is stable for useSyncExternalStore; mutable host objects are read only after it changes.
 let revision = 0;
-function subscribe(listener: () => void) { const changed = () => { revision++; listener(); }; const names = ["sources-host-change", "installer-change", "connections-change", "insights-change", "source-catalog"]; names.forEach(name => window.addEventListener(name, changed)); return () => names.forEach(name => window.removeEventListener(name, changed)); }
-export function useSourcesHost() { useSyncExternalStore(subscribe, () => revision); return window.sourcesHost; }
+let wired = false;
+const listeners = new Set<() => void>();
+const names = ["sources-host-change", "installer-change", "connections-change", "insights-change", "source-catalog"];
+const changed = () => { revision++; for (const listener of listeners) listener(); };
+const noopSubscribe = () => () => {};
+function ensureWired() {
+  if (wired) return;
+  wired = true;
+  names.forEach(name => window.addEventListener(name, changed));
+}
+function subscribe(listener: () => void) {
+  ensureWired();
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function useSourcesHost(active = true) {
+  ensureWired();
+  const frozen = useRef<number | null>(null);
+  useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        frozen.current = revision;
+        return revision;
+      }
+      return frozen.current ?? (frozen.current = revision);
+    },
+  );
+  return window.sourcesHost;
+}
 export function sourcesModel() { return window.sourcesModel; }

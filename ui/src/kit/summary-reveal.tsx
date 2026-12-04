@@ -15,7 +15,7 @@ export function SummaryReveal({ viewKey, animate = true, children }: { viewKey: 
   const transition = useAnim ? (full ? data.update : reducedFade) : instant;
 
   return (
-    <AnimatePresence mode="wait" initial={false}>
+    <AnimatePresence mode="popLayout" initial={false}>
       <motion.div
         key={viewKey}
         className="flex min-h-full w-full min-w-0 flex-1 flex-col"

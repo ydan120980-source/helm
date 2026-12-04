@@ -6,7 +6,7 @@ const clamp = (value: number) => Math.min(MAX, Math.max(MIN, Math.round(value)))
 function saved() { try { const value = Number(localStorage.getItem(KEY)); return value ? clamp(value) : null; } catch { return null; } }
 function remember(value: number) { try { if (value === DEFAULT) localStorage.removeItem(KEY); else localStorage.setItem(KEY, String(value)); } catch { /* This visit only. */ } }
 
-export function attachSidebarResize(options?: { onCollapse?: () => void }) {
+export function attachSidebarResize(options?: { onCollapse?: () => void; onDragEnd?: () => void }) {
   const bar = document.querySelector<HTMLElement>(".topbar"); if (!bar) return () => {};
   const root = document.documentElement, handle = document.createElement("div");
   let width = saved() ?? DEFAULT;
@@ -44,11 +44,13 @@ export function attachSidebarResize(options?: { onCollapse?: () => void }) {
       width = saved() ?? DEFAULT;
       apply(false);
       options.onCollapse();
+      options.onDragEnd?.();
       return;
     }
     width = clamp(width);
     apply(false);
     remember(width);
+    options?.onDragEnd?.();
   };
   const key = (event: KeyboardEvent) => {
     const next = event.key === "ArrowLeft" ? width - STEP : event.key === "ArrowRight" ? width + STEP : event.key === "Home" ? MIN : event.key === "End" ? MAX : null;
@@ -59,5 +61,12 @@ export function attachSidebarResize(options?: { onCollapse?: () => void }) {
   handle.addEventListener("pointerdown", down); handle.addEventListener("pointermove", move); handle.addEventListener("pointerup", up); handle.addEventListener("pointercancel", up);
   handle.addEventListener("keydown", key); handle.addEventListener("dblclick", reset);
   bar.append(handle); apply(false);
-  return () => { handle.remove(); root.style.removeProperty("--sidebar-width"); root.style.removeProperty("--sidebar-label-progress"); document.body.classList.remove("sidebar-resizing"); };
+  return () => {
+    const wasResizing = document.body.classList.contains("sidebar-resizing");
+    handle.remove();
+    root.style.removeProperty("--sidebar-width");
+    root.style.removeProperty("--sidebar-label-progress");
+    document.body.classList.remove("sidebar-resizing");
+    if (wasResizing) options?.onDragEnd?.();
+  };
 }

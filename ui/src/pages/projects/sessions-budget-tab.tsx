@@ -17,18 +17,21 @@ function compactTokens(value: number) {
 export function SessionsBudgetTab({
   project,
   git,
+  active = true,
 }: {
   project: ProjectEntry | null;
   git: GitState | null;
+  active?: boolean;
 }) {
-  const sessionsHost = useSessionsHost();
-  const insights = useInsightsHost();
+  const sessionsHost = useSessionsHost(active);
+  const insights = useInsightsHost(active);
   const catalog = getGlobals().agentCatalog.agents;
   const [wtFilter, setWtFilter] = useState<string>("all");
 
   useEffect(() => {
+    if (!active) return;
     void sessionsHost.ensure("all");
-  }, [sessionsHost]);
+  }, [active, sessionsHost]);
 
   useEffect(() => {
     setWtFilter("all");

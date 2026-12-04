@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { ChartTone } from "@ui/kit";
 import type { CostItem, CostComposition, CostInsights, MonthCost, FoldedCostItem } from "./globals";
 import type { PerfCounters, PerfView, UsageRow } from "./types";
@@ -104,11 +104,23 @@ export interface CostHost {
   short(value: number): string; displayModel(model: string | null): string; today(): string; coverageStart(): string | null;
 }
 declare global { interface Window { costHost: CostHost; costUi?: CostUi; costPage?: Pick<CostUi, "render" | "state"> } }
+const noopSubscribe = () => () => {};
 const subscribe = (listener: () => void) => {
   window.addEventListener("cost-change", listener);
   return () => window.removeEventListener("cost-change", listener);
 };
-export function useCostHost() {
-  useSyncExternalStore(subscribe, () => window.costHost.version());
+export function useCostHost(active = true) {
+  const frozen = useRef<number | null>(null);
+  useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        const version = window.costHost.version();
+        frozen.current = version;
+        return version;
+      }
+      return frozen.current ?? (frozen.current = window.costHost.version());
+    },
+  );
   return window.costHost;
 }

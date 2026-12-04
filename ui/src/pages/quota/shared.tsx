@@ -1,19 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import { Button } from "@ui/kit";
 import { useViewActive } from "@ui/data";
 import { useQuotaHost, type QuotaAccount, type QuotaCapability, type QuotaGrid, type QuotaHost } from "@ui/data/quota-host";
+import { getAgeTick, subscribeAgeTick } from "@ui/data/widget-data";
 
-// Ages ("10 分钟前") and countdowns move without a new read; the page re-derives them this often.
-const AGE_MS = 30000;
+const noopSubscribe = () => () => {};
 
-/** The quota host and its grid, re-derived on every change and every half minute while shown. */
+/** The quota host and its grid, re-derived on every change and every half minute while visible. */
 export function useQuotaGrid(): { host: QuotaHost; grid: QuotaGrid; active: boolean } {
-  const host = useQuotaHost(), active = useViewActive("quota"), [tick, setTick] = useState(0), version = host.gridVersion();
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setTick(value => value + 1), AGE_MS);
-    return () => clearInterval(timer);
-  }, [active]);
+  const active = useViewActive("quota");
+  const host = useQuotaHost(active);
+  const frozenTick = useRef(0);
+  const tick = useSyncExternalStore(
+    active ? subscribeAgeTick : noopSubscribe,
+    () => {
+      if (active) { const next = getAgeTick(); frozenTick.current = next; return next; }
+      return frozenTick.current;
+    },
+  );
+  const version = host.gridVersion();
   // version and tick are the change signals: the host publishes a new version on every change.
   const grid = useMemo(() => host.model.gridView(), [host, version, tick]);
   return { host, grid, active };

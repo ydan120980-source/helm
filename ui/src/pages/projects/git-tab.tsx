@@ -83,6 +83,7 @@ export function GitTab({
   onScanStorage,
   onOpenStorage,
   onWorktreeRemoved,
+  active = true,
 }: {
   project: ProjectEntry;
   git: GitState | null;
@@ -104,9 +105,10 @@ export function GitTab({
   onScanStorage?: () => void;
   onOpenStorage?: (wtId: string) => void;
   onWorktreeRemoved?: () => void;
+  active?: boolean;
 }) {
   const bridge = getProjectBridge();
-  const sessionsHost = useSessionsHost();
+  const sessionsHost = useSessionsHost(active);
   const allSessions = (sessionsHost.get().all?.sessions ?? sessionsHost.get().list?.sessions ?? []) as SessionRow[];
 
   const [selectedHash, setSelectedHash] = useState<string | null>(focusCommitHash ?? null);
@@ -125,8 +127,9 @@ export function GitTab({
   const [selectedPairKey, setSelectedPairKey] = useState<string>("all");
 
   useEffect(() => {
+    if (!active) return;
     void sessionsHost.ensure("all");
-  }, [sessionsHost]);
+  }, [active, sessionsHost]);
 
   useEffect(() => {
     setSelectedHash(focusCommitHash ?? null);

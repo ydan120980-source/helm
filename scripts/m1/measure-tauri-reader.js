@@ -198,7 +198,7 @@ async function main() {
   await stage('overview', async () => {
     await page.locator('[data-app-root] [data-view="sessions"]').waitFor();
     const status = await page.evaluate(async () => {
-      const state = await window.usageTransport.get();
+      const state = await window.usageBridge.get();
       return { schema: state.snapshot?.schemaVersion, rows: state.snapshot?.daily?.length ?? 0 };
     });
     if (status.schema !== 'LocalUsagePreviewV1' || !status.rows) throw Error('REAL_USAGE_EMPTY');

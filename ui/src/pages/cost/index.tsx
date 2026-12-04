@@ -21,7 +21,7 @@ const showCoverage = () => window.costUi?.locate("coverage");
 // 费用 on the shared kit (owner 2026-10-27: one kit for every page; now embedded inside 统计).
 export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { active, visible, mounted, reveal: revealSections } = usePageStages("stats", 3, "cost");
-  const host = useCostHost(), ref = useRef<HTMLDivElement>(null);
+  const host = useCostHost(active), ref = useRef<HTMLDivElement>(null);
   const scheduled = useRef(0);
   const [waiting, setWaiting] = useState<string | null>(null);
   const visibleStage = useRef(visible);

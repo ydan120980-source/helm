@@ -3,6 +3,7 @@ import { IconPlus, IconRefresh } from "@tabler/icons-react";
 import { Badge, Banner, Button, Card, Disclosure, EmptyState, IconButton, PageHeader, SectionHeader, Segmented, Switch, compactTokens } from "@ui/kit";
 import { showView, sourcesModel, useSourcesHost, useViewActive, type SourceReadStatus } from "@ui/data";
 import { useInsightsHost, type AttentionItem } from "@ui/data/insights-host";
+import { subscribeAgeTick } from "@ui/data/age-tick";
 import { useUsage } from "@ui/data/widget-data";
 import { SourceSheets } from "./sheets";
 import { ADMIN_SECTIONS, AgentsTab, useAgentAdmin, type AdminSection } from "./agents-tab";
@@ -36,12 +37,13 @@ function AttentionRow({ item, status, insights }: { item: AttentionItem; status:
 // solved; only what belongs to no Agent stays in the list above them. sources-host.js owns every read and action;
 // insights-ui.js the attention items.
 export function SourcesPage() {
-  const host = useSourcesHost(), state = host.get(), model = sourcesModel(), insights = useInsightsHost(), active = useViewActive("sources");
+  const active = useViewActive("sources");
+  const host = useSourcesHost(active), state = host.get(), model = sourcesModel(), insights = useInsightsHost(active);
   const [paths, setPaths] = useState<string[]>([]), [caps, setCaps] = useState<string[]>([]), [focus, setFocus] = useState<string | null>(null);
   const [kind, setKind] = useState<string>("all"), [showAcknowledged, setShowAcknowledged] = useState(false), [expanded, setExpanded] = useState(false), [allOpen, setAllOpen] = useState(false);
-  const [tab, setTab] = useState<"sources" | AdminSection>("sources"), usage = useUsage(), admin = useAgentAdmin();
+  const [tab, setTab] = useState<"sources" | AdminSection>("sources"), usage = useUsage(active), admin = useAgentAdmin();
   useEffect(() => { void admin.load(); }, []);
-  const [sheet, setSheet] = useState<"install" | "custom" | "demo" | null>(null), [demoAgent, setDemoAgent] = useState("");
+  const [sheet, setSheet] = useState<"install" | "custom" | "demo" | null>(null), [demoAgent, setDemoAgent] = useState(""), [setupActive, setSetupActive] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const toggle = (set: (update: (list: string[]) => string[]) => void, id: string) => set(list => list.includes(id) ? list.filter(value => value !== id) : [...list, id]);
   const changePath = async (action: string, agent: string, path?: string) => {
@@ -64,10 +66,10 @@ export function SourcesPage() {
       render(statuses?: SourceReadStatus[]) { if (arguments.length) host.update(statuses ?? null); else host.update(); },
       collection: host.collection, notice: host.notice,
       openAttention: (next = "all") => { setTab("sources"); setKind(next); setExpanded(false); setAllOpen(true); insights.openAttention(next); },
-      openSetup: (agent: string) => { void host.openSetup(agent); },
+      openSetup: (agent: string) => { setSetupActive(true); void host.openSetup(agent); },
     });
     window.sourceConnectionsUi = Object.freeze({ reload: host.loadConnections });
-    window.agentSetupUi = Object.freeze({ open: (agent: string) => { void host.openSetup(agent); } });
+    window.agentSetupUi = Object.freeze({ open: (agent: string) => { setSetupActive(true); void host.openSetup(agent); } });
     const customOpen = () => setSheet("custom"), customClose = () => setSheet(null);
     window.addEventListener("sources-custom-open", customOpen); window.addEventListener("sources-custom-close", customClose);
     return () => {
@@ -79,9 +81,10 @@ export function SourcesPage() {
   useEffect(() => {
     if (!active) return;
     void host.load(); void host.loadInstallers(); void host.loadConnections(); void host.loadConfig().catch(() => {});
-    const changed = () => { void host.loadConnections(); }, timer = setInterval(changed, 30000);
+    const changed = () => { void host.loadConnections(); };
+    const stopAge = subscribeAgeTick(changed);
     window.addEventListener("source-connections-invalidated", changed); window.addEventListener("source-catalog", changed);
-    return () => { clearInterval(timer); window.removeEventListener("source-connections-invalidated", changed); window.removeEventListener("source-catalog", changed); };
+    return () => { stopAge(); window.removeEventListener("source-connections-invalidated", changed); window.removeEventListener("source-catalog", changed); };
   }, [active, host]);
   // A focus request (from attention, the usage page or settings) scrolls to that Agent once it is drawn.
   useEffect(() => {
@@ -137,7 +140,7 @@ export function SourcesPage() {
       <Banner tone={state.stale ? "warn" : "info"} action={state.retry ? <Button variant="tertiary" loading={state.busy} disabled={state.busy} onClick={() => { void host.retry(); }}>
         {state.stale && state.message.includes("已保存") ? "重试检查" : "重试操作"}</Button> : undefined}>{notice}</Banner>
     </div> : null}
-    {tab !== "sources" ? <AgentsTab section={tab} admin={admin} /> : <>
+    {tab !== "sources" ? <AgentsTab section={tab} admin={admin} active={active} /> : <>
     <section id="sourcesAttentionSection" className="flex flex-col gap-3" data-source-attention>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 tabIndex={-1} data-attention-heading className="flex items-baseline gap-2 text-title font-semibold text-foreground outline-none">
@@ -173,7 +176,7 @@ export function SourcesPage() {
       <div className="ff-grid-cards grid gap-4">
         {sections.flatMap((section, index) => [
           <h3 key={"heading-" + section.key} className={"col-span-full text-subtitle font-semibold text-foreground " + (index ? "pt-2" : "")} data-source-heading={section.key}>{section.title} <span className="font-normal tabular-nums text-muted-foreground">{section.ids.length}</span></h3>,
-          ...section.ids.map(id => { const today = days.of(id); return <SourceCard key={id} id={id} section={section.key} issues={groups.cards[id] ?? []} spark={days.spark(id)} today={today === null ? "今天没有记录" : "今天 " + compact(today) + " Token"}
+          ...section.ids.map(id => { const today = days.of(id); return <SourceCard key={id} id={id} active={active} section={section.key} issues={groups.cards[id] ?? []} spark={days.spark(id)} today={today === null ? "今天没有记录" : "今天 " + compact(today) + " Token"}
             pathsOpen={paths.includes(id)} capOpen={caps.includes(id)} togglePaths={() => toggle(setPaths, id)} toggleCap={() => toggle(setCaps, id)} changePath={(action, agent, path) => void changePath(action, agent, path)} onDemo={agent => { setDemoAgent(agent); setSheet("demo"); }} />; }),
         ])}
       </div>
@@ -189,6 +192,6 @@ export function SourcesPage() {
       </Card>
     </section>
     </>}
-    <SourceSheets sheet={sheet} setSheet={setSheet} demoAgent={demoAgent} />
+    <SourceSheets active={active} setupActive={setupActive} onSetupClosed={() => setSetupActive(false)} sheet={sheet} setSheet={setSheet} demoAgent={demoAgent} />
   </div>;
 }

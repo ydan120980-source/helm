@@ -10,7 +10,7 @@ export function DemoSheet({
   onClose(): void;
   demoAgent: string;
 }) {
-  const host = useSourcesHost(),
+  const host = useSourcesHost(open),
     [demoName, setDemoName] = useState('本地用量目录'),
     demoInput = useRef<HTMLInputElement>(null);
   return <Sheet

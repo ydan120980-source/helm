@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { SourceStatus, UsageRow } from "./types";
+import { getAgeTick, subscribeAgeTick } from "./age-tick";
 import { useQuotaHost } from "./quota-host";
+
+export { getAgeTick, subscribeAgeTick };
 
 // What the widgets read: saved facts the legacy renderer already holds (preview.js usageData,
 // sessions-ui.js sessionsUi, quota-host.js quotaHost). Reading never collects, queries a provider or
@@ -14,21 +17,42 @@ export interface SessionEntry { key: string; agent: string; models: string[]; st
 const usage = () => (window as unknown as { usageData?: UsageReader }).usageData;
 
 let usageVersion = 0, sessionVersion = 0;
+const noopSubscribe = () => () => {};
 function on(names: string[], bump: () => void) {
   const listeners = new Set<() => void>();
+  let wired = false;
   const changed = () => { bump(); for (const listener of listeners) listener(); };
-  return (listener: () => void) => {
-    if (!listeners.size) for (const name of names) window.addEventListener(name, changed);
-    listeners.add(listener);
-    return () => { listeners.delete(listener); if (!listeners.size) for (const name of names) window.removeEventListener(name, changed); };
+  const ensureWired = () => {
+    if (wired) return;
+    wired = true;
+    for (const name of names) window.addEventListener(name, changed);
+  };
+  return {
+    ensureWired,
+    subscribe(listener: () => void) {
+      ensureWired();
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }
-const subscribeUsage = on(["usage-data-change", "usage-collection"], () => { usageVersion++; });
-const subscribeSessions = on(["sessions-change"], () => { sessionVersion++; });
+const usageBus = on(["usage-data-change", "usage-collection"], () => { usageVersion++; });
+const sessionBus = on(["sessions-change"], () => { sessionVersion++; });
 
 /** Daily and hourly rows, today and the collection state; null until the renderer has data. */
-export function useUsage() {
-  const version = useSyncExternalStore(subscribeUsage, () => usageVersion);
+export function useUsage(active = true) {
+  usageBus.ensureWired();
+  const frozen = useRef<number | null>(null);
+  const version = useSyncExternalStore(
+    active ? usageBus.subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        frozen.current = usageVersion;
+        return usageVersion;
+      }
+      return frozen.current ?? (frozen.current = usageVersion);
+    },
+  );
   return useMemo(() => {
     const reader = usage();
     if (!reader) return null;
@@ -37,18 +61,26 @@ export function useUsage() {
 }
 
 /** The saved session list; the first reader asks the sessions page to load it once. */
-export function useSessions() {
-  const version = useSyncExternalStore(subscribeSessions, () => sessionVersion);
-  useEffect(() => { window.sessionsHost?.wantRecent(); }, [version]);
+export function useSessions(active = true) {
+  sessionBus.ensureWired();
+  const frozen = useRef<number | null>(null);
+  const version = useSyncExternalStore(
+    active ? sessionBus.subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        frozen.current = sessionVersion;
+        return sessionVersion;
+      }
+      return frozen.current ?? (frozen.current = sessionVersion);
+    },
+  );
+  useEffect(() => { if (active) window.sessionsHost?.wantRecent(); }, [active, version]);
   return useMemo(() => window.sessionsHost?.recent() ?? null, [version]);
 }
 
-// Ages and countdowns move without a new read; widgets re-derive the quota grid this often on every page.
-const AGE_MS = 30000;
-/** The quota host and its grid, independent of the quota page's own timer. */
+/** The quota host and its grid, sharing one visibility-aware 30s timer. */
 export function useWidgetQuota() {
-  const host = useQuotaHost(), [tick, setTick] = useState(0), version = host.gridVersion();
-  useEffect(() => { const timer = setInterval(() => setTick(value => value + 1), AGE_MS); return () => clearInterval(timer); }, []);
+  const host = useQuotaHost(), tick = useSyncExternalStore(subscribeAgeTick, getAgeTick), version = host.gridVersion();
   const grid = useMemo(() => host.model.gridView(), [host, version, tick]);
   return { host, grid };
 }

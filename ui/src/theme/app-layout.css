@@ -740,13 +740,13 @@ main > section {
   z-index: 4;
   border-radius: var(--panel-radius);
   pointer-events: none;
-  box-shadow: 0 0 0 100vmax var(--bg);
+  box-shadow: none;
 }
-.integrated-titlebar.sidebar-collapsed .panel-frame {
+.integrated-titlebar.sidebar-collapsed:not(.shell-gliding) .panel-frame {
   left: var(--sidebar-rail);
 }
 body[data-motion='full'].integrated-titlebar :is(.topbar, main, .panel-frame) {
-  transition: width var(--motion-shell) var(--ease-sheet),margin var(--motion-shell) var(--ease-sheet),left var(--motion-shell) var(--ease-sheet),right var(--motion-shell) var(--ease-sheet),background-color var(--motion-theme) var(--motion-ease);
+  transition: background-color var(--motion-theme) var(--motion-ease);
 }
 .summary-panel[hidden] {
   display: none;
@@ -763,7 +763,6 @@ body[data-motion='full'].integrated-titlebar :is(.topbar, main, .panel-frame) {
   overscroll-behavior: contain;
   scrollbar-width: none;
   transform-origin: top right;
-  will-change: transform, opacity;
 }
 .summary-panel[data-open='false'] {
   opacity: 0;
@@ -817,7 +816,7 @@ body[data-motion='off'] .summary-panel {
   padding-inline: var(--panel-padding-docked);
   margin-right: calc(var(--summary-width) + var(--panel-inset) + var(--summary-gap));
 }
-.integrated-titlebar.summary-docked .panel-frame {
+.integrated-titlebar.summary-docked:not(.shell-gliding) .panel-frame {
   right: calc(var(--summary-width) + var(--panel-inset) + var(--summary-gap));
 }
 .summary-panel[data-summary-mode='float'],
@@ -983,7 +982,7 @@ body[data-motion='off'] .summary-panel {
   .integrated-titlebar main, .integrated-titlebar.sidebar-collapsed main {
     margin-left: var(--panel-inset);
   }
-  .integrated-titlebar .panel-frame, .integrated-titlebar.sidebar-collapsed .panel-frame {
+  .integrated-titlebar:not(.shell-gliding) .panel-frame, .integrated-titlebar.sidebar-collapsed:not(.shell-gliding) .panel-frame {
     left: var(--panel-inset);
   }
   .integrated-titlebar.summary-docked main {
@@ -2563,14 +2562,14 @@ body.dark .sidebar-profile .profile-edit img {
    the conversation scrolls inside it under its own bar. */
 .session-reading .summary-panel, .session-reading #windowSummary { display: none; }
 .integrated-titlebar.summary-docked.session-reading main { margin-right: var(--panel-inset); padding-inline: var(--space-6); }
-.integrated-titlebar.summary-docked.session-reading .panel-frame { right: var(--panel-inset); }
+.integrated-titlebar.summary-docked.session-reading:not(.shell-gliding) .panel-frame { right: var(--panel-inset); }
 .integrated-titlebar.session-reading main { padding-top: var(--space-4); padding-bottom: var(--space-4); padding-inline: var(--space-6); height: calc(100dvh - 44px - var(--panel-inset)); min-height: 0; overflow: hidden; box-sizing: border-box; }
 .session-reading main > section, .session-reading main > section > [data-ui-root] { max-width: none; height: 100%; }
 
 /* Full-bleed Projects IDE workbench: reclaims the right summary dock and fills viewport height with internal pane scrolling. */
 .projects-workbench .summary-panel, .projects-workbench #windowSummary { display: none; }
 .integrated-titlebar.summary-docked.projects-workbench main { margin-right: var(--panel-inset); padding-inline: var(--space-3); }
-.integrated-titlebar.summary-docked.projects-workbench .panel-frame { right: var(--panel-inset); }
+.integrated-titlebar.summary-docked.projects-workbench:not(.shell-gliding) .panel-frame { right: var(--panel-inset); }
 .integrated-titlebar.projects-workbench main { padding: var(--space-2) var(--space-3); height: calc(100dvh - 44px - var(--panel-inset)); min-height: 0; overflow: hidden; box-sizing: border-box; }
 .projects-workbench main > section, .projects-workbench main > section > [data-ui-root] { max-width: none; height: 100%; }
 body:not(.integrated-titlebar).projects-workbench main { max-width: none; padding: var(--space-3); height: 100dvh; min-height: 0; overflow: hidden; box-sizing: border-box; }

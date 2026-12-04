@@ -29,6 +29,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), scopeLayer()],
   resolve: {
     alias: [
+      { find: /^@\/lib\/icons-tabler$/, replacement: path.resolve(__dirname, "src/mini-icons-tabler.tsx") },
       { find: /^@\/components\/ui\//, replacement: vendor + "/components/" },
       { find: /^@\/lib\//, replacement: vendor + "/lib/" },
       { find: /^@\/hooks\//, replacement: vendor + "/hooks/" },

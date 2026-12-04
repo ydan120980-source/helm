@@ -2,11 +2,12 @@ import { Button, CodeBlock, SectionHeader, Sheet } from "@ui/kit";
 import { sourcesModel, useSourcesHost } from "@ui/data";
 import { QuotaLine } from "./quota-line";
 import { Program } from "./program";
-export function SetupSheet() {
-  const host = useSourcesHost(),
+export function SetupSheet({ active = true, onClosed }: { active?: boolean; onClosed?: () => void } = {}) {
+  const host = useSourcesHost(active),
     setup = host.setup(),
     current = setup.current,
     installers = host.installers();
+  const close = () => { host.closeSetup(); onClosed?.(); };
   const labels: Record<string, string> = {
     paused: '读取已停用',
     error: '读取失败',
@@ -18,14 +19,14 @@ export function SetupSheet() {
     scrollable
     open={Boolean(setup.selected)}
     onOpenChange={open => {
-      if (!open) host.closeSetup();
+      if (!open) close();
     }}
     title={current?.name || host.catalog()[setup.selected!]?.name || "来源"}
     description={host.catalog()[setup.selected!]?.hint ? "读取 " + host.catalog()[setup.selected!].hint : undefined}
     size="lg"
     footer={<Button
       variant="primary"
-      onClick={host.closeSetup}
+      onClick={close}
     >完成</Button>}
   >
     <p
@@ -35,7 +36,7 @@ export function SetupSheet() {
     {current && setup.selected ? <>
       {!host.catalog()[setup.selected]?.custom ? <>
         <SectionHeader title="程序" />
-        {installers.snapshot?.rows.find(row => row.agent === setup.selected) ? <Program row={installers.snapshot.rows.find(row => row.agent === setup.selected)!} /> : <p>安装状态暂未获取，可稍后重试。</p>}
+        {installers.snapshot?.rows.find(row => row.agent === setup.selected) ? <Program active={active} row={installers.snapshot.rows.find(row => row.agent === setup.selected)!} /> : <p>安装状态暂未获取，可稍后重试。</p>}
         <p role="status">{installers.selected === setup.selected ? installers.message : ""}</p>
       </> : null}
       <SectionHeader title={"用量读取：" + labels[current.usage.state]} />
@@ -45,12 +46,13 @@ export function SetupSheet() {
         disabled={setup.busy}
         onClick={() => {
           const agent = setup.selected!;
-          host.closeSetup();
+          close();
           window.sourcesUi?.focus(agent);
         }}
       >查看读取位置</Button>
       <QuotaLine
         agent={setup.selected}
+        active={active}
         detail
       />
       <SectionHeader title="安装与故障恢复" />

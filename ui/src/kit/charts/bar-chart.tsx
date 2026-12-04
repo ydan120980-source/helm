@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { startTransition, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
-import { flushSync } from "react-dom";
 import { data, spring } from "@ui/design/motion";
+import { cancelShellDeferred, deferUntilShellSettled } from "../shell-transition";
 import { usePlot, plotKeys, GeometryPath, useSharedChartTooltip, sharedTooltipId } from "./common";
 import { barPath, dailyBarPath, clamp, niceStep } from "./geometry";
 import { chartTone, type ChartTone } from "./tones";
@@ -30,9 +30,10 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
     const observer = new ResizeObserver(entries => {
       const next = Math.max(height === "fill" ? 96 : 160, Math.round(entries[0]?.contentRect.height ?? 0));
       if (measuredHeight.current === next) return;
-      measuredHeight.current = next; flushSync(() => setMonthHeight(next));
+      measuredHeight.current = next;
+      deferUntilShellSettled(element, () => startTransition(() => setMonthHeight(next)));
     }); observer.observe(element);
-    return () => observer.disconnect();
+    return () => { cancelShellDeferred(element); observer.disconnect(); };
   }, [height]);
   const h = height === "fill" ? monthHeight : height === "strip" ? narrow ? 96 : 132 : height === "hours" ? 156 : height === "days" ? 64 : height === "pair" ? 36 : monthHeight;
   const keys = variant === "months" ? groups.map(item => item.key) : bars.filter(item => item.state !== "future").map(item => item.key), focusKey = keys.includes(active ?? "") ? active : variant === "months" ? selected ?? keys.at(-1) : keys[0];

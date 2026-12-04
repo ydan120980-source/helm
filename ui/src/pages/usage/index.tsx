@@ -23,7 +23,7 @@ const periods = [
 ];
 export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
   const { active, visible, mounted, reveal } = usePageStages("stats", 3, "usage");
-  const host = useUsageHost(), root = useRef<HTMLDivElement>(null);
+  const host = useUsageHost(active), root = useRef<HTMLDivElement>(null);
   const scheduled = useRef(0), held = useRef<{ element: HTMLElement; top: number; scrollY: number } | null>(null);
   useEffect(() => {
     let locating = false;

@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./theme/mini-entry.css";
 import { patchMiniWidgetModel } from "./data/mini-widget-defaults";
-import { UiProviders } from "./providers";
+import { MiniProviders } from "./mini-providers";
 import { MiniApp } from "./pages/mini";
 
 type MiniHostWindow = Window & {
@@ -33,9 +33,9 @@ if (rootEl) {
   rootEl.setAttribute("data-ui-root", "");
   createRoot(rootEl).render(
     <StrictMode>
-      <UiProviders>
+      <MiniProviders>
         <MiniApp />
-      </UiProviders>
+      </MiniProviders>
     </StrictMode>,
   );
 }

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { ChartTone } from "@ui/kit";
 import type { PerfView } from "./types";
 
@@ -90,12 +90,24 @@ export function getUsageHost(): UsageHost {
   if (!window.usageHost) throw Error("UI_USAGE_HOST_UNAVAILABLE");
   return window.usageHost;
 }
+const noopSubscribe = () => () => {};
 function subscribe(listener: () => void) {
   window.addEventListener("usage-host-change", listener);
   return () => window.removeEventListener("usage-host-change", listener);
 }
-export function useUsageHost() {
+export function useUsageHost(active = true) {
   const host = getUsageHost();
-  useSyncExternalStore(subscribe, host.version);
+  const frozen = useRef<number | null>(null);
+  useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    () => {
+      if (active) {
+        const version = host.version();
+        frozen.current = version;
+        return version;
+      }
+      return frozen.current ?? (frozen.current = host.version());
+    },
+  );
   return host;
 }
