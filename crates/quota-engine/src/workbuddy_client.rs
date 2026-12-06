@@ -17,7 +17,8 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Mutex, OnceLock},
+    time::{Duration, UNIX_EPOCH},
 };
 use usage_engine::time::{iso_from_ms, now_ms};
 use zeroize::Zeroizing;
@@ -294,10 +295,49 @@ fn candidate_executables(env: &Environment) -> Vec<PathBuf> {
     filtered
 }
 
+struct CachedWorkbuddyKeys {
+    stamps: Vec<(PathBuf, u64, u128)>,
+    payloads: Vec<Zeroizing<String>>,
+}
+
+fn workbuddy_key_cache() -> &'static Mutex<Option<CachedWorkbuddyKeys>> {
+    static CACHE: OnceLock<Mutex<Option<CachedWorkbuddyKeys>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn executable_stamps(paths: &[PathBuf]) -> Vec<(PathBuf, u64, u128)> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let meta = fs::symlink_metadata(path).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            Some((path.clone(), meta.len(), mtime))
+        })
+        .collect()
+}
+
 fn read_at_rest_key_payloads(
     env: &Environment,
     canceled: &impl Fn() -> bool,
-) -> Result<Vec<Zeroizing<String>>, AccountError> {
+    force_refresh: bool,
+) -> Result<(Vec<Zeroizing<String>>, bool), AccountError> {
+    let candidates = candidate_executables(env);
+    let stamps = executable_stamps(&candidates);
+    if !force_refresh && !stamps.is_empty() {
+        if let Ok(guard) = workbuddy_key_cache().lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.stamps == stamps && !cached.payloads.is_empty() {
+                    return Ok((cached.payloads.clone(), true));
+                }
+            }
+        }
+    }
+
     let mut job_env = BTreeMap::<OsString, OsString>::new();
     for key in ["SystemRoot", "WINDIR", "TEMP", "TMP"] {
         if let Some(value) = std::env::var_os(key) {
@@ -319,7 +359,7 @@ fn read_at_rest_key_payloads(
     let cwd = PathBuf::from(&env.home);
     let args = [OsString::from("-e"), OsString::from(KEY_SOURCE)];
     let mut payloads = Vec::new();
-    for executable in candidate_executables(env) {
+    for executable in candidates {
         if canceled() {
             return Err(AccountError::Canceled);
         }
@@ -353,7 +393,13 @@ fn read_at_rest_key_payloads(
     if payloads.is_empty() {
         return Err(AccountError::ClientEncrypted);
     }
-    Ok(payloads)
+    if let Ok(mut guard) = workbuddy_key_cache().lock() {
+        *guard = Some(CachedWorkbuddyKeys {
+            stamps,
+            payloads: payloads.clone(),
+        });
+    }
+    Ok((payloads, false))
 }
 
 pub fn parse_info_and_credential(
@@ -470,7 +516,7 @@ pub fn read_secret(canceled: impl Fn() -> bool) -> Result<Secret, AccountError> 
         .collect();
     existing.sort_by(|a, b| b.0.cmp(&a.0));
     let mut last_error = AccountError::ClientCredentialMissing;
-    let mut payloads: Option<Vec<Zeroizing<String>>> = None;
+    let mut payloads: Option<(Vec<Zeroizing<String>>, bool)> = None;
     for (_, candidate) in existing {
         let bytes = match read_bounded(&candidate, MAX_INFO_BYTES) {
             Ok(Some(bytes)) => Zeroizing::new(bytes),
@@ -480,19 +526,41 @@ pub fn read_secret(canceled: impl Fn() -> bool) -> Result<Secret, AccountError> 
                 continue;
             }
         };
-        match parse_info_and_credential(
+        let mut used_cached_payloads = false;
+        let first_try = parse_info_and_credential(
             &bytes,
             &mut || {
-                if let Some(cached) = &payloads {
+                if let Some((cached, from_cache)) = &payloads {
+                    used_cached_payloads = *from_cache;
                     return Ok(cached.clone());
                 }
-                let loaded = read_at_rest_key_payloads(&env, &canceled)?;
-                payloads = Some(loaded.clone());
+                let (loaded, from_cache) = read_at_rest_key_payloads(&env, &canceled, false)?;
+                used_cached_payloads = from_cache;
+                payloads = Some((loaded.clone(), from_cache));
                 Ok(loaded)
             },
             now_ms(),
-        ) {
+        );
+        match first_try {
             Ok(secret) => return Ok(secret),
+            Err(AccountError::ClientEncrypted) if used_cached_payloads => {
+                if let Ok(mut guard) = workbuddy_key_cache().lock() {
+                    *guard = None;
+                }
+                payloads = None;
+                match parse_info_and_credential(
+                    &bytes,
+                    &mut || {
+                        let (loaded, _) = read_at_rest_key_payloads(&env, &canceled, true)?;
+                        payloads = Some((loaded.clone(), false));
+                        Ok(loaded)
+                    },
+                    now_ms(),
+                ) {
+                    Ok(secret) => return Ok(secret),
+                    Err(error) => last_error = error,
+                }
+            }
             Err(error) => last_error = error,
         }
     }

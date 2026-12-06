@@ -2,7 +2,7 @@
 // them beside the records with the same content and order.
 use serde_json::Value;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Parsed {
     pub records: Vec<Value>,
     pub warnings: Vec<String>,

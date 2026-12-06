@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::{OsStr, OsString},
     fmt,
     fs::{self, File, OpenOptions},
@@ -9,8 +9,10 @@ use std::{
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
     },
     path::{Component, Path, PathBuf, Prefix},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use windows::{
@@ -18,7 +20,8 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            CreateFileW, FileBasicInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_NORMAL,
+            FILE_BASIC_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         },
         System::{
             Console::{
@@ -76,6 +79,9 @@ impl fmt::Display for JobError {
 impl std::error::Error for JobError {}
 
 struct OwnedHandle(HANDLE);
+// SAFETY: Windows job, process, and pipe HANDLEs are process-wide kernel objects
+// (not thread-affine), and `OwnedHandle` enforces exclusive single ownership.
+unsafe impl Send for OwnedHandle {}
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         // SAFETY: Each guard receives one successful Win32 call's owned handle.
@@ -153,6 +159,32 @@ fn reject_links(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+type FingerprintKey = (String, u64, i64, i64);
+
+fn fingerprint_cache() -> &'static Mutex<HashMap<FingerprintKey, [u8; 32]>> {
+    static CACHE: OnceLock<Mutex<HashMap<FingerprintKey, [u8; 32]>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ntfs_basic_times(file: &File) -> Option<(i64, i64)> {
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: `file` is an open file handle and `info` matches `FileBasicInfo` layout and size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            (&mut info as *mut FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .is_ok();
+    if ok && info.ChangeTime != 0 {
+        Some((info.LastWriteTime, info.ChangeTime))
+    } else {
+        None
+    }
+}
+
 fn fingerprint(path: &Path) -> io::Result<(File, [u8; 32])> {
     reject_links(path)?;
     // Keep the verified image open without FILE_SHARE_WRITE/DELETE until the
@@ -169,6 +201,21 @@ fn fingerprint(path: &Path) -> io::Result<(File, [u8; 32])> {
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let cache_key = ntfs_basic_times(&file).map(|(last_write, change_time)| {
+        (
+            path.to_string_lossy().to_ascii_lowercase(),
+            meta.len(),
+            last_write,
+            change_time,
+        )
+    });
+    if let Some(ref key) = cache_key {
+        if let Ok(guard) = fingerprint_cache().lock() {
+            if let Some(digest) = guard.get(key) {
+                return Ok((file, *digest));
+            }
+        }
+    }
     let mut hash = Sha256::new();
     let mut bytes = [0; 64 * 1024];
     loop {
@@ -178,7 +225,16 @@ fn fingerprint(path: &Path) -> io::Result<(File, [u8; 32])> {
         }
         hash.update(&bytes[..count]);
     }
-    Ok((file, hash.finalize().into()))
+    let digest: [u8; 32] = hash.finalize().into();
+    if let Some(key) = cache_key {
+        if let Ok(mut guard) = fingerprint_cache().lock() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(key, digest);
+        }
+    }
+    Ok((file, digest))
 }
 
 pub struct StartOptions<'a> {

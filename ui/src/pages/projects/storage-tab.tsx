@@ -11,6 +11,8 @@ import {
   Banner,
   Button,
   CheckMark,
+  CodeBlock,
+  CopyButton,
   EmptyState,
   IconButton,
   Marquee,
@@ -133,6 +135,7 @@ export function StorageTab({
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [cacheGuideOpen, setCacheGuideOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [lastClean, setLastClean] = useState<StorageCleanResult | null>(null);
 
@@ -888,9 +891,14 @@ export function StorageTab({
               {/* Footer Metadata Strip: Read-only Local Shared Caches */}
               {activeStorage.sharedCaches.length > 0 ? (
                 <footer className="pj-storage-caches" aria-label="本机公共缓存只读监测">
-                  <span className="text-micro font-semibold text-muted-foreground">
-                    {"本机公共缓存 · 只读"}
-                  </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-micro font-semibold text-muted-foreground">
+                      {"本机公共缓存 · 只读"}
+                    </span>
+                    <Button variant="ghost" size="compact" onClick={() => setCacheGuideOpen(true)}>
+                      {"多 Worktree 共享编译缓存指引 (sccache)"}
+                    </Button>
+                  </div>
                   <div className="pj-storage-cache-strip">
                     {activeStorage.sharedCaches.map(cache => (
                       <div
@@ -980,6 +988,68 @@ export function StorageTab({
             </div>
           ))}
         </div>
+      </Sheet>
+
+      <Sheet
+        open={cacheGuideOpen}
+        onOpenChange={setCacheGuideOpen}
+        size="lg"
+        scrollable
+        title="多 Worktree 共享编译缓存配置指引 (sccache)"
+        description="多并行 Agent Worktree 同时编译 Rust/C++ 时容易重复占满磁盘与内存。下方为按需手动配置命令（Helm 不静默改写全局环境变量）。"
+      >
+        {(() => {
+          const sccache = activeStorage?.sharedCaches.find(c => c.id === "sccache") ?? null;
+          const cargoConfigSnippet = "[build]\nrustc-wrapper = \"sccache\"\njobs = 2\n";
+          const psSnippet = "$env:RUSTC_WRAPPER = \"sccache\"\n$env:SCCACHE_CACHE_SIZE = \"10G\"\n$env:CARGO_BUILD_JOBS = \"2\"";
+          const installCmd = "winget install Mozilla.sccache";
+          const copySnippet = async (text: string, label: string) => {
+            try {
+              if (window.usageBridge?.copyText) await window.usageBridge.copyText(text);
+              else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+              toast.show(`已复制：${label}`);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          return (
+            <div className="flex flex-col gap-3">
+              <Banner
+                tone={sccache?.status === "active" ? "info" : "warn"}
+                title={`本机 sccache 状态：${sccache ? CACHE_STATUS_TEXT[sccache.status] : "未检测到"}`}
+              >
+                {sccache
+                  ? `${sccache.hint}${sccache.path ? `（缓存路径：${sccache.path}）` : ""}`
+                  : "安装并启用 sccache 后，不同并行 Worktree 可直接复用编译产物缓存，大幅减少重复 target 目录体积与构建耗时。"}
+              </Banner>
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-micro font-semibold text-muted-foreground">{"1. 安装 sccache（Windows）"}</span>
+                  <CopyButton size="compact" label="复制安装命令" onCopy={() => copySnippet(installCmd, "安装命令")} />
+                </div>
+                <CodeBlock text={installCmd} aria-label="安装 sccache 命令" />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-micro font-semibold text-muted-foreground">{"2. 项目级 .cargo/config.toml 推荐配置"}</span>
+                  <CopyButton size="compact" label="复制配置" onCopy={() => copySnippet(cargoConfigSnippet, ".cargo/config.toml")} />
+                </div>
+                <CodeBlock text={cargoConfigSnippet} aria-label="Cargo sccache 配置片段" />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-micro font-semibold text-muted-foreground">{"3. 临时 PowerShell 会话环境变量"}</span>
+                  <CopyButton size="compact" label="复制环境变量" onCopy={() => copySnippet(psSnippet, "PowerShell 环境变量")} />
+                </div>
+                <CodeBlock text={psSnippet} aria-label="PowerShell sccache 环境变量" />
+              </div>
+            </div>
+          );
+        })()}
       </Sheet>
     </div>
   );

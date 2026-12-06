@@ -241,6 +241,7 @@ test('React UI (ui/src) has zero circular imports', () => {
 test('Rust workspace crates have zero intra-crate circular module dependencies', () => {
   const dirs = [
     'crates/project-workspace/src',
+    'crates/helm-governance/src',
     'crates/usage-engine/src',
     'crates/quota-engine/src',
     'src-tauri/src',
@@ -274,6 +275,7 @@ test('workspace versions and lint inheritance stay single-sourced across JS, Rus
 
   for (const member of [
     'crates/project-workspace/Cargo.toml',
+    'crates/helm-governance/Cargo.toml',
     'crates/usage-engine/Cargo.toml',
     'crates/quota-engine/Cargo.toml',
     'src-tauri/Cargo.toml',
@@ -345,7 +347,7 @@ test('protocol defaults and provider catalog stay single-sourced with zero hardc
   );
 
   const hardcodedUa = [];
-  for (const dir of ['src', 'crates/project-workspace/src', 'crates/usage-engine/src', 'crates/quota-engine/src', 'src-tauri/src']) {
+  for (const dir of ['src', 'crates/project-workspace/src', 'crates/helm-governance/src', 'crates/usage-engine/src', 'crates/quota-engine/src', 'src-tauri/src']) {
     for (const file of walkFiles(path.join(ROOT, dir), f => /\.(js|rs)$/.test(f))) {
       const text = fs.readFileSync(file, 'utf8');
       if (text.includes('AgentUsage-Quota/1')) {
@@ -362,7 +364,7 @@ test('protocol defaults and provider catalog stay single-sourced with zero hardc
 
 test('Rust production code caches static Regex::new calls via LazyLock or OnceLock', () => {
   const uncached = [];
-  for (const dir of ['crates/project-workspace/src', 'crates/usage-engine/src', 'crates/quota-engine/src', 'src-tauri/src']) {
+  for (const dir of ['crates/project-workspace/src', 'crates/helm-governance/src', 'crates/usage-engine/src', 'crates/quota-engine/src', 'src-tauri/src']) {
     for (const file of walkFiles(path.join(ROOT, dir), f => f.endsWith('.rs'))) {
       const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
       lines.forEach((line, idx) => {
@@ -553,6 +555,15 @@ test('Electron preload IPC channels match src/quota handlers and Tauri-only brid
       'githubBridge.repoOverview',
       'githubBridge.searchRepos',
       'projectBridge.cloneGithub',
+      'projectBridge.governanceCancel',
+      'projectBridge.governanceClearContract',
+      'projectBridge.governanceInitReview',
+      'projectBridge.governanceRun',
+      'projectBridge.governanceSaveBudget',
+      'projectBridge.governanceSaveContract',
+      'projectBridge.governanceSavePolicy',
+      'projectBridge.governanceState',
+      'projectBridge.governanceSyncHooks',
       'projectBridge.openWith',
       'projectBridge.openWithApps',
       'projectBridge.readFile',

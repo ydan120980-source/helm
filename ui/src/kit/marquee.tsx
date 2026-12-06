@@ -48,7 +48,11 @@ export function Marquee({ text, children, title, className }: { text: string; ch
     return observeMarquee(box, inner, (overflow, width) => { measuredWidth.current = width; setOverflow(overflow); });
   }, []);
   useEffect(() => {
-    if (!sliding) { const back = animate(x, 0, spring.moderate); return () => back.stop(); }
+    if (!sliding) {
+      if (x.get() === 0) return;
+      const back = animate(x, 0, spring.moderate);
+      return () => back.stop();
+    }
     const distance = measuredWidth.current + marquee.gap;
     const run = animate(x, [0, -distance], { duration: distance / marquee.pixelsPerSecond, ease: "linear", repeat: Infinity, delay: marquee.pause });
     return () => run.stop();

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { IconBrandGithub, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconTag } from "@tabler/icons-react";
 import { Banner, Button, EmptyState, Form, Marquee, Markdown, SearchField, Segmented, Select, Sheet, SplitPane, Switch, TextArea, TextField, toast } from "@ui/kit";
-import { getProjectBridge, projectErrorMessage, type GitState, type GithubProjectState, type ProjectEntry } from "@ui/data";
+import { getProjectBridge, projectErrorMessage, type GitState, type GithubProjectState, type ProjectEntry, type ProjectGovernanceState } from "@ui/data";
 import { githubActions, useGithub, type GithubRepoOverview } from "@ui/data/github-host";
 import { GithubExploreTab } from "./github-explore";
+import { GovernancePrEvidenceBanner } from "./governance-panels";
 
 type GithubSubTab = "prs" | "issues" | "commits" | "repos" | "explore";
 
@@ -17,10 +18,12 @@ const formatWhen = (value: string | null) => {
 export function GithubTab({
   project,
   git,
+  governance = null,
   onJumpCommit,
 }: {
   project: ProjectEntry | null;
   git: GitState | null;
+  governance?: ProjectGovernanceState | null;
   onJumpCommit: (sha: string) => void;
 }) {
   const bridge = getProjectBridge();
@@ -851,6 +854,14 @@ export function GithubTab({
         size="lg"
       >
         <Form onSubmit={() => void handleCreatePr()} aria-label="创建 Pull Request">
+          <GovernancePrEvidenceBanner
+            state={governance}
+            headBranch={prHead || localBranches[0] || null}
+            onInsertSummary={md => {
+              setPrBody(prev => (prev.trim() ? `${prev.trim()}\n\n${md}` : md));
+              toast.show("已将本地治理证据摘要写入 PR 说明");
+            }}
+          />
           <div className="grid gap-3 sm:grid-cols-2">
             {localBranches.length ? (
               <Select

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCheck, IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
 import { Banner, Button, CodeBlock, Collapse, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SidePanel, SideRow, SplitPane, StackBar, SubTabs, TabPanel, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
-import { getProjectBridge, projectErrorMessage, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectOverview, type ProjectStackItem } from "@ui/data";
+import { getProjectBridge, projectErrorMessage, useViewActive, type GateTier, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectGovernanceState, type ProjectOverview, type ProjectStackItem } from "@ui/data";
+import { GovernanceContractCard, GovernanceDoctorSection, GovernanceGatePanel } from "./governance-panels";
+
+const DOC_CACHE_TTL_MS = 15_000;
 
 type OverviewSubTab = "docs" | "stack" | "plans";
 
@@ -85,7 +88,7 @@ function TreeItem({
         actions={!isDir ? <OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + node.name} onOpen={appId => onOpenFileWith(appId, node.path)} /> : undefined}
         title={node.path}
       >
-        <Marquee text={node.name} />
+        <span className="block truncate">{node.name}</span>
       </SideRow>
       <Collapse open={Boolean(isDir && isOpen && node.children?.length)} id={"pj-tree-" + node.path}>
         {node.children?.map(child => (
@@ -109,6 +112,15 @@ export function OverviewTab({
   overview,
   loading,
   error,
+  worktreeId = null,
+  governance = null,
+  governanceLoading = false,
+  governanceRunning = false,
+  focusSubTabSignal = null,
+  onRunGovernance,
+  onCancelGovernance,
+  onRefreshGovernance,
+  onGovernanceStateChange,
   onRefresh,
   onOpenGit,
 }: {
@@ -116,9 +128,19 @@ export function OverviewTab({
   overview: ProjectOverview | null;
   loading: boolean;
   error: string;
+  worktreeId?: string | null;
+  governance?: ProjectGovernanceState | null;
+  governanceLoading?: boolean;
+  governanceRunning?: boolean;
+  focusSubTabSignal?: { tab: OverviewSubTab; seq: number } | null;
+  onRunGovernance?: (tier: GateTier) => void;
+  onCancelGovernance?: () => void;
+  onRefreshGovernance?: () => void;
+  onGovernanceStateChange?: (next: ProjectGovernanceState) => void;
   onRefresh: () => void;
   onOpenGit: () => void;
 }) {
+  const active = useViewActive("projects");
   const bridge = getProjectBridge();
   const [subTab, setSubTab] = useState<OverviewSubTab>("docs");
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(["src", "ui", "crates"]));
@@ -134,6 +156,8 @@ export function OverviewTab({
   const [tocOpen, setTocOpen] = useState(false);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const docScrollRef = useRef<HTMLDivElement>(null);
+  const docCacheRef = useRef(new Map<string, { doc: ProjectDocContent; at: number }>());
+  const [docReloadTick, setDocReloadTick] = useState(0);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<ProjectDocContent | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -153,6 +177,12 @@ export function OverviewTab({
   }, [project.id]);
 
   useEffect(() => {
+    if (focusSubTabSignal) {
+      setSubTab(focusSubTabSignal.tab);
+    }
+  }, [focusSubTabSignal]);
+
+  useEffect(() => {
     if (!overview?.docs?.length) return;
     if (selectedDocPath && overview.docs.some(d => d.path === selectedDocPath)) return;
     const preferred =
@@ -163,22 +193,47 @@ export function OverviewTab({
   }, [overview, selectedDocPath]);
 
   useEffect(() => {
-    if (!bridge || !selectedDocPath) return;
+    if (!active || !bridge || !selectedDocPath) return;
+    const cacheKey = `${project.id}:${selectedDocPath}`;
+    const cached = docCacheRef.current.get(cacheKey);
+    const now = Date.now();
+    if (cached) {
+      setDocContent(cached.doc);
+      setDocLoading(false);
+      setDocError("");
+      if (now - cached.at < DOC_CACHE_TTL_MS) {
+        return;
+      }
+    }
     let cancelled = false;
-    setDocLoading(true);
-    setDocError("");
+    if (!cached) {
+      setDocLoading(true);
+      setDocError("");
+    }
     void bridge.readDoc(project.id, selectedDocPath).then(reply => {
       if (cancelled) return;
       setDocLoading(false);
       if (reply.ok) {
-        setDocContent(reply.doc);
-      } else {
+        docCacheRef.current.set(cacheKey, { doc: reply.doc, at: Date.now() });
+        if (docCacheRef.current.size > 40) {
+          const oldest = docCacheRef.current.keys().next().value;
+          if (oldest !== undefined) docCacheRef.current.delete(oldest);
+        }
+        if (
+          !cached ||
+          reply.doc.content !== cached.doc.content ||
+          reply.doc.sizeBytes !== cached.doc.sizeBytes ||
+          reply.doc.truncated !== cached.doc.truncated
+        ) {
+          setDocContent(reply.doc);
+        }
+      } else if (!cached) {
         setDocContent(null);
         setDocError(projectErrorMessage(reply.error));
       }
     });
     return () => { cancelled = true; };
-  }, [bridge, project.id, selectedDocPath]);
+  }, [active, bridge, project.id, selectedDocPath, docReloadTick]);
 
   const groupedStack = useMemo(() => {
     if (!overview) return [];
@@ -220,17 +275,17 @@ export function OverviewTab({
     setSubTab("docs");
   };
 
-  const openFileWith = useCallback(async (appId: string, relPath: string) => {
+  const openFileWith = useCallback(async (appId: string, relPath: string, line?: number | null) => {
     if (!bridge?.openWith) {
       if (appId === "explorer") void bridge?.openFolder(project.id);
       else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
       return;
     }
-    const reply = await bridge.openWith(project.id, appId, { relPath });
+    const reply = await bridge.openWith(project.id, appId, { relPath, worktreeId, line: line ?? null });
     if (!reply.ok) {
       toast.show(projectErrorMessage(reply.error, "无法使用该方式打开文件"), { tone: "warn" });
     }
-  }, [bridge, project.id]);
+  }, [bridge, project.id, worktreeId]);
 
   const openTreeFile = useCallback((relPath: string) => {
     if (/\.(md|mdx|txt)$/i.test(relPath)) {
@@ -433,7 +488,20 @@ export function OverviewTab({
                 {project.branch ? `Git · ${project.branch}` : "Git 树"}
               </Button>
             ) : null}
-            <Button variant="secondary" size="compact" leadingIcon={IconRefresh} loading={loading} onClick={onRefresh}>
+            <Button
+              variant="secondary"
+              size="compact"
+              leadingIcon={IconRefresh}
+              loading={loading}
+              onClick={() => {
+                const prefix = `${project.id}:`;
+                for (const key of [...docCacheRef.current.keys()]) {
+                  if (key.startsWith(prefix)) docCacheRef.current.delete(key);
+                }
+                setDocReloadTick(v => v + 1);
+                onRefresh();
+              }}
+            >
               {"重新扫描"}
             </Button>
           </div>
@@ -511,7 +579,7 @@ export function OverviewTab({
                             tail={DOC_CATEGORY_LABELS[doc.category]}
                             title={doc.path}
                           >
-                            <Marquee text={doc.path} />
+                            <span className="block truncate">{doc.path}</span>
                           </SideRow>
                         ))}
                       </div>
@@ -616,7 +684,7 @@ export function OverviewTab({
                               onClick={() => jumpHeading(h.id)}
                               title={h.text}
                             >
-                              <Marquee text={h.text} />
+                              <span className="block truncate">{h.text}</span>
                             </SideRow>
                           ))}
                         </div>
@@ -676,6 +744,21 @@ export function OverviewTab({
                   ) : (
                     <EmptyState message="未识别到已知 package.json / Cargo.toml 依赖。" />
                   )}
+                  <GovernanceDoctorSection
+                    project={project}
+                    worktreeId={worktreeId}
+                    state={governance}
+                    loading={governanceLoading}
+                    onStateChange={next => {
+                      onGovernanceStateChange?.(next);
+                      onRefresh();
+                    }}
+                    onOpenDoc={docPath => {
+                      onRefresh();
+                      openMarkdownDoc(docPath);
+                    }}
+                    onRefresh={() => onRefreshGovernance?.()}
+                  />
                 </div>
               </div>
             }
@@ -722,6 +805,12 @@ export function OverviewTab({
                   <span className="text-micro text-muted-foreground tabular-nums">{overview.plans.length + " 篇"}</span>
                 </div>
                 <div className="pj-pane-scroll p-2">
+                  <GovernanceContractCard
+                    project={project}
+                    worktreeId={worktreeId}
+                    state={governance}
+                    onStateChange={next => onGovernanceStateChange?.(next)}
+                  />
                   {overview.plans.length ? (
                     <div className="flex flex-col gap-0.5">
                       {overview.plans.slice(0, 60).map(plan => (
@@ -734,7 +823,7 @@ export function OverviewTab({
                           actions={<OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + plan.name} onOpen={appId => openFileWith(appId, plan.path)} />}
                           title={plan.path}
                         >
-                          <Marquee text={plan.path} />
+                          <span className="block truncate">{plan.path}</span>
                         </SideRow>
                       ))}
                     </div>
@@ -751,6 +840,14 @@ export function OverviewTab({
                   <span className="text-micro text-muted-foreground tabular-nums">{overview.tests.length + " 个脚本入口"}</span>
                 </div>
                 <div className="pj-pane-scroll flex flex-col gap-3 p-3">
+                  <GovernanceGatePanel
+                    state={governance}
+                    loading={governanceLoading}
+                    running={governanceRunning}
+                    onRun={tier => onRunGovernance?.(tier)}
+                    onCancel={() => onCancelGovernance?.()}
+                    onOpenFile={(appId, relPath, line) => void openFileWith(appId, relPath, line)}
+                  />
                   {overview.tests.length ? (
                     <div className="flex flex-col gap-1.5">
                       {overview.tests.map(suite => (
@@ -762,8 +859,8 @@ export function OverviewTab({
                             </span>
                             <span className="pj-pill pj-pill-neutral shrink-0">{suite.runner}</span>
                           </div>
-                          <code className="block min-w-0 font-mono text-micro text-muted-foreground" title={suite.command}>
-                            <Marquee text={suite.command} />
+                          <code className="block min-w-0 truncate font-mono text-micro text-muted-foreground" title={suite.command}>
+                            {suite.command}
                           </code>
                         </div>
                       ))}
@@ -783,11 +880,11 @@ export function OverviewTab({
                           selected={selectedDocPath === res.path}
                           onClick={() => openMarkdownDoc(res.path)}
                           lead={<FileMark path={res.path} size={14} />}
-                          below={<Marquee text={res.path} className="font-mono text-micro text-muted-foreground" />}
+                          below={<span className="block truncate font-mono text-micro text-muted-foreground">{res.path}</span>}
                           actions={<OpenWithMenu iconOnly targetKind="file" title={"打开方式：" + res.name} onOpen={appId => openFileWith(appId, res.path)} />}
                           title={res.path}
                         >
-                          <Marquee text={res.name} />
+                          <span className="block truncate">{res.name}</span>
                         </SideRow>
                       ))}
                     </div>

@@ -18,7 +18,11 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Duration,
 };
 use tokio::sync::{watch, Notify};
 use usage_engine::time::{iso_from_ms, now_ms};
@@ -130,10 +134,14 @@ struct Inner {
     sequence: u64,
     outstanding: usize,
     closed: bool,
+    dirty_gen: u64,
+    persisted_gen: u64,
 }
 
 pub struct AccountService {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    persist_lock: Arc<Mutex<()>>,
+    flush_scheduled: Arc<AtomicBool>,
     scheduler: RefreshScheduler,
     drained: Notify,
 }
@@ -166,6 +174,7 @@ pub struct ReadAccount {
     pub adapter: String,
     pub secret: Arc<Secret>,
     pub cancellation: watch::Receiver<bool>,
+    pub is_refresh: bool,
 }
 
 
@@ -209,7 +218,7 @@ impl AccountService {
             }
         }
         Ok(Self {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 cache,
                 credentials,
                 restore_failures,
@@ -219,7 +228,11 @@ impl AccountService {
                 sequence: 0,
                 outstanding: 0,
                 closed: false,
-            }),
+                dirty_gen: 0,
+                persisted_gen: 0,
+            })),
+            persist_lock: Arc::new(Mutex::new(())),
+            flush_scheduled: Arc::new(AtomicBool::new(false)),
             scheduler: RefreshScheduler::new(Limits::default())
                 .map_err(|_| AccountError::Unavailable)?,
             drained: Notify::new(),
@@ -228,6 +241,78 @@ impl AccountService {
 
     fn state(&self) -> Result<MutexGuard<'_, Inner>, AccountError> {
         self.inner.lock().map_err(|_| AccountError::Unavailable)
+    }
+
+    fn persist_guard(&self) -> Result<MutexGuard<'_, ()>, AccountError> {
+        self.persist_lock
+            .lock()
+            .map_err(|_| AccountError::Unavailable)
+    }
+
+    /// Flush any pending debounced refresh updates to disk without holding `inner` during I/O.
+    pub fn flush_now(&self) -> Result<(), AccountError> {
+        flush_inner(&self.inner, &self.persist_lock)
+    }
+
+    fn schedule_flush(&self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if self
+                .flush_scheduled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            let inner = Arc::clone(&self.inner);
+            let persist_lock = Arc::clone(&self.persist_lock);
+            let scheduled = Arc::clone(&self.flush_scheduled);
+            handle.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                scheduled.store(false, Ordering::Release);
+                let _ = tokio::task::spawn_blocking(move || flush_inner(&inner, &persist_lock)).await;
+            });
+        } else {
+            let _ = self.flush_now();
+        }
+    }
+
+    pub fn count_by_adapter(&self, adapter: &str) -> usize {
+        self.inner
+            .lock()
+            .map(|state| {
+                state
+                    .cache
+                    .accounts
+                    .iter()
+                    .filter(|account| account.adapter.as_deref() == Some(adapter))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn account_delta_view(&self, id: &str, now: i64) -> Result<Option<Value>, AccountError> {
+        let state = self.state()?;
+        let Some(account) = state.cache.accounts.iter().find(|row| row.id == id) else {
+            return Ok(None);
+        };
+        if account.adapter.is_some() {
+            Ok(Some(json!({
+                "delta": true,
+                "kind": "provider",
+                "account": provider_row(&state, account, now),
+                "operationBusy": !state.jobs.is_empty(),
+            })))
+        } else {
+            let v2 = codex_row(&state, account, true, now);
+            let v1 = codex_row(&state, account, false, now);
+            Ok(Some(json!({
+                "delta": true,
+                "kind": "codex",
+                "account": v2,
+                "legacyAccount": v1,
+                "operationBusy": !state.jobs.is_empty(),
+            })))
+        }
     }
 
     pub fn import(&self, source: &Path, now: i64) -> Result<ImportReport, AccountError> {
@@ -282,6 +367,7 @@ impl AccountService {
             }
             prepared.push((account, credential));
         }
+        let _persist = self.persist_guard()?;
         let mut state = self.state()?;
         if state.closed {
             return Err(AccountError::Canceled);
@@ -318,7 +404,7 @@ impl AccountService {
         if report.imported == 0 {
             return Ok(report);
         }
-        if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save(&state)) {
+        if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save_sync(&mut state)) {
             state.cache.accounts.truncate(first);
             return Err(error.into());
         }
@@ -327,12 +413,15 @@ impl AccountService {
     }
 
     pub fn set_experimental(&self, enabled: bool) -> Result<(), AccountError> {
+        let _persist = self.persist_guard()?;
         let mut state = self.state()?;
         if state.closed {
             return Err(AccountError::Canceled);
         }
         state.cache.save(&state.cache.accounts, enabled)?;
         state.cache.experimental_enabled = enabled;
+        state.dirty_gen = state.dirty_gen.saturating_add(1);
+        state.persisted_gen = state.dirty_gen;
         Ok(())
     }
 
@@ -369,12 +458,13 @@ impl AccountService {
             return Err(AccountError::Action);
         }
         let account = new_provider_account(&request.adapter, &request.alias, route)?;
+        let _persist = self.persist_guard()?;
         let mut state = self.state()?;
         if state.closed {
             return Err(AccountError::Canceled);
         }
         state.cache.accounts.push(account);
-        if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save(&state)) {
+        if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save_sync(&mut state)) {
             state.cache.accounts.pop();
             return Err(error.into());
         }
@@ -382,46 +472,61 @@ impl AccountService {
     }
 
     pub fn refresh_passive(&self, root: &Path, id: &str) -> Result<bool, AccountError> {
-        let mut state = self.state()?;
-        if state.closed {
-            return Err(AccountError::Canceled);
-        }
-        let index = index(&state, id)?;
-        let account = &state.cache.accounts[index];
-        if !matches!(
-            account.adapter.as_deref(),
-            Some("claude-statusline" | "antigravity-statusline")
-        ) {
-            return Err(AccountError::Action);
-        }
-        let Some(quota) = crate::provider_passive::observation(root, id, &account.provider)
+        let (provider, existing_quota) = {
+            let state = self.state()?;
+            if state.closed {
+                return Err(AccountError::Canceled);
+            }
+            let index = index(&state, id)?;
+            let account = &state.cache.accounts[index];
+            if !matches!(
+                account.adapter.as_deref(),
+                Some("claude-statusline" | "antigravity-statusline")
+            ) {
+                return Err(AccountError::Action);
+            }
+            (account.provider.clone(), account.quota.clone())
+        };
+        let Some(quota) = crate::provider_passive::observation(root, id, &provider)
             .map_err(|_| AccountError::Response)?
         else {
             return Ok(false);
         };
-        if account.quota.as_ref() == Some(&quota) {
+        if existing_quota.as_ref() == Some(&quota) {
             return Ok(false);
         }
         let fetched = date_millis(&quota["fetchedAt"]).ok_or(AccountError::Response)?;
-        if fetched > now_ms().saturating_add(60_000)
-            || account
-                .quota
-                .as_ref()
-                .and_then(|previous| date_millis(&previous["fetchedAt"]))
-                .is_some_and(|previous| previous >= fetched)
         {
-            return Err(AccountError::Response);
+            let mut state = self.state()?;
+            if state.closed {
+                return Err(AccountError::Canceled);
+            }
+            if !state.cache.writable() {
+                return Err(CacheError::Invalid.into());
+            }
+            let index = index(&state, id)?;
+            let account = &state.cache.accounts[index];
+            if account.quota.as_ref() == Some(&quota) {
+                return Ok(false);
+            }
+            if fetched > now_ms().saturating_add(60_000)
+                || account
+                    .quota
+                    .as_ref()
+                    .and_then(|previous| date_millis(&previous["fetchedAt"]))
+                    .is_some_and(|previous| previous >= fetched)
+            {
+                return Err(AccountError::Response);
+            }
+            let mut updated = account.clone();
+            updated.last_attempt = Some(iso_from_ms(fetched));
+            updated.quota = Some(quota);
+            updated.error_code = None;
+            state.cache.accounts[index] = updated;
+            state.dirty_gen = state.dirty_gen.saturating_add(1);
+            state.ready.insert(id.to_owned());
         }
-        let mut updated = account.clone();
-        updated.last_attempt = Some(iso_from_ms(fetched));
-        updated.quota = Some(quota);
-        updated.error_code = None;
-        let old = std::mem::replace(&mut state.cache.accounts[index], updated);
-        if let Err(error) = save(&state) {
-            state.cache.accounts[index] = old;
-            return Err(error.into());
-        }
-        state.ready.insert(id.to_owned());
+        self.schedule_flush();
         Ok(true)
     }
 
@@ -685,6 +790,7 @@ impl AccountService {
             adapter: adapter.clone(),
             secret: Arc::clone(&secret),
             cancellation: cancellation.clone(),
+            is_refresh: mode == Mode::Refresh,
         };
         let outcome = if native_cli {
             // The local CLI consumes the same cancellation signal and owns a Job.
@@ -718,8 +824,15 @@ impl AccountService {
                 if remember
                     && (rotated || mode != Mode::Refresh || account.sealed_credential.is_none())
                 {
-                    account.sealed_credential =
-                        Some(provider_vault::seal(&account.id, &adapter, &secret)?);
+                    let seal_id = account.id.clone();
+                    let seal_adapter = adapter.clone();
+                    let seal_secret = Arc::clone(&secret);
+                    let sealed = tokio::task::spawn_blocking(move || {
+                        provider_vault::seal(&seal_id, &seal_adapter, &seal_secret)
+                    })
+                    .await
+                    .map_err(|_| AccountError::Unavailable)??;
+                    account.sealed_credential = Some(sealed);
                 } else if !remember {
                     account.sealed_credential = None;
                 }
@@ -753,46 +866,78 @@ impl AccountService {
         if rejected {
             account.sealed_credential = None;
         }
-        let mut state = self.state()?;
-        if !live(&state, &ticket) {
-            return Err(AccountError::Canceled);
-        }
-        if mode == Mode::Connect {
-            state.cache.accounts.push(account);
-            if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save(&state)) {
-                state.cache.accounts.pop();
-                return Err(error.into());
+        let mut defer_flush = false;
+        if mode == Mode::Refresh && !rotated && !rejected {
+            let mut state = self.state()?;
+            if !live(&state, &ticket) {
+                return Err(AccountError::Canceled);
             }
-        } else {
+            if !state.cache.writable() {
+                return Err(CacheError::Invalid.into());
+            }
             let index = index(&state, &ticket.id)?;
-            let before = std::mem::replace(&mut state.cache.accounts[index], account);
-            if let Err(error) = save(&state) {
-                state.cache.accounts[index] = before;
-                return Err(error.into());
+            state.cache.accounts[index] = account;
+            state.dirty_gen = state.dirty_gen.saturating_add(1);
+            if success {
+                state.ready.insert(ticket.id.clone());
+                state.identities.observe(
+                    &ticket.id,
+                    &adapter,
+                    secret.credential.as_str(),
+                    evidence.as_ref().unwrap_or(&secret.context),
+                );
+            } else {
+                state.ready.remove(&ticket.id);
+            }
+            defer_flush = true;
+        } else {
+            let _persist = self.persist_guard()?;
+            let mut state = self.state()?;
+            if !live(&state, &ticket) {
+                return Err(AccountError::Canceled);
+            }
+            if mode == Mode::Connect {
+                state.cache.accounts.push(account);
+                if let Err(error) =
+                    check_accounts(&state.cache.accounts).and_then(|_| save_sync(&mut state))
+                {
+                    state.cache.accounts.pop();
+                    return Err(error.into());
+                }
+            } else {
+                let index = index(&state, &ticket.id)?;
+                let before = std::mem::replace(&mut state.cache.accounts[index], account);
+                if let Err(error) = save_sync(&mut state) {
+                    state.cache.accounts[index] = before;
+                    return Err(error.into());
+                }
+            }
+            if rejected || mode == Mode::Replace {
+                invalidate(&mut state, &ticket.id);
+            }
+            if !rejected && (mode != Mode::Refresh || rotated) {
+                state.credentials.insert(
+                    ticket.id.clone(),
+                    LiveCredential {
+                        secret: Arc::clone(&secret),
+                        remember,
+                    },
+                );
+            }
+            if success {
+                state.ready.insert(ticket.id.clone());
+                state.identities.observe(
+                    &ticket.id,
+                    &adapter,
+                    secret.credential.as_str(),
+                    evidence.as_ref().unwrap_or(&secret.context),
+                );
+            } else {
+                state.ready.remove(&ticket.id);
             }
         }
-        if rejected || mode == Mode::Replace {
-            invalidate(&mut state, &ticket.id);
-        }
-        if !rejected && (mode != Mode::Refresh || rotated) {
-            state.credentials.insert(
-                ticket.id.clone(),
-                LiveCredential {
-                    secret: Arc::clone(&secret),
-                    remember,
-                },
-            );
-        }
-        if success {
-            state.ready.insert(ticket.id.clone());
-            state.identities.observe(
-                &ticket.id,
-                &adapter,
-                secret.credential.as_str(),
-                evidence.as_ref().unwrap_or(&secret.context),
-            );
-        } else {
-            state.ready.remove(&ticket.id);
+        if defer_flush {
+            self.schedule_flush();
         }
         Ok(if success {
             RefreshOutcome::Published
@@ -837,13 +982,14 @@ impl AccountService {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), AccountError> {
+        let _persist = self.persist_guard()?;
         let mut state = self.state()?;
         if state.closed {
             return Err(AccountError::Canceled);
         }
         let index = index(&state, id)?;
         let account = state.cache.accounts.remove(index);
-        if let Err(error) = save(&state) {
+        if let Err(error) = save_sync(&mut state) {
             state.cache.accounts.insert(index, account);
             return Err(error.into());
         }
@@ -953,35 +1099,38 @@ impl AccountService {
     }
 
     pub fn record_codex_failure(&self, id: &str, code: &str, at: i64) -> Result<(), AccountError> {
-        let mut state = self.state()?;
-        if state.closed {
-            return Err(AccountError::Canceled);
+        {
+            let mut state = self.state()?;
+            if state.closed {
+                return Err(AccountError::Canceled);
+            }
+            if !state.cache.writable() {
+                return Err(CacheError::Invalid.into());
+            }
+            let index = index(&state, id)?;
+            let row = &state.cache.accounts[index];
+            if row.adapter.is_some() {
+                return Err(AccountError::NotFound);
+            }
+            let code = if crate::account_cache::safe_code(code) {
+                code
+            } else {
+                "CODEX_REQUEST_FAILED"
+            };
+            let mut failed = row.clone();
+            failed.error_code = Some(code.to_owned());
+            failed.last_attempt = Some(iso_from_ms(at));
+            let delay = if code == "RATE_LIMITED" {
+                900_000
+            } else {
+                60_000
+            };
+            failed.next_refresh_at = Some(iso_from_ms(at.saturating_add(delay)));
+            state.cache.accounts[index] = failed;
+            state.dirty_gen = state.dirty_gen.saturating_add(1);
+            state.ready.remove(id);
         }
-        let index = index(&state, id)?;
-        let row = &state.cache.accounts[index];
-        if row.adapter.is_some() {
-            return Err(AccountError::NotFound);
-        }
-        let code = if crate::account_cache::safe_code(code) {
-            code
-        } else {
-            "CODEX_REQUEST_FAILED"
-        };
-        let mut failed = row.clone();
-        failed.error_code = Some(code.to_owned());
-        failed.last_attempt = Some(iso_from_ms(at));
-        let delay = if code == "RATE_LIMITED" {
-            900_000
-        } else {
-            60_000
-        };
-        failed.next_refresh_at = Some(iso_from_ms(at.saturating_add(delay)));
-        let before = std::mem::replace(&mut state.cache.accounts[index], failed);
-        if let Err(error) = save(&state) {
-            state.cache.accounts[index] = before;
-            return Err(error.into());
-        }
-        state.ready.remove(id);
+        self.schedule_flush();
         Ok(())
     }
 
@@ -1009,32 +1158,65 @@ impl AccountService {
         alias: Option<&str>,
         quota: Value,
     ) -> Result<(), AccountError> {
+        if quota["provider"] != "codex" {
+            return Err(AccountError::Response);
+        }
+        if alias.is_none() {
+            {
+                let mut state = self.state()?;
+                if state.closed {
+                    return Err(AccountError::Canceled);
+                }
+                if !state.cache.writable() {
+                    return Err(CacheError::Invalid.into());
+                }
+                let idx = index(&state, id)?;
+                if state.cache.accounts[idx].adapter.is_some() {
+                    return Err(AccountError::Action);
+                }
+                let resolved_alias = {
+                    let current = state.cache.accounts[idx].alias.as_str();
+                    if !current.is_empty() && valid_alias(current, 48) {
+                        current.to_owned()
+                    } else {
+                        "Codex 账号".to_owned()
+                    }
+                };
+                let row = StoredAccount {
+                    id: id.to_owned(),
+                    adapter: None,
+                    provider: "codex".to_owned(),
+                    alias: resolved_alias,
+                    plan: quota["entitlement"]["plan"].as_str().map(str::to_owned),
+                    last_attempt: quota["fetchedAt"].as_str().map(str::to_owned),
+                    quota: Some(quota),
+                    error_code: None,
+                    next_refresh_at: None,
+                    sealed_credential: None,
+                };
+                state.cache.accounts[idx] = row;
+                state.dirty_gen = state.dirty_gen.saturating_add(1);
+                state.ready.insert(id.to_owned());
+            }
+            self.schedule_flush();
+            return Ok(());
+        }
+        let _persist = self.persist_guard()?;
         let mut state = self.state()?;
         if state.closed {
             return Err(AccountError::Canceled);
         }
-        if quota["provider"] != "codex" {
-            return Err(AccountError::Response);
-        }
-        let existing = if alias.is_none() {
-            Some(index(&state, id)?)
-        } else {
-            None
-        };
-        let alias = alias
-            .or_else(|| existing.map(|index| state.cache.accounts[index].alias.as_str()))
+        let resolved_alias = alias
             .filter(|alias| !alias.is_empty() && valid_alias(alias, 48))
             .unwrap_or("Codex 账号");
-        if existing.is_some_and(|index| state.cache.accounts[index].adapter.is_some())
-            || existing.is_none() && state.cache.accounts.iter().any(|row| row.id == id)
-        {
+        if state.cache.accounts.iter().any(|row| row.id == id) {
             return Err(AccountError::Action);
         }
         let row = StoredAccount {
             id: id.to_owned(),
             adapter: None,
             provider: "codex".to_owned(),
-            alias: alias.to_owned(),
+            alias: resolved_alias.to_owned(),
             plan: quota["entitlement"]["plan"].as_str().map(str::to_owned),
             last_attempt: quota["fetchedAt"].as_str().map(str::to_owned),
             quota: Some(quota),
@@ -1042,18 +1224,11 @@ impl AccountService {
             next_refresh_at: None,
             sealed_credential: None,
         };
-        if let Some(index) = existing {
-            let old = std::mem::replace(&mut state.cache.accounts[index], row);
-            if let Err(error) = save(&state) {
-                state.cache.accounts[index] = old;
-                return Err(error.into());
-            }
-        } else {
-            state.cache.accounts.push(row);
-            if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save(&state)) {
-                state.cache.accounts.pop();
-                return Err(error.into());
-            }
+        state.cache.accounts.push(row);
+        if let Err(error) = check_accounts(&state.cache.accounts).and_then(|_| save_sync(&mut state))
+        {
+            state.cache.accounts.pop();
+            return Err(error.into());
         }
         state.ready.insert(id.to_owned());
         Ok(())
@@ -1061,26 +1236,13 @@ impl AccountService {
 
     pub fn quota_state(&self, version_two: bool, now: i64) -> Result<Value, AccountError> {
         let state = self.state()?;
-        let mut accounts: Vec<_> = state.cache.accounts.iter().filter(|account| account.adapter.is_none()).map(|account| {
-            let status = match account.error_code.as_deref() {
-                Some("LOGIN_REQUIRED") => "login-required",
-                Some(_) => "error",
-                None if state.ready.contains(&account.id) => "ready",
-                None => "cached",
-            };
-            let mut view = json!({"id":account.id,"provider":"codex","alias":account.alias,"plan":account.plan,
-                "status":status,"lastAttempt":account.last_attempt,"errorCode":account.error_code,
-                "nextRefreshAt":account.next_refresh_at,"busy":false,"duplicateKnown":false,"duplicateAccountIds":[]});
-            if version_two {
-                view["identityStatus"] = json!("unknown");
-                view["planMatchesObservation"] = json!(account.plan.as_deref().zip(account.quota.as_ref()
-                    .and_then(|quota| quota["entitlement"]["plan"].as_str())).map(|(expected, actual)| expected == actual));
-                view["quota"] = resource_view(account.quota.clone().unwrap_or_default(), &view, now);
-            } else {
-                view["quota"] = account.quota.as_ref().and_then(codex_resources::to_legacy).unwrap_or_default();
-            }
-            view
-        }).collect();
+        let mut accounts: Vec<_> = state
+            .cache
+            .accounts
+            .iter()
+            .filter(|account| account.adapter.is_none())
+            .map(|account| codex_row(&state, account, version_two, now))
+            .collect();
         let mut result = json!({"schemaVersion":if version_two {"QuotaStateV2"} else {"QuotaStateV1"},
             "refreshConcurrency":self.scheduler.state().map_err(|_| AccountError::Unavailable)?,
             "executableAvailable":false,"autoRefresh":"off","nextAutoAt":null,
@@ -1112,17 +1274,81 @@ impl AccountService {
             tokio::pin!(wake);
             wake.as_mut().enable();
             if self.state()?.outstanding == 0 {
-                return Ok(());
+                break;
             }
             wake.await;
         }
+        let inner = Arc::clone(&self.inner);
+        let persist_lock = Arc::clone(&self.persist_lock);
+        let _ = tokio::task::spawn_blocking(move || flush_inner(&inner, &persist_lock)).await;
+        Ok(())
     }
 }
 
-fn save(state: &Inner) -> Result<(), CacheError> {
+fn save_sync(state: &mut Inner) -> Result<(), CacheError> {
     state
         .cache
-        .save(&state.cache.accounts, state.cache.experimental_enabled)
+        .save(&state.cache.accounts, state.cache.experimental_enabled)?;
+    state.dirty_gen = state.dirty_gen.saturating_add(1);
+    state.persisted_gen = state.dirty_gen;
+    Ok(())
+}
+
+fn flush_inner(inner: &Mutex<Inner>, persist_lock: &Mutex<()>) -> Result<(), AccountError> {
+    let _persist = persist_lock.lock().map_err(|_| AccountError::Unavailable)?;
+    let snapshot = {
+        let state = inner.lock().map_err(|_| AccountError::Unavailable)?;
+        if state.dirty_gen <= state.persisted_gen {
+            return Ok(());
+        }
+        (
+            state.cache.file().to_path_buf(),
+            state.cache.writable(),
+            state.cache.accounts.clone(),
+            state.cache.experimental_enabled,
+            state.dirty_gen,
+        )
+    };
+    AccountCache::save_to_file(&snapshot.0, snapshot.1, &snapshot.2, snapshot.3)?;
+    if let Ok(mut state) = inner.lock() {
+        if snapshot.4 > state.persisted_gen {
+            state.persisted_gen = snapshot.4;
+        }
+    }
+    Ok(())
+}
+
+fn codex_row(state: &Inner, account: &StoredAccount, version_two: bool, now: i64) -> Value {
+    let status = match account.error_code.as_deref() {
+        Some("LOGIN_REQUIRED") => "login-required",
+        Some(_) => "error",
+        None if state.ready.contains(&account.id) => "ready",
+        None => "cached",
+    };
+    let mut view = json!({"id":account.id,"provider":"codex","alias":account.alias,"plan":account.plan,
+        "status":status,"lastAttempt":account.last_attempt,"errorCode":account.error_code,
+        "nextRefreshAt":account.next_refresh_at,"busy":false,"duplicateKnown":false,"duplicateAccountIds":[]});
+    if version_two {
+        view["identityStatus"] = json!("unknown");
+        view["planMatchesObservation"] = json!(account
+            .plan
+            .as_deref()
+            .zip(
+                account
+                    .quota
+                    .as_ref()
+                    .and_then(|quota| quota["entitlement"]["plan"].as_str())
+            )
+            .map(|(expected, actual)| expected == actual));
+        view["quota"] = resource_view(account.quota.clone().unwrap_or_default(), &view, now);
+    } else {
+        view["quota"] = account
+            .quota
+            .as_ref()
+            .and_then(codex_resources::to_legacy)
+            .unwrap_or_default();
+    }
+    view
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 // Antigravity (Google) local conversations: usage from PLANNER_RESPONSE rows,
 // models from the conversation database's gen_metadata (field 1.19 only), the
 // working directory and title from conversation_summaries.
-use crate::normalize::{normalize, number, scalar_string};
+use crate::normalize::{normalize, number};
 use crate::parsed::Parsed;
 use crate::pathx as path;
 use crate::policy::{mtime_ms, Audit};
@@ -55,7 +55,80 @@ pub fn allowed(file: &str) -> bool {
 
 pub fn companions(file: &str) -> Vec<String> {
     let located = locate(file);
-    vec![located.database, located.summaries]
+    // Only include the per-conversation `{id}.db` in per-file stamps. The global
+    // `conversation_summaries.db` is tracked once at the agent index level so updating
+    // a new conversation never invalidates every historical transcript's cache entry.
+    vec![located.database]
+}
+
+pub fn summaries_paths(selected_roots: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(Value::Array(roots)) = selected_roots.get("antigravity") {
+        for root in roots.iter().filter_map(|v| v.as_str()) {
+            let product = if path::basename(root) == "brain" {
+                path::dirname(root)
+            } else {
+                root.to_owned()
+            };
+            let db = path::join(&[&product, "conversation_summaries.db"]);
+            if seen.insert(db.clone()) {
+                out.push(db);
+            }
+        }
+    }
+    out
+}
+
+pub fn summaries_stamps(selected_roots: &Value) -> Vec<Option<String>> {
+    summaries_paths(selected_roots)
+        .into_iter()
+        .map(|p| summaries_stamp(&p))
+        .collect()
+}
+
+pub fn apply_summaries_to_sessions(
+    selected_roots: &Value,
+    audit: &mut Audit,
+    seen_sessions: &mut serde_json::Map<String, Value>,
+) {
+    if seen_sessions.is_empty() {
+        return;
+    }
+    let mut combined: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for db_path in summaries_paths(selected_roots) {
+        let Some(entries) = load_summaries_map(&db_path, audit) else {
+            continue;
+        };
+        for (cid, (uris, title)) in entries {
+            let cwd = uris
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|value| resolve_workspace_uris(value.as_array()?));
+            combined.insert(cid, (cwd, title));
+        }
+    }
+    if combined.is_empty() {
+        return;
+    }
+    for session in seen_sessions.values_mut() {
+        let Some(id) = session.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((cwd, title)) = combined.get(id) else {
+            continue;
+        };
+        if let Some(ref c) = cwd {
+            if let Some(clean_cwd) = crate::sessions::directory(Some(&json!(c))) {
+                session["cwd"] = json!(clean_cwd);
+            }
+        }
+        if let Some(ref t) = title {
+            if let Some(clean_title) = crate::sessions::title(Some(&json!(t))) {
+                session["title"] = json!(clean_title);
+            }
+        }
+    }
 }
 
 pub enum Field {
@@ -224,25 +297,29 @@ fn meta_of(blob: &[u8]) -> Result<Option<GenMeta>, ()> {
     }
 }
 
-fn blob_bytes(value: &Value) -> Vec<u8> {
-    value.as_array().map(|items| items.iter().filter_map(|v| v.as_u64()).map(|b| b as u8).collect()).unwrap_or_default()
-}
-
 fn models(file: &str, audit: &mut Audit) -> Option<Vec<Option<GenMeta>>> {
     let located = locate(file);
     if !fs::metadata(&located.database).map(|m| m.is_file()).unwrap_or(false) {
         return None;
     }
     read_database(&located.database, audit, &mut |db| {
-        let rows = query(db, "SELECT data FROM gen_metadata ORDER BY idx")?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| match meta_of(&blob_bytes(row.get("data").unwrap_or(&Value::Null))) {
-                Ok(Some(meta)) => Some(Some(meta)),
-                Ok(None) => None,
-                Err(_) => Some(None),
-            })
-            .collect::<Vec<Option<GenMeta>>>())
+        let mut stmt = db
+            .prepare("SELECT data FROM gen_metadata ORDER BY idx")
+            .map_err(|e| format!("SQL_ERROR:{e}"))?;
+        let mut rows = stmt.query([]).map_err(|e| format!("SQL_ERROR:{e}"))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| format!("SQL_ERROR:{e}"))? {
+            let bytes: &[u8] = match row.get_ref(0).map_err(|e| format!("SQL_ERROR:{e}"))? {
+                rusqlite::types::ValueRef::Blob(b) => b,
+                _ => &[],
+            };
+            match meta_of(bytes) {
+                Ok(Some(meta)) => out.push(Some(meta)),
+                Ok(None) => {}
+                Err(_) => out.push(None),
+            }
+        }
+        Ok(out)
     })
     .ok()
 }
@@ -385,6 +462,48 @@ fn resolve_workspace_uris(items: &[Value]) -> Option<String> {
     Some(paths.remove(0))
 }
 
+fn load_summaries_map(db_path: &str, audit: &mut Audit) -> Option<HashMap<String, SummaryEntry>> {
+    let stamp = summaries_stamp(db_path)?;
+    if let Ok(guard) = summary_cache().lock() {
+        if let Some((cached_stamp, entries)) = guard.get(db_path) {
+            if cached_stamp == &stamp {
+                return Some(entries.clone());
+            }
+        }
+    }
+    let loaded = read_database(db_path, audit, &mut |db| {
+        let columns: Vec<String> = query(db, "PRAGMA table_info(\"conversation_summaries\")")?
+            .iter()
+            .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        let has_title = columns.iter().any(|c| c == "title");
+        let sql = format!(
+            "SELECT conversation_id, workspace_uris{} FROM conversation_summaries",
+            if has_title { ", title" } else { "" }
+        );
+        let mut statement = db.prepare(&sql).map_err(|e| format!("SQL_ERROR:{e}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                let cid: String = row.get(0)?;
+                let uris: Option<String> = row.get(1)?;
+                let title: Option<String> = if has_title { row.get(2)? } else { None };
+                Ok((cid, uris, title))
+            })
+            .map_err(|e| format!("SQL_ERROR:{e}"))?;
+        let mut map: HashMap<String, SummaryEntry> = HashMap::new();
+        for row in rows {
+            let (cid, uris, title) = row.map_err(|e| format!("SQL_ERROR:{e}"))?;
+            map.insert(cid, (uris, title));
+        }
+        Ok(map)
+    })
+    .ok()?;
+    if let Ok(mut guard) = summary_cache().lock() {
+        guard.insert(db_path.to_owned(), (stamp, loaded.clone()));
+    }
+    Some(loaded)
+}
+
 fn workspace(file: &str, audit: &mut Audit) -> Value {
     let none = json!({"cwd": null, "title": null});
     let located = locate(file);
@@ -394,53 +513,16 @@ fn workspace(file: &str, audit: &mut Audit) -> Value {
     let Some(stamp) = summaries_stamp(&located.summaries) else {
         return none;
     };
-    let lookup = {
-        let guard = summary_cache().lock().ok();
-        guard.and_then(|map| {
+    let entry = {
+        let lookup = summary_cache().lock().ok().and_then(|map| {
             map.get(&located.summaries)
                 .filter(|(cached_stamp, _)| cached_stamp == &stamp)
                 .map(|(_, entries)| entries.get(&located.id).cloned())
-        })
-    };
-    let entry = match lookup {
-        Some(found) => found,
-        None => {
-            let loaded = read_database(&located.summaries, audit, &mut |db| {
-                let columns: Vec<String> = query(db, "PRAGMA table_info(\"conversation_summaries\")")?
-                    .iter()
-                    .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                    .collect();
-                let has_title = columns.iter().any(|c| c == "title");
-                let sql = format!(
-                    "SELECT conversation_id, workspace_uris{} FROM conversation_summaries",
-                    if has_title { ", title" } else { "" }
-                );
-                let mut statement = db.prepare(&sql).map_err(|e| format!("SQL_ERROR:{e}"))?;
-                let rows = statement
-                    .query_map([], |row| {
-                        let cid: String = row.get(0)?;
-                        let uris: Option<String> = row.get(1)?;
-                        let title: Option<String> = if has_title { row.get(2)? } else { None };
-                        Ok((cid, uris, title))
-                    })
-                    .map_err(|e| format!("SQL_ERROR:{e}"))?;
-                let mut map: HashMap<String, SummaryEntry> = HashMap::new();
-                for row in rows {
-                    let (cid, uris, title) = row.map_err(|e| format!("SQL_ERROR:{e}"))?;
-                    map.insert(cid, (uris, title));
-                }
-                Ok(map)
-            });
-            match loaded {
-                Ok(entries) => {
-                    let found = entries.get(&located.id).cloned();
-                    if let Ok(mut guard) = summary_cache().lock() {
-                        guard.insert(located.summaries.clone(), (stamp, entries));
-                    }
-                    found
-                }
-                Err(_) => return none,
-            }
+        });
+        match lookup {
+            Some(found) => found,
+            None => load_summaries_map(&located.summaries, audit)
+                .and_then(|entries| entries.get(&located.id).cloned()),
         }
     };
     let Some((uris, title)) = entry else {
@@ -497,66 +579,71 @@ fn extract_ag_message_role(content: &str) -> Option<String> {
     Some(cleaned.chars().take(64).collect())
 }
 
-pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Parsed {
-    let mut parsed = Parsed::new();
-    let located = locate(file);
-    let entry_name = match located.product.as_str() {
-        "antigravity" | "antigravity-ide" => "desktop",
-        "antigravity-cli" => "cli",
-        _ => "unknown",
-    };
-    let mut deduped: HashMap<i64, &Value> = HashMap::new();
-    let mut has_user_input = false;
-    let mut child_parent_id: Option<String> = None;
-    let mut child_role_hint: Option<String> = None;
-    let mut send_msg_recipient: Option<String> = None;
-    let mut pending_spawns: Vec<(String, Option<String>)> = Vec::new();
-    let mut spawned_children: Vec<(String, Option<String>)> = Vec::new();
+/// Desensitized scalar usage summary for a single `PLANNER_RESPONSE` step.
+/// Stores strictly numeric/metadata fields (never raw prompt, thought, response, or tool arguments).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgStepSummary {
+    pub step_index: i64,
+    pub model: Option<String>,
+    pub created_at: Option<Value>,
+    pub input_tokens: Option<Value>,
+    pub output_tokens: Option<Value>,
+    pub cache_read_tokens: Option<Value>,
+}
 
-    for row in objects {
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AntigravityTailState {
+    pub deduped: HashMap<i64, AgStepSummary>,
+    pub has_user_input: bool,
+    pub child_parent_id: Option<String>,
+    pub child_role_hint: Option<String>,
+    pub send_msg_recipient: Option<String>,
+    pub pending_spawns: Vec<(String, Option<String>)>,
+    pub spawned_children: Vec<(String, Option<String>)>,
+}
+
+impl AntigravityTailState {
+    pub fn push_object(&mut self, row: &Value, conv_id: &str) {
         if !row.is_object() {
-            continue;
+            return;
         }
         let kind = row.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if kind == "USER_INPUT" {
-            has_user_input = true;
-            continue;
+            self.has_user_input = true;
+            return;
         }
         if kind == "SYSTEM_MESSAGE" {
-            // Only a conversation that has NOT started with USER_INPUT can receive its parent assignment
-            // via an incoming SYSTEM_MESSAGE. Parent conversations also receive SYSTEM_MESSAGE replies
-            // from their own subagents, which must never mark the parent as a subagent.
-            if !has_user_input && child_parent_id.is_none() {
+            if !self.has_user_input && self.child_parent_id.is_none() {
                 if let Some(content) = row.get("content").and_then(Value::as_str) {
                     if let Some(caps) = ag_sender_re().captures(content) {
                         if let Some(sender) = caps.get(1).map(|m| m.as_str()) {
-                            if sender != located.id {
-                                child_parent_id = Some(sender.to_owned());
-                                child_role_hint = extract_ag_message_role(content);
+                            if sender != conv_id {
+                                self.child_parent_id = Some(sender.to_owned());
+                                self.child_role_hint = extract_ag_message_role(content);
                             }
                         }
                     }
                 }
             }
-            continue;
+            return;
         }
         if kind == "GENERIC" {
-            if !pending_spawns.is_empty() {
+            if !self.pending_spawns.is_empty() {
                 if let Some(content) = row.get("content").and_then(Value::as_str) {
                     if let Some(caps) = ag_conv_id_re().captures(content) {
                         if let Some(cid) = caps.get(1).map(|m| m.as_str()) {
-                            if cid != located.id {
-                                let (_, role) = pending_spawns.remove(0);
-                                spawned_children.push((cid.to_owned(), role));
+                            if cid != conv_id {
+                                let (_, role) = self.pending_spawns.remove(0);
+                                self.spawned_children.push((cid.to_owned(), role));
                             }
                         }
                     }
                 }
             }
-            continue;
+            return;
         }
         if kind != "PLANNER_RESPONSE" {
-            continue;
+            return;
         }
         if let Some(tool_calls) = row.get("tool_calls").and_then(Value::as_array) {
             for call in tool_calls {
@@ -565,138 +652,207 @@ pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Pa
                 if name == "invoke_subagent" {
                     let role = decode_ag_quoted(args.and_then(|a| a.get("Role")))
                         .or_else(|| decode_ag_quoted(args.and_then(|a| a.get("TypeName"))));
-                    pending_spawns.push((name.to_owned(), role));
-                } else if name == "send_message" && send_msg_recipient.is_none() {
+                    self.pending_spawns.push((name.to_owned(), role));
+                } else if name == "send_message" && self.send_msg_recipient.is_none() {
                     if let Some(rec) = decode_ag_quoted(args.and_then(|a| a.get("Recipient"))) {
-                        if ag_uuid_re().is_match(&rec) && rec != located.id {
-                            send_msg_recipient = Some(rec);
+                        if ag_uuid_re().is_match(&rec) && rec != conv_id {
+                            self.send_msg_recipient = Some(rec);
                         }
                     }
                 }
             }
         }
         if number(row.get("input_tokens")).is_none() {
-            continue;
+            return;
         }
         let Some(step) = row
             .get("step_index")
             .and_then(|v| v.as_f64())
             .filter(|v| v.is_finite() && v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0)
         else {
-            continue;
+            return;
         };
-        deduped.insert(step as i64, row);
+        let step_i64 = step as i64;
+        self.deduped.insert(
+            step_i64,
+            AgStepSummary {
+                step_index: step_i64,
+                model: row
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned),
+                created_at: row.get("created_at").cloned(),
+                input_tokens: row.get("input_tokens").cloned(),
+                output_tokens: row.get("output_tokens").cloned(),
+                cache_read_tokens: row.get("cache_read_tokens").cloned(),
+            },
+        );
     }
-    if has_user_input {
-        child_parent_id = None;
-        child_role_hint = None;
-    } else {
-        if let Some(ref pid) = child_parent_id {
-            if spawned_children.iter().any(|(cid, _)| cid == pid) {
-                child_parent_id = None;
-                child_role_hint = None;
+
+    pub fn materialize(&self, file: &str, salt: &str, audit: &mut Audit) -> Parsed {
+        let mut parsed = Parsed::new();
+        let located = locate(file);
+        let entry_name = match located.product.as_str() {
+            "antigravity" | "antigravity-ide" => "desktop",
+            "antigravity-cli" => "cli",
+            _ => "unknown",
+        };
+        let mut child_parent_id = self.child_parent_id.clone();
+        let mut child_role_hint = self.child_role_hint.clone();
+        if self.has_user_input {
+            child_parent_id = None;
+            child_role_hint = None;
+        } else {
+            if let Some(ref pid) = child_parent_id {
+                if self.spawned_children.iter().any(|(cid, _)| cid == pid) {
+                    child_parent_id = None;
+                    child_role_hint = None;
+                }
             }
-        }
-        if child_parent_id.is_none() {
-            if let Some(ref rec) = send_msg_recipient {
-                if !spawned_children.iter().any(|(cid, _)| cid == rec) {
-                    child_parent_id = Some(rec.clone());
+            if child_parent_id.is_none() {
+                if let Some(ref rec) = self.send_msg_recipient {
+                    if !self.spawned_children.iter().any(|(cid, _)| cid == rec) {
+                        child_parent_id = Some(rec.clone());
+                    }
                 }
             }
         }
-    }
-    let mut calls_with_step: Vec<(i64, &Value)> = deduped.into_iter().collect();
-    calls_with_step.sort_by_key(|(step, _)| *step);
-    let metas = if calls_with_step.is_empty() { None } else { models(file, audit) };
-    let paired_by_len = metas.as_ref().map(|n| n.len() == calls_with_step.len()).unwrap_or(false);
-    let mut by_step: HashMap<i64, Option<&GenMeta>> = HashMap::new();
-    if let Some(ref list) = metas {
-        for item in list {
-            if let Some(meta) = item {
-                if let Some(last_step) = meta.last_step_index {
-                    by_step
-                        .entry(last_step + 1)
-                        .and_modify(|slot| *slot = None)
-                        .or_insert(Some(meta));
+        let mut calls_with_step: Vec<(i64, &AgStepSummary)> =
+            self.deduped.iter().map(|(s, v)| (*s, v)).collect();
+        calls_with_step.sort_by_key(|(step, _)| *step);
+        let metas = if calls_with_step.is_empty() {
+            None
+        } else {
+            models(file, audit)
+        };
+        let paired_by_len = metas
+            .as_ref()
+            .map(|n| n.len() == calls_with_step.len())
+            .unwrap_or(false);
+        let mut by_step: HashMap<i64, Option<&GenMeta>> = HashMap::new();
+        if let Some(ref list) = metas {
+            for item in list {
+                if let Some(meta) = item {
+                    if let Some(last_step) = meta.last_step_index {
+                        by_step
+                            .entry(last_step + 1)
+                            .and_modify(|slot| *slot = None)
+                            .or_insert(Some(meta));
+                    }
                 }
             }
         }
-    }
-    let mut any_missing_model = false;
-    for (index, (step, call)) in calls_with_step.iter().enumerate() {
-        let direct_model = call.get("model").and_then(|v| v.as_str()).filter(|m| !m.is_empty());
-        let slot_meta = if paired_by_len { metas.as_ref().unwrap()[index].as_ref() } else { None };
-        let meta = by_step
-            .get(step)
-            .copied()
-            .flatten()
-            .or_else(|| slot_meta.filter(|m| m.last_step_index.is_none()));
-        let model = direct_model
-            .map(|m| json!(m))
-            .or_else(|| meta.map(|m| &m.model).filter(|m| !m.is_empty()).map(|m| json!(m)))
-            .unwrap_or_else(|| {
-                if !paired_by_len || slot_meta.is_some() {
-                    any_missing_model = true;
+        let mut any_missing_model = false;
+        for (index, (step, call)) in calls_with_step.iter().enumerate() {
+            let direct_model = call.model.as_deref().filter(|m| !m.is_empty());
+            let slot_meta = if paired_by_len {
+                metas.as_ref().unwrap()[index].as_ref()
+            } else {
+                None
+            };
+            let meta = by_step
+                .get(step)
+                .copied()
+                .flatten()
+                .or_else(|| slot_meta.filter(|m| m.last_step_index.is_none()));
+            let model = direct_model
+                .map(|m| json!(m))
+                .or_else(|| {
+                    meta.map(|m| &m.model)
+                        .filter(|m| !m.is_empty())
+                        .map(|m| json!(m))
+                })
+                .unwrap_or_else(|| {
+                    if !paired_by_len || slot_meta.is_some() {
+                        any_missing_model = true;
+                    }
+                    json!("unknown")
+                });
+            let mut info = json!({"id": format!("{}:{}", located.id, call.step_index), "session": located.id, "model": model, "time": call.created_at, "entry": entry_name});
+            if let Some(meta) = meta {
+                if let Some(d) = meta.duration_ms {
+                    info["durationMs"] = json!(d);
                 }
-                json!("unknown")
-            });
-        let mut info = json!({"id": format!("{}:{}", located.id, scalar_string(&call["step_index"])), "session": located.id, "model": model, "time": call.get("created_at"), "entry": entry_name});
-        if let Some(meta) = meta {
-            if let Some(d) = meta.duration_ms {
-                info["durationMs"] = json!(d);
-            }
-            if let Some(ft) = meta.first_token_ms {
-                info["firstTokenMs"] = json!(ft);
-            }
-        }
-        let mut usage = json!({"input_tokens": call.get("input_tokens"), "output_tokens": call.get("output_tokens"), "cached_input_tokens": call.get("cache_read_tokens")});
-        if let Some(reasoning) = meta.and_then(|m| m.reasoning_tokens) {
-            if number(call.get("output_tokens")).is_none_or(|out| reasoning <= out) {
-                usage["reasoning_output_tokens"] = json!(reasoning);
-            }
-        }
-        let record = normalize("antigravity", &usage, &info, salt, "exclusive");
-        if let Some(mut record) = record {
-            if let Some(inp) = record.get("inputUncached").and_then(|v| v.as_i64()) {
-                let cr = record.get("cacheRead").and_then(|v| v.as_i64()).unwrap_or(0);
-                record["requestInputTokens"] = json!(inp + cr);
-            }
-            parsed.records.push(record);
-        }
-    }
-    if !calls_with_step.is_empty() && any_missing_model {
-        parsed.warn("ANTIGRAVITY_MODEL_UNPAIRED");
-    }
-    let place = if calls_with_step.is_empty() && spawned_children.is_empty() {
-        None
-    } else {
-        Some(workspace(file, audit))
-    };
-    if let Some(ref place) = place {
-        if !calls_with_step.is_empty() {
-            if let Some(mut entry) = observe("antigravity", Some(&json!(located.id)), place.get("cwd"), salt, place.get("title")) {
-                if let Some(ref pid) = child_parent_id {
-                    entry = with_subagent(entry, "antigravity", Some(pid.as_str()), child_role_hint.as_deref(), salt);
-                } else if has_user_input {
-                    // Explicit authoritative primary-session marker heals any previously poisoned subagent rows in store.
-                    entry["isSubagent"] = json!(false);
+                if let Some(ft) = meta.first_token_ms {
+                    info["firstTokenMs"] = json!(ft);
                 }
-                parsed.sessions.push(entry);
+            }
+            let mut usage = json!({"input_tokens": call.input_tokens, "output_tokens": call.output_tokens, "cached_input_tokens": call.cache_read_tokens});
+            if let Some(reasoning) = meta.and_then(|m| m.reasoning_tokens) {
+                if number(call.output_tokens.as_ref()).is_none_or(|out| reasoning <= out) {
+                    usage["reasoning_output_tokens"] = json!(reasoning);
+                }
+            }
+            let record = normalize("antigravity", &usage, &info, salt, "exclusive");
+            if let Some(mut record) = record {
+                if let Some(inp) = record.get("inputUncached").and_then(|v| v.as_i64()) {
+                    let cr = record.get("cacheRead").and_then(|v| v.as_i64()).unwrap_or(0);
+                    record["requestInputTokens"] = json!(inp + cr);
+                }
+                parsed.records.push(record);
             }
         }
-        for (child_id, role) in spawned_children {
-            if let Some(child_entry) = observe("antigravity", Some(&json!(child_id)), place.get("cwd"), salt, None) {
-                parsed.sessions.push(with_subagent(
-                    child_entry,
+        if !calls_with_step.is_empty() && any_missing_model {
+            parsed.warn("ANTIGRAVITY_MODEL_UNPAIRED");
+        }
+        let place = if calls_with_step.is_empty() && self.spawned_children.is_empty() {
+            None
+        } else {
+            Some(workspace(file, audit))
+        };
+        if let Some(ref place) = place {
+            if !calls_with_step.is_empty() {
+                if let Some(mut entry) = observe(
                     "antigravity",
-                    Some(located.id.as_str()),
-                    role.as_deref(),
+                    Some(&json!(located.id)),
+                    place.get("cwd"),
                     salt,
-                ));
+                    place.get("title"),
+                ) {
+                    if let Some(ref pid) = child_parent_id {
+                        entry = with_subagent(
+                            entry,
+                            "antigravity",
+                            Some(pid.as_str()),
+                            child_role_hint.as_deref(),
+                            salt,
+                        );
+                    } else if self.has_user_input {
+                        entry["isSubagent"] = json!(false);
+                    }
+                    parsed.sessions.push(entry);
+                }
+            }
+            for (child_id, role) in &self.spawned_children {
+                if let Some(child_entry) = observe(
+                    "antigravity",
+                    Some(&json!(child_id)),
+                    place.get("cwd"),
+                    salt,
+                    None,
+                ) {
+                    parsed.sessions.push(with_subagent(
+                        child_entry,
+                        "antigravity",
+                        Some(located.id.as_str()),
+                        role.as_deref(),
+                        salt,
+                    ));
+                }
             }
         }
+        parsed
     }
-    parsed
+}
+
+pub fn parse(objects: &[Value], file: &str, salt: &str, audit: &mut Audit) -> Parsed {
+    let located = locate(file);
+    let mut state = AntigravityTailState::default();
+    for row in objects {
+        state.push_object(row, &located.id);
+    }
+    state.materialize(file, salt, audit)
 }
 
 #[cfg(test)]

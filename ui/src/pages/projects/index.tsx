@@ -22,7 +22,6 @@ import {
   EmptyState,
   Form,
   IconButton,
-  Marquee,
   OpenWithMenu,
   SearchField,
   Select,
@@ -35,26 +34,45 @@ import {
 } from "@ui/kit";
 import {
   getProjectBridge,
-  matchWorktreeSessions,
+  governanceErrorMessage,
   normalizePathKey,
   projectErrorMessage,
   projectNavigation,
   useProjectSelection,
   useSessionsHost,
+  useViewActive,
+  type GateTier,
   type GitState,
+  type ProjectGovernanceState,
   type ProjectOverview,
   type StorageScanResult,
 } from "@ui/data";
-import { usePageStages } from "@ui/data/page-stages";
 import { useGithub } from "@ui/data/github-host";
 import { OverviewTab } from "./overview-tab";
 import { GitTab, type GitSubView } from "./git-tab";
 import { GithubTab } from "./github-tab";
+import { GovernanceTopbarPill } from "./governance-panels";
 import { SessionsBudgetTab } from "./sessions-budget-tab";
 import { StorageTab } from "./storage-tab";
 
+const LOCAL_BRANCH_INITIAL_LIMIT = 20;
+const OVERVIEW_CACHE_TTL_MS = 15_000;
+const GIT_CACHE_TTL_MS = 10_000;
+
+function overviewFingerprint(ov: ProjectOverview | null): string {
+  if (!ov) return "";
+  return `${ov.projectId}|${ov.totalFiles}|${ov.docs.length}|${ov.plans.length}|${ov.stack.length}|${ov.tests.length}|${ov.description ?? ""}`;
+}
+
+function gitFingerprint(g: GitState | null): string {
+  if (!g) return "";
+  const head = g.commits[0]?.hash ?? "";
+  const wtSig = g.worktrees.map(w => `${w.id}:${w.branch ?? ""}:${w.head}:${w.dirtyFiles.length}:${w.ahead}:${w.behind}`).join(",");
+  return `${g.projectId}|${g.activeWorktreeId ?? ""}|${g.baseBranch ?? ""}|${head}|${g.branches.length}|${g.tags.length}|${g.changes.length}|${g.conflicts.length}|${wtSig}`;
+}
+
 export function ProjectsPage() {
-  const { active } = usePageStages("projects", 1);
+  const active = useViewActive("projects");
   const bridge = getProjectBridge();
   const sel = useProjectSelection();
   const { state: ghAccount } = useGithub();
@@ -64,6 +82,7 @@ export function ProjectsPage() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [railQuery, setRailQuery] = useState("");
+  const [showAllLocalBranches, setShowAllLocalBranches] = useState(false);
   const switcherRef = useRef<HTMLDivElement>(null);
 
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
@@ -90,6 +109,13 @@ export function ProjectsPage() {
   const [storageResult, setStorageResult] = useState<StorageScanResult | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageError, setStorageError] = useState("");
+  const [governance, setGovernance] = useState<ProjectGovernanceState | null>(null);
+  const [governanceLoading, setGovernanceLoading] = useState(false);
+  const [governanceRunning, setGovernanceRunning] = useState(false);
+  const [overviewSubTabSignal, setOverviewSubTabSignal] = useState<{ tab: "docs" | "stack" | "plans"; seq: number } | null>(null);
+  const govSeqRef = useRef(0);
+  const govRunSeqRef = useRef(0);
+  const activeWorktreeIdRef = useRef<string | null>(null);
 
   const wtRef = useRef(worktreeId);
   wtRef.current = worktreeId;
@@ -102,10 +128,15 @@ export function ProjectsPage() {
   const selTabRef = useRef(sel.tab);
   selTabRef.current = sel.tab;
   const loadSeqRef = useRef(0);
+  const overviewSeqRef = useRef(0);
+  const gitSeqRef = useRef(0);
   const storageSeqRef = useRef(0);
   const prevProjectIdRef = useRef<string | null>(null);
+  const lastHandledSeqRef = useRef(0);
   const prevProjectsKeyRef = useRef<string>("");
-  const projectCacheRef = useRef(new Map<string, { overview: ProjectOverview | null; git: GitState | null }>());
+  const projectCacheRef = useRef(
+    new Map<string, { overview: ProjectOverview | null; git: GitState | null; overviewAt: number; gitAt: number }>(),
+  );
   const storageCacheRef = useRef(new Map<string, StorageScanResult>());
   const storageDisplayedKeyRef = useRef<string | null>(null);
 
@@ -129,7 +160,7 @@ export function ProjectsPage() {
   useEffect(() => {
     if (!active) return;
     void sessionsHost.ensure("all");
-    void projectNavigation.refreshList();
+    void projectNavigation.ensureList();
   }, [active, sessionsHost]);
 
   useEffect(() => {
@@ -160,16 +191,23 @@ export function ProjectsPage() {
     [sel.projects, sel.selectedId],
   );
 
-  const loadOverviewOnly = useCallback(async (projectId: string) => {
+  const loadOverviewOnly = useCallback(async (projectId: string, force = false) => {
     if (!bridge) return;
+    const reqSeq = ++overviewSeqRef.current;
     setOverviewLoading(true);
     setOverviewError("");
-    const ovReply = await bridge.overview(projectId);
+    const ovReply = await bridge.overview(projectId, force ? { force: true } : undefined);
+    if (overviewSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
     setOverviewLoading(false);
     if (ovReply.ok) {
       setOverview(ovReply.overview);
       const prev = projectCacheRef.current.get(projectId);
-      projectCacheRef.current.set(projectId, { overview: ovReply.overview, git: prev?.git ?? null });
+      projectCacheRef.current.set(projectId, {
+        overview: ovReply.overview,
+        git: prev?.git ?? null,
+        overviewAt: Date.now(),
+        gitAt: prev?.gitAt ?? 0,
+      });
     } else {
       setOverviewError(projectErrorMessage(ovReply.error));
     }
@@ -178,8 +216,10 @@ export function ProjectsPage() {
   const loadGitOnly = useCallback(async (
     projectId: string,
     opts?: { wtId?: string | null; br?: string | null; q?: string },
+    force = false,
   ) => {
     if (!bridge) return;
+    const reqSeq = ++gitSeqRef.current;
     const nextWt = opts && "wtId" in opts ? (opts.wtId ?? null) : wtRef.current;
     const nextBr = opts && "br" in opts ? (opts.br ?? null) : branchRef.current;
     const nextQ = opts && "q" in opts ? (opts.q ?? "") : queryRef.current;
@@ -190,7 +230,9 @@ export function ProjectsPage() {
       branch: nextBr,
       query: nextQ || null,
       limit: 120,
+      ...(force ? { force: true } : {}),
     });
+    if (gitSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
     setGitLoading(false);
     if (!reply.ok) {
       setGitError(projectErrorMessage(reply.error));
@@ -198,8 +240,16 @@ export function ProjectsPage() {
     }
     setGit(reply.git);
     projectNavigation.setActiveGit(reply.git);
-    const prev = projectCacheRef.current.get(projectId);
-    projectCacheRef.current.set(projectId, { overview: prev?.overview ?? null, git: reply.git });
+    const isDefaultWorktree = !nextWt || reply.git.worktrees.find(w => w.id === nextWt)?.isMain === true;
+    if (!nextBr && !nextQ && isDefaultWorktree) {
+      const prev = projectCacheRef.current.get(projectId);
+      projectCacheRef.current.set(projectId, {
+        overview: prev?.overview ?? null,
+        git: reply.git,
+        overviewAt: prev?.overviewAt ?? 0,
+        gitAt: Date.now(),
+      });
+    }
     if (reply.git.activeWorktreeId && nextWt !== reply.git.activeWorktreeId) {
       setWorktreeId(reply.git.activeWorktreeId);
     }
@@ -210,21 +260,105 @@ export function ProjectsPage() {
 
   const selectedProjectId = selectedProject?.id ?? null;
 
+  const applyGovernanceState = useCallback((next: ProjectGovernanceState) => {
+    if (next.projectId !== prevProjectIdRef.current) return;
+    if (activeWorktreeIdRef.current && next.worktreeId !== activeWorktreeIdRef.current) return;
+    setGovernance(next);
+    setGovernanceRunning(next.running);
+  }, []);
+
+  const loadGovernance = useCallback(async (projectId: string, wtId?: string | null) => {
+    if (!bridge?.governanceState) {
+      setGovernance(null);
+      setGovernanceRunning(false);
+      return;
+    }
+    const reqSeq = ++govSeqRef.current;
+    const expectedWt = wtId ?? null;
+    setGovernanceLoading(true);
+    try {
+      const reply = await bridge.governanceState(projectId, expectedWt);
+      if (
+        govSeqRef.current !== reqSeq ||
+        prevProjectIdRef.current !== projectId ||
+        activeWorktreeIdRef.current !== expectedWt
+      ) {
+        return;
+      }
+      setGovernanceLoading(false);
+      if (reply.ok) {
+        setGovernance(reply.state);
+        setGovernanceRunning(reply.state.running);
+      }
+    } catch {
+      if (govSeqRef.current === reqSeq) setGovernanceLoading(false);
+    }
+  }, [bridge]);
+
+  const handleRunGovernance = useCallback(async (tier: GateTier) => {
+    if (!bridge?.governanceRun || !selectedProjectId) return;
+    const targetProjectId = selectedProjectId;
+    const targetWtId = activeWorktreeIdRef.current;
+    const runSeq = ++govRunSeqRef.current;
+    setGovernanceRunning(true);
+    try {
+      const reply = await bridge.governanceRun(targetProjectId, { worktreeId: targetWtId, tier });
+      const stillCurrent =
+        govRunSeqRef.current === runSeq &&
+        prevProjectIdRef.current === targetProjectId &&
+        activeWorktreeIdRef.current === targetWtId;
+      if (!stillCurrent) return;
+      setGovernanceRunning(false);
+      if (!reply.ok) {
+        if (reply.error !== "GOVERNANCE_CANCELED") {
+          toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+        }
+        void loadGovernance(targetProjectId, targetWtId);
+        return;
+      }
+      setGovernance(reply.state);
+      toast.show(reply.run.verdictLabel, {
+        tone: reply.run.overallStatus === "fail" || reply.run.overallStatus === "blocked" ? "warn" : undefined,
+      });
+    } catch (err) {
+      if (
+        govRunSeqRef.current === runSeq &&
+        prevProjectIdRef.current === targetProjectId &&
+        activeWorktreeIdRef.current === targetWtId
+      ) {
+        setGovernanceRunning(false);
+        toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
+      }
+    }
+  }, [bridge, selectedProjectId, loadGovernance]);
+
+  const handleCancelGovernance = useCallback(async () => {
+    if (!bridge?.governanceCancel || !selectedProjectId) return;
+    govRunSeqRef.current += 1;
+    setGovernanceRunning(false);
+    await bridge.governanceCancel(selectedProjectId, activeWorktreeIdRef.current);
+  }, [bridge, selectedProjectId]);
+
   useEffect(() => {
     if (!active || !selectedProjectId) return;
     const onRefreshRequest = () => {
-      void loadOverviewOnly(selectedProjectId);
-      void loadGitOnly(selectedProjectId);
+      void loadOverviewOnly(selectedProjectId, true);
+      void loadGitOnly(selectedProjectId, undefined, true);
+      void loadGovernance(selectedProjectId, activeWorktreeIdRef.current);
     };
     window.addEventListener("projects-refresh-request", onRefreshRequest);
     return () => window.removeEventListener("projects-refresh-request", onRefreshRequest);
-  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly]);
+  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly, loadGovernance]);
 
   useEffect(() => {
     if (!active || !selectedProjectId || !bridge) return;
     const reqSeq = ++loadSeqRef.current;
+    overviewSeqRef.current += 1;
+    gitSeqRef.current += 1;
     const isSwitch = prevProjectIdRef.current !== selectedProjectId;
+    const explicitFocus = sel.seq !== lastHandledSeqRef.current;
     prevProjectIdRef.current = selectedProjectId;
+    lastHandledSeqRef.current = sel.seq;
 
     const initialWt = sel.focusWorktreeId ?? (isSwitch ? null : wtRef.current);
     if (isSwitch || sel.focusWorktreeId) {
@@ -232,11 +366,16 @@ export function ProjectsPage() {
       setBranchFilter(null);
       setGitQuery("");
       setNewBaseBranch("");
+      setShowAllLocalBranches(false);
     }
     if (sel.focusCommitHash) setGitSubView("graph");
 
+    const cached = projectCacheRef.current.get(selectedProjectId);
+    const now = Date.now();
+    const overviewFresh = Boolean(cached?.overview) && now - (cached?.overviewAt ?? 0) < OVERVIEW_CACHE_TTL_MS;
+    const gitFresh = Boolean(cached?.git) && !sel.focusWorktreeId && now - (cached?.gitAt ?? 0) < GIT_CACHE_TTL_MS;
+
     if (isSwitch) {
-      const cached = projectCacheRef.current.get(selectedProjectId);
       setOverview(cached?.overview ?? null);
       setGit(cached?.git ?? null);
       if (cached?.git) projectNavigation.setActiveGit(cached.git);
@@ -248,51 +387,78 @@ export function ProjectsPage() {
         setStorageError("");
       }
     }
+
+    const needOverview = explicitFocus || !overviewFresh;
+    const needGit = explicitFocus || !gitFresh;
+
     setOverviewError("");
-    setOverviewLoading(true);
     setGitError("");
-    setGitLoading(true);
-
-    void bridge.overview(selectedProjectId).then(ovReply => {
-      if (loadSeqRef.current !== reqSeq) return;
-      setOverviewLoading(false);
-      if (ovReply.ok) {
-        setOverview(ovReply.overview);
-        const prevCache = projectCacheRef.current.get(selectedProjectId);
-        projectCacheRef.current.set(selectedProjectId, {
-          overview: ovReply.overview,
-          git: prevCache?.git ?? null,
-        });
-      } else {
-        if (isSwitch) setOverview(null);
-        setOverviewError(projectErrorMessage(ovReply.error));
-      }
-    });
-
-    void bridge.gitState(selectedProjectId, { worktreeId: initialWt, limit: 120 }).then(gitReply => {
-      if (loadSeqRef.current !== reqSeq) return;
-      setGitLoading(false);
-      if (gitReply.ok) {
-        setGit(gitReply.git);
-        projectNavigation.setActiveGit(gitReply.git);
-        if (gitReply.git.activeWorktreeId) setWorktreeId(gitReply.git.activeWorktreeId);
-        if (gitReply.git.baseBranch) setNewBaseBranch(gitReply.git.baseBranch);
-        const prevCache = projectCacheRef.current.get(selectedProjectId);
-        projectCacheRef.current.set(selectedProjectId, {
-          overview: prevCache?.overview ?? null,
-          git: gitReply.git,
-        });
-      } else {
-        if (isSwitch) {
-          setGit(null);
-          projectNavigation.setActiveGit(null);
+    if (needOverview) {
+      setOverviewLoading(!cached?.overview);
+      const prevOvFp = overviewFingerprint(cached?.overview ?? null);
+      void bridge.overview(selectedProjectId).then(ovReply => {
+        if (loadSeqRef.current !== reqSeq) return;
+        setOverviewLoading(false);
+        if (ovReply.ok) {
+          const nextFp = overviewFingerprint(ovReply.overview);
+          const prevCache = projectCacheRef.current.get(selectedProjectId);
+          projectCacheRef.current.set(selectedProjectId, {
+            overview: ovReply.overview,
+            git: prevCache?.git ?? null,
+            overviewAt: Date.now(),
+            gitAt: prevCache?.gitAt ?? 0,
+          });
+          if (isSwitch || !prevOvFp || nextFp !== prevOvFp) {
+            setOverview(ovReply.overview);
+          }
+        } else {
+          if (isSwitch && !cached?.overview) setOverview(null);
+          setOverviewError(projectErrorMessage(ovReply.error));
         }
-        setGitError(projectErrorMessage(gitReply.error));
-      }
-    });
+      });
+    } else {
+      setOverviewLoading(false);
+    }
+
+    if (needGit) {
+      setGitLoading(!cached?.git);
+      const prevGitFp = gitFingerprint(cached?.git ?? null);
+      void bridge.gitState(selectedProjectId, { worktreeId: initialWt, limit: 120 }).then(gitReply => {
+        if (loadSeqRef.current !== reqSeq) return;
+        setGitLoading(false);
+        if (gitReply.ok) {
+          const nextFp = gitFingerprint(gitReply.git);
+          const isDefaultWorktree = !initialWt || gitReply.git.worktrees.find(w => w.id === initialWt)?.isMain === true;
+          if (isDefaultWorktree) {
+            const prevCache = projectCacheRef.current.get(selectedProjectId);
+            projectCacheRef.current.set(selectedProjectId, {
+              overview: prevCache?.overview ?? null,
+              git: gitReply.git,
+              overviewAt: prevCache?.overviewAt ?? 0,
+              gitAt: Date.now(),
+            });
+          }
+          if (isSwitch || !prevGitFp || nextFp !== prevGitFp) {
+            setGit(gitReply.git);
+            projectNavigation.setActiveGit(gitReply.git);
+            if (gitReply.git.activeWorktreeId) setWorktreeId(gitReply.git.activeWorktreeId);
+            if (gitReply.git.baseBranch) setNewBaseBranch(gitReply.git.baseBranch);
+          }
+        } else {
+          if (isSwitch && !cached?.git) {
+            setGit(null);
+            projectNavigation.setActiveGit(null);
+          }
+          setGitError(projectErrorMessage(gitReply.error));
+        }
+      });
+    } else {
+      setGitLoading(false);
+    }
   }, [active, selectedProjectId, sel.seq, sel.focusWorktreeId, sel.focusCommitHash, bridge]);
 
   const filteredProjects = useMemo(() => {
+    if (!switcherOpen) return [];
     const q = projectQuery.trim().toLowerCase();
     if (!q) return sel.projects;
     return sel.projects.filter(p =>
@@ -301,25 +467,46 @@ export function ProjectsPage() {
       (p.branch ?? "").toLowerCase().includes(q) ||
       (p.remoteRepo ?? "").toLowerCase().includes(q),
     );
-  }, [sel.projects, projectQuery]);
+  }, [switcherOpen, sel.projects, projectQuery]);
+
+  const normalizedSessions = useMemo(
+    () => allSessions
+      .map(s => ({ key: normalizePathKey(s.cwd), agent: s.agent }))
+      .filter(item => Boolean(item.key)),
+    [allSessions],
+  );
 
   const agentsForProject = useCallback((worktreePaths: string[]) => {
     const roots = worktreePaths.map(normalizePathKey).filter(Boolean);
-    if (!roots.length) return [];
+    if (!roots.length || !normalizedSessions.length) return [];
     const seen = new Set<string>();
-    for (const s of allSessions) {
-      const ck = normalizePathKey(s.cwd);
-      if (ck && roots.some(r => ck === r || ck.startsWith(r + "/"))) {
+    for (const s of normalizedSessions) {
+      if (roots.some(r => s.key === r || s.key.startsWith(r + "/"))) {
         seen.add(s.agent);
+        if (seen.size >= 4) break;
       }
     }
-    return [...seen].slice(0, 4);
-  }, [allSessions]);
+    return [...seen];
+  }, [normalizedSessions]);
 
   const activeWorktree = useMemo(
     () => git?.worktrees.find(w => w.id === (worktreeId ?? git.activeWorktreeId)) ?? git?.worktrees[0] ?? null,
     [git, worktreeId],
   );
+  const activeWorktreeId = activeWorktree?.id ?? null;
+  activeWorktreeIdRef.current = activeWorktreeId;
+
+  useEffect(() => {
+    if (!active || !selectedProjectId) return;
+    govRunSeqRef.current += 1;
+    setGovernanceRunning(false);
+    setGovernance(prev => (
+      prev && prev.projectId === selectedProjectId && (!activeWorktreeId || prev.worktreeId === activeWorktreeId)
+        ? prev
+        : null
+    ));
+    void loadGovernance(selectedProjectId, activeWorktreeId);
+  }, [active, selectedProjectId, activeWorktreeId, loadGovernance]);
 
   const railNeedle = railQuery.trim().toLowerCase();
   const visibleWorktrees = useMemo(() => {
@@ -328,11 +515,34 @@ export function ProjectsPage() {
     return list.filter(w => w.name.toLowerCase().includes(railNeedle) || (w.branch ?? "").toLowerCase().includes(railNeedle));
   }, [git, railNeedle]);
 
+  const worktreeAgentsById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!visibleWorktrees.length || !normalizedSessions.length) return map;
+    for (const wt of visibleWorktrees) {
+      const key = normalizePathKey(wt.path);
+      if (!key) continue;
+      const seen = new Set<string>();
+      for (const s of normalizedSessions) {
+        if (s.key === key || s.key.startsWith(key + "/")) {
+          seen.add(s.agent);
+          if (seen.size >= 3) break;
+        }
+      }
+      if (seen.size) map.set(wt.id, [...seen]);
+    }
+    return map;
+  }, [visibleWorktrees, normalizedSessions]);
+
   const localBranches = useMemo(() => {
     const list = (git?.branches ?? []).filter(b => !b.remote);
     if (!railNeedle) return list;
     return list.filter(b => b.shortName.toLowerCase().includes(railNeedle));
   }, [git, railNeedle]);
+
+  const displayedLocalBranches = useMemo(
+    () => (railNeedle || showAllLocalBranches ? localBranches : localBranches.slice(0, LOCAL_BRANCH_INITIAL_LIMIT)),
+    [localBranches, railNeedle, showAllLocalBranches],
+  );
 
   const remoteBranches = useMemo(() => {
     const list = (git?.branches ?? []).filter(b => b.remote);
@@ -359,7 +569,7 @@ export function ProjectsPage() {
       return;
     }
     toast.show("已同步远程仓库状态");
-    await loadGitOnly(selectedProject.id);
+    await loadGitOnly(selectedProject.id, undefined, true);
   };
 
   const handleCreateWorktree = async () => {
@@ -381,7 +591,7 @@ export function ProjectsPage() {
     setNewDirSuffix("");
     invalidateStorageCache(selectedProject.id);
     setStorageResult(null);
-    await loadGitOnly(selectedProject.id);
+    await loadGitOnly(selectedProject.id, undefined, true);
     void projectNavigation.refreshList();
   };
 
@@ -539,7 +749,7 @@ export function ProjectsPage() {
 
   const reloadSelectedGit = async (opts?: { wtId?: string | null; br?: string | null; q?: string }) => {
     if (!selectedProject) return;
-    await loadGitOnly(selectedProject.id, opts);
+    await loadGitOnly(selectedProject.id, opts, !opts);
   };
 
   return (
@@ -572,93 +782,97 @@ export function ProjectsPage() {
               </button>
 
               <DropdownPanel open={switcherOpen} className="pj-switcher-panel" role="dialog" aria-label="切换本地项目">
-                  <div className="p-2">
-                    <SearchField
-                      value={projectQuery}
-                      onChange={setProjectQuery}
-                      placeholder="筛选项目 / 分支 / 路径…"
-                      variant="filled"
-                      aria-label="筛选项目"
-                    />
-                  </div>
-                  <div className="pj-switcher-list" data-project-sidebar-list role="listbox" aria-label="项目列表">
-                    {filteredProjects.map(project => {
-                      const isSelected = selectedProject?.id === project.id;
-                      const agents = agentsForProject([project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])]);
-                      return (
-                        <SideRow
-                          key={project.id}
-                          selected={isSelected}
-                          onClick={() => {
-                            projectNavigation.selectProject(project.id);
-                            setSwitcherOpen(false);
-                          }}
-                          attributes={{ "data-project-nav": project.id }}
-                          lead={
-                            project.conflictCount > 0 ? (
-                              <IconAlertTriangle size={14} className="text-destructive" aria-label={project.conflictCount + " 项冲突风险"} />
-                            ) : (
-                              <IconGitFork size={14} className="text-muted-foreground" aria-hidden="true" />
-                            )
-                          }
-                          tail={project.worktreeCount > 1 ? `WT ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount}改` : undefined}
-                           below={
-                            <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
-                              <Marquee text={project.branch || (project.isGit ? "Git" : "目录")} className="min-w-0 flex-1" />
-                              {agents.map(ag => <AgentMark key={ag} agent={ag} variant="icon" size={16} />)}
-                            </span>
-                          }
-                          actions={
-                            <span className="flex items-center gap-0.5">
-                              <IconButton
-                                icon={IconFolder}
-                                label={"打开 " + project.name + " 目录"}
-                                size="compact"
-                                onClick={() => void bridge?.openFolder(project.id)}
-                              />
-                              {project.source !== "session" ? (
-                                <IconButton
-                                  icon={IconTrash}
-                                  label={"从列表移除 " + project.name}
-                                  size="compact"
-                                  onClick={() => void projectNavigation.removeProject(project.id)}
-                                />
-                              ) : null}
-                            </span>
-                          }
-                          title={project.root}
-                        >
-                          <Marquee text={project.name} className="font-medium" />
-                        </SideRow>
-                      );
-                    })}
-                    {!filteredProjects.length ? <EmptyState message="没有匹配的项目。" /> : null}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 bg-surface-1 px-2.5 py-2">
-                    <Button
-                      variant="secondary"
-                      size="compact"
-                      leadingIcon={IconPlus}
-                      disabled={!bridge}
-                      onClick={() => {
-                        setSwitcherOpen(false);
-                        void projectNavigation.addProject();
-                      }}
-                    >
-                      {"添加本地项目"}
-                    </Button>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-micro text-muted-foreground tabular-nums">{sel.projects.length + " 个项目"}</span>
-                      <Button
-                        variant="ghost"
-                        size="compact"
-                        leadingIcon={IconRefresh}
-                        onClick={() => void projectNavigation.refreshList()}
-                      >
-                        {"重新发现"}
-                      </Button>
+                {switcherOpen ? (
+                  <>
+                    <div className="p-2">
+                      <SearchField
+                        value={projectQuery}
+                        onChange={setProjectQuery}
+                        placeholder="筛选项目 / 分支 / 路径…"
+                        variant="filled"
+                        aria-label="筛选项目"
+                      />
                     </div>
-                  </div>
+                    <div className="pj-switcher-list" data-project-sidebar-list role="listbox" aria-label="项目列表">
+                      {filteredProjects.map(project => {
+                        const isSelected = selectedProject?.id === project.id;
+                        const agents = agentsForProject([project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])]);
+                        return (
+                          <SideRow
+                            key={project.id}
+                            selected={isSelected}
+                            onClick={() => {
+                              projectNavigation.selectProject(project.id);
+                              setSwitcherOpen(false);
+                            }}
+                            attributes={{ "data-project-nav": project.id }}
+                            lead={
+                              project.conflictCount > 0 ? (
+                                <IconAlertTriangle size={14} className="text-destructive" aria-label={project.conflictCount + " 项冲突风险"} />
+                              ) : (
+                                <IconGitFork size={14} className="text-muted-foreground" aria-hidden="true" />
+                              )
+                            }
+                            tail={project.worktreeCount > 1 ? `WT ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount}改` : undefined}
+                            below={
+                              <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
+                                <span className="min-w-0 flex-1 truncate">{project.branch || (project.isGit ? "Git" : "目录")}</span>
+                                {agents.map(ag => <AgentMark key={ag} agent={ag} variant="icon" size={16} />)}
+                              </span>
+                            }
+                            actions={
+                              <span className="flex items-center gap-0.5">
+                                <IconButton
+                                  icon={IconFolder}
+                                  label={"打开 " + project.name + " 目录"}
+                                  size="compact"
+                                  onClick={() => void bridge?.openFolder(project.id)}
+                                />
+                                {project.source !== "session" ? (
+                                  <IconButton
+                                    icon={IconTrash}
+                                    label={"从列表移除 " + project.name}
+                                    size="compact"
+                                    onClick={() => void projectNavigation.removeProject(project.id)}
+                                  />
+                                ) : null}
+                              </span>
+                            }
+                            title={project.root}
+                          >
+                            <span className="block truncate font-medium">{project.name}</span>
+                          </SideRow>
+                        );
+                      })}
+                      {!filteredProjects.length ? <EmptyState message="没有匹配的项目。" /> : null}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-surface-1 px-2.5 py-2">
+                      <Button
+                        variant="secondary"
+                        size="compact"
+                        leadingIcon={IconPlus}
+                        disabled={!bridge}
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          void projectNavigation.addProject();
+                        }}
+                      >
+                        {"添加本地项目"}
+                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-micro text-muted-foreground tabular-nums">{sel.projects.length + " 个项目"}</span>
+                        <Button
+                          variant="ghost"
+                          size="compact"
+                          leadingIcon={IconRefresh}
+                          onClick={() => void projectNavigation.refreshList()}
+                        >
+                          {"重新发现"}
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
               </DropdownPanel>
             </div>
 
@@ -698,6 +912,15 @@ export function ProjectsPage() {
                 <span>{conflictCount + " 冲突"}</span>
               </button>
             ) : null}
+
+            <GovernanceTopbarPill
+              state={governance}
+              running={governanceRunning}
+              onClick={() => {
+                projectNavigation.setTab("overview");
+                setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
+              }}
+            />
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -831,8 +1054,7 @@ export function ProjectsPage() {
                     >
                       <div className="flex flex-col gap-0.5">
                         {visibleWorktrees.map(wt => {
-                          const wtSessions = matchWorktreeSessions(wt.path, allSessions);
-                          const uniqueAgents = [...new Set(wtSessions.map(s => s.agent))].slice(0, 3);
+                          const uniqueAgents = worktreeAgentsById.get(wt.id) ?? [];
                           const wtConflict = git.conflicts.some(c => c.worktreeIds.includes(wt.id));
                           return (
                             <SideRow
@@ -881,7 +1103,7 @@ export function ProjectsPage() {
                         >
                           {"全部分支"}
                         </SideRow>
-                        {localBranches.map(br => (
+                        {displayedLocalBranches.map(br => (
                           <SideRow
                             key={br.name}
                             selected={branchFilter === br.shortName}
@@ -894,9 +1116,18 @@ export function ProjectsPage() {
                             tail={br.ahead || br.behind ? `↑${br.ahead}↓${br.behind}` : undefined}
                             title={br.shortName}
                           >
-                            <Marquee text={br.shortName} />
+                            <span className="block truncate">{br.shortName}</span>
                           </SideRow>
                         ))}
+                        {!railNeedle && localBranches.length > displayedLocalBranches.length ? (
+                          <Button
+                            variant="ghost"
+                            size="compact"
+                            onClick={() => setShowAllLocalBranches(true)}
+                          >
+                            {"展开其余 " + (localBranches.length - displayedLocalBranches.length) + " 个分支"}
+                          </Button>
+                        ) : null}
                       </div>
                     </Disclosure>
 
@@ -914,7 +1145,7 @@ export function ProjectsPage() {
                               }}
                               title={br.shortName}
                             >
-                              <Marquee text={br.shortName} />
+                              <span className="block truncate">{br.shortName}</span>
                             </SideRow>
                           ))}
                         </div>
@@ -935,7 +1166,7 @@ export function ProjectsPage() {
                               }}
                               title={t.name}
                             >
-                              <Marquee text={t.name} />
+                              <span className="block truncate">{t.name}</span>
                             </SideRow>
                           ))}
                         </div>
@@ -973,11 +1204,23 @@ export function ProjectsPage() {
                     onOpenFolder={(pid, wtId) => void bridge?.openFolder(pid, wtId)}
                   />
                 ) : sel.tab === "sessions" ? (
-                  <SessionsBudgetTab project={selectedProject} git={git} active={active && sel.tab === "sessions"} />
+                  <SessionsBudgetTab
+                    project={selectedProject}
+                    git={git}
+                    governance={governance}
+                    worktreeId={activeWorktreeId}
+                    onGovernanceStateChange={applyGovernanceState}
+                    onOpenGovernance={() => {
+                      projectNavigation.setTab("overview");
+                      setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
+                    }}
+                    active={active && sel.tab === "sessions"}
+                  />
                 ) : sel.tab === "github" ? (
                   <GithubTab
                     project={selectedProject}
                     git={git}
+                    governance={governance}
                     onJumpCommit={sha => {
                       if (!selectedProject) return;
                       setGitSubView("graph");
@@ -1016,7 +1259,16 @@ export function ProjectsPage() {
                         overview={overview}
                         loading={overviewLoading}
                         error={overviewError}
-                        onRefresh={() => void loadOverviewOnly(selectedProject.id)}
+                        worktreeId={activeWorktreeId}
+                        governance={governance}
+                        governanceLoading={governanceLoading}
+                        governanceRunning={governanceRunning}
+                        focusSubTabSignal={overviewSubTabSignal}
+                        onRunGovernance={tier => void handleRunGovernance(tier)}
+                        onCancelGovernance={() => void handleCancelGovernance()}
+                        onRefreshGovernance={() => void loadGovernance(selectedProject.id, activeWorktreeId)}
+                        onGovernanceStateChange={applyGovernanceState}
+                        onRefresh={() => void loadOverviewOnly(selectedProject.id, true)}
                         onOpenGit={() => openGitView("graph")}
                       />
                     ) : null}
@@ -1025,6 +1277,11 @@ export function ProjectsPage() {
                         active={active && sel.tab === "git"}
                         project={selectedProject}
                         git={git}
+                        governance={governance}
+                        onOpenGovernance={() => {
+                          projectNavigation.setTab("overview");
+                          setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
+                        }}
                         loading={gitLoading}
                         error={gitError}
                         subView={gitSubView}
@@ -1049,6 +1306,9 @@ export function ProjectsPage() {
                           setStorageScope("project");
                           setStorageFocusWorktreeId(wtId);
                           projectNavigation.setTab("storage");
+                          if (wtId === null && selectedProject) {
+                            void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
+                          }
                         }}
                         onWorktreeRemoved={() => {
                           invalidateStorageCache(selectedProject.id);
@@ -1069,33 +1329,35 @@ export function ProjectsPage() {
           title="新建并行 Git Worktree"
           description="为多个 Agent 分配相互独立的分支和工作目录，避免在同一目录互相覆盖文件。"
         >
-          <Form onSubmit={() => void handleCreateWorktree()} aria-label="创建工作树">
-            <TextField
-              label="分支名称"
-              value={newBranch}
-              onChange={setNewBranch}
-              placeholder="例如 codex/feature-git-ui"
-              required
-            />
-            {localBranches.length ? (
-              <Select
-                aria-label="基准分支"
-                value={newBaseBranch || git?.baseBranch || localBranches[0].shortName}
-                onChange={setNewBaseBranch}
-                options={localBranches.map(b => ({ value: b.shortName, label: "基于 " + b.shortName }))}
+          {createWtOpen ? (
+            <Form onSubmit={() => void handleCreateWorktree()} aria-label="创建工作树">
+              <TextField
+                label="分支名称"
+                value={newBranch}
+                onChange={setNewBranch}
+                placeholder="例如 codex/feature-git-ui"
+                required
               />
-            ) : null}
-            <TextField
-              label="目录后缀（可选）"
-              value={newDirSuffix}
-              onChange={setNewDirSuffix}
-              placeholder="留空则按分支名生成相邻目录"
-            />
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setCreateWtOpen(false)}>{"取消"}</Button>
-              <Button variant="primary" type="submit" loading={creatingWt}>{"创建 Worktree"}</Button>
-            </div>
-          </Form>
+              {localBranches.length ? (
+                <Select
+                  aria-label="基准分支"
+                  value={newBaseBranch || git?.baseBranch || localBranches[0].shortName}
+                  onChange={setNewBaseBranch}
+                  options={localBranches.map(b => ({ value: b.shortName, label: "基于 " + b.shortName }))}
+                />
+              ) : null}
+              <TextField
+                label="目录后缀（可选）"
+                value={newDirSuffix}
+                onChange={setNewDirSuffix}
+                placeholder="留空则按分支名生成相邻目录"
+              />
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="ghost" onClick={() => setCreateWtOpen(false)}>{"取消"}</Button>
+                <Button variant="primary" type="submit" loading={creatingWt}>{"创建 Worktree"}</Button>
+              </div>
+            </Form>
+          ) : null}
         </Sheet>
       </div>
     </ReactActivity>

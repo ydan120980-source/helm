@@ -1722,6 +1722,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "helm-governance"
+version = "0.1.8"
+dependencies = [
+ "chrono",
+ "project-workspace",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3581,6 +3595,7 @@ dependencies = [
 name = "quotadock-desktop"
 version = "0.1.8"
 dependencies = [
+ "helm-governance",
  "mimalloc",
  "project-workspace",
  "quota-engine",
@@ -5631,6 +5646,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "indexmap 2.14.2",
+ "memchr",
  "num-bigint",
  "num-traits",
  "project-workspace",

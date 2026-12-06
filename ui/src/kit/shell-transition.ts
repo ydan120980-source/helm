@@ -101,6 +101,15 @@ function finishShellTransition(): void {
   flushShellDeferred();
 }
 
+/** Cancels any active shell glide immediately (used on view navigation so layout commits in 1 frame with zero flash). */
+export function cancelShellTransition(): void {
+  if (!transitioning && activeAnimations.length === 0 && !document.body.classList.contains("shell-gliding")) {
+    flushShellDeferred();
+    return;
+  }
+  finishShellTransition();
+}
+
 function measureFrameOrMain(): ShellRect | null {
   const frame = document.getElementById("panelFrame");
   if (frame) {

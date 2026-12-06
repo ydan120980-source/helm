@@ -92,6 +92,8 @@ pub fn resolve_proxy_from_registry_values(
 
 #[cfg(windows)]
 fn read_hkcu_internet_settings(host: &str) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
     use windows::{
         core::{w, PCWSTR},
         Win32::{
@@ -101,6 +103,18 @@ fn read_hkcu_internet_settings(host: &str) -> Option<String> {
     };
     const INTERNET_SETTINGS: PCWSTR =
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    const PROXY_CACHE_TTL: Duration = Duration::from_secs(20);
+    static PROXY_CACHE: OnceLock<Mutex<Option<(Instant, u32, String, String)>>> = OnceLock::new();
+
+    let cache = PROXY_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, enabled, ref server, ref overrides)) = *guard {
+            if at.elapsed() < PROXY_CACHE_TTL {
+                return resolve_proxy_from_registry_values(enabled, server, overrides, host);
+            }
+        }
+    }
+
     fn reg_dword(name: PCWSTR) -> Option<u32> {
         let mut value = 0u32;
         let mut bytes = std::mem::size_of::<u32>() as u32;
@@ -160,7 +174,11 @@ fn read_hkcu_internet_settings(host: &str) -> Option<String> {
     let enabled = reg_dword(w!("ProxyEnable")).unwrap_or(0);
     let server = reg_sz(w!("ProxyServer")).unwrap_or_default();
     let overrides = reg_sz(w!("ProxyOverride")).unwrap_or_default();
-    resolve_proxy_from_registry_values(enabled, &server, &overrides, host)
+    let resolved = resolve_proxy_from_registry_values(enabled, &server, &overrides, host);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), enabled, server, overrides));
+    }
+    resolved
 }
 
 /// Resolve the configured HTTP/HTTPS proxy URL for a target host using

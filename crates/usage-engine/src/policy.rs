@@ -347,8 +347,17 @@ pub fn files_under(agent: &str, root: &str, _audit: &mut Audit, descend: Option<
                 return Ok(());
             }
         };
-        let here = realpath(directory).ok().map(fold);
-        let placed = here.as_deref() == Some(fold(path::join(&[real, &path::relative(root, directory)])).as_str());
+        let placed = if depth == 0 {
+            true
+        } else if cfg!(windows) {
+            // On Windows, `root` is already canonicalized and every child step rejects
+            // symlinks/junctions via `file_type().is_symlink()`, so regular subdirectories
+            // cannot escape `real` without paying a per-directory `GetFinalPathNameByHandleW`.
+            true
+        } else {
+            let here = realpath(directory).ok().map(fold);
+            here.as_deref() == Some(fold(path::join(&[real, &path::relative(root, directory)])).as_str())
+        };
         let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
@@ -483,6 +492,11 @@ pub fn codex_state_dbs(roots: &[String]) -> Vec<String> {
 }
 
 pub fn thread_names(roots: &[String], audit: &mut Audit) -> HashMap<String, String> {
+    use std::sync::{Mutex, OnceLock};
+    type ThreadNameCache = HashMap<String, (String, HashMap<String, String>)>;
+    static CACHE: OnceLock<Mutex<ThreadNameCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
     let mut names = HashMap::new();
     for target in thread_indexes(roots) {
         let stat = match fs::symlink_metadata(&target) {
@@ -492,20 +506,40 @@ pub fn thread_names(roots: &[String], audit: &mut Audit) -> HashMap<String, Stri
         if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 16 * 1024 * 1024 {
             continue;
         }
+        let stamp = format!("{}:{}", stat.len(), mtime_ms(&stat));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_stamp, cached_names)) = guard.get(&target) {
+                if cached_stamp == &stamp {
+                    names.extend(cached_names.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    continue;
+                }
+            }
+        }
         let bytes = match read_bytes(&target, audit) {
             Ok(bytes) => bytes,
             Err(_) => continue,
         };
+        let mut per_file = HashMap::new();
         for line in String::from_utf8_lossy(&bytes).split('\n') {
+            if line.trim().is_empty() {
+                continue;
+            }
             let row: Value = match serde_json::from_str(line) {
                 Ok(row) => row,
                 Err(_) => continue,
             };
             if let (Some(Value::String(id)), Some(Value::String(name))) = (row.get("id"), row.get("thread_name")) {
                 if !name.trim().is_empty() {
-                    names.insert(id.clone(), name.clone());
+                    per_file.insert(id.clone(), name.clone());
                 }
             }
+        }
+        names.extend(per_file.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() > 32 {
+                guard.clear();
+            }
+            guard.insert(target, (stamp, per_file));
         }
     }
     names

@@ -21,6 +21,7 @@ const MAX_RECENT_SESSIONS: usize = 6;
 #[derive(Clone, Default)]
 pub struct MiniCache {
     summary: Arc<Mutex<Option<Value>>>,
+    basis: Arc<Mutex<Option<(i64, [u8; 32])>>>,
 }
 
 #[derive(Debug, Default)]
@@ -31,6 +32,56 @@ pub struct MiniSessionsInput {
 }
 
 impl MiniCache {
+    pub fn try_patch_live_meta(
+        &self,
+        seq: i64,
+        fingerprint: &[u8; 32],
+        collection_enabled: bool,
+        collecting: bool,
+        checked_at: Option<&str>,
+    ) -> bool {
+        let same_basis = self
+            .basis
+            .lock()
+            .ok()
+            .is_some_and(|b| b.as_ref() == Some(&(seq, *fingerprint)));
+        if !same_basis {
+            return false;
+        }
+        if let Ok(mut slot) = self.summary.lock() {
+            if let Some(summary) = slot.as_mut() {
+                if let Some(col) = summary.get_mut("collection").and_then(Value::as_object_mut) {
+                    col.insert("enabled".to_owned(), json!(collection_enabled));
+                    col.insert("collecting".to_owned(), json!(collecting));
+                    if let Some(at) = checked_at {
+                        col.insert("checkedAt".to_owned(), json!(at));
+                    }
+                }
+                if let Some(at) = checked_at {
+                    summary["collectedAt"] = json!(at);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn store_from_snapshot_with_basis(
+        &self,
+        seq: i64,
+        fingerprint: [u8; 32],
+        snapshot: &Value,
+        sessions: MiniSessionsInput,
+        collection_enabled: bool,
+        collecting: bool,
+        checked_at: Option<&str>,
+    ) {
+        self.store_from_snapshot(snapshot, sessions, collection_enabled, collecting, checked_at);
+        if let Ok(mut b) = self.basis.lock() {
+            *b = Some((seq, fingerprint));
+        }
+    }
+
     pub fn store_from_snapshot(
         &self,
         snapshot: &Value,

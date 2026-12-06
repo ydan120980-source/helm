@@ -14,6 +14,7 @@ use usage_engine::{js_json::stringify, time::now_ms};
 use zeroize::Zeroizing;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_BODY: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +75,10 @@ impl ProviderHttp {
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .https_only(true)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .tcp_keepalive(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(120))
+                .pool_max_idle_per_host(8)
                 .timeout(HTTP_TIMEOUT)
                 .build()
                 .map_err(request_failure)?,
@@ -459,8 +464,21 @@ pub(crate) fn request_failure(error: reqwest::Error) -> ProviderHttpError {
 async fn execute(
     client: &Client,
     adapter: &str,
-    request: Request,
+    mut request: Request,
 ) -> Result<Value, ProviderHttpError> {
+    #[cfg(windows)]
+    {
+        let wants_grpc = request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/grpc-web"));
+        if !wants_grpc && !request.headers().contains_key(header::ACCEPT_ENCODING) {
+            request
+                .headers_mut()
+                .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+    }
     let mut response = client.execute(request).await.map_err(request_failure)?;
     match response.status().as_u16() {
         200 => {}
@@ -475,6 +493,11 @@ async fn execute(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/grpc-web"));
+    let content_encoding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let grpc_status_header = response
         .headers()
         .get("grpc-status")
@@ -496,6 +519,28 @@ async fn execute(
     if is_grpc_web {
         return decode_grok_credits_grpc_web(&body, grpc_status_header.as_deref());
     }
+    #[cfg(windows)]
+    let body = {
+        let is_gzip = content_encoding
+            .as_deref()
+            .is_some_and(|enc| enc.to_ascii_lowercase().contains("gzip"))
+            || body.starts_with(&[0x1f, 0x8b]);
+        if is_gzip {
+            use std::io::Read;
+            let mut decoder =
+                flate2::read::GzDecoder::new(body.as_slice()).take((MAX_BODY + 1) as u64);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out).map_err(|_| ResponseInvalid)?;
+            if out.len() > MAX_BODY {
+                return Err(OutputLimit);
+            }
+            out
+        } else {
+            body
+        }
+    };
+    #[cfg(not(windows))]
+    let _ = content_encoding;
     decode_body(adapter, &body).map_err(|_| ResponseInvalid)
 }
 
@@ -947,6 +992,53 @@ mod tests {
         assert_eq!(decoded["config"]["currentPeriod"]["type"], json!("USAGE_PERIOD_TYPE_WEEKLY"));
         assert_eq!(decoded["config"]["currentPeriod"]["end"]["seconds"], json!(1_795_668_273));
         assert_eq!(decoded["config"]["prepaidBalance"]["val"], json!("1250"));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn decodes_gzip_response_and_rejects_oversized_gzip_bomb(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use flate2::{write::GzEncoder, Compression};
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()?;
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(br#"{"balance":12.345}"#)?;
+        let gz_ok = enc.finish()?;
+
+        let mut bomb_enc = GzEncoder::new(Vec::new(), Compression::best());
+        bomb_enc.write_all(&vec![b'a'; MAX_BODY + 64])?;
+        let gz_bomb = bomb_enc.finish()?;
+
+        for (payload, expected) in [
+            (gz_ok, Ok(json!({"balance": "12.345"}))),
+            (gz_bomb, Err(OutputLimit)),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0))?;
+            let url = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
+            let server = thread::spawn(move || -> std::io::Result<()> {
+                let (mut socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line)? > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    payload.len()
+                );
+                socket.write_all(header.as_bytes())?;
+                socket.write_all(&payload)
+            });
+            let actual = execute(&client, "deepseek-api", Request::new(Method::GET, url)).await;
+            server.join().expect("gzip loopback server completed")?;
+            assert_eq!(actual, expected);
+        }
         Ok(())
     }
 }

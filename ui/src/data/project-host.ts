@@ -1,4 +1,15 @@
 import { useSyncExternalStore } from "react";
+import type {
+  EvidenceLedgerEntry,
+  GateTier,
+  GovernanceBudgetPolicy,
+  HookSyncResult,
+  InitReviewResult,
+  ProjectGovernanceState,
+  ProtectedPathsPolicy,
+  TaskContract,
+  TaskContractInput,
+} from "./governance-host";
 
 export type ProjectTab = "overview" | "git" | "storage" | "github" | "sessions";
 
@@ -385,13 +396,13 @@ export interface ProjectBridge {
   add(): Promise<{ ok: true; canceled?: boolean; projectId?: string; projects: ProjectEntry[] } | { ok: false; error: string }>;
   cloneGithub?(repository: string): Promise<{ ok: true; canceled?: boolean; projectId?: string; localPath?: string; alreadyExisted?: boolean; projects: ProjectEntry[] } | { ok: false; error: string }>;
   remove(projectId: string): Promise<ProjectListReply>;
-  overview(projectId: string): Promise<{ ok: true; overview: ProjectOverview } | { ok: false; error: string }>;
+  overview(projectId: string, options?: { force?: boolean }): Promise<{ ok: true; overview: ProjectOverview } | { ok: false; error: string }>;
   readDoc(projectId: string, relPath: string): Promise<{ ok: true; doc: ProjectDocContent } | { ok: false; error: string }>;
   readFile?(projectId: string, relPath: string, worktreeId?: string | null): Promise<{ ok: true; file: ProjectDocContent } | { ok: false; error: string }>;
   readImage?(projectId: string, docRelPath: string | null, imgSrc: string, worktreeId?: string | null): Promise<{ ok: true; image: ProjectImageData } | { ok: false; error: string }>;
   openWithApps?(): Promise<{ ok: boolean; apps: OpenWithApp[] }>;
   openWith?(projectId: string, appId: string, options?: { relPath?: string | null; worktreeId?: string | null; line?: number | null }): Promise<{ ok: boolean; error?: string }>;
-  gitState(projectId: string, options?: { worktreeId?: string | null; branch?: string | null; query?: string | null; limit?: number }): Promise<{ ok: true; git: GitState } | { ok: false; error: string }>;
+  gitState(projectId: string, options?: { worktreeId?: string | null; branch?: string | null; query?: string | null; limit?: number; force?: boolean }): Promise<{ ok: true; git: GitState } | { ok: false; error: string }>;
   gitCommit(projectId: string, hash: string, worktreeId?: string | null): Promise<{ ok: true; detail: GitCommitDetail } | { ok: false; error: string }>;
   gitDiff(projectId: string, filePath: string, options?: { worktreeId?: string | null; staged?: boolean; commit?: string | null }): Promise<{ ok: true; diff: GitFileDiff } | { ok: false; error: string }>;
   gitFetch(projectId: string): Promise<{ ok: true; message: string } | { ok: false; error: string }>;
@@ -401,6 +412,15 @@ export interface ProjectBridge {
   githubCreatePr(projectId: string, request: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<{ ok: true; url: string; number: number | null } | { ok: false; error: string }>;
   storageInspect?(options?: { projectId?: string | null; scope?: "project" | "all" }): Promise<{ ok: true; storage: StorageScanResult } | { ok: false; error: string }>;
   storageClean?(items: CleanArtifactItemRequest[]): Promise<{ ok: true; result: StorageCleanResult } | { ok: false; error: string }>;
+  governanceState?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceRun?(projectId: string, options?: { worktreeId?: string | null; tier?: GateTier }): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceCancel?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; canceled: boolean } | { ok: false; error: string }>;
+  governanceSaveContract?(projectId: string, input: TaskContractInput, worktreeId?: string | null): Promise<{ ok: true; contract: TaskContract; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceClearContract?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceSavePolicy?(projectId: string, policy: ProtectedPathsPolicy, worktreeId?: string | null): Promise<{ ok: true; policy: ProtectedPathsPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceInitReview?(projectId: string, options?: { worktreeId?: string | null; overwrite?: boolean }): Promise<{ ok: true; result: InitReviewResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceSyncHooks?(projectId: string, options?: { worktreeId?: string | null; overwrite?: boolean; runInstall?: boolean }): Promise<{ ok: true; result: HookSyncResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceSaveBudget?(projectId: string, budget: GovernanceBudgetPolicy, worktreeId?: string | null): Promise<{ ok: true; budget: GovernanceBudgetPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }
@@ -492,6 +512,7 @@ let selectionState: ProjectSelectionState = {
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 let inFlightListPromise: Promise<ProjectListReply> | null = null;
+let lastListLoadedAt = 0;
 
 export function getProjectBridge(): ProjectBridge | null {
   return typeof window !== "undefined" ? (window.projectBridge ?? null) : null;
@@ -544,12 +565,36 @@ export const projectNavigation = {
           behind: activeWt?.behind ?? 0,
           remoteRepo: git.remoteRepo ?? prev.remoteRepo,
         };
-        projects = projects.slice();
-        projects[idx] = nextEntry;
+        const changed =
+          prev.isGit !== nextEntry.isGit ||
+          prev.branch !== nextEntry.branch ||
+          prev.worktreeCount !== nextEntry.worktreeCount ||
+          prev.dirtyCount !== nextEntry.dirtyCount ||
+          prev.conflictCount !== nextEntry.conflictCount ||
+          prev.ahead !== nextEntry.ahead ||
+          prev.behind !== nextEntry.behind ||
+          prev.remoteRepo !== nextEntry.remoteRepo;
+        if (changed) {
+          projects = projects.slice();
+          projects[idx] = nextEntry;
+        }
       }
     }
+    if (selectionState.activeGit === git && projects === selectionState.projects) return;
     selectionState = { ...selectionState, activeGit: git, projects };
     notify();
+  },
+  ensureList(maxAgeMs = 25_000): Promise<ProjectListReply> {
+    if (
+      !selectionState.focusCwd &&
+      !selectionState.focusName &&
+      selectionState.projects.length > 0 &&
+      lastListLoadedAt > 0 &&
+      Date.now() - lastListLoadedAt < maxAgeMs
+    ) {
+      return Promise.resolve({ ok: true, projects: selectionState.projects });
+    }
+    return projectNavigation.refreshList();
   },
   async refreshList(): Promise<ProjectListReply> {
     const bridge = getProjectBridge();
@@ -559,8 +604,11 @@ export const projectNavigation = {
       return { ok: false, error: "PROJECT_BRIDGE_UNAVAILABLE" };
     }
     if (inFlightListPromise) return inFlightListPromise;
-    selectionState = { ...selectionState, loading: true, error: "" };
-    notify();
+    const silent = selectionState.projects.length > 0;
+    if (!silent) {
+      selectionState = { ...selectionState, loading: true, error: "" };
+      notify();
+    }
     inFlightListPromise = (async (): Promise<ProjectListReply> => {
       try {
         const reply = await bridge.list();
@@ -569,6 +617,7 @@ export const projectNavigation = {
           notify();
           return reply;
         }
+        lastListLoadedAt = Date.now();
         const list = reply.projects;
         const byCwd = selectionState.focusCwd ? matchProjectForCwd(list, selectionState.focusCwd) : null;
         const byName = !byCwd && selectionState.focusName
@@ -610,6 +659,7 @@ export const projectNavigation = {
       return false;
     }
     if (reply.canceled) return false;
+    lastListLoadedAt = Date.now();
     selectionState = {
       ...selectionState,
       projects: reply.projects,
@@ -627,6 +677,7 @@ export const projectNavigation = {
       return { ok: false, error: projectErrorMessage(reply.error) };
     }
     if (reply.canceled) return { ok: true, canceled: true };
+    lastListLoadedAt = Date.now();
     selectionState = {
       ...selectionState,
       projects: reply.projects,
@@ -654,6 +705,7 @@ export const projectNavigation = {
     const nextSelected = selectionState.selectedId === projectId
       ? (reply.projects[0]?.id ?? null)
       : selectionState.selectedId;
+    lastListLoadedAt = Date.now();
     selectionState = {
       ...selectionState,
       projects: reply.projects,

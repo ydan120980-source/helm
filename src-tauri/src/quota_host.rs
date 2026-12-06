@@ -15,13 +15,14 @@ use quota_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -37,6 +38,7 @@ pub struct QuotaHost {
     pub(crate) probe: bool,
     cadence: watch::Sender<Cadence>,
     refreshing_all: AtomicBool,
+    cursor_sync_running: Arc<AtomicBool>,
     batches: Mutex<RecentBatches>,
     login: Mutex<Option<ActiveLogin>>,
     root: PathBuf,
@@ -84,6 +86,7 @@ impl QuotaHost {
             probe,
             cadence: watch::channel(Cadence::load(root, now_ms())).0,
             refreshing_all: AtomicBool::new(false),
+            cursor_sync_running: Arc::new(AtomicBool::new(false)),
             batches: Mutex::new(RecentBatches::default()),
             login: Mutex::new(None),
             root: root.to_owned(),
@@ -148,10 +151,44 @@ impl QuotaHost {
             });
         }
         if request.adapter == "antigravity-cli" {
+            // Single-account Antigravity Daemon-First (refresh only): local loopback RPC (~10ms)
+            // beats spawning agy.exe (~4s). Initial connect/replace and multi-account setups always
+            // validate through isolated CLI profiles so credentials are genuinely verified.
+            if request.is_refresh
+                && self.accounts.count_by_adapter("antigravity-cli") == 1
+                && !*request.cancellation.borrow()
+            {
+                let home = quota_engine::agent_runtime::Environment::current().home;
+                if !home.trim().is_empty() {
+                    let fetched_at = json!(usage_engine::time::iso_from_ms(now_ms()));
+                    let probed = tokio::select! {
+                        biased;
+                        _ = request.cancellation.wait_for(|canceled| *canceled) => {
+                            return Err(ProviderHttpError::Canceled.into());
+                        }
+                        res = quota_engine::antigravity_daemon::probe_local_daemon(
+                            Path::new(&home),
+                            &fetched_at,
+                        ) => res,
+                    };
+                    if let Some(probed) = probed {
+                        if let Some(resources) = probed.quota {
+                            return Ok(ReadResult {
+                                observation: Observation {
+                                    resources,
+                                    identity_context: None,
+                                },
+                                renewed: None,
+                            });
+                        }
+                    }
+                }
+            }
             let (profiles, tools) = self.cli_paths().ok_or(ProviderHttpError::ActionInvalid)?;
             let cancel_check = request.cancellation.clone();
+            let secret = request.secret;
             let cli_result = tauri::async_runtime::spawn_blocking(move || {
-                provider_antigravity_cli::observe(&profiles, &tools, &request.secret, || {
+                provider_antigravity_cli::observe(&profiles, &tools, &secret, || {
                     *cancel_check.borrow() || cancel_check.has_changed().is_err()
                 })
             })
@@ -165,12 +202,17 @@ impl QuotaHost {
                     let home = quota_engine::agent_runtime::Environment::current().home;
                     if !home.trim().is_empty() {
                         let fetched_at = json!(usage_engine::time::iso_from_ms(now_ms()));
-                        if let Some(probed) = quota_engine::antigravity_daemon::probe_local_daemon(
-                            Path::new(&home),
-                            &fetched_at,
-                        )
-                        .await
-                        {
+                        let probed = tokio::select! {
+                            biased;
+                            _ = request.cancellation.wait_for(|canceled| *canceled) => {
+                                return Err(ProviderHttpError::Canceled.into());
+                            }
+                            res = quota_engine::antigravity_daemon::probe_local_daemon(
+                                Path::new(&home),
+                                &fetched_at,
+                            ) => res,
+                        };
+                        if let Some(probed) = probed {
                             if let Some(resources) = probed.quota {
                                 return Ok(ReadResult {
                                     observation: Observation {
@@ -309,8 +351,7 @@ impl QuotaHost {
                     &mut request.cancellation,
                 )
                 .await?;
-                self.sync_cursor_usage_events(http, &fresh, &mut request.cancellation)
-                    .await;
+                self.spawn_cursor_usage_sync(fresh.credential.as_str().to_owned());
                 return Ok(ReadResult {
                     observation: obs,
                     renewed: Some(fresh),
@@ -319,8 +360,7 @@ impl QuotaHost {
             Err(err) => return Err(err),
         };
         if request.adapter == "cursor-web" {
-            self.sync_cursor_usage_events(http, secret, &mut request.cancellation)
-                .await;
+            self.spawn_cursor_usage_sync(secret.credential.as_str().to_owned());
         }
         Ok(ReadResult {
             observation,
@@ -336,110 +376,158 @@ impl QuotaHost {
         ))
     }
 
-    async fn sync_cursor_usage_events(
-        &self,
-        http: &ProviderHttp,
-        secret: &Secret,
-        cancellation: &mut watch::Receiver<bool>,
-    ) {
-        const HEADER: &str = "Date,Model,Input Tokens (w/o Cache Write),Output Tokens,Cache Read Tokens,Cache Write Tokens,Total Tokens,Request ID";
-        let target = self.root.join("cursor-synced-usage.csv");
-        let mut lines: Vec<String> = vec![HEADER.to_owned()];
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for page in 1..=10u64 {
-            if *cancellation.borrow() {
-                return;
-            }
-            let opts_project = json!({"page": page, "pageSize": 100});
-            let Ok(raw) = http
-                .read(
-                    "cursor-web",
-                    &secret.credential,
-                    quota_engine::provider_http::ReadOptions {
-                        part: Some("usageEvents"),
-                        project: Some(&opts_project),
-                        ..Default::default()
-                    },
-                    cancellation,
-                )
-                .await
-            else {
-                break;
-            };
-            let Some(events) = raw["usageEventsDisplay"].as_array() else {
-                break;
-            };
-            if events.is_empty() {
-                break;
-            }
-            for ev in events {
-                let ts_ms = ev["timestamp"]
-                    .as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .or_else(|| ev["timestamp"].as_i64())
-                    .unwrap_or(0);
-                if ts_ms <= 0 {
-                    continue;
-                }
-                let raw_model = ev["model"].as_str().unwrap_or("unknown").trim();
-                let model = if raw_model.is_empty() { "unknown" } else { raw_model };
-                let safe_model = model.replace([',', '"', '\r', '\n'], "");
-                let tu = &ev["tokenUsage"];
-                let input_uncached = tu["inputTokens"].as_i64().unwrap_or(0).max(0);
-                let output = tu["outputTokens"].as_i64().unwrap_or(0).max(0);
-                let cache_read = tu["cacheReadTokens"].as_i64().unwrap_or(0).max(0);
-                let cache_write = tu["cacheWriteTokens"].as_i64().unwrap_or(0).max(0);
-                let total = input_uncached + output + cache_read + cache_write;
-                if total == 0 {
-                    continue;
-                }
-                let req_id = format!(
-                    "cursor-ev-{}-{}-{}-{}-{}",
-                    ts_ms, input_uncached, output, cache_read, cache_write
-                );
-                if !seen.insert(req_id.clone()) {
-                    continue;
-                }
-                lines.push(format!(
-                    "{},{},{},{},{},{},{},{}",
-                    iso_from_ms(ts_ms),
-                    safe_model,
-                    input_uncached,
-                    output,
-                    cache_read,
-                    cache_write,
-                    total,
-                    req_id
-                ));
-            }
-            if events.len() < 100 {
-                break;
-            }
-        }
-        // Preserve previously synced older events so history beyond the latest API window is retained.
-        if let Ok(existing) = fs::read_to_string(&target) {
-            for prev_line in existing.lines().skip(1) {
-                let trimmed = prev_line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let cols: Vec<&str> = trimmed.split(',').collect();
-                if cols.len() == 8 && seen.insert(cols[7].to_owned()) {
-                    lines.push(trimmed.to_owned());
-                }
-            }
-        }
-        if lines.len() <= 1 {
+    fn spawn_cursor_usage_sync(&self, credential: String) {
+        if self.probe
+            || *self.cadence.borrow() == Cadence::Closed
+            || self
+                .cursor_sync_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
             return;
         }
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let body = format!("{}\n", lines.join("\n"));
-        let tmp = target.with_extension("csv.tmp");
-        if fs::write(&tmp, body).is_ok() {
-            let _ = fs::rename(&tmp, &target);
-        }
+        let target = self.root.join("cursor-synced-usage.csv");
+        let running = Arc::clone(&self.cursor_sync_running);
+        let mut cadence_rx = self.cadence.subscribe();
+        let Ok(http) = ProviderHttp::new() else {
+            running.store(false, Ordering::Release);
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard(running);
+            let credential = zeroize::Zeroizing::new(credential);
+            const HEADER: &str = "Date,Model,Input Tokens (w/o Cache Write),Output Tokens,Cache Read Tokens,Cache Write Tokens,Total Tokens,Request ID";
+            let read_target = target.clone();
+            let (mut existing_lines, mut seen) = tauri::async_runtime::spawn_blocking(move || {
+                let mut rows = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                if let Ok(existing) = fs::read_to_string(&read_target) {
+                    for prev_line in existing.lines().skip(1) {
+                        let trimmed = prev_line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let cols: Vec<&str> = trimmed.split(',').collect();
+                        if cols.len() == 8 && seen.insert(cols[7].to_owned()) {
+                            rows.push(trimmed.to_owned());
+                        }
+                    }
+                }
+                (rows, seen)
+            })
+            .await
+            .unwrap_or_default();
+
+            let (cancel_tx, mut cancel_rx) = watch::channel(false);
+            let cancel_watch = tauri::async_runtime::spawn(async move {
+                if cadence_rx.wait_for(|c| *c == Cadence::Closed).await.is_ok() {
+                    let _ = cancel_tx.send(true);
+                }
+            });
+
+            let mut new_lines = Vec::new();
+            for page in 1..=10u64 {
+                if *cancel_rx.borrow() {
+                    break;
+                }
+                let opts_project = json!({"page": page, "pageSize": 100});
+                let Ok(raw) = http
+                    .read(
+                        "cursor-web",
+                        credential.as_str(),
+                        quota_engine::provider_http::ReadOptions {
+                            part: Some("usageEvents"),
+                            project: Some(&opts_project),
+                            ..Default::default()
+                        },
+                        &mut cancel_rx,
+                    )
+                    .await
+                else {
+                    break;
+                };
+                let Some(events) = raw["usageEventsDisplay"].as_array() else {
+                    break;
+                };
+                if events.is_empty() {
+                    break;
+                }
+                let mut page_new = 0usize;
+                for ev in events {
+                    let ts_ms = ev["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .or_else(|| ev["timestamp"].as_i64())
+                        .unwrap_or(0);
+                    if ts_ms <= 0 {
+                        continue;
+                    }
+                    let raw_model = ev["model"].as_str().unwrap_or("unknown").trim();
+                    let model = if raw_model.is_empty() {
+                        "unknown"
+                    } else {
+                        raw_model
+                    };
+                    let safe_model = model.replace([',', '"', '\r', '\n'], "");
+                    let tu = &ev["tokenUsage"];
+                    let input_uncached = tu["inputTokens"].as_i64().unwrap_or(0).max(0);
+                    let output = tu["outputTokens"].as_i64().unwrap_or(0).max(0);
+                    let cache_read = tu["cacheReadTokens"].as_i64().unwrap_or(0).max(0);
+                    let cache_write = tu["cacheWriteTokens"].as_i64().unwrap_or(0).max(0);
+                    let total = input_uncached + output + cache_read + cache_write;
+                    if total == 0 {
+                        continue;
+                    }
+                    let req_id = format!(
+                        "cursor-ev-{}-{}-{}-{}-{}",
+                        ts_ms, input_uncached, output, cache_read, cache_write
+                    );
+                    if !seen.insert(req_id.clone()) {
+                        continue;
+                    }
+                    page_new += 1;
+                    new_lines.push(format!(
+                        "{},{},{},{},{},{},{},{}",
+                        iso_from_ms(ts_ms),
+                        safe_model,
+                        input_uncached,
+                        output,
+                        cache_read,
+                        cache_write,
+                        total,
+                        req_id
+                    ));
+                }
+                if events.len() < 100 || page_new == 0 {
+                    break;
+                }
+            }
+            cancel_watch.abort();
+            if new_lines.is_empty() {
+                return;
+            }
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let mut lines = Vec::with_capacity(1 + new_lines.len() + existing_lines.len());
+                lines.push(HEADER.to_owned());
+                lines.append(&mut new_lines);
+                lines.append(&mut existing_lines);
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let body = format!("{}\n", lines.join("\n"));
+                let tmp = target.with_extension("csv.tmp");
+                if fs::write(&tmp, body).is_ok() {
+                    let _ = fs::rename(&tmp, &target);
+                }
+            })
+            .await;
+        });
     }
 
     pub(crate) fn quota_state(&self, version_two: bool) -> Result<Value, String> {
@@ -515,7 +603,11 @@ struct RecentBatches {
     providers: Option<BatchCounts>,
 }
 
-async fn refresh_batch(app: &AppHandle, automatic: bool) -> Result<(), String> {
+async fn refresh_batch(
+    app: &AppHandle,
+    automatic: bool,
+    include_providers: bool,
+) -> Result<(), String> {
     let host = app.state::<QuotaHost>();
     if *host.cadence.borrow() == Cadence::Closed
         || host
@@ -528,8 +620,8 @@ async fn refresh_batch(app: &AppHandle, automatic: bool) -> Result<(), String> {
     let _batch = Batch(&host.refreshing_all);
     let codex = refresh_codex_batch(&host, app, automatic);
     let providers = async {
-        if automatic {
-            refresh_provider_batch(&host, app).await.map(Some)
+        if include_providers {
+            refresh_provider_batch(&host, app, automatic).await.map(Some)
         } else {
             Ok(None)
         }
@@ -552,16 +644,21 @@ async fn refresh_codex_batch(
         .accounts
         .codex_refreshable(now_ms())
         .map_err(|error| error.to_string())?;
+    let mut reads = tokio::task::JoinSet::new();
     let mut batch = BatchCounts::default();
     for id in targets {
         if *host.cadence.borrow() == Cadence::Closed {
             batch.skipped += 1;
             continue;
         }
-        match app_bus::refresh_codex(app.clone(), id.clone(), automatic).await {
-            Ok(RefreshOutcome::Published) => batch.success += 1,
-            Ok(RefreshOutcome::Skipped) => batch.skipped += 1,
-            Err(code)
+        let app = app.clone();
+        reads.spawn(async move { app_bus::refresh_codex(app, id, automatic).await });
+    }
+    while let Some(joined) = reads.join_next().await {
+        match joined {
+            Ok(Ok(RefreshOutcome::Published)) => batch.success += 1,
+            Ok(Ok(RefreshOutcome::Skipped)) => batch.skipped += 1,
+            Ok(Err(code))
                 if matches!(
                     code.as_str(),
                     "CODEX_EXECUTABLE_REQUIRED"
@@ -579,18 +676,53 @@ async fn refresh_codex_batch(
     Ok(batch)
 }
 
-async fn refresh_provider_batch(host: &QuotaHost, app: &AppHandle) -> Result<BatchCounts, String> {
+async fn refresh_provider_batch(
+    host: &QuotaHost,
+    app: &AppHandle,
+    automatic: bool,
+) -> Result<BatchCounts, String> {
     let mut reads = tokio::task::JoinSet::new();
-    for id in host
-        .accounts
-        .refreshable_automatic(now_ms())
-        .map_err(|error| error.to_string())?
-    {
+    let ids = if automatic {
+        host.accounts.refreshable_automatic(now_ms())
+    } else {
+        host.accounts.refreshable()
+    }
+    .map_err(|error| error.to_string())?;
+    for id in ids {
         let app = app.clone();
         reads.spawn(async move {
             let host = app.state::<QuotaHost>();
-            refresh_provider(&host, &app, &id, true).await
+            refresh_provider(&host, &app, &id, automatic).await
         });
+    }
+    if !automatic {
+        if let Ok(passive_ids) = host.accounts.passive_ids() {
+            for id in passive_ids {
+                let app = app.clone();
+                reads.spawn(async move {
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        let host = app.state::<QuotaHost>();
+                        let updated = host.accounts.refresh_passive(&host.root, &id)?;
+                        if updated {
+                            if let Ok(Some(delta)) = host.accounts.account_delta_view(&id, now_ms())
+                            {
+                                crate::desktop_shell::notify_quota_delta(&app, delta);
+                            }
+                        }
+                        Ok::<RefreshOutcome, AccountError>(if updated {
+                            RefreshOutcome::Published
+                        } else {
+                            RefreshOutcome::Skipped
+                        })
+                    })
+                    .await;
+                    match result {
+                        Ok(outcome) => outcome,
+                        Err(_) => Err(AccountError::Unavailable),
+                    }
+                });
+            }
+        }
     }
     let mut batch = BatchCounts::default();
     while let Some(outcome) = reads.join_next().await {
@@ -619,6 +751,18 @@ async fn refresh_provider(
     if let Some(result) = provider_attempt(host, app, id, first).await? {
         return Ok(result);
     }
+    if automatic {
+        // Detach the 8-second quiet retry so transient failures never stall an automatic batch.
+        let retry_app = app.clone();
+        let retry_id = id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let host = retry_app.state::<QuotaHost>();
+            if host.wait_for_quiet_retry().await {
+                let _ = provider_attempt(&host, &retry_app, &retry_id, Attempt::Retry).await;
+            }
+        });
+        return Ok(RefreshOutcome::Skipped);
+    }
     if !host.wait_for_quiet_retry().await {
         return Ok(RefreshOutcome::Skipped);
     }
@@ -642,7 +786,10 @@ async fn provider_attempt(
     };
     match &result {
         Ok(RefreshOutcome::Published) => {
-            crate::desktop_shell::record_read(app, id, None, automatic)
+            crate::desktop_shell::record_read(app, id, None, automatic);
+            if let Ok(Some(delta)) = host.accounts.account_delta_view(id, now_ms()) {
+                crate::desktop_shell::notify_quota_delta(app, delta);
+            }
         }
         Ok(RefreshOutcome::Failed) => {
             let failure = host
@@ -650,6 +797,9 @@ async fn provider_attempt(
                 .read_error_code(id)?
                 .unwrap_or_else(|| "PROVIDER_REQUEST_FAILED".to_owned());
             crate::desktop_shell::record_read(app, id, Some(&failure), automatic);
+            if let Ok(Some(delta)) = host.accounts.account_delta_view(id, now_ms()) {
+                crate::desktop_shell::notify_quota_delta(app, delta);
+            }
         }
         Err(AccountError::AuthRequired) if !automatic => {
             crate::desktop_shell::record_read(app, id, Some("PROVIDER_AUTH_REQUIRED"), false);
@@ -734,7 +884,7 @@ pub fn start_timer(app: &AppHandle) {
             if *schedule.borrow() != Cadence::At(due) {
                 continue;
             }
-            let _ = refresh_batch(&app, true).await;
+            let _ = refresh_batch(&app, true, true).await;
             let updated = host.cadence.send_if_modified(|current| {
                 if *current != Cadence::At(due) {
                     return false;
@@ -749,10 +899,21 @@ pub fn start_timer(app: &AppHandle) {
     });
 }
 
+pub fn warm_http(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = app.state::<QuotaHost>();
+        if !host.probe {
+            let _ = host.http.get_or_init(ProviderHttp::new);
+        }
+    });
+}
+
 pub fn start_passive(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let host = app.state::<QuotaHost>();
+        let mut last_stamps: HashMap<String, (u64, u128)> = HashMap::new();
         loop {
             if *host.cadence.borrow() == Cadence::Closed {
                 break;
@@ -761,24 +922,56 @@ pub fn start_passive(app: &AppHandle) {
                 break;
             };
             if ids.is_empty() {
+                last_stamps.clear();
                 host.passive_changed.notified().await;
                 continue;
             }
+            last_stamps.retain(|id, _| ids.contains(id));
             let owned = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let prev_stamps = last_stamps.clone();
+            if let Ok(next_stamps) = tauri::async_runtime::spawn_blocking(move || {
                 let host = owned.state::<QuotaHost>();
+                let mut stamps = prev_stamps;
                 let mut published = false;
                 for id in ids {
-                    published |= host
+                    let path = host.root.join("statusline").join(format!("{id}.json"));
+                    let stamp = fs::symlink_metadata(&path).ok().and_then(|meta| {
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        Some((meta.len(), mtime))
+                    });
+                    let Some(stamp) = stamp else {
+                        stamps.remove(&id);
+                        continue;
+                    };
+                    if stamps.get(&id) == Some(&stamp) {
+                        continue;
+                    }
+                    stamps.insert(id.clone(), stamp);
+                    if host
                         .accounts
                         .refresh_passive(&host.root, &id)
-                        .unwrap_or(false);
+                        .unwrap_or(false)
+                    {
+                        published = true;
+                        if let Ok(Some(delta)) = host.accounts.account_delta_view(&id, now_ms()) {
+                            crate::desktop_shell::notify_quota_delta(&owned, delta);
+                        }
+                    }
                 }
                 if published {
-                    changed(&owned);
+                    crate::desktop_shell::changed(&owned);
                 }
+                stamps
             })
-            .await;
+            .await
+            {
+                last_stamps = next_stamps;
+            }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = host.passive_changed.notified() => {}
@@ -1456,7 +1649,7 @@ pub async fn quota_provider_action(
 }
 
 pub(crate) async fn refresh_from_mini(app: &AppHandle) -> Result<(), String> {
-    refresh_batch(app, false).await
+    refresh_batch(app, false, true).await
 }
 
 #[tauri::command]
@@ -1465,7 +1658,7 @@ pub async fn quota_refresh_all(
     host: State<'_, QuotaHost>,
 ) -> Result<Value, String> {
     guard(&window)?;
-    refresh_batch(window.app_handle(), false).await?;
+    refresh_batch(window.app_handle(), false, true).await?;
     quota_get(window, host, false)
 }
 

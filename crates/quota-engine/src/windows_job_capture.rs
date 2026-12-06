@@ -233,6 +233,14 @@ impl LineSession {
         })
     }
 
+    pub fn is_alive(&self) -> bool {
+        matches!(self.job.wait(Duration::ZERO), Ok(None))
+    }
+
+    pub fn reset_turn_budget(&mut self) {
+        self.sent = 0;
+    }
+
     pub fn send(&mut self, line: &[u8]) -> Result<(), JobError> {
         if line.is_empty()
             || line.len() > 2048
@@ -260,6 +268,7 @@ impl LineSession {
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, JobError> {
         use zeroize::Zeroize;
         let mut ignored = zeroize::Zeroizing::new(Vec::new());
+        let mut empty_polls: u32 = 0;
         loop {
             if canceled() {
                 return Err(JobError::Canceled);
@@ -275,8 +284,20 @@ impl LineSession {
                 ignored.zeroize();
             }
             let read = read_available(&self.output, &mut self.buffer, 512 * 1024)?;
-            if !read && self.job.wait(Duration::from_millis(12))?.is_some() {
-                return Err(JobError::HostUnavailable);
+            if read {
+                empty_polls = 0;
+            } else {
+                let wait_ms = if empty_polls < 8 {
+                    1
+                } else if empty_polls < 16 {
+                    4
+                } else {
+                    12
+                };
+                empty_polls = empty_polls.saturating_add(1);
+                if self.job.wait(Duration::from_millis(wait_ms))?.is_some() {
+                    return Err(JobError::HostUnavailable);
+                }
             }
         }
     }

@@ -114,11 +114,12 @@ mod tests {
         )
         .unwrap();
         fs::write(main_repo.join("README.md"), "# Demo\n\nHi").unwrap();
+        fs::write(main_repo.join("REVIEW.md"), "# Review Standards\n").unwrap();
         fs::write(main_repo.join("docs/PLAN.md"), "# Plan").unwrap();
         fs::write(main_repo.join("src/index.ts"), "export const x = 1;\n").unwrap();
         fs::write(main_repo.join(".env"), "SECRET=1").unwrap();
 
-        git(&main_repo, &["add", "package.json", "README.md", "docs/PLAN.md", "src/index.ts"]);
+        git(&main_repo, &["add", "package.json", "README.md", "REVIEW.md", "docs/PLAN.md", "src/index.ts"]);
         git(&main_repo, &["commit", "-m", "init"]);
 
         let wt_s = wt_feature.to_string_lossy().to_string();
@@ -133,6 +134,7 @@ mod tests {
         assert!(overview.stack.iter().any(|s| s.name == "React"));
         assert!(overview.stack.iter().any(|s| s.name == "Tailwind CSS"));
         assert!(overview.plans.iter().any(|d| d.path == "docs/PLAN.md"));
+        assert!(overview.plans.iter().any(|d| d.path == "REVIEW.md" && d.category == "guide"));
         assert!(!overview.docs.iter().any(|d| d.name == ".env"));
 
         let doc = read_project_doc(&main_repo, "README.md").unwrap();

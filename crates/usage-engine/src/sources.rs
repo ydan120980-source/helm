@@ -82,6 +82,21 @@ pub struct AgentResult {
     pub duration_ms: f64,
 }
 
+#[derive(Clone, Default)]
+pub struct AgentSummaryOverride {
+    pub observed_records: usize,
+    pub coverage_start: Option<String>,
+    pub coverage_end: Option<String>,
+    pub field_known: [usize; 5],
+    pub quality_issues: HashMap<String, u64>,
+    pub has_non_measured: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct ScanDeltaInfo {
+    pub agent_overrides: HashMap<String, AgentSummaryOverride>,
+}
+
 impl AgentResult {
     pub fn to_value(&self) -> Value {
         json!({"records": self.records, "sessions": self.sessions, "detected": self.detected, "fileCount": self.file_count,
@@ -270,6 +285,27 @@ fn resolve_codex_model(model: &Value, ts_ms: Option<i64>) -> Value {
     json!("gpt-5")
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct CodexTailState {
+    #[serde(default)]
+    warnings: Vec<String>,
+    seen: Map<String, Value>,
+    session: String,
+    model: Value,
+    entry: Value,
+    provider: Option<Value>,
+    fork: bool,
+    canonical_session: Value,
+    previous: Option<Value>,
+    previous_signature: Option<String>,
+    lane_signatures: HashMap<String, String>,
+    seen_tur: bool,
+    seen_response_ids: HashSet<String>,
+    turn_start_ms: Option<i64>,
+    first_token_ms: Option<i64>,
+    service_tier: Option<String>,
+}
+
 struct CodexParser<'a> {
     salt: &'a str,
     parsed: Parsed,
@@ -311,6 +347,58 @@ impl<'a> CodexParser<'a> {
             first_token_ms: None,
             service_tier: None,
         }
+    }
+
+    fn from_tail_state(salt: &'a str, state: CodexTailState, prev_records: &[Value]) -> Self {
+        let tier_val = state.service_tier.as_deref().map(|s| Value::String(s.to_owned()));
+        let service_tier = normalize_codex_service_tier(tier_val.as_ref());
+        let mut parsed = Parsed::new();
+        parsed.records = prev_records.to_vec();
+        parsed.warnings = state.warnings;
+        Self {
+            salt,
+            parsed,
+            seen: state.seen,
+            session: state.session,
+            model: state.model,
+            entry: state.entry,
+            provider: state.provider,
+            fork: state.fork,
+            canonical_session: state.canonical_session,
+            previous: state.previous,
+            previous_signature: state.previous_signature,
+            lane_signatures: state.lane_signatures,
+            seen_tur: state.seen_tur,
+            seen_response_ids: state.seen_response_ids,
+            turn_start_ms: state.turn_start_ms,
+            first_token_ms: state.first_token_ms,
+            service_tier,
+        }
+    }
+
+    fn finish_with_tail(mut self) -> (Parsed, CodexTailState) {
+        self.parsed.sessions = self.seen.values().cloned().collect();
+        let warnings = self.parsed.warnings.clone();
+        let parsed = self.parsed;
+        let state = CodexTailState {
+            warnings,
+            seen: self.seen,
+            session: self.session,
+            model: self.model,
+            entry: self.entry,
+            provider: self.provider,
+            fork: self.fork,
+            canonical_session: self.canonical_session,
+            previous: self.previous,
+            previous_signature: self.previous_signature,
+            lane_signatures: self.lane_signatures,
+            seen_tur: self.seen_tur,
+            seen_response_ids: self.seen_response_ids,
+            turn_start_ms: self.turn_start_ms,
+            first_token_ms: self.first_token_ms,
+            service_tier: self.service_tier.map(str::to_owned),
+        };
+        (parsed, state)
     }
 
     fn push_response_item(&mut self, row_ts_ms: Option<i64>, ptype: &str, role: &str) {
@@ -579,6 +667,126 @@ impl<'a> CodexParser<'a> {
     }
 }
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ClaudeTailState {
+    #[serde(default)]
+    warnings: Vec<String>,
+    seen: Map<String, Value>,
+    current: Option<String>,
+    claude_anchors: HashMap<String, i64>,
+    claude_msg_anchors: HashMap<String, i64>,
+}
+
+impl ClaudeTailState {
+    fn push_object(&mut self, obj: &Value, salt: &str, fallback_session: &str, records: &mut Vec<Value>) {
+        if !obj.is_object() {
+            return;
+        }
+        let message = obj.get("message");
+        let row_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let row_ts_ms = parse_ts_ms(obj.get("timestamp"));
+        if let Some(Value::String(id)) = obj.get("sessionId") {
+            self.current = Some(id.clone());
+            note("claude", Some(&json!(id)), obj.get("cwd"), salt, None, &mut self.seen);
+        }
+        let sid = obj
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .or(self.current.as_deref())
+            .unwrap_or(fallback_session)
+            .to_string();
+        if row_type == "custom-title" {
+            let target = match obj.get("sessionId") {
+                Some(Value::String(id)) => json!(id),
+                _ => json!(self.current.clone().unwrap_or_else(|| fallback_session.to_string())),
+            };
+            note("claude", Some(&target), None, salt, obj.get("customTitle"), &mut self.seen);
+            return;
+        }
+        if row_type == "summary" {
+            if let Some(summary) = obj.get("summary").filter(|v| v.is_string()) {
+                let target = match obj.get("sessionId") {
+                    Some(Value::String(id)) => json!(id),
+                    _ => json!(self.current.clone().unwrap_or_else(|| fallback_session.to_string())),
+                };
+                let has_title = observe("claude", Some(&target), None, salt, None)
+                    .and_then(|entry| entry.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+                    .and_then(|key| self.seen.get(&key))
+                    .and_then(|entry| entry.get("title"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| !t.is_empty());
+                if !has_title {
+                    note("claude", Some(&target), None, salt, Some(summary), &mut self.seen);
+                }
+            }
+            return;
+        }
+        if row_type != "assistant" {
+            if let Some(ts) = row_ts_ms {
+                self.claude_anchors.insert(sid, ts);
+            }
+            return;
+        }
+        let raw_usage = match message.and_then(|m| m.get("usage")) {
+            Some(usage) if truthy(Some(usage)) => usage,
+            _ => return,
+        };
+        if message.is_none_or(claude_synthetic) {
+            return;
+        }
+        let usage = claude_usage(raw_usage);
+        let msg_id = message
+            .and_then(|m| m.get("id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let start = if let Some(mid) = msg_id {
+            let key = format!("{sid}\0{mid}");
+            if let Some(&anchored) = self.claude_msg_anchors.get(&key) {
+                Some(anchored)
+            } else if let Some(s) = self.claude_anchors.remove(&sid) {
+                self.claude_msg_anchors.insert(key, s);
+                Some(s)
+            } else {
+                None
+            }
+        } else {
+            self.claude_anchors.remove(&sid)
+        };
+        let duration_ms = row_ts_ms.and_then(|ts| start.map(|s| ts - s));
+        let record = normalize(
+            "claude",
+            &usage,
+            &json!({"id": or(message.and_then(|m| m.get("id")), obj.get("uuid")),
+                "session": or(obj.get("sessionId"), Some(&json!(fallback_session))),
+                "model": message.and_then(|m| m.get("model")), "time": obj.get("timestamp"), "entry": "cli",
+                "durationMs": duration_ms}),
+            salt,
+            "exclusive",
+        );
+        if let Some(mut record) = record {
+            if let Some(inp) = record.get("inputUncached").and_then(|v| v.as_i64()) {
+                let cr = record.get("cacheRead").and_then(|v| v.as_i64()).unwrap_or(0);
+                let cw = record.get("cacheWrite").and_then(|v| v.as_i64()).unwrap_or(0);
+                record["requestInputTokens"] = json!(inp + cr + cw);
+            }
+            let write_1h = claude_cache_write_1h(&usage);
+            if write_1h > 0 {
+                let cw = record.get("cacheWrite").and_then(|v| v.as_i64()).unwrap_or(write_1h);
+                record["cacheWrite1h"] = json!(write_1h.min(cw));
+            }
+            records.push(record);
+        }
+    }
+
+    fn materialize(&self, records: Vec<Value>) -> Parsed {
+        let mut parsed = Parsed::new();
+        parsed.records = records;
+        parsed.warnings = self.warnings.clone();
+        parsed.sessions = self.seen.values().cloned().collect();
+        parsed
+    }
+}
+
 pub fn parse_objects(agent: &str, objects: &[Value], salt: &str, fallback_session: &str) -> Parsed {
     if agent == "kilo" {
         return extra::kilo(objects, salt);
@@ -596,106 +804,21 @@ pub fn parse_objects(agent: &str, objects: &[Value], salt: &str, fallback_sessio
         }
         return parser.finish();
     }
+    if agent == "claude" {
+        let mut state = ClaudeTailState::default();
+        let mut records = Vec::new();
+        for obj in objects {
+            state.push_object(obj, salt, fallback_session, &mut records);
+        }
+        return state.materialize(records);
+    }
     let mut parsed = Parsed::new();
     let mut seen = Map::new();
-    let mut current: Option<String> = None;
-    let mut claude_anchors: HashMap<String, i64> = HashMap::new();
-    let mut claude_msg_anchors: HashMap<(String, String), i64> = HashMap::new();
     for obj in objects {
         if !obj.is_object() {
             continue;
         }
-        if agent == "claude" {
-            let message = obj.get("message");
-            let row_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let row_ts_ms = parse_ts_ms(obj.get("timestamp"));
-            if let Some(Value::String(id)) = obj.get("sessionId") {
-                current = Some(id.clone());
-                note(agent, Some(&json!(id)), obj.get("cwd"), salt, None, &mut seen);
-            }
-            let sid = obj.get("sessionId").and_then(|v| v.as_str()).or(current.as_deref()).unwrap_or(fallback_session).to_string();
-            if row_type == "custom-title" {
-                let target = match obj.get("sessionId") {
-                    Some(Value::String(id)) => json!(id),
-                    _ => json!(current.clone().unwrap_or_else(|| fallback_session.to_string())),
-                };
-                note(agent, Some(&target), None, salt, obj.get("customTitle"), &mut seen);
-                continue;
-            }
-            if row_type == "summary" {
-                if let Some(summary) = obj.get("summary").filter(|v| v.is_string()) {
-                    let target = match obj.get("sessionId") {
-                        Some(Value::String(id)) => json!(id),
-                        _ => json!(current.clone().unwrap_or_else(|| fallback_session.to_string())),
-                    };
-                    let has_title = observe(agent, Some(&target), None, salt, None)
-                        .and_then(|entry| entry.get("key").and_then(|v| v.as_str()).map(str::to_owned))
-                        .and_then(|key| seen.get(&key))
-                        .and_then(|entry| entry.get("title"))
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|t| !t.is_empty());
-                    if !has_title {
-                        note(agent, Some(&target), None, salt, Some(summary), &mut seen);
-                    }
-                }
-                continue;
-            }
-            if row_type != "assistant" {
-                if let Some(ts) = row_ts_ms {
-                    claude_anchors.insert(sid, ts);
-                }
-                continue;
-            }
-            let raw_usage = match message.and_then(|m| m.get("usage")) {
-                Some(usage) if truthy(Some(usage)) => usage,
-                _ => continue,
-            };
-            if message.is_none_or(claude_synthetic) {
-                continue;
-            }
-            let usage = claude_usage(raw_usage);
-            let msg_id = message
-                .and_then(|m| m.get("id"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            let start = if let Some(mid) = msg_id {
-                let key = (sid.clone(), mid.to_string());
-                if let Some(&anchored) = claude_msg_anchors.get(&key) {
-                    Some(anchored)
-                } else if let Some(s) = claude_anchors.remove(&sid) {
-                    claude_msg_anchors.insert(key, s);
-                    Some(s)
-                } else {
-                    None
-                }
-            } else {
-                claude_anchors.remove(&sid)
-            };
-            let duration_ms = row_ts_ms.and_then(|ts| start.map(|s| ts - s));
-            let record = normalize(
-                agent,
-                &usage,
-                &json!({"id": or(message.and_then(|m| m.get("id")), obj.get("uuid")),
-                    "session": or(obj.get("sessionId"), Some(&json!(fallback_session))),
-                    "model": message.and_then(|m| m.get("model")), "time": obj.get("timestamp"), "entry": "cli",
-                    "durationMs": duration_ms}),
-                salt,
-                "exclusive",
-            );
-            if let Some(mut record) = record {
-                if let Some(inp) = record.get("inputUncached").and_then(|v| v.as_i64()) {
-                    let cr = record.get("cacheRead").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let cw = record.get("cacheWrite").and_then(|v| v.as_i64()).unwrap_or(0);
-                    record["requestInputTokens"] = json!(inp + cr + cw);
-                }
-                let write_1h = claude_cache_write_1h(&usage);
-                if write_1h > 0 {
-                    let cw = record.get("cacheWrite").and_then(|v| v.as_i64()).unwrap_or(write_1h);
-                    record["cacheWrite1h"] = json!(write_1h.min(cw));
-                }
-                parsed.records.push(record);
-            }
-        } else if agent == "workbuddy" {
+        if agent == "workbuddy" {
             let data = obj.get("providerData");
             if let Some(Value::String(_)) = obj.get("cwd") {
                 note(agent, or(obj.get("sessionId"), Some(&json!(fallback_session))), obj.get("cwd"), salt, None, &mut seen);
@@ -1223,12 +1346,30 @@ fn continue_indexes(selected_roots: &Value) -> Vec<String> {
 }
 
 fn continue_sessions(selected_roots: &Value, salt: &str, audit: &mut Audit) -> Vec<Value> {
+    use std::sync::Mutex;
+    type ContinueCache = HashMap<String, (String, Vec<Value>)>;
+    static CACHE: OnceLock<Mutex<ContinueCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
     let mut seen = Vec::new();
     for file in continue_indexes(selected_roots) {
+        let stamp = file_stamp(&file, "continue").ok();
+        let cache_key = format!("{salt}\0{file}");
+        if let Some(ref st) = stamp {
+            if let Ok(guard) = cache.lock() {
+                if let Some((cached_st, cached_rows)) = guard.get(&cache_key) {
+                    if cached_st == st {
+                        seen.extend(cached_rows.iter().cloned());
+                        continue;
+                    }
+                }
+            }
+        }
         let rows: Value = match read_bytes(&file, audit).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
             Some(rows) => rows,
             None => continue,
         };
+        let mut per_file = Vec::new();
         if let Some(Value::Array(items)) = Some(&rows) {
             for row in items.iter().take(5000) {
                 let created = row.get("dateCreated");
@@ -1252,10 +1393,19 @@ fn continue_sessions(selected_roots: &Value, salt: &str, audit: &mut Audit) -> V
                 };
                 if let Some(mut meta) = observe("continue", row.get("sessionId"), cwd.as_ref().map(|c| json!(c)).as_ref(), salt, row.get("title")) {
                     meta["at"] = json!(at);
-                    seen.push(meta);
+                    per_file.push(meta);
                 }
             }
         }
+        if let Some(st) = stamp {
+            if let Ok(mut guard) = cache.lock() {
+                if guard.len() > 32 {
+                    guard.clear();
+                }
+                guard.insert(cache_key, (st, per_file.clone()));
+            }
+        }
+        seen.extend(per_file);
     }
     seen
 }
@@ -1277,8 +1427,34 @@ fn cursor_transcript_files(selected_roots: &Value) -> Vec<String> {
     out
 }
 
-fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMap<String, (Option<String>, Option<String>, Option<String>)> {
-    let mut by_id = HashMap::new();
+type ComposerEntry = (Option<String>, Option<String>, Option<String>);
+
+#[derive(Default)]
+struct CursorMetaCache {
+    global: Option<(String, String, HashMap<String, ComposerEntry>)>,
+    workspaces: HashMap<String, (String, Vec<(String, ComposerEntry)>)>,
+}
+
+fn cursor_db_stamp(path_str: &str) -> Option<String> {
+    let stat = std::fs::symlink_metadata(path_str).ok()?;
+    if !stat.is_file() || stat.file_type().is_symlink() {
+        return None;
+    }
+    let mut stamp = format!("{}:{}", stat.len(), mtime_ms(&stat));
+    if let Ok(wal) = std::fs::symlink_metadata(format!("{path_str}-wal")) {
+        if wal.is_file() {
+            stamp.push_str(&format!("|wal:{}:{}", wal.len(), mtime_ms(&wal)));
+        }
+    }
+    Some(stamp)
+}
+
+fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMap<String, ComposerEntry> {
+    use std::sync::Mutex;
+    static CACHE: OnceLock<Mutex<CursorMetaCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(CursorMetaCache::default()));
+
+    let mut by_id: HashMap<String, ComposerEntry> = HashMap::new();
     let Some(home) = std::env::var("USERPROFILE")
         .ok()
         .filter(|s| !s.is_empty())
@@ -1303,122 +1479,133 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| path::join(&[&home, "AppData", "Roaming"]));
     let db_path = path::join(&[&app_data, "Cursor", "User", "globalStorage", "state.vscdb"]);
-    let Ok(stat) = std::fs::symlink_metadata(&db_path) else {
-        return by_id;
-    };
-    if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 512 * 1024 * 1024 {
-        return by_id;
-    }
-    let _ = read_database(&db_path, audit, &mut |db| {
-        let tables: HashSet<String> = query(db, "SELECT name FROM sqlite_master WHERE type='table'")?
-            .into_iter()
-            .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
-            .collect();
-        if !tables.contains("composerHeaders") {
-            return Ok(());
-        }
-        let cols: HashSet<String> = query(db, "PRAGMA table_info(composerHeaders)")?
-            .into_iter()
-            .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
-            .collect();
-        let ws_col = if cols.contains("workspaceId") { "workspaceId" } else { "NULL AS workspaceId" };
-        let sql = format!("SELECT composerId, {ws_col}, createdAt, lastUpdatedAt, value FROM composerHeaders");
-        for row in query(db, &sql)? {
-            let Some(cid) = row.get("composerId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let parsed: Option<Value> = row
-                .get("value")
-                .and_then(|v| v.as_str())
-                .and_then(|s| serde_json::from_str(s).ok());
-            let title = parsed
+    if let Some(global_stamp) = cursor_db_stamp(&db_path) {
+        let cached_global = cache.lock().ok().and_then(|g| {
+            g.global
                 .as_ref()
-                .and_then(|p| sessions::title(p.get("name")));
-            let ms = [
-                row.get("lastUpdatedAt"),
-                parsed.as_ref().and_then(|p| p.get("lastUpdatedAt")),
-                row.get("createdAt"),
-                parsed.as_ref().and_then(|p| p.get("createdAt")),
-            ]
-            .into_iter()
-            .filter_map(parse_ts_ms)
-            .find(|&v| v > 0);
-            let at = ms.map(iso_from_ms);
-            let mut cwd = None;
-            if let Some(repos) = parsed.as_ref().and_then(|p| p.get("trackedGitRepos")).and_then(|v| v.as_array()) {
-                for repo in repos {
-                    let cand = if repo.is_string() {
-                        Some(repo)
-                    } else {
-                        repo.get("repoPath")
-                            .or_else(|| repo.get("rootPath"))
-                            .or_else(|| repo.get("path"))
-                            .or_else(|| repo.get("fsPath"))
+                .filter(|(p, st, _)| p == &db_path && st == &global_stamp)
+                .map(|(_, _, map)| map.clone())
+        });
+        if let Some(map) = cached_global {
+            by_id = map;
+        } else if std::fs::symlink_metadata(&db_path).is_ok_and(|s| s.len() <= 512 * 1024 * 1024) {
+            let mut fresh_global: HashMap<String, ComposerEntry> = HashMap::new();
+            let read_ok = read_database(&db_path, audit, &mut |db| {
+                let tables: HashSet<String> = query(db, "SELECT name FROM sqlite_master WHERE type='table'")?
+                    .into_iter()
+                    .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
+                    .collect();
+                if !tables.contains("composerHeaders") {
+                    return Ok(());
+                }
+                let cols: HashSet<String> = query(db, "PRAGMA table_info(composerHeaders)")?
+                    .into_iter()
+                    .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
+                    .collect();
+                let ws_col = if cols.contains("workspaceId") { "workspaceId" } else { "NULL AS workspaceId" };
+                let sql = format!("SELECT composerId, {ws_col}, createdAt, lastUpdatedAt, value FROM composerHeaders");
+                for row in query(db, &sql)? {
+                    let Some(cid) = row.get("composerId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                        continue;
                     };
-                    if let Some(valid) = sessions::directory(cand) {
-                        cwd = Some(valid);
-                        break;
-                    }
-                }
-            }
-            if cwd.is_none() {
-                if let Some(uri_val) = parsed
-                    .as_ref()
-                    .and_then(|p| p.get("workspaceIdentifier"))
-                    .and_then(|w| w.get("uri"))
-                {
-                    if let Some(uri_str) = uri_val.as_str().filter(|s| s.starts_with("file:")) {
-                        if let Ok(p) = antigravity::file_url_to_path(uri_str) {
-                            cwd = sessions::directory(Some(&json!(p)));
-                        }
-                    } else if let Some(uri_obj) = uri_val.as_object() {
-                        cwd = sessions::directory(uri_obj.get("fsPath"));
-                        if cwd.is_none() {
-                            if let Some(ext) = uri_obj.get("external").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) {
-                                if let Ok(p) = antigravity::file_url_to_path(ext) {
-                                    cwd = sessions::directory(Some(&json!(p)));
-                                }
-                            }
-                        }
-                        if cwd.is_none() {
-                            cwd = sessions::directory(uri_obj.get("path"));
-                        }
-                    }
-                }
-            }
-            let ws_id = row
-                .get("workspaceId")
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    parsed
-                        .as_ref()
-                        .and_then(|p| p.get("workspaceIdentifier"))
-                        .and_then(|w| w.get("id"))
+                    let parsed: Option<Value> = row
+                        .get("value")
                         .and_then(|v| v.as_str())
-                })
-                .filter(|s| !s.is_empty() && *s != "empty-window");
-            if cwd.is_none() {
-                if let Some(wid) = ws_id {
-                    let ws_json = path::join(&[&app_data, "Cursor", "User", "workspaceStorage", wid, "workspace.json"]);
-                    if let Ok(ws_text) = std::fs::read_to_string(&ws_json) {
-                        if let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) {
-                            if let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) {
-                                if let Ok(p) = antigravity::file_url_to_path(uri) {
+                        .and_then(|s| serde_json::from_str(s).ok());
+                    let title = parsed.as_ref().and_then(|p| sessions::title(p.get("name")));
+                    let ms = [
+                        row.get("lastUpdatedAt"),
+                        parsed.as_ref().and_then(|p| p.get("lastUpdatedAt")),
+                        row.get("createdAt"),
+                        parsed.as_ref().and_then(|p| p.get("createdAt")),
+                    ]
+                    .into_iter()
+                    .filter_map(parse_ts_ms)
+                    .find(|&v| v > 0);
+                    let at = ms.map(iso_from_ms);
+                    let mut cwd = None;
+                    if let Some(repos) = parsed.as_ref().and_then(|p| p.get("trackedGitRepos")).and_then(|v| v.as_array()) {
+                        for repo in repos {
+                            let cand = if repo.is_string() {
+                                Some(repo)
+                            } else {
+                                repo.get("repoPath")
+                                    .or_else(|| repo.get("rootPath"))
+                                    .or_else(|| repo.get("path"))
+                                    .or_else(|| repo.get("fsPath"))
+                            };
+                            if let Some(valid) = sessions::directory(cand) {
+                                cwd = Some(valid);
+                                break;
+                            }
+                        }
+                    }
+                    if cwd.is_none() {
+                        if let Some(uri_val) = parsed
+                            .as_ref()
+                            .and_then(|p| p.get("workspaceIdentifier"))
+                            .and_then(|w| w.get("uri"))
+                        {
+                            if let Some(uri_str) = uri_val.as_str().filter(|s| s.starts_with("file:")) {
+                                if let Ok(p) = antigravity::file_url_to_path(uri_str) {
                                     cwd = sessions::directory(Some(&json!(p)));
+                                }
+                            } else if let Some(uri_obj) = uri_val.as_object() {
+                                cwd = sessions::directory(uri_obj.get("fsPath"));
+                                if cwd.is_none() {
+                                    if let Some(ext) = uri_obj.get("external").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) {
+                                        if let Ok(p) = antigravity::file_url_to_path(ext) {
+                                            cwd = sessions::directory(Some(&json!(p)));
+                                        }
+                                    }
+                                }
+                                if cwd.is_none() {
+                                    cwd = sessions::directory(uri_obj.get("path"));
                                 }
                             }
                         }
                     }
+                    let ws_id = row
+                        .get("workspaceId")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| {
+                            parsed
+                                .as_ref()
+                                .and_then(|p| p.get("workspaceIdentifier"))
+                                .and_then(|w| w.get("id"))
+                                .and_then(|v| v.as_str())
+                        })
+                        .filter(|s| !s.is_empty() && *s != "empty-window");
+                    if cwd.is_none() {
+                        if let Some(wid) = ws_id {
+                            let ws_json = path::join(&[&app_data, "Cursor", "User", "workspaceStorage", wid, "workspace.json"]);
+                            if let Ok(ws_text) = std::fs::read_to_string(&ws_json) {
+                                if let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) {
+                                    if let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) {
+                                        if let Ok(p) = antigravity::file_url_to_path(uri) {
+                                            cwd = sessions::directory(Some(&json!(p)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    fresh_global.insert(cid.to_owned(), (title, at, cwd));
                 }
+                Ok(())
+            })
+            .is_ok();
+            if read_ok {
+                if let Ok(mut g) = cache.lock() {
+                    g.global = Some((db_path.clone(), global_stamp, fresh_global.clone()));
+                }
+                by_id = fresh_global;
             }
-            by_id.insert(cid.to_owned(), (title, at, cwd));
         }
-        Ok(())
-    });
-    // Also map composerId -> workspace folder via Cursor workspaceStorage/*/workspace.json + state.vscdb
-    // (Cursor stores per-workspace composer lists under ItemTable key 'composer.composerData').
+    }
     let ws_root = path::join(&[&app_data, "Cursor", "User", "workspaceStorage"]);
     if let Ok(entries) = std::fs::read_dir(&ws_root) {
+        let mut live_ws_keys = HashSet::new();
         for entry in entries.flatten().take(512) {
             let ws_dir = entry.path();
             let Ok(meta) = std::fs::symlink_metadata(&ws_dir) else { continue };
@@ -1426,49 +1613,79 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
                 continue;
             }
             let ws_json_path = ws_dir.join("workspace.json");
-            let Ok(ws_text) = std::fs::read_to_string(&ws_json_path) else { continue };
-            let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) else { continue };
-            let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) else {
-                continue;
-            };
-            let Ok(local_path) = antigravity::file_url_to_path(uri) else { continue };
-            let Some(ws_cwd) = sessions::directory(Some(&json!(local_path))) else { continue };
             let ws_db = ws_dir.join("state.vscdb");
-            let Ok(db_meta) = std::fs::symlink_metadata(&ws_db) else { continue };
-            if !db_meta.is_file() || db_meta.file_type().is_symlink() || db_meta.len() > 64 * 1024 * 1024 {
-                continue;
-            }
             let ws_db_str = ws_db.to_string_lossy().to_string();
-            let _ = read_database(&ws_db_str, audit, &mut |db| {
-                let rows = query(db, "SELECT value FROM ItemTable WHERE key = 'composer.composerData'")?;
-                for row in rows {
-                    let Some(raw) = row.get("value").and_then(|v| v.as_str()) else { continue };
-                    let Ok(parsed) = serde_json::from_str::<Value>(raw) else { continue };
-                    let Some(all) = parsed.get("allComposers").and_then(|v| v.as_array()) else { continue };
-                    for comp in all {
-                        let Some(cid) = comp.get("composerId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                            continue;
-                        };
-                        let title = sessions::title(comp.get("name"));
-                        let ms = [comp.get("lastUpdatedAt"), comp.get("createdAt")]
-                            .into_iter()
-                            .filter_map(parse_ts_ms)
-                            .find(|&v| v > 0);
-                        let at = ms.map(iso_from_ms);
-                        let entry = by_id.entry(cid.to_owned()).or_insert((None, None, None));
-                        if entry.0.is_none() && title.is_some() {
-                            entry.0 = title;
-                        }
-                        if entry.1.is_none() && at.is_some() {
-                            entry.1 = at;
-                        }
-                        if entry.2.is_none() {
-                            entry.2 = Some(ws_cwd.clone());
+            let Ok(ws_json_meta) = std::fs::symlink_metadata(&ws_json_path) else { continue };
+            let Some(ws_db_stamp) = cursor_db_stamp(&ws_db_str) else { continue };
+            let combined_stamp = format!("{}:{}|{ws_db_stamp}", ws_json_meta.len(), mtime_ms(&ws_json_meta));
+            let ws_key = ws_dir.to_string_lossy().to_string();
+            live_ws_keys.insert(ws_key.clone());
+
+            let cached_rows = cache.lock().ok().and_then(|g| {
+                g.workspaces
+                    .get(&ws_key)
+                    .filter(|(st, _)| st == &combined_stamp)
+                    .map(|(_, rows)| rows.clone())
+            });
+            let ws_rows = if let Some(rows) = cached_rows {
+                rows
+            } else {
+                let Ok(ws_text) = std::fs::read_to_string(&ws_json_path) else { continue };
+                let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) else { continue };
+                let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) else {
+                    continue;
+                };
+                let Ok(local_path) = antigravity::file_url_to_path(uri) else { continue };
+                let Some(ws_cwd) = sessions::directory(Some(&json!(local_path))) else { continue };
+                let Ok(db_meta) = std::fs::symlink_metadata(&ws_db) else { continue };
+                if !db_meta.is_file() || db_meta.file_type().is_symlink() || db_meta.len() > 64 * 1024 * 1024 {
+                    continue;
+                }
+                let mut extracted: Vec<(String, ComposerEntry)> = Vec::new();
+                let ws_ok = read_database(&ws_db_str, audit, &mut |db| {
+                    let rows = query(db, "SELECT value FROM ItemTable WHERE key = 'composer.composerData'")?;
+                    for row in rows {
+                        let Some(raw) = row.get("value").and_then(|v| v.as_str()) else { continue };
+                        let Ok(parsed) = serde_json::from_str::<Value>(raw) else { continue };
+                        let Some(all) = parsed.get("allComposers").and_then(|v| v.as_array()) else { continue };
+                        for comp in all {
+                            let Some(cid) = comp.get("composerId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                                continue;
+                            };
+                            let title = sessions::title(comp.get("name"));
+                            let ms = [comp.get("lastUpdatedAt"), comp.get("createdAt")]
+                                .into_iter()
+                                .filter_map(parse_ts_ms)
+                                .find(|&v| v > 0);
+                            let at = ms.map(iso_from_ms);
+                            extracted.push((cid.to_owned(), (title, at, Some(ws_cwd.clone()))));
                         }
                     }
+                    Ok(())
+                })
+                .is_ok();
+                if ws_ok {
+                    if let Ok(mut g) = cache.lock() {
+                        g.workspaces.insert(ws_key, (combined_stamp, extracted.clone()));
+                    }
                 }
-                Ok(())
-            });
+                extracted
+            };
+            for (cid, (title, at, cwd)) in ws_rows {
+                let slot = by_id.entry(cid).or_insert((None, None, None));
+                if slot.0.is_none() && title.is_some() {
+                    slot.0 = title;
+                }
+                if slot.1.is_none() && at.is_some() {
+                    slot.1 = at;
+                }
+                if slot.2.is_none() && cwd.is_some() {
+                    slot.2 = cwd;
+                }
+            }
+        }
+        if let Ok(mut g) = cache.lock() {
+            g.workspaces.retain(|k, _| live_ws_keys.contains(k));
         }
     }
     by_id
@@ -1509,6 +1726,9 @@ fn cursor_sessions(selected_roots: &Value, salt: &str, audit: &mut Audit) -> Vec
 }
 
 fn index_stamps(agent: &str, selected_roots: &Value) -> Vec<Option<String>> {
+    if agent == "antigravity" {
+        return antigravity::summaries_stamps(selected_roots);
+    }
     if agent == "continue" {
         return continue_indexes(selected_roots).iter().map(|file| file_stamp(file, agent).ok()).collect();
     }
@@ -1582,6 +1802,7 @@ struct ListedFiles {
 fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedFiles {
     let mut detected = false;
     let mut files: Vec<String> = Vec::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
     let mut errors: Vec<String> = Vec::new();
     if let Some(Value::Array(roots)) = selected_roots.get(agent) {
         for root in roots.iter().filter_map(|v| v.as_str()) {
@@ -1591,7 +1812,7 @@ fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedF
             match policy::files_under(agent, root, audit, None) {
                 Ok(listed) => {
                     for file in listed.files {
-                        if !files.contains(&file) {
+                        if seen_files.insert(file.clone()) {
                             files.push(file);
                         }
                     }
@@ -1614,7 +1835,7 @@ fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedF
             let trimmed = sync_csv.trim();
             if !trimmed.is_empty() {
                 if let Ok(meta) = std::fs::symlink_metadata(trimmed) {
-                    if meta.is_file() && !meta.file_type().is_symlink() && !files.contains(&trimmed.to_owned()) {
+                    if meta.is_file() && !meta.file_type().is_symlink() && seen_files.insert(trimmed.to_owned()) {
                         detected = true;
                         files.push(trimmed.to_owned());
                     }
@@ -1625,6 +1846,7 @@ fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedF
     ListedFiles { detected, files, errors }
 }
 
+#[derive(Clone)]
 pub struct SurveyEntry {
     pub agent: String,
     pub detected: bool,
@@ -1635,25 +1857,78 @@ pub struct SurveyEntry {
     pub index: Vec<Option<String>>,
 }
 
-pub fn survey(selected_roots: &Value, audit: &mut Audit) -> Vec<SurveyEntry> {
-    let mut agents = Vec::new();
-    for agent in sources() {
-        let listed = list_files(&agent, selected_roots, audit);
-        let mut stamps = HashMap::new();
-        for file in &listed.files {
-            stamps.insert(file.clone(), file_stamp(file, &agent).ok());
-        }
-        agents.push(SurveyEntry {
-            files: canonical(&agent, &listed.files),
-            all: listed.files,
-            detected: listed.detected,
-            errors: listed.errors,
-            index: index_stamps(&agent, selected_roots),
-            stamps,
-            agent,
-        });
+fn survey_one_agent(agent: String, selected_roots: &Value, audit: &mut Audit) -> SurveyEntry {
+    let listed = list_files(&agent, selected_roots, audit);
+    let mut stamps = HashMap::with_capacity(listed.files.len());
+    for file in &listed.files {
+        stamps.insert(file.clone(), file_stamp(file, &agent).ok());
     }
-    agents
+    SurveyEntry {
+        files: canonical(&agent, &listed.files),
+        all: listed.files,
+        detected: listed.detected,
+        errors: listed.errors,
+        index: index_stamps(&agent, selected_roots),
+        stamps,
+        agent,
+    }
+}
+
+pub fn survey_agents(
+    selected_roots: &Value,
+    audit: &mut Audit,
+    only_agents: Option<&HashSet<String>>,
+) -> Vec<SurveyEntry> {
+    let target_agents: Vec<String> = sources()
+        .into_iter()
+        .filter(|a| only_agents.is_none_or(|set| set.contains(a)))
+        .collect();
+    if target_agents.len() <= 2 {
+        return target_agents
+            .into_iter()
+            .map(|agent| survey_one_agent(agent, selected_roots, audit))
+            .collect();
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let cursor = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 4)
+        .min(target_agents.len());
+    let slots: Vec<std::sync::Mutex<Option<(u64, SurveyEntry)>>> = (0..target_agents.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let cursor = &cursor;
+            let slots = &slots;
+            let target_agents = &target_agents;
+            scope.spawn(move || loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                if idx >= target_agents.len() {
+                    break;
+                }
+                let mut local_audit = Audit::new();
+                let entry = survey_one_agent(target_agents[idx].clone(), selected_roots, &mut local_audit);
+                if let Ok(mut slot) = slots[idx].lock() {
+                    *slot = Some((local_audit.reads, entry));
+                }
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(target_agents.len());
+    for slot in slots {
+        if let Some((reads, entry)) = slot.into_inner().ok().flatten() {
+            audit.reads += reads;
+            out.push(entry);
+        }
+    }
+    out
+}
+
+pub fn survey(selected_roots: &Value, audit: &mut Audit) -> Vec<SurveyEntry> {
+    survey_agents(selected_roots, audit, None)
 }
 
 pub fn source_stamp(selected_roots: &Value, salt: &str, audit: &mut Audit, prepared: Option<&[SurveyEntry]>) -> String {
@@ -1689,7 +1964,32 @@ pub struct Outcome {
 
 #[inline]
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len() && haystack.windows(needle.len()).any(|w| w == needle)
+    memchr::memmem::find(haystack, needle).is_some()
+}
+
+fn head_hash_16(file: &mut std::fs::File, limit: u64) -> Result<[u8; 16], String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let take_len = limit.min(4096) as usize;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut buf = vec![0u8; take_len];
+    let mut filled = 0usize;
+    while filled < take_len {
+        let n = file
+            .read(&mut buf[filled..])
+            .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    if filled < take_len {
+        return Err("SOURCE_SIZE_OR_LINK".to_string());
+    }
+    let digest = Sha256::digest(&buf[..filled]);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    Ok(out)
 }
 
 #[inline]
@@ -1723,17 +2023,74 @@ struct CodexResponsePayload {
     role: Option<String>,
 }
 
-fn parse_codex_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Outcome) -> Result<Parsed, String> {
-    use std::io::{BufRead, BufReader, Read};
+fn parse_codex_file(
+    file: &str,
+    salt: &str,
+    audit: &mut Audit,
+    outcome: &mut Outcome,
+    prev_tail: Option<&TailCheckpoint>,
+    prev_records: Option<&[Value]>,
+) -> Result<(Parsed, Option<TailCheckpoint>), String> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     const MAX_RAW_CODEX: u64 = 1024 * 1024 * 1024;
     let stat = std::fs::symlink_metadata(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 512 * 1024 * 1024 {
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
-    let handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let compressed = file.ends_with(".zst") || file.ends_with(".zstd");
+
+    let mut resumed_offset = 0u64;
+    let mut resumed_head_len = 0u16;
+    let mut head_hash_val: Option<[u8; 16]> = None;
+    let mut parser = if !compressed {
+        if let (Some(cp), Some(prev_recs)) = (prev_tail, prev_records) {
+            if let TailState::Codex(ref prev_state) = cp.state {
+                let valid_head = cp.head_len >= 64
+                    && cp.head_len <= 4096
+                    && (cp.head_len as u64) <= cp.offset;
+                if cp.offset >= 64 && valid_head && stat.len() >= cp.offset {
+                    if let Ok(hh) = head_hash_16(&mut handle, cp.head_len as u64) {
+                        if hh == cp.head_hash {
+                            resumed_offset = cp.offset;
+                            resumed_head_len = cp.head_len;
+                            head_hash_val = Some(hh);
+                            outcome.partial = cp.partial;
+                            outcome.skipped = cp.skipped;
+                            CodexParser::from_tail_state(salt, prev_state.clone(), prev_recs)
+                        } else {
+                            let _ = handle.seek(SeekFrom::Start(0));
+                            CodexParser::new(salt, &path::basename(file))
+                        }
+                    } else {
+                        let _ = handle.seek(SeekFrom::Start(0));
+                        CodexParser::new(salt, &path::basename(file))
+                    }
+                } else {
+                    CodexParser::new(salt, &path::basename(file))
+                }
+            } else {
+                CodexParser::new(salt, &path::basename(file))
+            }
+        } else {
+            CodexParser::new(salt, &path::basename(file))
+        }
+    } else {
+        CodexParser::new(salt, &path::basename(file))
+    };
+
+    let next_head_len = stat.len().min(4096) as u16;
+    if !compressed {
+        if stat.len() >= 64 && (head_hash_val.is_none() || resumed_head_len < next_head_len) {
+            head_hash_val = head_hash_16(&mut handle, next_head_len as u64).ok();
+        }
+        handle
+            .seek(SeekFrom::Start(resumed_offset))
+            .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    }
+
     let mut reader: Box<dyn BufRead> = if compressed {
         let mut decoder = zstd::stream::read::Decoder::new(handle)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
@@ -1744,9 +2101,10 @@ fn parse_codex_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Out
     } else {
         Box::new(BufReader::with_capacity(256 * 1024, handle))
     };
-    let mut parser = CodexParser::new(salt, &path::basename(file));
     let mut line_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
-    let mut total_read: u64 = 0;
+    let mut total_read: u64 = resumed_offset;
+    let mut complete_offset: u64 = resumed_offset;
+    let mut saw_unterminated_tail = false;
     loop {
         line_buf.clear();
         let read_len = reader
@@ -1756,6 +2114,11 @@ fn parse_codex_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Out
             break;
         }
         total_read = total_read.saturating_add(read_len as u64);
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+        } else {
+            saw_unterminated_tail = true;
+        }
         if compressed && total_read > MAX_RAW_CODEX {
             return Err("SOURCE_COMPRESSION_INVALID".to_string());
         }
@@ -1796,26 +2159,99 @@ fn parse_codex_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Out
     if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
         return Err("SOURCE_BUSY".to_string());
     }
-    Ok(parser.finish())
+    if !compressed && !saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64 {
+        if let Some(hh) = head_hash_val {
+            let (parsed, tail_state) = parser.finish_with_tail();
+            let cp = TailCheckpoint {
+                offset: complete_offset,
+                head_hash: hh,
+                head_len: next_head_len,
+                partial: outcome.partial,
+                skipped: outcome.skipped,
+                state: TailState::Codex(tail_state),
+            };
+            return Ok((parsed, Some(cp)));
+        }
+    }
+    Ok((parser.finish(), None))
 }
 
-fn parse_antigravity_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Outcome) -> Result<Parsed, String> {
-    use std::io::{BufRead, BufReader};
+fn parse_antigravity_file(
+    file: &str,
+    salt: &str,
+    audit: &mut Audit,
+    outcome: &mut Outcome,
+    prev_tail: Option<&TailCheckpoint>,
+) -> Result<(Parsed, Option<TailCheckpoint>), String> {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
     let stat = std::fs::symlink_metadata(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 512 * 1024 * 1024 {
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
-    let handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
+    let located = antigravity::locate(file);
+
+    let mut resumed_offset = 0u64;
+    let mut resumed_head_len = 0u16;
+    let mut head_hash_val: Option<[u8; 16]> = None;
+    let mut state = if let Some(cp) = prev_tail {
+        if let TailState::Antigravity(ref prev_state) = cp.state {
+            let valid_head = cp.head_len >= 64
+                && cp.head_len <= 4096
+                && (cp.head_len as u64) <= cp.offset;
+            if cp.offset >= 64 && valid_head && stat.len() >= cp.offset {
+                if let Ok(hh) = head_hash_16(&mut handle, cp.head_len as u64) {
+                    if hh == cp.head_hash {
+                        resumed_offset = cp.offset;
+                        resumed_head_len = cp.head_len;
+                        head_hash_val = Some(hh);
+                        outcome.partial = cp.partial;
+                        outcome.skipped = cp.skipped;
+                        prev_state.clone()
+                    } else {
+                        let _ = handle.seek(SeekFrom::Start(0));
+                        antigravity::AntigravityTailState::default()
+                    }
+                } else {
+                    let _ = handle.seek(SeekFrom::Start(0));
+                    antigravity::AntigravityTailState::default()
+                }
+            } else {
+                antigravity::AntigravityTailState::default()
+            }
+        } else {
+            antigravity::AntigravityTailState::default()
+        }
+    } else {
+        antigravity::AntigravityTailState::default()
+    };
+
+    let next_head_len = stat.len().min(4096) as u16;
+    if stat.len() >= 64 && (head_hash_val.is_none() || resumed_head_len < next_head_len) {
+        head_hash_val = head_hash_16(&mut handle, next_head_len as u64).ok();
+    }
+    handle
+        .seek(SeekFrom::Start(resumed_offset))
+        .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+
     let mut reader = BufReader::with_capacity(256 * 1024, handle);
     let mut line_buf: Vec<u8> = Vec::with_capacity(32 * 1024);
-    let mut objects: Vec<Value> = Vec::new();
+    let mut total_read = resumed_offset;
+    let mut complete_offset = resumed_offset;
+    let mut saw_unterminated_tail = false;
     loop {
         line_buf.clear();
         let read_len = reader.read_until(b'\n', &mut line_buf).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
         if read_len == 0 {
             break;
+        }
+        total_read = total_read.saturating_add(read_len as u64);
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+        } else {
+            saw_unterminated_tail = true;
         }
         let start = line_buf.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(line_buf.len());
         let end = line_buf[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
@@ -1828,14 +2264,14 @@ fn parse_antigravity_file(file: &str, salt: &str, audit: &mut Audit, outcome: &m
             || (contains_bytes(trimmed, b"GENERIC") && (contains_bytes(trimmed, b"conversationId") || contains_bytes(trimmed, b"conversation_id")))
         {
             match serde_json::from_slice::<Value>(trimmed) {
-                Ok(obj) => objects.push(obj),
+                Ok(obj) => state.push_object(&obj, &located.id),
                 Err(_) => {
                     outcome.partial = true;
                     outcome.skipped += 1;
                 }
             }
         } else if contains_bytes(trimmed, b"\"USER_INPUT\"") {
-            objects.push(json!({"type": "USER_INPUT"}));
+            state.push_object(&json!({"type": "USER_INPUT"}), &located.id);
         } else if !(trimmed.first() == Some(&b'{') && trimmed.last() == Some(&b'}')) {
             if serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_err() {
                 outcome.partial = true;
@@ -1847,7 +2283,20 @@ fn parse_antigravity_file(file: &str, salt: &str, audit: &mut Audit, outcome: &m
     if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
         return Err("SOURCE_BUSY".to_string());
     }
-    Ok(antigravity::parse(&objects, file, salt, audit))
+    let parsed = state.materialize(file, salt, audit);
+    let checkpoint = (!saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64)
+        .then(|| {
+            head_hash_val.map(|hh| TailCheckpoint {
+                offset: complete_offset,
+                head_hash: hh,
+                head_len: next_head_len,
+                partial: outcome.partial,
+                skipped: outcome.skipped,
+                state: TailState::Antigravity(state),
+            })
+        })
+        .flatten();
+    Ok((parsed, checkpoint))
 }
 
 #[derive(serde::Deserialize)]
@@ -1860,17 +2309,77 @@ struct ClaudeLineProbe {
     timestamp: Option<Value>,
 }
 
-fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Outcome) -> Result<Parsed, String> {
-    use std::io::{BufRead, BufReader, Read};
+fn parse_claude_file(
+    file: &str,
+    salt: &str,
+    audit: &mut Audit,
+    outcome: &mut Outcome,
+    prev_tail: Option<&TailCheckpoint>,
+    prev_records: Option<&[Value]>,
+) -> Result<(Parsed, Option<TailCheckpoint>), String> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     const MAX_RAW_CLAUDE: u64 = 1024 * 1024 * 1024;
     let stat = std::fs::symlink_metadata(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 512 * 1024 * 1024 {
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
-    let handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let compressed = file.ends_with(".zst") || file.ends_with(".zstd");
+    let fallback_session = path::basename(file);
+
+    let mut resumed_offset = 0u64;
+    let mut resumed_head_len = 0u16;
+    let mut head_hash_val: Option<[u8; 16]> = None;
+    let mut records: Vec<Value> = Vec::new();
+    let mut state = if !compressed {
+        if let (Some(cp), Some(prev_recs)) = (prev_tail, prev_records) {
+            if let TailState::Claude(ref prev_state) = cp.state {
+                let valid_head = cp.head_len >= 64
+                    && cp.head_len <= 4096
+                    && (cp.head_len as u64) <= cp.offset;
+                if cp.offset >= 64 && valid_head && stat.len() >= cp.offset {
+                    if let Ok(hh) = head_hash_16(&mut handle, cp.head_len as u64) {
+                        if hh == cp.head_hash {
+                            resumed_offset = cp.offset;
+                            resumed_head_len = cp.head_len;
+                            head_hash_val = Some(hh);
+                            outcome.partial = cp.partial;
+                            outcome.skipped = cp.skipped;
+                            records = prev_recs.to_vec();
+                            prev_state.clone()
+                        } else {
+                            let _ = handle.seek(SeekFrom::Start(0));
+                            ClaudeTailState::default()
+                        }
+                    } else {
+                        let _ = handle.seek(SeekFrom::Start(0));
+                        ClaudeTailState::default()
+                    }
+                } else {
+                    ClaudeTailState::default()
+                }
+            } else {
+                ClaudeTailState::default()
+            }
+        } else {
+            ClaudeTailState::default()
+        }
+    } else {
+        ClaudeTailState::default()
+    };
+
+    let next_head_len = stat.len().min(4096) as u16;
+    if !compressed {
+        if stat.len() >= 64 && (head_hash_val.is_none() || resumed_head_len < next_head_len) {
+            head_hash_val = head_hash_16(&mut handle, next_head_len as u64).ok();
+        }
+        handle
+            .seek(SeekFrom::Start(resumed_offset))
+            .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    }
+
     let mut reader: Box<dyn BufRead> = if compressed {
         let mut decoder = zstd::stream::read::Decoder::new(handle)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
@@ -1882,8 +2391,9 @@ fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Ou
         Box::new(BufReader::with_capacity(256 * 1024, handle))
     };
     let mut line_buf: Vec<u8> = Vec::with_capacity(32 * 1024);
-    let mut objects: Vec<Value> = Vec::new();
-    let mut total_read: u64 = 0;
+    let mut total_read: u64 = resumed_offset;
+    let mut complete_offset: u64 = resumed_offset;
+    let mut saw_unterminated_tail = false;
     loop {
         line_buf.clear();
         let read_len = reader
@@ -1893,6 +2403,11 @@ fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Ou
             break;
         }
         total_read = total_read.saturating_add(read_len as u64);
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+        } else {
+            saw_unterminated_tail = true;
+        }
         if compressed && total_read > MAX_RAW_CLAUDE {
             return Err("SOURCE_COMPRESSION_INVALID".to_string());
         }
@@ -1904,7 +2419,7 @@ fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Ou
         }
         if contains_bytes(trimmed, b"\"usage\"") || contains_bytes(trimmed, b"custom-title") || contains_bytes(trimmed, b"\"summary\"") {
             match serde_json::from_slice::<Value>(trimmed) {
-                Ok(obj) => objects.push(obj),
+                Ok(obj) => state.push_object(&obj, salt, &fallback_session, &mut records),
                 Err(_) => {
                     outcome.partial = true;
                     outcome.skipped += 1;
@@ -1926,7 +2441,7 @@ fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Ou
                     if let Some(ts) = probe.timestamp {
                         slim.insert("timestamp".to_string(), ts);
                     }
-                    objects.push(Value::Object(slim));
+                    state.push_object(&Value::Object(slim), salt, &fallback_session, &mut records);
                 }
                 Err(_) => {
                     outcome.partial = true;
@@ -1939,23 +2454,54 @@ fn parse_claude_file(file: &str, salt: &str, audit: &mut Audit, outcome: &mut Ou
     if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
         return Err("SOURCE_BUSY".to_string());
     }
-    Ok(parse_objects("claude", &objects, salt, &path::basename(file)))
+    let parsed = state.materialize(records);
+    let checkpoint = (!compressed && !saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64)
+        .then(|| {
+            head_hash_val.map(|hh| TailCheckpoint {
+                offset: complete_offset,
+                head_hash: hh,
+                head_len: next_head_len,
+                partial: outcome.partial,
+                skipped: outcome.skipped,
+                state: TailState::Claude(state),
+            })
+        })
+        .flatten();
+    Ok((parsed, checkpoint))
 }
 
 pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Outcome {
+    parse_file_with_tail(agent, file, salt, audit, None, None).0
+}
+
+fn parse_file_with_tail(
+    agent: &str,
+    file: &str,
+    salt: &str,
+    audit: &mut Audit,
+    prev_tail: Option<&TailCheckpoint>,
+    prev_records: Option<&[Value]>,
+) -> (Outcome, Option<TailCheckpoint>) {
     let mut outcome = Outcome::default();
+    let mut next_tail: Option<TailCheckpoint> = None;
     let result = (|| -> Result<Parsed, String> {
         if file.ends_with(".db") || file.ends_with(".sqlite") {
             return parse_database(agent, file, salt, audit);
         }
         if agent == "codex" {
-            return parse_codex_file(file, salt, audit, &mut outcome);
+            let (p, cp) = parse_codex_file(file, salt, audit, &mut outcome, prev_tail, prev_records)?;
+            next_tail = cp;
+            return Ok(p);
         }
         if agent == "antigravity" {
-            return parse_antigravity_file(file, salt, audit, &mut outcome);
+            let (p, cp) = parse_antigravity_file(file, salt, audit, &mut outcome, prev_tail)?;
+            next_tail = cp;
+            return Ok(p);
         }
         if agent == "claude" && !file.ends_with(".json") {
-            return parse_claude_file(file, salt, audit, &mut outcome);
+            let (p, cp) = parse_claude_file(file, salt, audit, &mut outcome, prev_tail, prev_records)?;
+            next_tail = cp;
+            return Ok(p);
         }
         if re_csv_ext().is_match(file) {
             let bytes = read_bytes(file, audit)?;
@@ -2115,18 +2661,126 @@ pub fn parse_file(agent: &str, file: &str, salt: &str, audit: &mut Audit) -> Out
         }
         Err(error) => {
             outcome.failure = Some(if re_upper_code().is_match(&error) { error } else { "SOURCE_PARSE_FAILED".to_string() });
+            next_tail = None;
         }
     }
-    outcome
+    (outcome, next_tail)
 }
 
-const SCAN_CACHE_VERSION: u32 = 9;
+const SCAN_CACHE_VERSION: u32 = 11;
 const SOURCE_SCAN_TIMEOUT_MS: i64 = 180_000;
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct FileSummary {
+    pub record_count: usize,
+    pub min_ts: Option<String>,
+    pub max_ts: Option<String>,
+    pub field_known: [usize; 5],
+    pub quality_issues: HashMap<String, u64>,
+    pub has_non_measured: bool,
+    pub has_shared_keys: bool,
+    pub has_session_aggregate: bool,
+    pub has_copilot_cli: bool,
+    pub has_duplicate_ids: bool,
+    #[serde(default)]
+    pub session_keys: Vec<String>,
+}
+
+impl FileSummary {
+    pub fn from_outcome(outcome: &Outcome) -> Self {
+        let mut s = Self::default();
+        let Some(ref records) = outcome.records else {
+            return s;
+        };
+        let mut seen_ids = HashSet::with_capacity(records.len());
+        let mut seen_sessions: HashSet<&str> = HashSet::new();
+        const FIELDS: [&str; 5] = ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"];
+        for rec in records {
+            if let Some(id) = rec.get("id").and_then(Value::as_str) {
+                if !seen_ids.insert(id) {
+                    s.has_duplicate_ids = true;
+                }
+            }
+            if let Some(sk) = rec.get("sessionKey").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+                if seen_sessions.insert(sk) {
+                    s.session_keys.push(sk.to_owned());
+                }
+            }
+            s.record_count += 1;
+            if let Some(ts) = rec.get("timestamp").and_then(Value::as_str) {
+                if s.min_ts.as_deref().is_none_or(|cur| ts < cur) {
+                    s.min_ts = Some(ts.to_owned());
+                }
+                if s.max_ts.as_deref().is_none_or(|cur| ts > cur) {
+                    s.max_ts = Some(ts.to_owned());
+                }
+            }
+            let conflict = truthy(rec.get("usageConflict"));
+            if !conflict {
+                for (i, field) in FIELDS.iter().enumerate() {
+                    if rec.get(*field).is_some_and(|v| !v.is_null()) {
+                        s.field_known[i] += 1;
+                    }
+                }
+            }
+            let quality = rec.get("quality").and_then(Value::as_str).unwrap_or("");
+            if quality != "measured" {
+                s.has_non_measured = true;
+                *s.quality_issues.entry(quality.to_owned()).or_default() += 1;
+            }
+            if rec.get("sharedKey").and_then(Value::as_str).is_some() {
+                s.has_shared_keys = true;
+            }
+            if rec.get("accountingKind").and_then(Value::as_str) == Some("session-aggregate") {
+                s.has_session_aggregate = true;
+            }
+            if rec.get("entry").and_then(Value::as_str) == Some("cli") {
+                s.has_copilot_cli = true;
+            }
+        }
+        s
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum TailState {
+    Codex(CodexTailState),
+    Claude(ClaudeTailState),
+    Antigravity(antigravity::AntigravityTailState),
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct TailCheckpoint {
+    pub offset: u64,
+    pub head_hash: [u8; 16],
+    #[serde(default)]
+    pub head_len: u16,
+    pub partial: bool,
+    pub skipped: usize,
+    pub state: TailState,
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CachedFile {
     pub stamp: String,
     pub outcome: Outcome,
+    #[serde(default)]
+    pub summary: Option<FileSummary>,
+    #[serde(default)]
+    pub tail: Option<TailCheckpoint>,
+}
+
+impl CachedFile {
+    fn from_outcome(stamp: String, outcome: Outcome, tail: Option<TailCheckpoint>) -> Self {
+        let summary = Some(FileSummary::from_outcome(&outcome));
+        Self { stamp, outcome, summary, tail }
+    }
+
+    fn summary_ref(&self) -> FileSummary {
+        self.summary
+            .clone()
+            .unwrap_or_else(|| FileSummary::from_outcome(&self.outcome))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2144,6 +2798,12 @@ pub struct ScanCache {
     pub listing: Option<String>,
     seen: HashSet<String>,
     pub dirty: bool,
+    dirty_keys: HashSet<String>,
+    removed_keys: HashSet<String>,
+    reset_db: bool,
+    committed_sequence: Option<i64>,
+    agent_index_stamps: HashMap<String, Vec<Option<String>>>,
+    db: Option<crate::scan_cache_db::ScanCacheDb>,
 }
 
 impl ScanCache {
@@ -2156,6 +2816,138 @@ impl ScanCache {
             listing: None,
             seen: HashSet::new(),
             dirty: false,
+            dirty_keys: HashSet::new(),
+            removed_keys: HashSet::new(),
+            reset_db: false,
+            committed_sequence: None,
+            agent_index_stamps: HashMap::new(),
+            db: None,
+        }
+    }
+
+    pub fn committed_sequence(&self) -> Option<i64> {
+        self.committed_sequence
+    }
+
+    pub fn mark_committed(&mut self, seq: i64) {
+        self.committed_sequence = Some(seq);
+        if let Some(ref db) = self.db {
+            let _ = db.set_committed_seq(seq);
+        }
+    }
+
+    /// Atomically persists pending cache mutations together with the committed `Store` sequence.
+    pub fn commit_and_save(&mut self, dir: &std::path::Path, seq: i64) {
+        self.committed_sequence = Some(seq);
+        if self.dirty || !self.dirty_keys.is_empty() || !self.removed_keys.is_empty() || self.reset_db {
+            self.save_to_dir(dir);
+        } else if let Some(ref db) = self.db {
+            let _ = db.set_committed_seq(seq);
+        }
+    }
+
+    pub fn load_from_dir(dir: &std::path::Path, salt: &str) -> Self {
+        let mut cache = Self::new(salt, false);
+        let db_path = dir.join(crate::scan_cache_db::SCAN_CACHE_DB_FILE);
+        if let Ok(db) = crate::scan_cache_db::ScanCacheDb::open(&db_path) {
+            match db.load_all(SCAN_CACHE_VERSION, salt) {
+                Ok((rows, committed_seq, matched)) => {
+                    if matched {
+                        for (key, (_stamp, raw_json)) in rows {
+                            if let Ok(entry) = serde_json::from_slice::<CachedFile>(&raw_json) {
+                                cache.files.insert(key, entry);
+                            }
+                        }
+                        cache.committed_sequence = committed_seq;
+                    } else {
+                        cache.reset_db = true;
+                        cache.dirty = true;
+                    }
+                }
+                Err(_) => {
+                    cache.reset_db = true;
+                    cache.dirty = true;
+                }
+            }
+            cache.db = Some(db);
+            // Clean up legacy monolithic scan-cache-v1.zst once v2 SQLite cache is active.
+            let legacy = dir.join("scan-cache-v1.zst");
+            if legacy.exists() {
+                let _ = std::fs::remove_file(&legacy);
+            }
+            return cache;
+        }
+        Self::load_from_file(&dir.join("scan-cache-v1.zst"), salt)
+    }
+
+    pub fn save_to_dir(&mut self, dir: &std::path::Path) {
+        if !self.dirty && self.dirty_keys.is_empty() && self.removed_keys.is_empty() && !self.reset_db {
+            return;
+        }
+        if self.db.is_none() {
+            let db_path = dir.join(crate::scan_cache_db::SCAN_CACHE_DB_FILE);
+            if let Ok(db) = crate::scan_cache_db::ScanCacheDb::open(&db_path) {
+                self.db = Some(db);
+                self.reset_db = true;
+            }
+        }
+        let Some(ref mut db) = self.db else {
+            self.save_to_file(&dir.join("scan-cache-v1.zst"));
+            return;
+        };
+        let keys_to_write: Vec<String> = if self.reset_db {
+            self.files.keys().cloned().collect()
+        } else {
+            self.dirty_keys.iter().cloned().collect()
+        };
+        let mut upserts = Vec::with_capacity(keys_to_write.len());
+        for key in keys_to_write {
+            if let Some(entry) = self.files.get(&key) {
+                if let Ok(raw) = serde_json::to_vec(entry) {
+                    upserts.push((key, entry.stamp.clone(), raw));
+                }
+            }
+        }
+        let deletes: Vec<String> = if self.reset_db {
+            Vec::new()
+        } else {
+            self.removed_keys.iter().cloned().collect()
+        };
+        if db
+            .flush_changes(
+                SCAN_CACHE_VERSION,
+                &self.salt,
+                self.committed_sequence,
+                &upserts,
+                &deletes,
+                self.reset_db,
+            )
+            .is_ok()
+        {
+            self.dirty = false;
+            self.dirty_keys.clear();
+            self.removed_keys.clear();
+            self.reset_db = false;
+        }
+    }
+
+    fn mark_upsert(&mut self, key: String, entry: CachedFile) {
+        self.removed_keys.remove(&key);
+        self.dirty_keys.insert(key.clone());
+        self.files.insert(key, entry);
+        self.committed_sequence = None;
+        self.dirty = true;
+    }
+
+    fn mark_remove(&mut self, key: &str) -> bool {
+        if self.files.remove(key).is_some() {
+            self.dirty_keys.remove(key);
+            self.removed_keys.insert(key.to_owned());
+            self.committed_sequence = None;
+            self.dirty = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -2252,19 +3044,21 @@ fn parsed_file(agent: &str, file: &str, salt: &str, audit: &mut Audit, cache: Op
             }
         }
     }
-    let outcome = parse_file(agent, file, salt, audit);
+    let (prev_tail, prev_records) = cache
+        .files
+        .get(&key)
+        .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
+        .unwrap_or((None, None));
+    let (outcome, next_tail) = parse_file_with_tail(agent, file, salt, audit, prev_tail, prev_records);
     match (&outcome.failure, &stamp) {
         (Some(_), _) | (_, None) => {
-            if cache.files.remove(&key).is_some() {
-                cache.dirty = true;
-            }
+            cache.mark_remove(&key);
             if let Some(fingerprints) = cache.fingerprints.as_mut() {
                 fingerprints.remove(&key);
             }
         }
         (None, Some(stamp)) => {
-            cache.files.insert(key.clone(), CachedFile { stamp: stamp.clone(), outcome: outcome.clone() });
-            cache.dirty = true;
+            cache.mark_upsert(key.clone(), CachedFile::from_outcome(stamp.clone(), outcome.clone(), next_tail));
             if cache.fingerprints.is_some() {
                 let signature = outcome_signature(&outcome);
                 cache.remember(&key, stamp, &signature);
@@ -2288,6 +3082,12 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
         cache.fingerprint_order.clear();
         cache.salt = salt.to_string();
         cache.listing = None;
+        cache.dirty = true;
+        cache.dirty_keys.clear();
+        cache.removed_keys.clear();
+        cache.reset_db = true;
+        cache.committed_sequence = None;
+        cache.agent_index_stamps.clear();
     }
     let mut report = RefreshReport { changed: false, failures: 0 };
     let mut seen: HashSet<String> = HashSet::new();
@@ -2326,9 +3126,14 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
                     continue;
                 }
             }
-            let outcome = parse_file(&entry.agent, file, salt, audit);
+            let (prev_tail, prev_records) = cache
+                .files
+                .get(&key)
+                .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
+                .unwrap_or((None, None));
+            let (outcome, next_tail) = parse_file_with_tail(&entry.agent, file, salt, audit, prev_tail, prev_records);
             if outcome.failure.is_some() || stamp.is_none() {
-                cache.files.remove(&key);
+                cache.mark_remove(&key);
                 if let Some(fingerprints) = cache.fingerprints.as_mut() {
                     fingerprints.remove(&key);
                 }
@@ -2348,7 +3153,7 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
             if changed {
                 report.changed = true;
             }
-            cache.files.insert(key.clone(), CachedFile { stamp: stamp.clone(), outcome });
+            cache.mark_upsert(key.clone(), CachedFile::from_outcome(stamp.clone(), outcome, next_tail));
             if cache.fingerprints.is_some() {
                 cache.remember(&key, &stamp, &serialized);
             }
@@ -2362,7 +3167,7 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
     let keys: Vec<String> = cache.files.keys().cloned().collect();
     for key in keys {
         if !seen.contains(&key) {
-            cache.files.remove(&key);
+            cache.mark_remove(&key);
             report.changed = true;
         }
     }
@@ -2384,8 +3189,19 @@ pub struct ScanOptions<'a> {
 }
 
 pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, options: ScanOptions) -> Scan {
+    scan_sources_incremental(selected_roots, salt, audit, options.cache, options.prepared, None).0
+}
+
+pub fn scan_sources_incremental(
+    selected_roots: &Value,
+    salt: &str,
+    audit: &mut Audit,
+    mut cache: Option<&mut ScanCache>,
+    prepared: Option<&[SurveyEntry]>,
+    committed_store_sequence: Option<i64>,
+) -> (Scan, ScanDeltaInfo) {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let ScanOptions { mut cache, prepared } = options;
+    let mut salt_reset = false;
     if let Some(cache) = cache.as_mut() {
         if cache.salt != salt {
             cache.files.clear();
@@ -2395,10 +3211,25 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             cache.fingerprint_order.clear();
             cache.salt = salt.to_string();
             cache.dirty = true;
+            cache.dirty_keys.clear();
+            cache.removed_keys.clear();
+            cache.reset_db = true;
+            cache.committed_sequence = None;
+            cache.agent_index_stamps.clear();
+            salt_reset = true;
         }
         cache.seen = HashSet::new();
     }
+    let delta_sync_ready = !salt_reset
+        && committed_store_sequence.is_some_and(|seq| {
+            seq > 0
+                && cache
+                    .as_deref()
+                    .and_then(|c| c.committed_sequence)
+                    == Some(seq)
+        });
     let mut result = Scan::new();
+    let mut delta_info = ScanDeltaInfo::default();
     let mut physical: HashSet<String> = HashSet::new();
     // shared key -> (owner agent, owner id, owner record)
     let mut shared: HashMap<String, (String, String, Value)> = HashMap::new();
@@ -2413,13 +3244,6 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
     let mut any_timeout = false;
     for entry in walk {
         let agent = entry.agent.clone();
-        let mut records: HashMap<String, Value> = HashMap::new();
-        let mut record_order: Vec<String> = Vec::new();
-        let mut detailed_sessions: HashSet<String> = HashSet::new();
-        let mut seen_sessions = Map::new();
-        let mut file_count = 0usize;
-        let mut skipped = 0usize;
-        let mut partial = false;
         let started = now_ms();
         let detected = entry.detected;
         let mut errors: Vec<String> = entry.errors.clone();
@@ -2429,12 +3253,14 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             }
         };
         let mut all_files = entry.files.clone();
+        let mut mode_conflict = false;
         if agent == "cursor"
             && all_files.iter().any(|f| re_csv_ext().is_match(f))
             && all_files.iter().any(|f| re_ndjson_or_db_ext().is_match(f))
         {
             add_error(&mut errors, "CURSOR_SOURCE_MODE_CONFLICT");
             all_files.clear();
+            mode_conflict = true;
         }
         if agent == "copilot"
             && all_files.iter().any(|f| path::basename(f) == "events.jsonl" && path::basename(&path::dirname(&path::dirname(f))) == "session-state")
@@ -2442,6 +3268,7 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
         {
             add_error(&mut errors, "COPILOT_SOURCE_MODE_CONFLICT");
             all_files.clear();
+            mode_conflict = true;
         }
         let mut encoding_conflicts: HashSet<String> = HashSet::new();
         if agent == "deepseek" {
@@ -2458,9 +3285,6 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
         }
         all_files.sort_by_key(|f| f.ends_with(".db"));
 
-        // Separate eligible files into cache hits and uncached misses so uncached files
-        // can be parsed in parallel across up to 4 worker threads while preserving exact
-        // deterministic fold order.
         let mut eligible_files: Vec<(String, Option<String>)> = Vec::new();
         let mut eligible_seen: HashSet<String> = HashSet::new();
         for file in &all_files {
@@ -2477,23 +3301,80 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             eligible_files.push((file.clone(), stamp));
         }
 
-        let mut outcomes: Vec<Option<Outcome>> = vec![None; eligible_files.len()];
+        let codex_state_dbs: Vec<(String, Option<String>)> = if agent == "codex" {
+            let roots: Vec<String> = selected_roots
+                .get("codex")
+                .and_then(|v| v.as_array())
+                .map(|l| l.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+                .unwrap_or_default();
+            policy::codex_state_dbs(&roots)
+                .into_iter()
+                .filter(|f| !physical.contains(f) && !eligible_seen.contains(f))
+                .map(|f| {
+                    let st = file_stamp(&f, "codex").ok();
+                    (f, st)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let mut misses: Vec<usize> = Vec::new();
+        let mut codex_db_misses: Vec<usize> = Vec::new();
+        let mut prev_detailed_sessions: HashSet<String> = HashSet::new();
+        let mut current_agent_keys: HashSet<String> = HashSet::with_capacity(eligible_files.len() + codex_state_dbs.len());
+
         for (idx, (file, stamp)) in eligible_files.iter().enumerate() {
             let key = format!("{agent}\0{file}");
+            current_agent_keys.insert(key.clone());
+            if let Some(cache_ref) = cache.as_deref_mut() {
+                cache_ref.seen.insert(key.clone());
+                if let Some(hit) = cache_ref.files.get(&key) {
+                    if agent == "codex" && !file.ends_with(".db") && !file.ends_with(".sqlite") {
+                        let s = hit.summary_ref();
+                        for sk in s.session_keys {
+                            prev_detailed_sessions.insert(sk);
+                        }
+                    }
+                    if let Some(st) = stamp.as_deref() {
+                        if hit.stamp == st {
+                            continue;
+                        }
+                    }
+                }
+                misses.push(idx);
+            } else {
+                misses.push(idx);
+            }
+        }
+        for (idx, (db_file, stamp)) in codex_state_dbs.iter().enumerate() {
+            let key = format!("{agent}\0{db_file}");
+            current_agent_keys.insert(key.clone());
             if let Some(cache_ref) = cache.as_deref_mut() {
                 cache_ref.seen.insert(key.clone());
                 if let (Some(hit), Some(st)) = (cache_ref.files.get(&key), stamp.as_deref()) {
                     if hit.stamp == st {
-                        outcomes[idx] = Some(hit.outcome.clone());
                         continue;
                     }
                 }
             }
-            misses.push(idx);
+            codex_db_misses.push(idx);
         }
 
+        let agent_prefix = format!("{agent}\0");
+        let agent_had_removed_file = cache.as_deref().is_some_and(|c| {
+            c.files
+                .keys()
+                .any(|k| k.starts_with(&agent_prefix) && !current_agent_keys.contains(k))
+        });
+        let index_changed = cache
+            .as_deref()
+            .and_then(|c| c.agent_index_stamps.get(&agent))
+            .is_none_or(|prev| prev != &entry.index);
+
+        // Parse ONLY cache misses (in parallel when >=2 misses), resuming JSONL tails where valid.
         let mut agent_timed_out = false;
+        let mut fresh_outcomes: HashMap<usize, Outcome> = HashMap::with_capacity(misses.len());
         if misses.len() >= 2 {
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -2502,8 +3383,10 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                 .min(misses.len());
             let cursor = AtomicUsize::new(0);
             let timed_out = AtomicBool::new(false);
-            let miss_slots: Vec<std::sync::Mutex<Option<(u64, Outcome)>>> =
+            let miss_slots: Vec<std::sync::Mutex<Option<(u64, Outcome, Option<TailCheckpoint>)>>> =
                 (0..misses.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            let cache_files_ro: Option<&HashMap<String, CachedFile>> =
+                cache.as_deref().map(|c| &c.files);
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     let cursor = &cursor;
@@ -2512,30 +3395,34 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                     let misses = &misses;
                     let eligible_files = &eligible_files;
                     let agent = &agent;
-                    scope.spawn(move || {
-                        loop {
-                            if timed_out.load(Ordering::Relaxed) || now_ms() - started > SOURCE_SCAN_TIMEOUT_MS {
-                                timed_out.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                            let pos = cursor.fetch_add(1, Ordering::Relaxed);
-                            if pos >= misses.len() {
-                                break;
-                            }
-                            let file_idx = misses[pos];
-                            let (ref file, _) = eligible_files[file_idx];
-                            let mut local_audit = Audit::new();
-                            let outcome = parse_file(agent, file, salt, &mut local_audit);
-                            if let Ok(mut slot) = miss_slots[pos].lock() {
-                                *slot = Some((local_audit.reads, outcome));
-                            }
+                    scope.spawn(move || loop {
+                        if timed_out.load(Ordering::Relaxed) || now_ms() - started > SOURCE_SCAN_TIMEOUT_MS {
+                            timed_out.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        let pos = cursor.fetch_add(1, Ordering::Relaxed);
+                        if pos >= misses.len() {
+                            break;
+                        }
+                        let file_idx = misses[pos];
+                        let (ref file, _) = eligible_files[file_idx];
+                        let key = format!("{agent}\0{file}");
+                        let (prev_tail, prev_records) = cache_files_ro
+                            .and_then(|files| files.get(&key))
+                            .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
+                            .unwrap_or((None, None));
+                        let mut local_audit = Audit::new();
+                        let (outcome, next_tail) =
+                            parse_file_with_tail(agent, file, salt, &mut local_audit, prev_tail, prev_records);
+                        if let Ok(mut slot) = miss_slots[pos].lock() {
+                            *slot = Some((local_audit.reads, outcome, next_tail));
                         }
                     });
                 }
             });
             agent_timed_out = timed_out.load(Ordering::Relaxed);
             for (pos, slot_mutex) in miss_slots.into_iter().enumerate() {
-                if let Some((reads, outcome)) = slot_mutex.into_inner().ok().flatten() {
+                if let Some((reads, outcome, next_tail)) = slot_mutex.into_inner().ok().flatten() {
                     audit.reads += reads;
                     let file_idx = misses[pos];
                     let (ref file, ref stamp) = eligible_files[file_idx];
@@ -2543,16 +3430,16 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                         let key = format!("{agent}\0{file}");
                         match (&outcome.failure, stamp) {
                             (Some(_), _) | (_, None) => {
-                                if cache_ref.files.remove(&key).is_some() {
-                                    cache_ref.dirty = true;
-                                }
+                                cache_ref.mark_remove(&key);
                                 if let Some(fingerprints) = cache_ref.fingerprints.as_mut() {
                                     fingerprints.remove(&key);
                                 }
                             }
                             (None, Some(st)) => {
-                                cache_ref.files.insert(key.clone(), CachedFile { stamp: st.clone(), outcome: outcome.clone() });
-                                cache_ref.dirty = true;
+                                cache_ref.mark_upsert(
+                                    key.clone(),
+                                    CachedFile::from_outcome(st.clone(), outcome.clone(), next_tail),
+                                );
                                 if cache_ref.fingerprints.is_some() {
                                     let signature = outcome_signature(&outcome);
                                     cache_ref.remember(&key, st, &signature);
@@ -2560,7 +3447,7 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                             }
                         }
                     }
-                    outcomes[file_idx] = Some(outcome);
+                    fresh_outcomes.insert(file_idx, outcome);
                 }
             }
         } else if let Some(&file_idx) = misses.first() {
@@ -2570,8 +3457,19 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                 let (ref file, ref stamp) = eligible_files[file_idx];
                 let known_stamp = Some(stamp.as_deref());
                 let outcome = parsed_file(&agent, file, salt, audit, cache.as_deref_mut(), known_stamp);
-                outcomes[file_idx] = Some(outcome);
+                fresh_outcomes.insert(file_idx, outcome);
             }
+        }
+
+        let mut fresh_codex_db_outcomes: HashMap<usize, Outcome> = HashMap::new();
+        for &idx in &codex_db_misses {
+            if now_ms() - started > SOURCE_SCAN_TIMEOUT_MS {
+                agent_timed_out = true;
+                break;
+            }
+            let (ref db_file, ref stamp) = codex_state_dbs[idx];
+            let outcome = parsed_file(&agent, db_file, salt, audit, cache.as_deref_mut(), Some(stamp.as_deref()));
+            fresh_codex_db_outcomes.insert(idx, outcome);
         }
 
         if agent_timed_out {
@@ -2579,8 +3477,257 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             add_error(&mut errors, "SOURCE_TIMEOUT");
         }
 
+        // Fast incremental delta eligibility:
+        // When `ScanCache` is synced to `Store`'s current sequence and no structural/cross-agent
+        // complications exist for this agent, emit ONLY dirty files' records & sessions while
+        // computing exact agent-wide status summary in O(F) from cached `FileSummary` structs
+        // (zero cloning of tens of thousands of historical records!).
+        let can_agent_delta = delta_sync_ready
+            && !agent_timed_out
+            && !mode_conflict
+            && !agent_had_removed_file
+            && encoding_conflicts.is_empty()
+            && !matches!(agent.as_str(), "copilot" | "workbuddy" | "cursor" | "continue" | "qoder")
+            && cache.as_deref().is_some_and(|c| {
+                let mut dirty_detailed: HashSet<String> = HashSet::new();
+                let eligible_ok = eligible_files.iter().enumerate().all(|(i, (file, _))| {
+                    let key = format!("{agent}\0{file}");
+                    if let Some(o) = fresh_outcomes.get(&i) {
+                        if o.failure.is_some() {
+                            return false;
+                        }
+                        let s = FileSummary::from_outcome(o);
+                        if agent == "codex" && !file.ends_with(".db") && !file.ends_with(".sqlite") {
+                            for sk in &s.session_keys {
+                                dirty_detailed.insert(sk.clone());
+                            }
+                        }
+                        !s.has_shared_keys && !s.has_session_aggregate && !s.has_duplicate_ids
+                    } else if let Some(hit) = c.files.get(&key) {
+                        if hit.outcome.failure.is_some() {
+                            return false;
+                        }
+                        let s = hit.summary_ref();
+                        !s.has_shared_keys && !s.has_session_aggregate && !s.has_duplicate_ids
+                    } else {
+                        false
+                    }
+                });
+                if !eligible_ok {
+                    return false;
+                }
+                if codex_state_dbs.is_empty() {
+                    return true;
+                }
+                // Codex `state_*.sqlite` rows use `accountingKind = "session-aggregate"`.
+                // Allow delta mode when all state DBs are clean, have no cross-DB duplicate IDs,
+                // and no dirty `.jsonl` introduces a brand-new detailed session that would need
+                // to delete a previously ingested `session-aggregate` row from `Store`.
+                if !fresh_codex_db_outcomes.is_empty() {
+                    return false;
+                }
+                let mut seen_db_ids: HashSet<&str> = HashSet::new();
+                codex_state_dbs.iter().all(|(db_file, _)| {
+                    let key = format!("{agent}\0{db_file}");
+                    let Some(hit) = c.files.get(&key) else {
+                        return false;
+                    };
+                    if hit.outcome.failure.is_some() {
+                        return false;
+                    }
+                    let s = hit.summary_ref();
+                    if s.has_shared_keys || s.has_duplicate_ids {
+                        return false;
+                    }
+                    if let Some(ref recs) = hit.outcome.records {
+                        for rec in recs {
+                            if let Some(id) = rec.get("id").and_then(Value::as_str) {
+                                if !seen_db_ids.insert(id) {
+                                    return false;
+                                }
+                            }
+                            if rec.get("accountingKind").and_then(Value::as_str) == Some("session-aggregate") {
+                                if let Some(sk) = rec.get("sessionKey").and_then(Value::as_str) {
+                                    if !prev_detailed_sessions.contains(sk) && dirty_detailed.contains(sk) {
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                })
+            });
+
+        if can_agent_delta {
+            let mut summary_override = AgentSummaryOverride::default();
+            let mut delta_records: Vec<Value> = Vec::new();
+            let mut seen_sessions = Map::new();
+            let mut all_detailed_sessions: HashSet<String> = HashSet::new();
+            let mut file_count = 0usize;
+            let mut skipped = 0usize;
+            let mut partial = false;
+            let cache_ro = cache.as_deref().unwrap();
+
+            for (idx, (file, _)) in eligible_files.iter().enumerate() {
+                physical.insert(file.clone());
+                file_count += 1;
+                let key = format!("{agent}\0{file}");
+                let (is_dirty, outcome_ref, file_sum) = if let Some(o) = fresh_outcomes.get(&idx) {
+                    (true, o, FileSummary::from_outcome(o))
+                } else if let Some(hit) = cache_ro.files.get(&key) {
+                    (false, &hit.outcome, hit.summary_ref())
+                } else {
+                    continue;
+                };
+                if agent == "codex" && !file.ends_with(".db") && !file.ends_with(".sqlite") {
+                    for sk in &file_sum.session_keys {
+                        all_detailed_sessions.insert(sk.clone());
+                    }
+                }
+                if outcome_ref.partial {
+                    partial = true;
+                }
+                skipped += outcome_ref.skipped;
+                for code in &outcome_ref.errors {
+                    add_error(&mut errors, code);
+                }
+                summary_override.observed_records += file_sum.record_count;
+                if let Some(ref mn) = file_sum.min_ts {
+                    if summary_override.coverage_start.as_deref().is_none_or(|c| mn.as_str() < c) {
+                        summary_override.coverage_start = Some(mn.clone());
+                    }
+                }
+                if let Some(ref mx) = file_sum.max_ts {
+                    if summary_override.coverage_end.as_deref().is_none_or(|c| mx.as_str() > c) {
+                        summary_override.coverage_end = Some(mx.clone());
+                    }
+                }
+                for i in 0..5 {
+                    summary_override.field_known[i] += file_sum.field_known[i];
+                }
+                summary_override.has_non_measured |= file_sum.has_non_measured;
+                for (q, cnt) in file_sum.quality_issues {
+                    *summary_override.quality_issues.entry(q).or_default() += cnt;
+                }
+                if is_dirty {
+                    sessions::merge(&mut seen_sessions, &outcome_ref.sessions);
+                    if let Some(ref recs) = outcome_ref.records {
+                        delta_records.extend(recs.iter().cloned());
+                    }
+                } else if index_changed && matches!(agent.as_str(), "codex" | "antigravity") {
+                    sessions::merge(&mut seen_sessions, &outcome_ref.sessions);
+                }
+            }
+            const SUMMARY_FIELDS: [&str; 5] = ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"];
+            for (db_file, _) in &codex_state_dbs {
+                physical.insert(db_file.clone());
+                file_count += 1;
+                let key = format!("{agent}\0{db_file}");
+                let Some(hit) = cache_ro.files.get(&key) else {
+                    continue;
+                };
+                let outcome_ref = &hit.outcome;
+                if outcome_ref.partial {
+                    partial = true;
+                }
+                skipped += outcome_ref.skipped;
+                for code in &outcome_ref.errors {
+                    add_error(&mut errors, code);
+                }
+                if let Some(ref recs) = outcome_ref.records {
+                    for rec in recs {
+                        let sk = rec.get("sessionKey").and_then(Value::as_str).unwrap_or("");
+                        if rec.get("accountingKind").and_then(Value::as_str) == Some("session-aggregate")
+                            && all_detailed_sessions.contains(sk)
+                        {
+                            continue;
+                        }
+                        summary_override.observed_records += 1;
+                        if let Some(ts) = rec.get("timestamp").and_then(Value::as_str) {
+                            if summary_override.coverage_start.as_deref().is_none_or(|c| ts < c) {
+                                summary_override.coverage_start = Some(ts.to_owned());
+                            }
+                            if summary_override.coverage_end.as_deref().is_none_or(|c| ts > c) {
+                                summary_override.coverage_end = Some(ts.to_owned());
+                            }
+                        }
+                        if !truthy(rec.get("usageConflict")) {
+                            for (i, field) in SUMMARY_FIELDS.iter().enumerate() {
+                                if rec.get(*field).is_some_and(|v| !v.is_null()) {
+                                    summary_override.field_known[i] += 1;
+                                }
+                            }
+                        }
+                        let quality = rec.get("quality").and_then(Value::as_str).unwrap_or("");
+                        if quality != "measured" {
+                            summary_override.has_non_measured = true;
+                            *summary_override.quality_issues.entry(quality.to_owned()).or_default() += 1;
+                        }
+                    }
+                }
+                if index_changed {
+                    sessions::merge(&mut seen_sessions, &outcome_ref.sessions);
+                }
+            }
+
+            if agent == "codex" && !seen_sessions.is_empty() {
+                let roots: Vec<String> = selected_roots
+                    .get("codex")
+                    .and_then(|v| v.as_array())
+                    .map(|l| l.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+                    .unwrap_or_default();
+                let names = policy::thread_names(&roots, audit);
+                if !names.is_empty() {
+                    for session in seen_sessions.values_mut() {
+                        let id = session.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        if let Some(name) = names.get(id) {
+                            if let Some(title) = sessions::title(Some(&json!(name))) {
+                                session["title"] = json!(title);
+                            }
+                        }
+                    }
+                }
+            }
+            if agent == "antigravity" && !seen_sessions.is_empty() {
+                antigravity::apply_summaries_to_sessions(selected_roots, audit, &mut seen_sessions);
+            }
+
+            if let Some(cache_ref) = cache.as_deref_mut() {
+                cache_ref.agent_index_stamps.insert(agent.clone(), entry.index.clone());
+            }
+            delta_info.agent_overrides.insert(agent.clone(), summary_override);
+            result.insert(
+                agent,
+                AgentResult {
+                    records: delta_records,
+                    sessions: seen_sessions.into_values().collect(),
+                    detected,
+                    file_count,
+                    skipped,
+                    partial: partial || !errors.is_empty(),
+                    errors,
+                    duration_ms: (now_ms() - started) as f64,
+                },
+            );
+            continue;
+        }
+
+        // Full-agent deterministic fold path (cold start, sharedKey, copilot CLI, deleted files, etc.).
+        let mut records: HashMap<String, Value> = HashMap::new();
+        let mut record_order: Vec<String> = Vec::new();
+        let mut detailed_sessions: HashSet<String> = HashSet::new();
+        let mut seen_sessions = Map::new();
+        let mut file_count = 0usize;
+        let mut skipped = 0usize;
+        let mut partial = false;
+
         for (idx, (file, _)) in eligible_files.iter().enumerate() {
-            let Some(outcome) = outcomes[idx].take() else {
+            let outcome = if let Some(o) = fresh_outcomes.remove(&idx) {
+                o
+            } else if let Some(hit) = cache.as_deref().and_then(|c| c.files.get(&format!("{agent}\0{file}"))) {
+                hit.outcome.clone()
+            } else {
                 continue;
             };
             file_count += 1;
@@ -2652,18 +3799,18 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             }
         }
         if agent == "codex" {
-            let roots: Vec<String> = selected_roots.get("codex").and_then(|v| v.as_array()).map(|l| l.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect()).unwrap_or_default();
-            for db_file in policy::codex_state_dbs(&roots) {
-                if now_ms() - started > SOURCE_SCAN_TIMEOUT_MS {
-                    any_timeout = true;
-                    add_error(&mut errors, "SOURCE_TIMEOUT");
-                    break;
-                }
-                if physical.contains(&db_file) {
+            for (idx, (db_file, _)) in codex_state_dbs.iter().enumerate() {
+                if physical.contains(db_file) {
                     continue;
                 }
+                let outcome = if let Some(o) = fresh_codex_db_outcomes.remove(&idx) {
+                    o
+                } else if let Some(hit) = cache.as_deref().and_then(|c| c.files.get(&format!("{agent}\0{db_file}"))) {
+                    hit.outcome.clone()
+                } else {
+                    continue;
+                };
                 file_count += 1;
-                let outcome = parsed_file(&agent, &db_file, salt, audit, cache.as_deref_mut(), None);
                 if outcome.partial {
                     partial = true;
                 }
@@ -2676,7 +3823,7 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                     continue;
                 }
                 let parsed = outcome.records.unwrap_or_default();
-                physical.insert(db_file);
+                physical.insert(db_file.clone());
                 sessions::merge(&mut seen_sessions, &outcome.sessions);
                 for record in parsed {
                     let session_key = record.get("sessionKey").and_then(|v| v.as_str()).unwrap_or("");
@@ -2711,6 +3858,12 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
                     }
                 }
             }
+        }
+        if agent == "antigravity" && !seen_sessions.is_empty() {
+            antigravity::apply_summaries_to_sessions(selected_roots, audit, &mut seen_sessions);
+        }
+        if let Some(cache_ref) = cache.as_deref_mut() {
+            cache_ref.agent_index_stamps.insert(agent.clone(), entry.index.clone());
         }
         let mut retained: Vec<Value> = record_order
             .iter()
@@ -2793,8 +3946,7 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             let keys: Vec<String> = cache.files.keys().cloned().collect();
             for key in keys {
                 if !cache.seen.contains(&key) {
-                    cache.files.remove(&key);
-                    cache.dirty = true;
+                    cache.mark_remove(&key);
                 }
             }
             if cache.fingerprints.is_some() {
@@ -2807,12 +3959,13 @@ pub fn scan_sources(selected_roots: &Value, salt: &str, audit: &mut Audit, optio
             }
         }
     }
-    result
+    (result, delta_info)
 }
 
 #[cfg(test)]
 mod scan_cache_tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]
@@ -2822,9 +3975,9 @@ mod scan_cache_tests {
         let mut cache = ScanCache::new("salt-a", false);
         cache.files.insert(
             "codex\0demo.jsonl".to_string(),
-            CachedFile {
-                stamp: "123:456".to_string(),
-                outcome: Outcome {
+            CachedFile::from_outcome(
+                "123:456".to_string(),
+                Outcome {
                     records: Some(vec![json!({"id": "r1", "totalTokens": 42})]),
                     sessions: vec![json!({"key": "k1", "id": "s1"})],
                     partial: false,
@@ -2832,7 +3985,8 @@ mod scan_cache_tests {
                     errors: Vec::new(),
                     failure: None,
                 },
-            },
+                None,
+            ),
         );
         cache.dirty = true;
         cache.save_to_file(&cache_file);
@@ -2866,5 +4020,305 @@ mod scan_cache_tests {
         });
         let untouched = normalize_workbuddy_usage_rounding(&real_mismatch);
         assert_eq!(untouched["completion_tokens_details"]["reasoning_tokens"], json!(50));
+    }
+
+    #[test]
+    fn codex_and_claude_tail_resume_matches_full_parse_and_recovers_from_truncation() {
+        let dir = tempdir().unwrap();
+        let mut audit = Audit::new();
+
+        // 1. Codex JSONL: 4 consecutive small (<4KB) appends verify head_len/head_hash advances cleanly.
+        let codex_file = dir.path().join("rollout-2026-12-04T00-00-00-test.jsonl");
+        let codex_turn1 = concat!(
+            r#"{"timestamp":"2026-12-04T01:00:00.000Z","type":"session_meta","payload":{"id":"sess-tail-1","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T01:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T01:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":5,"total_tokens":130},"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":5,"total_tokens":130}}}}"#, "\n"
+        );
+        let codex_turn2 = concat!(
+            r#"{"timestamp":"2026-12-04T01:05:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":40,"reasoning_output_tokens":10,"total_tokens":240},"total_token_usage":{"input_tokens":300,"cached_input_tokens":70,"output_tokens":70,"reasoning_output_tokens":15,"total_tokens":370}}}}"#, "\n"
+        );
+        let codex_turn3 = concat!(
+            r#"{"timestamp":"2026-12-04T01:10:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":150,"cached_input_tokens":10,"output_tokens":25,"reasoning_output_tokens":0,"total_tokens":175},"total_token_usage":{"input_tokens":450,"cached_input_tokens":80,"output_tokens":95,"reasoning_output_tokens":15,"total_tokens":545}}}}"#, "\n"
+        );
+        let codex_turn4 = concat!(
+            r#"{"timestamp":"2026-12-04T01:15:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":80,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0,"total_tokens":100},"total_token_usage":{"input_tokens":530,"cached_input_tokens":80,"output_tokens":115,"reasoning_output_tokens":15,"total_tokens":645}}}}"#, "\n"
+        );
+        fs::write(&codex_file, codex_turn1).unwrap();
+        let file_str = codex_file.to_string_lossy().to_string();
+        let (out1, tail1) = parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, None, None);
+        let t1 = tail1.as_ref().expect("codex parser must emit a tail checkpoint");
+        assert_eq!(out1.records.as_ref().map(Vec::len), Some(1));
+        assert_eq!(t1.head_len as usize, codex_turn1.len());
+
+        // Append turns 2, 3, 4 consecutively while file stays < 4KB.
+        let acc2 = format!("{codex_turn1}{codex_turn2}");
+        fs::write(&codex_file, &acc2).unwrap();
+        let (out2, tail2) =
+            parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, tail1.as_ref(), out1.records.as_deref());
+        let t2 = tail2.as_ref().unwrap();
+        assert_eq!(t2.head_len as usize, acc2.len());
+        assert_eq!(out2.records.as_ref().map(Vec::len), Some(2));
+
+        let acc3 = format!("{acc2}{codex_turn3}");
+        fs::write(&codex_file, &acc3).unwrap();
+        let (out3, tail3) =
+            parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, tail2.as_ref(), out2.records.as_deref());
+        let t3 = tail3.as_ref().unwrap();
+        assert_eq!(t3.head_len as usize, acc3.len());
+        assert_eq!(out3.records.as_ref().map(Vec::len), Some(3));
+
+        let acc4 = format!("{acc3}{codex_turn4}");
+        fs::write(&codex_file, &acc4).unwrap();
+        let (out4, tail4) =
+            parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, tail3.as_ref(), out3.records.as_deref());
+        let (out_full, _) = parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, None, None);
+        assert!(tail4.is_some());
+        assert_eq!(out4.records, out_full.records);
+        // Verify TailCheckpoint does NOT duplicate records JSON.
+        let cp_json = serde_json::to_string(tail4.as_ref().unwrap()).unwrap();
+        assert!(!cp_json.contains("inputUncached"), "codex tail checkpoint must not duplicate parsed records");
+
+        // Truncate/overwrite file -> head hash/size mismatch triggers clean full re-parse.
+        fs::write(&codex_file, codex_turn1).unwrap();
+        let (out_truncated, _) =
+            parse_file_with_tail("codex", &file_str, "salt-tail", &mut audit, tail4.as_ref(), out4.records.as_deref());
+        assert_eq!(out_truncated.records, out1.records);
+
+        // 2. Claude JSONL: 3 consecutive <4KB appends verify tail resume matches fresh full parse.
+        let claude_file = dir.path().join("claude-tail.jsonl");
+        let claude_turn1 = concat!(
+            r#"{"timestamp":"2026-12-04T02:00:00.000Z","sessionId":"cs-1","type":"assistant","cwd":"E:\\work","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","usage":{"input_tokens":50,"output_tokens":25,"cache_read_input_tokens":10,"cache_creation_input_tokens":5}}}"#, "\n"
+        );
+        let claude_turn2 = concat!(
+            r#"{"timestamp":"2026-12-04T02:02:00.000Z","sessionId":"cs-1","type":"assistant","cwd":"E:\\work","requestId":"req-2","message":{"id":"msg-2","model":"claude-sonnet-4-5","usage":{"input_tokens":80,"output_tokens":45,"cache_read_input_tokens":30,"cache_creation_input_tokens":0}}}"#, "\n"
+        );
+        let claude_turn3 = concat!(
+            r#"{"timestamp":"2026-12-04T02:04:00.000Z","sessionId":"cs-1","type":"assistant","cwd":"E:\\work","requestId":"req-3","message":{"id":"msg-3","model":"claude-sonnet-4-5","usage":{"input_tokens":60,"output_tokens":35,"cache_read_input_tokens":20,"cache_creation_input_tokens":0}}}"#, "\n"
+        );
+        fs::write(&claude_file, claude_turn1).unwrap();
+        let claude_str = claude_file.to_string_lossy().to_string();
+        let (c_out1, c_tail1) =
+            parse_file_with_tail("claude", &claude_str, "salt-tail", &mut audit, None, None);
+        assert!(c_tail1.is_some(), "claude parser must emit a tail checkpoint");
+        assert_eq!(c_out1.records.as_ref().map(Vec::len), Some(1));
+
+        fs::write(&claude_file, format!("{claude_turn1}{claude_turn2}")).unwrap();
+        let (c_out2, c_tail2) =
+            parse_file_with_tail("claude", &claude_str, "salt-tail", &mut audit, c_tail1.as_ref(), c_out1.records.as_deref());
+        fs::write(&claude_file, format!("{claude_turn1}{claude_turn2}{claude_turn3}")).unwrap();
+        let (c_resumed, c_tail3) =
+            parse_file_with_tail("claude", &claude_str, "salt-tail", &mut audit, c_tail2.as_ref(), c_out2.records.as_deref());
+        let (c_full, _) = parse_file_with_tail("claude", &claude_str, "salt-tail", &mut audit, None, None);
+        assert_eq!(c_resumed.records, c_full.records);
+        let c_cp_json = serde_json::to_string(c_tail3.as_ref().unwrap()).unwrap();
+        assert!(!c_cp_json.contains("inputUncached"), "claude tail checkpoint must not duplicate parsed records");
+    }
+
+    #[test]
+    fn antigravity_tail_resume_matches_full_parse_and_desensitizes_checkpoint() {
+        let dir = tempdir().unwrap();
+        let conv_dir = dir.path().join("11111111-2222-3333-4444-555555555555").join(".system_generated").join("logs");
+        fs::create_dir_all(&conv_dir).unwrap();
+        let ag_file = conv_dir.join("transcript.jsonl");
+        let secret_prompt = "TOP_SECRET_USER_PROMPT_SHOULD_NEVER_PERSIST";
+        let secret_thought = "TOP_SECRET_CHAIN_OF_THOUGHT_TEXT";
+        let secret_arg = "TOP_SECRET_TOOL_ARG_VALUE";
+        let line1 = format!(
+            r#"{{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-3-pro","created_at":"2026-12-04T01:00:00Z","input_tokens":100,"output_tokens":40,"cache_read_tokens":20,"content":"{secret_prompt}","thinking":"{secret_thought}","tool_calls":[{{"name":"read_file","args":{{"Path":"{secret_arg}"}}}}]}}"#
+        );
+        let line2 = r#"{"step_index":2,"type":"PLANNER_RESPONSE","model":"gemini-3-pro","created_at":"2026-12-04T01:01:00Z","input_tokens":150,"output_tokens":60,"cache_read_tokens":30,"content":"SECOND_SECRET_RESPONSE_BODY"}"#;
+        let line3 = r#"{"step_index":3,"type":"PLANNER_RESPONSE","model":"gemini-3-pro","created_at":"2026-12-04T01:02:00Z","input_tokens":200,"output_tokens":80,"cache_read_tokens":40,"content":"THIRD_SECRET_RESPONSE_BODY"}"#;
+        fs::write(&ag_file, format!("{line1}\n")).unwrap();
+        let ag_str = ag_file.to_string_lossy().to_string();
+        let mut audit = Audit::new();
+        let (out1, tail1) = parse_file_with_tail("antigravity", &ag_str, "salt-ag", &mut audit, None, None);
+        assert!(tail1.is_some());
+        assert_eq!(out1.records.as_ref().map(Vec::len), Some(1));
+
+        fs::write(&ag_file, format!("{line1}\n{line2}\n")).unwrap();
+        let (_out2, tail2) = parse_file_with_tail("antigravity", &ag_str, "salt-ag", &mut audit, tail1.as_ref(), None);
+        fs::write(&ag_file, format!("{line1}\n{line2}\n{line3}\n")).unwrap();
+        let (out3, tail3) = parse_file_with_tail("antigravity", &ag_str, "salt-ag", &mut audit, tail2.as_ref(), None);
+        let (out_full, _) = parse_file_with_tail("antigravity", &ag_str, "salt-ag", &mut audit, None, None);
+        assert_eq!(out3.records, out_full.records);
+
+        let serialized = serde_json::to_string(tail3.as_ref().unwrap()).unwrap();
+        assert!(!serialized.contains(secret_prompt));
+        assert!(!serialized.contains(secret_thought));
+        assert!(!serialized.contains(secret_arg));
+        assert!(!serialized.contains("SECOND_SECRET_RESPONSE_BODY"));
+        assert!(!serialized.contains("THIRD_SECRET_RESPONSE_BODY"));
+    }
+
+    #[test]
+    fn scan_cache_salt_mismatch_purges_stale_rows_and_uncommitted_save_clears_seq() {
+        let dir = tempdir().unwrap();
+        let codex_dir = dir.path().join("codex-sessions");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let file1 = codex_dir.join("rollout-2026-12-04T00-00-00-a.jsonl");
+        let file2 = codex_dir.join("rollout-2026-12-04T00-00-01-b.jsonl");
+        let body_a = concat!(
+            r#"{"timestamp":"2026-12-04T03:00:00.000Z","type":"session_meta","payload":{"id":"inc-a","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0,"total_tokens":120}}}}"#, "\n"
+        );
+        let body_b = concat!(
+            r#"{"timestamp":"2026-12-04T03:10:00.000Z","type":"session_meta","payload":{"id":"inc-b","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":250}}}}"#, "\n"
+        );
+        fs::write(&file1, body_a).unwrap();
+
+        let roots = json!({ "codex": [codex_dir.to_string_lossy().to_string()] });
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let mut audit = Audit::new();
+
+        // 1. Commit file1 at sequence 10.
+        let mut cache = ScanCache::load_from_dir(&cache_dir, "salt-one");
+        let _ = scan_sources_incremental(&roots, "salt-one", &mut audit, Some(&mut cache), None, None);
+        cache.commit_and_save(&cache_dir, 10);
+
+        // 2. Add file2 and save WITHOUT committing (simulates crash/failure before Store commit).
+        fs::write(&file2, body_b).unwrap();
+        let mut cache_crash = ScanCache::load_from_dir(&cache_dir, "salt-one");
+        assert_eq!(cache_crash.committed_sequence(), Some(10));
+        let _ = scan_sources_incremental(&roots, "salt-one", &mut audit, Some(&mut cache_crash), None, Some(10));
+        assert_eq!(cache_crash.committed_sequence(), None, "dirty upsert must clear committed_sequence");
+        cache_crash.save_to_dir(&cache_dir);
+
+        // 3. Reload after crash: committed_sequence MUST be None so full fold runs and never drops file2!
+        let mut cache_restart = ScanCache::load_from_dir(&cache_dir, "salt-one");
+        assert_eq!(cache_restart.committed_sequence(), None);
+        let (scan_recovered, delta_recovered) = scan_sources_incremental(
+            &roots,
+            "salt-one",
+            &mut audit,
+            Some(&mut cache_restart),
+            None,
+            Some(10),
+        );
+        assert!(delta_recovered.agent_overrides.is_empty(), "must fall back to full fold when uncommitted");
+        assert_eq!(scan_recovered["codex"].records.len(), 2, "must emit BOTH file1 and uncommitted file2");
+
+        // 4. Salt change must set reset_db and purge old salt's rows on save.
+        let mut cache_new_salt = ScanCache::load_from_dir(&cache_dir, "salt-two");
+        assert!(cache_new_salt.files.is_empty());
+        assert!(cache_new_salt.reset_db);
+        cache_new_salt.save_to_dir(&cache_dir);
+        let cache_verify_empty = ScanCache::load_from_dir(&cache_dir, "salt-two");
+        assert!(cache_verify_empty.files.is_empty(), "stale rows from salt-one must be purged");
+    }
+
+    #[test]
+    fn codex_delta_fast_path_works_with_clean_state_sqlite() {
+        let dir = tempdir().unwrap();
+        let codex_home = dir.path().join(".codex");
+        let sessions_dir = codex_home.join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        // Create a Codex state_5.sqlite containing one thread with detailed JSONL (sess-live)
+        // and one archive-only thread (sess-archive-only).
+        let state_db = codex_home.join("state_5.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&state_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, tokens_used INTEGER, model TEXT, cwd TEXT, created_at_ms INTEGER);
+                 INSERT INTO threads VALUES ('sess-live', 120, 'gpt-5.4', 'E:\\work', 1733281200000);
+                 INSERT INTO threads VALUES ('sess-archive-only', 500, 'gpt-5.4', 'E:\\work', 1733280000000);",
+            )
+            .unwrap();
+        }
+        let live_file = sessions_dir.join("rollout-2026-12-04T03-00-00-live.jsonl");
+        let turn1 = concat!(
+            r#"{"timestamp":"2026-12-04T03:00:00.000Z","type":"session_meta","payload":{"id":"sess-live","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0,"total_tokens":120}}}}"#, "\n"
+        );
+        let turn2 = concat!(
+            r#"{"timestamp":"2026-12-04T03:05:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":0,"output_tokens":10,"reasoning_output_tokens":0,"total_tokens":60}}}}"#, "\n"
+        );
+        fs::write(&live_file, turn1).unwrap();
+
+        let roots = json!({ "codex": [sessions_dir.to_string_lossy().to_string()] });
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let mut audit = Audit::new();
+        let mut cache = ScanCache::load_from_dir(&cache_dir, "salt-codex-db");
+        let (cold_scan, cold_delta) = scan_sources_incremental(&roots, "salt-codex-db", &mut audit, Some(&mut cache), None, None);
+        assert!(cold_delta.agent_overrides.is_empty());
+        // 1 detailed record (sess-live) + 1 aggregate record (sess-archive-only); sess-live aggregate is suppressed.
+        assert_eq!(cold_scan["codex"].records.len(), 2);
+        cache.commit_and_save(&cache_dir, 5);
+
+        // Append turn 2 to sess-live.jsonl while state_5.sqlite is clean -> MUST hit delta fast path!
+        fs::write(&live_file, format!("{turn1}{turn2}")).unwrap();
+        let mut cache2 = ScanCache::load_from_dir(&cache_dir, "salt-codex-db");
+        let (delta_scan, delta_info) = scan_sources_incremental(&roots, "salt-codex-db", &mut audit, Some(&mut cache2), None, Some(5));
+        let ov = delta_info.agent_overrides.get("codex").expect("codex with clean state_*.sqlite must hit delta fast path");
+        // Delta emits ONLY the dirty file's 2 records; observed_records totals 2 (live) + 1 (archive-only) = 3!
+        assert_eq!(delta_scan["codex"].records.len(), 2);
+        assert_eq!(ov.observed_records, 3);
+    }
+
+    #[test]
+    fn incremental_scan_cache_db_and_delta_ingest_match_full_ingest() {
+        let dir = tempdir().unwrap();
+        let codex_dir = dir.path().join("codex-sessions");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let file1 = codex_dir.join("rollout-2026-12-04T00-00-00-a.jsonl");
+        let file2 = codex_dir.join("rollout-2026-12-04T00-00-01-b.jsonl");
+        let body_a = concat!(
+            r#"{"timestamp":"2026-12-04T03:00:00.000Z","type":"session_meta","payload":{"id":"inc-a","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0,"total_tokens":120}}}}"#, "\n"
+        );
+        let body_b = concat!(
+            r#"{"timestamp":"2026-12-04T03:10:00.000Z","type":"session_meta","payload":{"id":"inc-b","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":250}}}}"#, "\n"
+        );
+        fs::write(&file1, body_a).unwrap();
+
+        let roots = json!({ "codex": [codex_dir.to_string_lossy().to_string()] });
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let mut audit = Audit::new();
+        let mut cache = ScanCache::load_from_dir(&cache_dir, "salt-inc");
+        let (scan1, delta1) = scan_sources_incremental(
+            &roots,
+            "salt-inc",
+            &mut audit,
+            Some(&mut cache),
+            None,
+            None,
+        );
+        assert_eq!(scan1["codex"].records.len(), 1);
+        assert!(delta1.agent_overrides.is_empty(), "cold scan emits full records without delta override");
+        cache.mark_committed(1);
+        cache.save_to_dir(&cache_dir);
+
+        // Reload cache from SQLite and add a second file -> incremental delta should ONLY emit file2's record
+        // while summary override totals BOTH files!
+        fs::write(&file2, body_b).unwrap();
+        let mut cache2 = ScanCache::load_from_dir(&cache_dir, "salt-inc");
+        let (scan2, delta2) = scan_sources_incremental(
+            &roots,
+            "salt-inc",
+            &mut audit,
+            Some(&mut cache2),
+            None,
+            Some(1),
+        );
+        assert_eq!(
+            scan2["codex"].records.len(),
+            1,
+            "incremental scan emits only dirty file records"
+        );
+        assert_eq!(
+            delta2.agent_overrides["codex"].observed_records,
+            2,
+            "summary override preserves total observed count across clean + dirty files"
+        );
     }
 }

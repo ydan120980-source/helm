@@ -21,6 +21,7 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 use usage_engine::time::{iso_from_ms, now_ms};
@@ -31,6 +32,16 @@ const CREDENTIAL_FILES: [&str; 2] = [
     ".gemini/antigravity-cli/jetski-standalone-oauth-token",
 ];
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
+
+struct CachedAgyVersion {
+    sha256: String,
+    version: String,
+}
+
+fn cached_agy_version_slot() -> &'static Mutex<Option<CachedAgyVersion>> {
+    static CACHE: OnceLock<Mutex<Option<CachedAgyVersion>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
 
 struct Invocation {
     pin: ExecutablePin,
@@ -69,6 +80,14 @@ impl Invocation {
     }
 
     fn version(&self, canceled: &impl Fn() -> bool) -> Result<Zeroizing<String>, ObservationError> {
+        let pin_hash = self.pin.sha256();
+        if let Ok(guard) = cached_agy_version_slot().lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.sha256 == pin_hash {
+                    return Ok(Zeroizing::new(cached.version.clone()));
+                }
+            }
+        }
         let result = JobProcess::run(
             &self.pin,
             self.options(&["--version".into()]),
@@ -83,7 +102,14 @@ impl Invocation {
             .filter(|version| is_reviewed_version(version))
             .filter(|_| result.code == 0)
             .ok_or(ObservationError::ClientUnsupported)?;
-        Ok(Zeroizing::new(version.to_owned()))
+        let owned = version.to_owned();
+        if let Ok(mut guard) = cached_agy_version_slot().lock() {
+            *guard = Some(CachedAgyVersion {
+                sha256: pin_hash,
+                version: owned.clone(),
+            });
+        }
+        Ok(Zeroizing::new(owned))
     }
 
     fn report(

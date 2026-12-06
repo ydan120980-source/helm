@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconMessages } from "@tabler/icons-react";
 import { AgentMark, Badge, Button, EmptyState, Marquee, Select, SideRow, SplitPane } from "@ui/kit";
-import { getGlobals, normalizePathKey, useSessionsHost, type GitState, type ProjectEntry, type SessionRow } from "@ui/data";
+import { getGlobals, normalizePathKey, useSessionsHost, type GitState, type ProjectEntry, type ProjectGovernanceState, type SessionRow } from "@ui/data";
 import { useInsightsHost } from "@ui/data/insights-host";
 import { Projects } from "../cost/projects";
+import { GovernanceBudgetGuardBar } from "./governance-panels";
 
 const OPAQUE_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}|ses_[A-Za-z0-9_-]{12,})$/i;
 function compactTokens(value: number) {
@@ -17,10 +18,18 @@ function compactTokens(value: number) {
 export function SessionsBudgetTab({
   project,
   git,
+  governance = null,
+  worktreeId = null,
+  onGovernanceStateChange,
+  onOpenGovernance,
   active = true,
 }: {
   project: ProjectEntry | null;
   git: GitState | null;
+  governance?: ProjectGovernanceState | null;
+  worktreeId?: string | null;
+  onGovernanceStateChange?: (next: ProjectGovernanceState) => void;
+  onOpenGovernance?: () => void;
   active?: boolean;
 }) {
   const sessionsHost = useSessionsHost(active);
@@ -143,6 +152,20 @@ export function SessionsBudgetTab({
                 </Button>
               </div>
             </div>
+
+            <GovernanceBudgetGuardBar
+              project={project}
+              worktreeId={worktreeId}
+              state={governance}
+              sessions={filteredSessions}
+              scopeLabel={
+                wtFilter === "all"
+                  ? undefined
+                  : (git?.worktrees.find(w => w.id === wtFilter)?.name ?? "当前筛选 Worktree")
+              }
+              onStateChange={onGovernanceStateChange}
+              onOpenGovernance={onOpenGovernance}
+            />
 
             <div className="pj-pane-scroll p-2" data-project-session-list>
               {filteredSessions.length ? (

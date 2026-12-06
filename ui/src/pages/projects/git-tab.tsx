@@ -23,10 +23,12 @@ import {
   type FileTreeEntry,
 } from "@ui/kit";
 import {
+  OVERALL_STATUS_LABELS,
   getProjectBridge,
   matchWorktreeSessions,
   normalizePathKey,
   projectErrorMessage,
+  statusPillClass,
   useSessionsHost,
   type GitCommitDetail,
   type GitFileDiff,
@@ -34,6 +36,7 @@ import {
   type GitWorktreeConflict,
   type GitWorktreeInfo,
   type ProjectEntry,
+  type ProjectGovernanceState,
   type SessionRow,
 } from "@ui/data";
 
@@ -65,6 +68,8 @@ interface MatrixPairFilter {
 export function GitTab({
   project,
   git,
+  governance = null,
+  onOpenGovernance,
   loading,
   error,
   subView,
@@ -87,6 +92,8 @@ export function GitTab({
 }: {
   project: ProjectEntry;
   git: GitState | null;
+  governance?: ProjectGovernanceState | null;
+  onOpenGovernance?: () => void;
   loading: boolean;
   error: string;
   subView: GitSubView;
@@ -103,7 +110,7 @@ export function GitTab({
   storageByWorktreeId?: Record<string, number> | null;
   storageScanning?: boolean;
   onScanStorage?: () => void;
-  onOpenStorage?: (wtId: string) => void;
+  onOpenStorage?: (wtId: string | null) => void;
   onWorktreeRemoved?: () => void;
   active?: boolean;
 }) {
@@ -125,6 +132,7 @@ export function GitTab({
   const [wtFilterMode, setWtFilterMode] = useState<"all" | "dirty" | "conflict">("all");
   const [wtQuery, setWtQuery] = useState("");
   const [selectedPairKey, setSelectedPairKey] = useState<string>("all");
+  const [removedWtHint, setRemovedWtHint] = useState<{ name: string; bytes: number } | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -139,6 +147,7 @@ export function GitTab({
     setSelectedFile(null);
     setFileDiff(null);
     setSelectedPairKey("all");
+    setRemovedWtHint(null);
   }, [project.id, focusCommitHash]);
 
   useEffect(() => {
@@ -261,7 +270,13 @@ export function GitTab({
       toast.show(projectErrorMessage(reply.error) + (wt.dirtyFiles.length && !force ? "（工作区有未提交修改）" : ""), { tone: "warn" });
       return;
     }
-    toast.show("已移除工作树：" + wt.name);
+    const prevBytes = storageByWorktreeId?.[wt.id] ?? 0;
+    toast.show(
+      prevBytes > 0
+        ? `已移除工作树：${wt.name}（原检测到 ${formatBytes(prevBytes)} 构建产物，建议复查空间占用）`
+        : "已移除工作树：" + wt.name,
+    );
+    setRemovedWtHint({ name: wt.name, bytes: prevBytes });
     onWorktreeRemoved?.();
     const nextWt = worktreeId === wt.id ? (git?.worktrees[0]?.id ?? null) : worktreeId;
     onWorktreeChange(nextWt);
@@ -699,6 +714,17 @@ export function GitTab({
                 />
               </div>
               <div className="pj-pane-scroll p-2">
+                {changesPaneMode === "changes" && governance?.liveViolations?.length ? (
+                  <div className="mb-2">
+                    <Banner
+                      tone="error"
+                      title={`审写分离预警：${governance.liveViolations.length} 处受保护/越界改动`}
+                      action={onOpenGovernance ? <Button variant="secondary" size="compact" onClick={onOpenGovernance}>{"查看治理"}</Button> : undefined}
+                    >
+                      {governance.liveViolations.slice(0, 3).map(v => v.path).join("、")}
+                    </Banner>
+                  </div>
+                ) : null}
                 {changesPaneMode === "changes" ? (
                   groupedChangeTrees.length ? (
                     <div className="flex flex-col gap-2">
@@ -831,6 +857,38 @@ export function GitTab({
                 </div>
               </div>
               <div className="pj-pane-scroll p-2.5">
+                {removedWtHint ? (
+                  <div className="mb-2">
+                    <Banner
+                      tone="info"
+                      title={`已移除并行工作树「${removedWtHint.name}」`}
+                      action={
+                        <div className="flex items-center gap-1">
+                          {onOpenStorage ? (
+                            <Button
+                              variant="secondary"
+                              size="compact"
+                              leadingIcon={IconDatabase}
+                              onClick={() => {
+                                setRemovedWtHint(null);
+                                onOpenStorage(null);
+                              }}
+                            >
+                              {"去空间与产物核查"}
+                            </Button>
+                          ) : null}
+                          <Button variant="ghost" size="compact" onClick={() => setRemovedWtHint(null)}>
+                            {"关闭"}
+                          </Button>
+                        </div>
+                      }
+                    >
+                      {removedWtHint.bytes > 0
+                        ? `移除前该工作树含约 ${formatBytes(removedWtHint.bytes)} 构建/依赖产物，可前往「空间与产物」复扫清理其他闲置副本或残留缓存。`
+                        : "建议前往「空间与产物」复扫确认无孤立构建产物与临时 target 残留。"}
+                    </Banner>
+                  </div>
+                ) : null}
                 {filteredWorktrees.length ? (
                   <div className="flex flex-col gap-2">
                     {filteredWorktrees.map(wt => {
@@ -855,6 +913,15 @@ export function GitTab({
                               ) : null}
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
+                              {governance && wt.id === governance.worktreeId ? (
+                                governance.liveViolations.length > 0 ? (
+                                  <span className="pj-pill pj-pill-error tabular-nums">{`越界 ${governance.liveViolations.length}`}</span>
+                                ) : governance.latestRun ? (
+                                  <span className={`pj-pill ${statusPillClass(governance.latestRun.overallStatus)}`}>
+                                    {OVERALL_STATUS_LABELS[governance.latestRun.overallStatus]}
+                                  </span>
+                                ) : null
+                              ) : null}
                               {wt.unmergedFiles.length ? (
                                 <span className="pj-pill pj-pill-error tabular-nums">{wt.unmergedFiles.length + " 冲突"}</span>
                               ) : dirtyTotal ? (

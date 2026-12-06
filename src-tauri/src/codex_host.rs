@@ -1,5 +1,5 @@
 use crate::codex_runtime::{desktop_runtime, Runtime, REQUIRED};
-use crate::desktop_shell::notify_quota_changed as changed;
+use crate::desktop_shell::{notify_quota_changed as changed, notify_quota_delta};
 use crate::quiet_refresh::has_healthy_quota;
 use crate::quota_host::{guard, QuotaHost};
 use quota_engine::account_service::RefreshOutcome;
@@ -132,7 +132,7 @@ pub async fn quota_cancel(
             .lock()
             .map_err(|_| "PROVIDER_STORAGE_FAILED")?;
         state
-            .active
+            .exclusive
             .as_ref()
             .filter(|op| op.alias.is_some())
             .map(|op| {
@@ -156,6 +156,19 @@ pub async fn refresh(
     let first = if automatic { Attempt::Scheduled } else { Attempt::Manual };
     if let Some(result) = refresh_once(host, app, id, first).await? {
         return Ok(result);
+    }
+    if automatic {
+        // Detach quiet retry off the batch critical path so one failing account
+        // never blocks the whole refresh batch for 8 seconds.
+        let retry_app = app.clone();
+        let retry_id = id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let host = retry_app.state::<QuotaHost>();
+            if host.wait_for_quiet_retry().await {
+                let _ = refresh_once(&host, &retry_app, &retry_id, Attempt::Retry).await;
+            }
+        });
+        return Ok(RefreshOutcome::Skipped);
     }
     if !host.wait_for_quiet_retry().await {
         return Ok(RefreshOutcome::Skipped);
@@ -190,19 +203,29 @@ async fn refresh_once(
     let prior = automatic && has_healthy_quota(
         &host.accounts.quota_state(true, now_ms()).map_err(|error| error.to_string())?, id
     );
-    let (_ticket, pin, mut canceled) = host.codex.begin(app, Some(id), None, true)?;
-    let pin = pin.ok_or(REQUIRED)?;
+    let (mut ticket, pin, mut canceled) = host.codex.begin_refresh(app, id)?;
     let permit = tokio::select! {
         biased;
         _ = canceled.wait_for(|value| *value) => return Ok(Some(RefreshOutcome::Skipped)),
         permit = host.accounts.acquire_codex_refresh(id) => permit.map_err(|error| error.to_string())?,
     };
     let at = now_ms();
+    let pin_sha256 = pin.sha256();
+    let warm = host.codex.take_warm(id, &pin_sha256);
     let cancel_check = canceled.clone();
     let local_id = id.to_owned();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let canceled = || *cancel_check.borrow() || cancel_check.has_changed().is_err();
-        CodexRpc::launch(&pin, &home, &canceled)?.refresh(&local_id, &canceled)
+        if let Some((mut rpc, uses)) = warm {
+            match rpc.refresh_warm(&local_id, &canceled) {
+                Ok((quota, identity)) => return Ok((quota, identity, Some((rpc, uses + 1)))),
+                Err(err @ (Error::Canceled | Error::AuthRequired)) => return Err(err),
+                Err(_) => drop(rpc),
+            }
+        }
+        let mut rpc = CodexRpc::launch(&pin, &home, &canceled)?;
+        let (quota, identity) = rpc.refresh(&local_id, &canceled)?;
+        Ok((quota, identity, Some((rpc, 1))))
     })
     .await
     .map_err(|_| "CODEX_PROCESS_UNAVAILABLE".to_owned())?;
@@ -210,16 +233,23 @@ async fn refresh_once(
     if *canceled.borrow() {
         return Ok(Some(RefreshOutcome::Skipped));
     }
-    match outcome.and_then(|(quota, identity)| {
+    match outcome.and_then(|(quota, identity, reusable)| {
         host.codex.verify_identity(id, identity)?;
-        Ok(quota)
+        Ok((quota, reusable))
     }) {
-        Ok(quota) => {
+        Ok((quota, reusable)) => {
+            if let Some((rpc, uses)) = reusable {
+                host.codex.put_warm(id.to_owned(), pin_sha256, rpc, uses);
+            }
             host.accounts
                 .publish_codex(id, None, quota)
                 .map_err(|error| error.to_string())?;
             host.quiet.forget(id);
             crate::desktop_shell::record_read(app, id, None, automatic);
+            if let Ok(Some(delta)) = host.accounts.account_delta_view(id, now_ms()) {
+                notify_quota_delta(app, delta);
+                ticket.mark_delta_emitted();
+            }
             Ok(Some(RefreshOutcome::Published))
         }
         Err(error) => {
@@ -234,6 +264,10 @@ async fn refresh_once(
                 .map_err(|error| error.to_string())?;
             host.quiet.forget(id);
             crate::desktop_shell::record_read(app, id, Some(&code), automatic);
+            if let Ok(Some(delta)) = host.accounts.account_delta_view(id, now_ms()) {
+                notify_quota_delta(app, delta);
+                ticket.mark_delta_emitted();
+            }
             Err(code)
         }
     }
@@ -277,6 +311,7 @@ async fn remove(host: &QuotaHost, window: &WebviewWindow, id: &str) -> Result<()
     if !confirm || *canceled.borrow() {
         return Ok(());
     }
+    host.codex.evict_warm(id);
     if let Some(pin) = pin {
         tauri::async_runtime::spawn_blocking(move || {
             let canceled = || *canceled.borrow();
@@ -343,6 +378,7 @@ async fn choose(host: &QuotaHost, window: &WebviewWindow) -> Result<(), String> 
         let data = serde_json::to_value(&runtime).map_err(|_| "PROVIDER_STORAGE_FAILED")?;
         usage_engine::store_io::atomic(&host.codex.root.join("codex-runtime.json"), &data, false)
             .map_err(|_| "PROVIDER_STORAGE_FAILED")?;
+        host.codex.clear_warm();
         host.codex
             .state
             .lock()

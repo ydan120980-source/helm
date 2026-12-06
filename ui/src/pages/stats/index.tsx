@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconDownload, IconRefresh, IconX } from "@tabler/icons-react";
 import { AgentMark, Button, IconButton, PageHeader, Segmented, SubTabs } from "@ui/kit";
 import { useViewActive } from "@ui/data";
@@ -35,6 +35,19 @@ export function StatsPage() {
   if (!mountedTabs[statsTab]) {
     setMountedTabs(prev => (prev[statsTab] ? prev : { ...prev, [statsTab]: true }));
   }
+  const prevStatsStateRef = useRef<{ active: boolean; tab: StatsTab }>({ active, tab: statsTab });
+  const [paneSwitchTab, setPaneSwitchTab] = useState<StatsTab | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevStatsStateRef.current;
+    prevStatsStateRef.current = { active, tab: statsTab };
+    if (!active) {
+      setPaneSwitchTab(null);
+      return;
+    }
+    if (prev.active && prev.tab !== statsTab) {
+      setPaneSwitchTab(statsTab);
+    }
+  }, [active, statsTab]);
   const pendingCostCalls = useRef<(() => void)[]>([]);
   const pendingUsageCalls = useRef<(() => void)[]>([]);
 
@@ -287,13 +300,31 @@ export function StatsPage() {
           <Button variant="ghost" size="compact" onClick={resetAll}>{"重置筛选"}</Button>
         </div>
       ) : null}
-      <div className="w-full min-w-0" hidden={statsTab !== "usage"} data-stats-pane="usage">
+      <div
+        className="w-full min-w-0"
+        hidden={statsTab !== "usage"}
+        data-stats-pane="usage"
+        data-pane-switch={paneSwitchTab === "usage" ? "true" : undefined}
+        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "usage" ? null : prev))}
+      >
         {mountedTabs.usage ? <UsagePage embedded /> : null}
       </div>
-      <div className="w-full min-w-0" hidden={statsTab !== "cost"} data-stats-pane="cost">
+      <div
+        className="w-full min-w-0"
+        hidden={statsTab !== "cost"}
+        data-stats-pane="cost"
+        data-pane-switch={paneSwitchTab === "cost" ? "true" : undefined}
+        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "cost" ? null : prev))}
+      >
         {mountedTabs.cost ? <CostPage embedded /> : null}
       </div>
-      <div className="w-full min-w-0" hidden={statsTab !== "logs"} data-stats-pane="logs">
+      <div
+        className="w-full min-w-0"
+        hidden={statsTab !== "logs"}
+        data-stats-pane="logs"
+        data-pane-switch={paneSwitchTab === "logs" ? "true" : undefined}
+        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "logs" ? null : prev))}
+      >
         {mountedTabs.logs ? <RequestLogsPane active={active && statsTab === "logs"} /> : null}
       </div>
     </div>

@@ -10,6 +10,7 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+helm-governance = { path = "../crates/helm-governance" }
 project-workspace = { path = "../crates/project-workspace" }
 quota-engine = { path = "../crates/quota-engine" }
 serde = { version = "1", features = ["derive"] }

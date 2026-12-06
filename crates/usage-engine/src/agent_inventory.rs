@@ -725,17 +725,17 @@ impl Scanner<'_> {
         }
         match (agent, user) {
             ("codex", true) => self.instructions(agent, place, &[".codex/AGENTS.md"]),
-            ("codex", false) => self.instructions(agent, place, &["AGENTS.md"]),
+            ("codex", false) => self.instructions(agent, place, &["AGENTS.md", "REVIEW.md"]),
             ("claude", true) => self.instructions(agent, place, &[".claude/CLAUDE.md"]),
             ("claude", false) => {
-                self.instructions(agent, place, &["CLAUDE.md", ".claude/CLAUDE.md"])
+                self.instructions(agent, place, &["CLAUDE.md", ".claude/CLAUDE.md", "REVIEW.md"])
             }
             ("gemini", true) => self.instructions(agent, place, &[".gemini/GEMINI.md"]),
-            ("gemini", false) => self.instructions(agent, place, &["GEMINI.md"]),
+            ("gemini", false) => self.instructions(agent, place, &["GEMINI.md", "REVIEW.md"]),
             ("qoder", true) => self.instructions(agent, place, &[".qoder/AGENTS.md", ".qoder-cn/AGENTS.md"]),
-            ("qoder", false) => self.instructions(agent, place, &["AGENTS.md", ".qoder/AGENTS.md"]),
+            ("qoder", false) => self.instructions(agent, place, &["AGENTS.md", ".qoder/AGENTS.md", "REVIEW.md"]),
             (_, true) => self.instructions(agent, place, &[".config/opencode/AGENTS.md"]),
-            (_, false) => self.instructions(agent, place, &["AGENTS.md"]),
+            (_, false) => self.instructions(agent, place, &["AGENTS.md", "REVIEW.md"]),
         }
     }
 }

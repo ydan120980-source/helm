@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/project-workspace", "crates/usage-engine", "crates/quota-engine", "src-tauri"]
+members = ["crates/project-workspace", "crates/helm-governance", "crates/usage-engine", "crates/quota-engine", "src-tauri"]
 default-members = ["crates/usage-engine"]
 
 [workspace.package]

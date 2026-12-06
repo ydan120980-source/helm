@@ -1388,12 +1388,22 @@ impl Store {
     }
 
     pub fn ingest(&mut self, scan: &Scan, native: &Value) -> Result<Value, String> {
-        self.ingest_collection(Some(scan), native, None)
+        self.ingest_collection_with_delta(Some(scan), None, native, None)
     }
 
     pub fn ingest_collection(
         &mut self,
         scan: Option<&Scan>,
+        native: &Value,
+        custom: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.ingest_collection_with_delta(scan, None, native, custom)
+    }
+
+    pub fn ingest_collection_with_delta(
+        &mut self,
+        scan: Option<&Scan>,
+        delta: Option<&crate::sources::ScanDeltaInfo>,
         native: &Value,
         custom: Option<&Value>,
     ) -> Result<Value, String> {
@@ -1448,7 +1458,7 @@ impl Store {
         let mut can_incremental = prior_snapshot.is_some();
 
         if let Some(scan) = scan {
-            self.ingest_scan_sqlite(scan, native, &mut dirty_buckets)?;
+            self.ingest_scan_sqlite(scan, delta, native, &mut dirty_buckets)?;
         }
         if let Some(custom) = custom {
             if custom_changed {
@@ -1486,12 +1496,11 @@ impl Store {
                 }
             }
         } else if can_incremental && new_seq == prev_seq {
-            // Only status timestamps updated; refresh `sources` and `recovered` in cached snapshot without re-scanning.
+            // Only status timestamps updated; refresh `sources` and `recovered` in RAM without
+            // rewriting SQLite `snapshot_cache` on disk (`sync_live_snapshot_fields` refreshes on load).
             if let Some(mut prev) = prior_snapshot {
                 self.sync_live_snapshot_fields(&mut prev);
                 prev["generatedAt"] = json!(iso_from_ms(now_ms()));
-                self.db
-                    .put_cached_snapshot(new_seq, &timezone, &today, &price_key, &prev);
                 self.projection_basis = Some((new_seq, timezone, today, price_key));
                 self.snapshot_cache = Some(prev.clone());
                 self.selected_snapshot_cache = None;
@@ -1509,6 +1518,7 @@ impl Store {
     fn ingest_scan_sqlite(
         &mut self,
         scan: &Scan,
+        delta: Option<&crate::sources::ScanDeltaInfo>,
         native: &Value,
         dirty_buckets: &mut Vec<DirtyBucket>,
     ) -> Result<(), String> {
@@ -1739,10 +1749,16 @@ impl Store {
         // opening the write tx (so the backup captures exact pre-ingest DB bytes without
         // re-writing backups on steady-state unchanged scans).
         let needs_identity_backup = |store: &Store, agent_results: &[(String, crate::sources::AgentResult, Vec<String>)]| -> bool {
+            let db_has_shared_keys = store.db.has_any_shared_key();
             let mut local_exports: HashMap<String, String> = HashMap::new();
             let mut local_shared: HashMap<String, String> = HashMap::new();
             for (_, result, _) in agent_results {
                 for record in &result.records {
+                    let has_csv = record.get("csvIdentity").and_then(Value::as_str).is_some();
+                    let has_shared = record.get("sharedKey").and_then(Value::as_str).is_some();
+                    if !has_csv && !has_shared && !db_has_shared_keys {
+                        continue;
+                    }
                     let record_id = record.get("id").and_then(Value::as_str).unwrap_or("");
                     let mut owner_id = store
                         .db
@@ -1862,6 +1878,17 @@ impl Store {
                     .optional()
                     .ok()??;
                 serde_json::from_str(&raw).ok()
+            };
+
+            let get_payload_with_raw_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> Option<(String, Value)> {
+                let raw: String = tx
+                    .prepare_cached("SELECT raw_json FROM record_payloads WHERE id = ?1")
+                    .ok()?
+                    .query_row([id], |r| r.get(0))
+                    .optional()
+                    .ok()??;
+                let parsed = serde_json::from_str(&raw).ok()?;
+                Some((raw, parsed))
             };
 
             let get_seq_tx = |tx: &rusqlite::Transaction<'_>, id: &str| -> Option<i64> {
@@ -2155,21 +2182,22 @@ impl Store {
                         local_shared.insert(shared_key, owner_id.clone());
                     }
 
-                    let old = get_payload_tx(&tx, &owner_id);
+                    let old_pair = get_payload_with_raw_tx(&tx, &owner_id);
+                    let old_raw = old_pair.as_ref().map(|(raw, _)| raw.as_str());
+                    let old = old_pair.as_ref().map(|(_, val)| val);
                     let replace_stale_workbuddy = agent == "workbuddy"
                         && workbuddy_clean_scan
-                        && old.as_ref().is_some_and(|o| is_stale_workbuddy_pair(o, record));
+                        && old.is_some_and(|o| is_stale_workbuddy_pair(o, record));
                     let choice = if replace_stale_workbuddy {
                         select_usage_snapshot(None, record)
                     } else {
-                        select_usage_snapshot(old.as_ref(), record)
+                        select_usage_snapshot(old, record)
                     };
                     if let Some(issue) = choice.issue {
                         add_error(&mut errors, issue);
                     }
                     if choice.issue == Some(CONFLICT) {
                         let conflict_agent = old
-                            .as_ref()
                             .and_then(|o| o.get("agent"))
                             .and_then(Value::as_str)
                             .or_else(|| record.get("agent").and_then(Value::as_str))
@@ -2180,15 +2208,15 @@ impl Store {
                         }
                     }
 
-                    let mut saved = match &old {
-                        Some(old) => {
-                            if stringify(&choice.record) == stringify(old) {
-                                old.clone()
+                    let mut saved = match (old, old_raw) {
+                        (Some(old_val), Some(raw_str)) => {
+                            if stringify(&choice.record) == raw_str {
+                                old_val.clone()
                             } else {
-                                keep_identity(old, &choice.record)
+                                keep_identity(old_val, &choice.record)
                             }
                         }
-                        None => choice.record,
+                        _ => choice.record,
                     };
                     if record.get("sharedKey").and_then(Value::as_str).is_some()
                         && (saved.get("sharedKey") != record.get("sharedKey")
@@ -2205,12 +2233,12 @@ impl Store {
                         saved["csvIdentity"] = record["csvIdentity"].clone();
                     }
 
-                    let changed_record = match &old {
+                    let changed_record = match old_raw {
                         None => true,
-                        Some(old_val) => stringify(&saved) != stringify(old_val),
+                        Some(raw_str) => stringify(&saved) != raw_str,
                     };
                     if changed_record {
-                        if let Some(old_val) = &old {
+                        if let Some(old_val) = old {
                             dirty_buckets.push(DirtyBucket::from_value(old_val));
                         }
                         dirty_buckets.push(DirtyBucket::from_value(&saved));
@@ -2278,37 +2306,93 @@ impl Store {
                 }
 
                 let previous = new_statuses.get(&agent).cloned();
-                let mut times: Vec<String> = result
-                    .records
-                    .iter()
-                    .filter_map(|r| {
-                        r.get("timestamp")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .collect();
-                times.sort();
-                let mut field_support = Map::new();
-                for field in ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"] {
-                    let known = result
-                        .records
-                        .iter()
-                        .filter(|r| {
-                            !truthy(r.get("usageConflict"))
-                                && r.get(field).map(|v| !v.is_null()).unwrap_or(false)
-                        })
-                        .count();
-                    field_support.insert(
-                        field.into(),
-                        json!(if known == 0 {
-                            "unobserved"
-                        } else if known == result.records.len() {
-                            "observed-all-records"
-                        } else {
-                            "observed-some-records"
-                        }),
-                    );
-                }
+                let delta_override = delta.and_then(|d| d.agent_overrides.get(&agent));
+                let (observed_records, coverage_start, coverage_end, field_support, has_non_measured, quality_issues) =
+                    if let Some(ov) = delta_override {
+                        let mut field_support = Map::new();
+                        for (idx, field) in ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"].iter().enumerate() {
+                            let known = ov.field_known[idx];
+                            field_support.insert(
+                                (*field).into(),
+                                json!(if known == 0 {
+                                    "unobserved"
+                                } else if known == ov.observed_records {
+                                    "observed-all-records"
+                                } else {
+                                    "observed-some-records"
+                                }),
+                            );
+                        }
+                        let mut qi = Map::new();
+                        let mut sorted_qi: Vec<(&String, &u64)> = ov.quality_issues.iter().collect();
+                        sorted_qi.sort_by(|a, b| a.0.cmp(b.0));
+                        for (q, cnt) in sorted_qi {
+                            qi.insert(q.clone(), json!(cnt));
+                        }
+                        (
+                            ov.observed_records,
+                            ov.coverage_start.clone(),
+                            ov.coverage_end.clone(),
+                            field_support,
+                            ov.has_non_measured,
+                            qi,
+                        )
+                    } else {
+                        let mut times: Vec<String> = result
+                            .records
+                            .iter()
+                            .filter_map(|r| {
+                                r.get("timestamp")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .collect();
+                        times.sort();
+                        let mut field_support = Map::new();
+                        for field in ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning"] {
+                            let known = result
+                                .records
+                                .iter()
+                                .filter(|r| {
+                                    !truthy(r.get("usageConflict"))
+                                        && r.get(field).map(|v| !v.is_null()).unwrap_or(false)
+                                })
+                                .count();
+                            field_support.insert(
+                                field.into(),
+                                json!(if known == 0 {
+                                    "unobserved"
+                                } else if known == result.records.len() {
+                                    "observed-all-records"
+                                } else {
+                                    "observed-some-records"
+                                }),
+                            );
+                        }
+                        let has_non_measured = result
+                            .records
+                            .iter()
+                            .any(|r| r.get("quality").and_then(Value::as_str) != Some("measured"));
+                        let mut quality_issues = Map::new();
+                        for record in &result.records {
+                            let quality = record.get("quality").and_then(Value::as_str).unwrap_or("");
+                            if quality != "measured" {
+                                let count = quality_issues
+                                    .get(quality)
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                quality_issues.insert(quality.to_owned(), json!(count + 1));
+                            }
+                        }
+                        (
+                            result.records.len(),
+                            times.first().cloned(),
+                            times.last().cloned(),
+                            field_support,
+                            has_non_measured,
+                            quality_issues,
+                        )
+                    };
                 let validation_verified = validation_ref
                     .get(&agent)
                     .and_then(|v| v.get("verified"))
@@ -2323,35 +2407,19 @@ impl Store {
                 let real_sample_verified = validation_verified && parser_ok;
                 let status = if !result.detected {
                     "not-detected"
-                } else if !result.errors.is_empty() && result.records.is_empty() {
+                } else if !result.errors.is_empty() && observed_records == 0 {
                     "error"
-                } else if result.partial
-                    || result
-                        .records
-                        .iter()
-                        .any(|r| r.get("quality").and_then(Value::as_str) != Some("measured"))
-                {
+                } else if result.partial || has_non_measured {
                     "partial"
                 } else if real_sample_verified {
                     "verified"
                 } else {
                     "unverified"
                 };
-                let mut quality_issues = Map::new();
-                for record in &result.records {
-                    let quality = record.get("quality").and_then(Value::as_str).unwrap_or("");
-                    if quality != "measured" {
-                        let count = quality_issues
-                            .get(quality)
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        quality_issues.insert(quality.to_owned(), json!(count + 1));
-                    }
-                }
                 let mut fields = Map::new();
                 fields.insert(
                     "totalTokens".into(),
-                    json!(if result.records.is_empty() {
+                    json!(if observed_records == 0 {
                         "unobserved"
                     } else {
                         "observed"
@@ -2377,7 +2445,7 @@ impl Store {
                     "agent": agent,
                     "label": crate::policy::labels().get(&agent).cloned().unwrap_or(Value::Null),
                     "detected": result.detected,
-                    "observedRecords": result.records.len(),
+                    "observedRecords": observed_records,
                     "fileCount": result.file_count,
                     "status": status,
                     "lastAttempt": at,
@@ -2388,8 +2456,8 @@ impl Store {
                     "qualityIssues": quality_issues,
                     "parserVersion": format!("{} + tokscale/{}", if agent == "codex" { "m1-projection/2" } else { "m1-projection/1" }, crate::native::TOKSCALE_VERSION),
                     "realSampleVerified": real_sample_verified,
-                    "coverageStart": times.first().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageStart")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
-                    "coverageEnd": times.last().cloned().map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageEnd")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
+                    "coverageStart": coverage_start.map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageStart")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
+                    "coverageEnd": coverage_end.map(|t| json!(t)).unwrap_or_else(|| previous.as_ref().and_then(|p| p.get("coverageEnd")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)),
                     "fields": fields,
                     "nativeVerification": native.get("status").cloned().unwrap_or(Value::Null)
                 });

@@ -427,7 +427,7 @@ function installTauriReader(api: TauriApi) {
     add: () => invoke("project_add"),
     cloneGithub: repository => invoke("project_clone_github", { repository }),
     remove: projectId => invoke("project_remove", { projectId }),
-    overview: projectId => invoke("project_overview", { projectId }),
+    overview: (projectId, options) => invoke("project_overview", { projectId, force: options?.force ?? false }),
     readDoc: (projectId, relPath) => invoke("project_read_doc", { projectId, relPath }),
     readFile: (projectId, relPath, worktreeId) => invoke("project_read_file", { projectId, relPath, worktreeId: worktreeId ?? null }),
     readImage: (projectId, docRelPath, imgSrc, worktreeId) => invoke("project_read_image", { projectId, docRelPath, imgSrc, worktreeId: worktreeId ?? null }),
@@ -439,7 +439,10 @@ function installTauriReader(api: TauriApi) {
       worktreeId: options?.worktreeId ?? null,
       line: options?.line ?? null,
     }),
-    gitState: (projectId, options) => invoke("project_git_state", { projectId, options: options ?? null }),
+    gitState: (projectId, options) => {
+      const { force, ...rest } = options ?? {};
+      return invoke("project_git_state", { projectId, options: options ? rest : null, force: force ?? false });
+    },
     gitCommit: (projectId, hash, worktreeId) => invoke("project_git_commit", { projectId, hash, worktreeId: worktreeId ?? null }),
     gitDiff: (projectId, filePath, options) => invoke("project_git_diff", { projectId, filePath, options: options ?? null }),
     gitFetch: projectId => invoke("project_git_fetch", { projectId }),
@@ -452,6 +455,49 @@ function installTauriReader(api: TauriApi) {
       scope: options?.scope ?? "project",
     }),
     storageClean: items => invoke("project_storage_clean", { items }),
+    governanceState: (projectId, worktreeId) => invoke("governance_state", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+    }),
+    governanceRun: (projectId, options) => invoke("governance_run", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      tier: options?.tier ?? "quick",
+    }),
+    governanceCancel: (projectId, worktreeId) => invoke("governance_cancel", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+    }),
+    governanceSaveContract: (projectId, input, worktreeId) => invoke("governance_save_contract", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      input,
+    }),
+    governanceClearContract: (projectId, worktreeId) => invoke("governance_clear_contract", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+    }),
+    governanceSavePolicy: (projectId, policy, worktreeId) => invoke("governance_save_policy", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      policy,
+    }),
+    governanceInitReview: (projectId, options) => invoke("governance_init_review", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      overwrite: options?.overwrite ?? false,
+    }),
+    governanceSyncHooks: (projectId, options) => invoke("governance_sync_hooks", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      overwrite: options?.overwrite ?? false,
+      runInstall: options?.runInstall ?? true,
+    }),
+    governanceSaveBudget: (projectId, budget, worktreeId) => invoke("governance_save_budget", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      budget,
+    }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),
   };

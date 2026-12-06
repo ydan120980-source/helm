@@ -145,11 +145,18 @@ fn apply_commit(
 }
 
 pub fn overlay_wal(main: &[u8], wal: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    overlay_wal_bounded(main, wal, MAX_FILE)
+}
+
+fn overlay_wal_bounded(main: &[u8], wal: Option<&[u8]>, max_bytes: u64) -> Result<Vec<u8>, String> {
     let wal = wal.unwrap_or_default();
     let mut reader = Cursor::new(wal);
     let Some(commit) = committed_wal(&mut reader, wal.len() as u64)? else {
         return Ok(main.to_vec());
     };
+    if commit.size() > max_bytes {
+        return Err("WAL_IN_MEMORY_LIMIT".to_owned());
+    }
     let mut image = vec![0; commit.size() as usize];
     let copy = image.len().min(main.len());
     image[..copy].copy_from_slice(&main[..copy]);
@@ -468,7 +475,7 @@ fn source_error(_: io::Error) -> String {
     "SOURCE_SIZE_OR_LINK".to_owned()
 }
 
-fn copy_source(file: &Path, destination: &mut File, audit: &mut Audit) -> Result<u64, String> {
+fn copy_source(file: &Path, destination: &mut impl Write, audit: &mut Audit) -> Result<u64, String> {
     let stat = fs::symlink_metadata(file).map_err(source_error)?;
     if !stat.is_file() || reparse(&stat) || stat.len() > MAX_FILE {
         return Err("SOURCE_SIZE_OR_LINK".to_owned());
@@ -514,11 +521,80 @@ fn wal_metadata(path: &str, missing_or_denied: &str) -> Result<Option<Metadata>,
     }
 }
 
+const IN_MEMORY_DB_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+fn read_database_in_memory<T>(
+    file: &str,
+    before: &Metadata,
+    wal_path: &str,
+    wal_before: Option<&Metadata>,
+    audit: &mut Audit,
+    visit: &mut dyn FnMut(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut main_bytes = Vec::with_capacity(before.len() as usize);
+    let len = copy_source(Path::new(file), &mut main_bytes, audit)?;
+    if len < 16 || &main_bytes[..16] != b"SQLite format 3\0" {
+        return Err("DATABASE_FORMAT_UNSUPPORTED".to_string());
+    }
+    let wal_bytes = match wal_before {
+        Some(wm) => {
+            let mut buf = Vec::with_capacity(wm.len() as usize);
+            copy_source(Path::new(wal_path), &mut buf, audit)?;
+            Some(buf)
+        }
+        None => None,
+    };
+    let after = fs::metadata(file).map_err(|_| "SOURCE_BUSY".to_string())?;
+    let wal_after = wal_metadata(wal_path, "SOURCE_BUSY")?;
+    if !unchanged(before, &after)
+        || wal_before.is_some() != wal_after.is_some()
+        || match (wal_before, &wal_after) {
+            (Some(b), Some(a)) => !unchanged(b, a),
+            _ => false,
+        }
+    {
+        return Err("SOURCE_BUSY".to_string());
+    }
+    let image = if wal_bytes.is_some() {
+        overlay_wal_bounded(&main_bytes, wal_bytes.as_deref(), IN_MEMORY_DB_MAX_BYTES)?
+    } else {
+        main_bytes
+    };
+    let db = open_image(&image)?;
+    db.execute_batch("PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA query_only=ON;")
+        .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
+    visit(&db)
+}
+
 pub fn read_database<T>(
     file: &str,
     audit: &mut Audit,
     visit: &mut dyn FnMut(&Connection) -> Result<T, String>,
 ) -> Result<T, String> {
+    if let Ok(before) = fs::symlink_metadata(file) {
+        if before.is_file() && !reparse(&before) && before.len() <= IN_MEMORY_DB_MAX_BYTES {
+            let wal_path = format!("{file}-wal");
+            if let Ok(wal_before) = wal_metadata(&wal_path, "SOURCE_UNREADABLE") {
+                let total = before
+                    .len()
+                    .saturating_add(wal_before.as_ref().map_or(0, Metadata::len));
+                if total <= IN_MEMORY_DB_MAX_BYTES {
+                    match read_database_in_memory(
+                        file,
+                        &before,
+                        &wal_path,
+                        wal_before.as_ref(),
+                        audit,
+                        visit,
+                    ) {
+                        Ok(value) => return Ok(value),
+                        Err(ref err) if err == "WAL_IN_MEMORY_LIMIT" => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+        }
+    }
     read_database_in(&std::env::temp_dir(), file, audit, &mut |db, _| visit(db))
 }
 

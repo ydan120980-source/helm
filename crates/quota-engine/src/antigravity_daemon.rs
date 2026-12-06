@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -206,43 +207,133 @@ async fn post_loopback(
     serde_json::from_slice(&body).ok()
 }
 
+#[derive(Clone)]
+struct CachedDaemonTarget {
+    home: PathBuf,
+    pid: u32,
+    port: u16,
+    tls: bool,
+    csrf_token: String,
+    ls_version: Option<String>,
+}
+
+fn loopback_client() -> Option<&'static Client> {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .danger_accept_invalid_certs(true)
+                .connect_timeout(Duration::from_millis(800))
+                .pool_idle_timeout(Duration::from_secs(120))
+                .timeout(DEFAULT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn cached_target_slot() -> &'static Mutex<Option<CachedDaemonTarget>> {
+    static TARGET: OnceLock<Mutex<Option<CachedDaemonTarget>>> = OnceLock::new();
+    TARGET.get_or_init(|| Mutex::new(None))
+}
+
+async fn probe_port(
+    client: &Client,
+    pid: u32,
+    port: u16,
+    tls: bool,
+    csrf_token: &str,
+    ls_version: Option<String>,
+    fetched_at: &Value,
+) -> Option<DaemonProbeResult> {
+    let (summary, status) = tokio::join!(
+        post_loopback(client, port, tls, SUMMARY_PATH, csrf_token),
+        post_loopback(client, port, tls, STATUS_PATH, csrf_token),
+    );
+    if summary.is_none() && status.is_none() {
+        return None;
+    }
+    let summary_val = summary.unwrap_or(Value::Null);
+    let status_val = status.unwrap_or(Value::Null);
+    let (quota, model_labels) = build_daemon_quota(&summary_val, &status_val, fetched_at)?;
+    if quota.is_some() || !model_labels.is_empty() {
+        Some(DaemonProbeResult {
+            quota,
+            model_labels,
+            pid,
+            port,
+            tls,
+            ls_version,
+        })
+    } else {
+        None
+    }
+}
+
 pub async fn probe_local_daemon(home: &Path, fetched_at: &Value) -> Option<DaemonProbeResult> {
+    let client = loopback_client()?;
+    let cached = cached_target_slot()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .filter(|target| target.home == home && is_pid_alive(target.pid));
+    if let Some(target) = cached {
+        if let Some(hit) = probe_port(
+            client,
+            target.pid,
+            target.port,
+            target.tls,
+            &target.csrf_token,
+            target.ls_version.clone(),
+            fetched_at,
+        )
+        .await
+        {
+            return Some(hit);
+        }
+        if let Ok(mut guard) = cached_target_slot().lock() {
+            if guard.as_ref().is_some_and(|cur| cur.pid == target.pid && cur.port == target.port) {
+                *guard = None;
+            }
+        }
+    }
+
     let configs = discover_hub_configs(home, is_pid_alive);
     if configs.is_empty() {
         return None;
     }
-    let client = Client::builder()
-        .no_proxy()
-        .danger_accept_invalid_certs(true)
-        .timeout(DEFAULT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    let mut probes = tokio::task::JoinSet::new();
     for cfg in configs {
-        for hp in &cfg.ports {
-            let (summary, status) = tokio::join!(
-                post_loopback(&client, hp.port, hp.tls, SUMMARY_PATH, &cfg.csrf_token),
-                post_loopback(&client, hp.port, hp.tls, STATUS_PATH, &cfg.csrf_token),
-            );
-            if summary.is_none() && status.is_none() {
-                continue;
+        for hp in cfg.ports {
+            let client = client.clone();
+            let csrf = cfg.csrf_token.clone();
+            let ls_version = cfg.ls_version.clone();
+            let fetched_at = fetched_at.clone();
+            let pid = cfg.pid;
+            probes.spawn(async move {
+                let res =
+                    probe_port(&client, pid, hp.port, hp.tls, &csrf, ls_version.clone(), &fetched_at)
+                        .await;
+                res.map(|hit| (hit, csrf))
+            });
+        }
+    }
+    while let Some(joined) = probes.join_next().await {
+        if let Ok(Some((hit, csrf))) = joined {
+            probes.abort_all();
+            if let Ok(mut guard) = cached_target_slot().lock() {
+                *guard = Some(CachedDaemonTarget {
+                    home: home.to_path_buf(),
+                    pid: hit.pid,
+                    port: hit.port,
+                    tls: hit.tls,
+                    csrf_token: csrf,
+                    ls_version: hit.ls_version.clone(),
+                });
             }
-            let summary_val = summary.unwrap_or(Value::Null);
-            let status_val = status.unwrap_or(Value::Null);
-            if let Some((quota, model_labels)) =
-                build_daemon_quota(&summary_val, &status_val, fetched_at)
-            {
-                if quota.is_some() || !model_labels.is_empty() {
-                    return Some(DaemonProbeResult {
-                        quota,
-                        model_labels,
-                        pid: cfg.pid,
-                        port: hp.port,
-                        tls: hp.tls,
-                        ls_version: cfg.ls_version,
-                    });
-                }
-            }
+            return Some(hit);
         }
     }
     None

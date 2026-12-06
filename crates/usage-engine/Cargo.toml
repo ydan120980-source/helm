@@ -27,12 +27,13 @@ icu_collator = { version = "2", features = ["compiled_data"] }
 icu_locale = { version = "2", features = ["compiled_data"] }
 sys-locale = "0.3"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
+memchr = "2"
 project-workspace = { path = "../project-workspace" }
 tokscale-core = { path = "../../vendor/tokscale-core" }
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

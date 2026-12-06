@@ -36,6 +36,64 @@ impl fmt::Display for CacheError {
 }
 impl std::error::Error for CacheError {}
 
+mod sealed_bytes {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de, Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S>(value: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(bytes) => serializer.serialize_str(&STANDARD.encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = Option<Vec<u8>>;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("null, a base64 string, or a byte array")
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D2: Deserializer<'de>>(
+                self,
+                deserializer: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                deserializer.deserialize_any(self)
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                STANDARD
+                    .decode(value)
+                    .map(Some)
+                    .map_err(|_| E::custom("invalid base64 sealed credential"))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut bytes = Vec::new();
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    if bytes.len() > super::SECRET_LIMIT {
+                        return Err(de::Error::custom("sealed credential exceeds limit"));
+                    }
+                    bytes.push(byte);
+                }
+                Ok(Some(bytes))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoredAccount {
@@ -48,6 +106,7 @@ pub struct StoredAccount {
     pub last_attempt: Option<String>,
     pub error_code: Option<String>,
     pub next_refresh_at: Option<String>,
+    #[serde(default, with = "sealed_bytes")]
     pub sealed_credential: Option<Vec<u8>>,
 }
 
@@ -142,12 +201,29 @@ impl AccountCache {
             .ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
 
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
     pub fn save(
         &self,
         accounts: &[StoredAccount],
         experimental_enabled: bool,
     ) -> Result<(), CacheError> {
-        if !self.writable {
+        Self::save_to_file(&self.file, self.writable, accounts, experimental_enabled)
+    }
+
+    pub fn save_to_file(
+        file: &Path,
+        writable: bool,
+        accounts: &[StoredAccount],
+        experimental_enabled: bool,
+    ) -> Result<(), CacheError> {
+        if !writable {
             return Err(CacheError::Invalid);
         }
         #[derive(Serialize)]
@@ -166,13 +242,13 @@ impl AccountCache {
         if bytes.len() > STORAGE_LIMIT {
             return Err(CacheError::Storage);
         }
-        let parent = self.file.parent().ok_or(CacheError::Storage)?;
+        let parent = file.parent().ok_or(CacheError::Storage)?;
         let save = || -> io::Result<()> {
             fs::create_dir_all(parent)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             temporary.write_all(&bytes)?;
             temporary.as_file().sync_all()?;
-            temporary.persist(&self.file).map_err(|error| error.error)?;
+            temporary.persist(file).map_err(|error| error.error)?;
             Ok(())
         };
         save().map_err(|_| CacheError::Storage)
@@ -376,3 +452,68 @@ fn read_legacy_json(file: &Path, limit: usize) -> Result<Option<Value>, CacheErr
 }
 
 pub(crate) use usage_engine::fs_safe::read_bounded_bytes as read_bounded;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sealed_credential_serializes_as_base64_and_reads_legacy_byte_arrays() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "11111111-2222-4333-8444-555555555555";
+        let blob = vec![0x01, 0x02, 0x03, 0xfe, 0xff, 0x42];
+        let account = StoredAccount {
+            id: id.to_owned(),
+            adapter: Some("deepseek-api".to_owned()),
+            provider: "deepseek".to_owned(),
+            alias: "Base64 Test".to_owned(),
+            plan: None,
+            quota: None,
+            last_attempt: None,
+            error_code: None,
+            next_refresh_at: None,
+            sealed_credential: Some(blob.clone()),
+        };
+        let cache = AccountCache::open(dir.path());
+        cache.save(std::slice::from_ref(&account), false).unwrap();
+
+        let disk_text = fs::read_to_string(dir.path().join("quota-accounts.json")).unwrap();
+        let disk_json: Value = serde_json::from_str(&disk_text).unwrap();
+        assert!(
+            disk_json["accounts"][0]["sealedCredential"].is_string(),
+            "sealedCredential should serialize as compact Base64 string"
+        );
+        let reopened = AccountCache::open(dir.path());
+        assert_eq!(reopened.accounts.len(), 1);
+        assert_eq!(reopened.accounts[0].sealed_credential.as_deref(), Some(blob.as_slice()));
+
+        // Now write a legacy JSON numeric byte array format and ensure backward-compatible open.
+        let legacy = json!({
+            "schemaVersion": "QuotaAccountsV1",
+            "experimentalEnabled": false,
+            "accounts": [{
+                "id": id,
+                "adapter": "deepseek-api",
+                "provider": "deepseek",
+                "alias": "Legacy Array",
+                "plan": null,
+                "quota": null,
+                "lastAttempt": null,
+                "errorCode": null,
+                "nextRefreshAt": null,
+                "sealedCredential": [1, 2, 3, 254, 255, 66]
+            }]
+        });
+        fs::write(
+            dir.path().join("quota-accounts.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        let reopened_legacy = AccountCache::open(dir.path());
+        assert_eq!(reopened_legacy.accounts.len(), 1);
+        assert_eq!(
+            reopened_legacy.accounts[0].sealed_credential.as_deref(),
+            Some(blob.as_slice())
+        );
+    }
+}

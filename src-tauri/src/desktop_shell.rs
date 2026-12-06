@@ -1,5 +1,6 @@
 use crate::app_bus::{
-    emit_quota_events, read_quota_accounts, require_main_window, schedule_open_command,
+    emit_quota_delta, emit_quota_events, read_quota_accounts, require_main_window,
+    schedule_open_command,
 };
 use quota_engine::{
     account_service::message,
@@ -582,6 +583,11 @@ pub fn changed(app: &AppHandle) {
 pub fn notify_quota_changed(app: &AppHandle) {
     changed(app);
     emit_quota_events(app);
+}
+
+pub fn notify_quota_delta(app: &AppHandle, delta: Value) {
+    changed(app);
+    emit_quota_delta(app, delta);
 }
 
 pub fn record_read(app: &AppHandle, id: &str, code: Option<&str>, automatic: bool) {

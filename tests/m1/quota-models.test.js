@@ -1,5 +1,5 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert/strict');
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {create,parsePrefs,createControls}=require('../../design/desktop-reference/quota-model'),{fixture}=require('./quota-hero-fixture'),agentCatalog=require('../../src/m1/agent-catalog'),connectionState=require('../../src/quota/connection-state'),displayValues=require('../../design/desktop-reference/display-values');
 function setup(){const data=fixture(Date.now()),context={prefs:parsePrefs(null),live:[],showHidden:false,allLanes:false},control={state:{accounts:[data.v1]},example:false,requesting:false,bridge:true},controls=createControls(control,{connectionState}),window={agentCatalog,connectionState,displayValues,quotaUi:{state:()=>control.state,accountStatus:controls.accountStatus,disabledRefresh:controls.disabledRefresh},providerQuotaUi:{state:()=>({accounts:data.providers}),codex:()=>[data.v2]}},model=create(context,window);return{data,context,control,model};}
 test('quota preferences preserve defaults, trim names and validate bounded unique keys',()=>{assert.deepEqual(parsePrefs('{'),parsePrefs(null));const p=parsePrefs(JSON.stringify({names:{a:' x ',b:' ',c:'x'.repeat(40)},hidden:['a','a',8,'x'.repeat(201)],order:['b','b'],measure:'used',range:'1d',filter:'ready',slide:'wallets'}));assert.equal(p.names.a,'x');assert.equal(p.names.c.length,32);assert.deepEqual(p.hidden,['a']);assert.deepEqual(p.order,['b']);assert.equal(p.measure,'used');assert.equal(p.range,'1d');assert.equal(parsePrefs('{"range":"bad","filter":"bad","slide":"bad"}').slide,'now');});
@@ -14,3 +14,43 @@ test('saved order and summary preserve hidden positions and do not follow the gr
 test('bar/meter/time readouts retain the original time fraction, full title and pace formatting',()=>{const{model:m,context}=setup(),a=m.accounts().find(a=>a.agent==='codex'),entry=m.parts(a.quota).percent[1],v=m.barView(entry),left=m.timeLeft(entry.item);assert.equal(v.tickAt,Number((left*100).toFixed(1))/100);assert.equal(v.tickLabel,'时间还剩 '+Math.round(left*100)+'%');context.prefs.measure='used';assert.equal(m.barView(entry).tickLabel,'时间已过 '+Math.round(100-left*100)+'%');assert.equal(m.barView(entry,true).tickAt,null);const meter=m.meterView(entry);assert.equal(meter.note,m.windowNote(entry.item));assert.equal(meter.rhythm.word,'节奏充裕');assert.equal(meter.noteTitle,'重置 '+m.at(entry.item.resetsAt));const hero=m.heroModel(m.capabilities(),m.cardsOf(m.accounts())),w=hero.now.dials[0].windows[0],read=m.nowView(hero,w);assert.equal(read.timePercent,w.time*100);assert.equal(read.timeText,Math.round(w.time*100)+'%');assert.match(read.when,/恢复/);});
 test('StackBar adapters use 0-to-1 fractions while exact labels and unknown/zero stay distinct',()=>{const{model:m}=setup(),accounts=m.accounts(),codex=accounts.find(a=>a.agent==='codex'),entries=m.parts(codex.quota).percent;assert.equal(m.barView(entries[1]).fraction,.84);assert.equal(m.barView(entries[0]).fraction,0);assert.equal(m.barView({...entries[0],item:{...entries[0].item,remainingPercent:null,usedPercent:null}}).fraction,null);assert.equal(m.resourceView(entries[1]).fraction,.84);const wb=accounts.find(a=>a.agent==='workbuddy'),sum=m.creditTotal(wb,m.parts(wb.quota).money),ladder=m.ladderView(sum);assert(Math.abs(ladder.fractions.reduce((a,b)=>a+b,0)-1)<1e-12);assert.equal(ladder.values[0],'120');assert.equal(sum.item.remaining,'3114');const body=m.bodyView(wb,false);assert.equal(body.composition.segments[0].value,2/3);assert.equal(body.composition.segments[1].value,1/3);const tile=m.tileOf(wb);assert(Math.abs(tile.ladder.reduce((n,p)=>n+p.fraction,0)-1)<1e-12);});
 test('bodyView prefers an unshown pool balance such as Qoder addon in the extra row without breaking single-pool cards',()=>{const{model:m}=setup(),accounts=m.accounts(),codex=accounts.find(a=>a.agent==='codex');assert.equal(m.bodyView(codex,false).extra.item.id,'purchased-credits');const at=new Date(Date.now()+86400000*12).toISOString(),win=(id,role,rem)=>({id,label:null,role,durationMins:43200,unit:'percent',remainingPercent:rem,usedPercent:100-rem,resetsAt:at,state:rem===0?'exhausted':'available',freshness:{state:'fresh'}}),bal=(id,label,kind,total,rem,avail='available')=>({id,label,kind,unit:'credits',currency:null,total:String(total),remaining:String(rem),state:avail==='unavailable'?'expired':'available',availability:avail,expiresAt:null,resetsAt:null,freshness:{state:'fresh'}});const qoder3={agent:'qoder',quota:{fetchedAt:new Date().toISOString(),pools:[{id:'personal',label:'个人积分池',modelIds:[],windows:[win('cycle','primary',66)],balances:[bal('credits','个人积分池','subscription',2000,1320)]},{id:'shared',label:'共享积分池',modelIds:[],windows:[win('cycle','secondary',82)],balances:[bal('credits','共享积分池','promotional',5000,4100)]},{id:'addon',label:'资源包',modelIds:[],windows:[],balances:[bal('pack-1','旧资源包','purchased',100,0,'unavailable'),bal('pack-2','资源包','purchased',1300,506,'available')]}]}};const view3=m.bodyView(qoder3,false);assert.equal(view3.meters.length,2);assert.equal(view3.extra.pool.id,'addon');assert.equal(view3.extra.label,'资源包');assert.equal(view3.extra.item.id,'pack-2');assert.equal(view3.extra.item.remaining,'506');const qoderPersonal={agent:'qoder',quota:{fetchedAt:new Date().toISOString(),pools:[{id:'personal',label:'个人积分池',modelIds:[],windows:[win('cycle','primary',0)],balances:[bal('credits','个人积分池','subscription',2000,0)]},{id:'addon',label:'资源包',modelIds:[],windows:[],balances:[bal('credits','资源包','purchased',1300,506)]}]}};const viewPersonal=m.bodyView(qoderPersonal,false);assert.equal(viewPersonal.meters.length,1);assert.equal(viewPersonal.extra.pool.id,'addon');assert.equal(viewPersonal.extra.label,'资源包');assert.equal(viewPersonal.extra.item.remaining,'506');});
+test('quota-host applyDelta patches provider and codex accounts in place and debounces sourceConnectionsUi.reload',async()=>{
+  let providersCalls=0,reloadCalls=0,onProviderCb=null;
+  const pagehide=[];
+  const quotaModel=require('../../design/desktop-reference/quota-model');
+  const bridge={
+    get:async()=>({ok:true,state:{accounts:[{id:'c1',alias:'Codex',status:'ready',lastAttempt:'t0'}],pendingLogin:null,executableAvailable:true,operationBusy:true}}),
+    getV2:async()=>({ok:true,state:{accounts:[{id:'c1',provider:'codex',alias:'Codex',quota:{fetchedAt:'t0'}}]}}),
+    providers:async()=>{providersCalls++;return{ok:true,state:{accounts:[{id:'p1',adapter:'deepseek-api',provider:'deepseek',alias:'DS',errorCode:null,lastAttempt:'t0'}]}};} ,
+    onUpdate:()=>()=>{},
+    onProviderUpdate:cb=>{onProviderCb=cb;return()=>{};},
+  };
+  const win={
+    quotaBridge:bridge,
+    quotaModel,
+    agentCatalog,
+    connectionState,
+    displayValues,
+    usageData:{badge(){}},
+    sourceConnectionsUi:{reload(){reloadCalls++;}},
+    dispatchEvent(){},
+    addEventListener(name,fn){if(name==='pagehide')pagehide.push(fn);},
+  };
+  const src=fs.readFileSync(path.join(__dirname,'../../design/desktop-reference/quota-host.js'),'utf8');
+  vm.runInNewContext(src,{window:win,document:{title:''},localStorage:{getItem(){return null;},setItem(){}},Event:class Event{constructor(t){this.type=t;}},setTimeout,clearTimeout});
+  await new Promise(r=>setTimeout(r,40));
+  const callsBeforeDelta=providersCalls;
+  assert(callsBeforeDelta>=1);
+  assert.equal(typeof onProviderCb,'function');
+  onProviderCb({delta:true,kind:'provider',account:{id:'p1',adapter:'deepseek-api',provider:'deepseek',alias:'DS',errorCode:null,lastAttempt:'t1'},operationBusy:false});
+  onProviderCb({delta:true,kind:'codex',account:{id:'c1',provider:'codex',alias:'Codex',quota:{fetchedAt:'t2'}},legacyAccount:{id:'c1',alias:'Codex',status:'ready',lastAttempt:'t2'},operationBusy:false});
+  assert.equal(win.quotaHost.providers().accounts[0].lastAttempt,'t1');
+  assert.equal(win.quotaHost.codex()[0].quota.fetchedAt,'t2');
+  assert.equal(win.quotaHost.state().accounts[0].lastAttempt,'t2');
+  assert.equal(win.quotaHost.state().operationBusy,false);
+  assert.equal(providersCalls,callsBeforeDelta,'in-place delta must avoid full providers() reload');
+  assert.equal(reloadCalls,0,'sourceConnectionsUi.reload must be debounced');
+  await new Promise(r=>setTimeout(r,700));
+  assert.equal(reloadCalls,1,'multiple deltas coalesce into a single debounced sourceConnectionsUi.reload');
+  for(const fn of pagehide)fn();
+});

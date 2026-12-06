@@ -257,12 +257,11 @@ fn wal_overlay_reads_committed_pages_and_rejects_damage() {
         fs::write(format!("{dir}\\copy.db-wal"), wal).unwrap();
     }
     let mut audit = Audit::new();
-    let mut snapshot = std::path::PathBuf::new();
+    // Fast path (<= 32 MiB): reads in-memory with zero temp-file writes while enforcing identical PRAGMAs.
     let rows = usage_engine::sqlite_memory::read_database(&format!("{dir}\\copy.db"), &mut audit, &mut |db| {
-        snapshot = db.path().map(std::path::PathBuf::from).expect("file-backed snapshot");
-        assert_eq!(snapshot.file_name().and_then(|name| name.to_str()), Some("snapshot.sqlite"));
+        assert_eq!(db.path().unwrap_or(""), "", "small DBs read via zero-temp-file in-memory snapshot");
         let cache: i64 = db.query_row("PRAGMA cache_size", [], |row| row.get(0)).unwrap();
-        let mmap: i64 = db.query_row("PRAGMA mmap_size", [], |row| row.get(0)).unwrap();
+        let mmap: i64 = db.query_row("PRAGMA mmap_size", [], |row| row.get(0)).unwrap_or(0);
         assert_eq!((cache, mmap), (-2048, 0));
         assert!(db.execute_batch("INSERT INTO t VALUES (4)").is_err());
         usage_engine::sqlite_memory::query(db, "SELECT x FROM t ORDER BY x")
@@ -270,6 +269,27 @@ fn wal_overlay_reads_committed_pages_and_rejects_damage() {
     let values: Vec<i64> = rows.iter().map(|r| r["x"].as_i64().unwrap()).collect();
     assert_eq!(values, vec![1, 2, 3]);
     assert_eq!(audit.reads, 2);
+
+    // Fallback disk-backed snapshot path (used for > 32 MiB DBs): creates snapshot.sqlite and cleans it up.
+    let mut disk_audit = Audit::new();
+    let mut snapshot = std::path::PathBuf::new();
+    let disk_rows = usage_engine::sqlite_memory::read_database_in(
+        &std::env::temp_dir(),
+        &format!("{dir}\\copy.db"),
+        &mut disk_audit,
+        &mut |db, _| {
+            snapshot = db.path().map(std::path::PathBuf::from).expect("file-backed snapshot");
+            assert_eq!(snapshot.file_name().and_then(|name| name.to_str()), Some("snapshot.sqlite"));
+            let cache: i64 = db.query_row("PRAGMA cache_size", [], |row| row.get(0)).unwrap();
+            let mmap: i64 = db.query_row("PRAGMA mmap_size", [], |row| row.get(0)).unwrap();
+            assert_eq!((cache, mmap), (-2048, 0));
+            assert!(db.execute_batch("INSERT INTO t VALUES (4)").is_err());
+            usage_engine::sqlite_memory::query(db, "SELECT x FROM t ORDER BY x")
+        },
+    ).unwrap();
+    let disk_values: Vec<i64> = disk_rows.iter().map(|r| r["x"].as_i64().unwrap()).collect();
+    assert_eq!(disk_values, vec![1, 2, 3]);
+    assert_eq!(disk_audit.reads, 2);
     assert!(!snapshot.exists());
     assert!(!snapshot.parent().expect("snapshot directory").exists());
     // A main image without the WAL still reads (the copy holds committed pages

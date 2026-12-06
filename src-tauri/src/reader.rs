@@ -31,7 +31,11 @@ use usage_engine::{
     cost_export, local_snapshot, policy,
     session_labels::SessionLabels,
     session_list::{valid_key, SessionList},
-    sources::{scan_sources, source_stamp, survey, Scan, ScanCache, ScanOptions},
+    source_watcher::{SourceWatcher, WatchBatch},
+    sources::{
+        scan_sources_incremental, source_stamp, survey, survey_agents, Scan, ScanCache,
+        ScanDeltaInfo, SurveyEntry,
+    },
     store::Store,
     time::{iso_from_ms, now_ms},
     transcript::{FindRequest, MarkdownRequest, PartRequest},
@@ -63,6 +67,9 @@ mod price_sync;
 
 #[path = "project_host.rs"]
 mod project_host;
+
+#[path = "governance_host.rs"]
+mod governance_host;
 
 #[tauri::command]
 async fn usage_export_statistics(
@@ -377,6 +384,7 @@ struct Reader {
     #[cfg(windows)]
     agent_setup: agent_setup_host::SetupHost,
     projects: project_host::ProjectHost,
+    governance: helm_governance::GovernanceScheduler,
     custom_protected: Vec<String>,
     roots: Value,
     price_sync: price_sync::PriceSync,
@@ -386,6 +394,9 @@ struct Reader {
     source_home: Option<PathBuf>,
     collection_status: Mutex<CollectionStatus>,
     scan_cache: Mutex<Option<ScanCache>>,
+    last_walk: Mutex<Option<(Value, Vec<SurveyEntry>)>>,
+    source_watcher: Mutex<Option<SourceWatcher>>,
+    watcher_wake: std::sync::Arc<tokio::sync::Notify>,
     snapshot_version: Mutex<SnapshotVersion>,
     discovered_sources: Mutex<Value>,
     probe: bool,
@@ -405,6 +416,13 @@ struct SnapshotVersion {
     last_selected: Option<(u64, std::sync::Arc<Value>)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectOutcome {
+    Updated,
+    Unchanged,
+    Busy,
+}
+
 #[derive(Default)]
 struct CollectionStatus {
     stamp: Option<String>,
@@ -412,8 +430,57 @@ struct CollectionStatus {
     checked_at: Option<String>,
     scan_had_error: bool,
     partial_error: bool,
+    has_custom_sources: bool,
+    last_full_survey_ms: i64,
     retry: u8,
     failure: Option<CollectionFailure>,
+}
+
+fn watch_dirs_from_roots(roots: &Value) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let Some(map) = roots.as_object() else {
+        return out;
+    };
+    for (agent, val) in map {
+        let Some(arr) = val.as_array() else {
+            continue;
+        };
+        for item in arr.iter().filter_map(Value::as_str) {
+            let p = PathBuf::from(item);
+            if agent == "antigravity" {
+                // Watch parent product dir so `brain`, `conversations/{id}.db`, and `conversation_summaries.db` are all covered.
+                if p.file_name().and_then(|s| s.to_str()) == Some("brain") {
+                    if let Some(parent) = p.parent() {
+                        out.push((agent.clone(), parent.to_path_buf()));
+                        continue;
+                    }
+                }
+            } else if agent == "codex" {
+                // Watch `~/.codex` parent so `sessions`, `session_index.jsonl`, and `state_*.sqlite` are all covered.
+                if p.file_name().and_then(|s| s.to_str()) == Some("sessions") {
+                    if let Some(parent) = p.parent() {
+                        out.push((agent.clone(), parent.to_path_buf()));
+                        continue;
+                    }
+                }
+            } else if agent == "continue" {
+                if let Some(parent) = p.parent().and_then(Path::parent) {
+                    out.push((agent.clone(), parent.to_path_buf()));
+                    continue;
+                }
+            }
+            out.push((agent.clone(), p));
+        }
+    }
+    if let Ok(sync_csv) = env::var("QUOTADOCK_CURSOR_SYNC_CSV") {
+        let trimmed = sync_csv.trim();
+        if !trimmed.is_empty() {
+            if let Some(parent) = Path::new(trimmed).parent() {
+                out.push(("cursor".to_owned(), parent.to_path_buf()));
+            }
+        }
+    }
+    out
 }
 
 fn custom_has_read_error(custom: &Value) -> bool {
@@ -437,11 +504,21 @@ impl Reader {
             .and_then(|s| s.checked_at.clone());
         let enabled = store.settings["enabled"] != false;
         let collecting = self.collection.try_lock().is_err();
-        if let Ok(raw) = store.snapshot() {
-            let selected =
-                local_snapshot::select_snapshot(&raw, Some(&store.catalog())).unwrap_or(raw);
+        let store_seq = store.state["sequence"].as_i64().unwrap_or(0);
+        if let Ok((selected, fingerprint)) = store.snapshot_with_fingerprint_arc() {
+            if self.mini_cache.try_patch_live_meta(
+                store_seq,
+                &fingerprint,
+                enabled,
+                collecting,
+                checked_at.as_deref(),
+            ) {
+                return;
+            }
             let sessions = crate::mini_cache::project_sessions_from_store(store);
-            self.mini_cache.store_from_snapshot(
+            self.mini_cache.store_from_snapshot_with_basis(
+                store_seq,
+                fingerprint,
                 &selected,
                 sessions,
                 enabled,
@@ -511,81 +588,186 @@ impl Reader {
         self.with_store(|store| self.usage_state(store))
     }
 
-    fn scan(&self, roots: &Value, salt: &str, force: bool) -> Result<(String, Option<Scan>), String> {
+    fn ensure_watcher_for_roots(&self, roots: &Value) {
+        if self.probe || self.shutdown_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let dirs = watch_dirs_from_roots(roots);
+        if let Ok(mut guard) = self.source_watcher.lock() {
+            if let Some(ref watcher) = *guard {
+                watcher.update_roots(dirs);
+            } else {
+                *guard = SourceWatcher::start(dirs, std::sync::Arc::clone(&self.watcher_wake));
+            }
+        }
+    }
+
+    fn scan(
+        &self,
+        roots: &Value,
+        salt: &str,
+        force: bool,
+        store_seq: Option<i64>,
+        dirty_agents: Option<&std::collections::HashSet<String>>,
+    ) -> Result<(String, Option<(Scan, ScanDeltaInfo)>), String> {
         let mut audit = policy::Audit::new();
-        let walk = survey(roots, &mut audit);
+        let walk: Vec<SurveyEntry> = if let Some(agents) = dirty_agents.filter(|a| !a.is_empty()) {
+            let prev_walk = self
+                .last_walk
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().filter(|(r, _)| r == roots).map(|(_, w)| w.clone()));
+            if let Some(mut cached_walk) = prev_walk {
+                let updated = survey_agents(roots, &mut audit, Some(agents));
+                for fresh in updated {
+                    if let Some(slot) = cached_walk.iter_mut().find(|e| e.agent == fresh.agent) {
+                        *slot = fresh;
+                    } else {
+                        cached_walk.push(fresh);
+                    }
+                }
+                if let Ok(mut g) = self.last_walk.lock() {
+                    *g = Some((roots.clone(), cached_walk.clone()));
+                }
+                cached_walk
+            } else {
+                let full = survey(roots, &mut audit);
+                if let Ok(mut g) = self.last_walk.lock() {
+                    *g = Some((roots.clone(), full.clone()));
+                }
+                if let Ok(mut st) = self.collection_status.lock() {
+                    st.last_full_survey_ms = now_ms();
+                }
+                full
+            }
+        } else {
+            let full = survey(roots, &mut audit);
+            if let Ok(mut g) = self.last_walk.lock() {
+                *g = Some((roots.clone(), full.clone()));
+            }
+            if let Ok(mut st) = self.collection_status.lock() {
+                st.last_full_survey_ms = now_ms();
+            }
+            full
+        };
+
         let stamp = source_stamp(roots, salt, &mut audit, Some(&walk));
-        let unchanged = self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?
-            .stamp.as_ref() == Some(&stamp);
+        let unchanged = self
+            .collection_status
+            .lock()
+            .map_err(|_| "READER_STORAGE_FAILED")?
+            .stamp
+            .as_ref()
+            == Some(&stamp);
         if !force && unchanged {
             return Ok((stamp, None));
         }
-        let cache_path = self.usage_dir.join("scan-cache-v1.zst");
         let mut guard = self.scan_cache.lock().map_err(|_| "READER_STORAGE_FAILED")?;
         if guard.is_none() {
             *guard = Some(if self.probe {
                 ScanCache::new(salt, false)
             } else {
-                ScanCache::load_from_file(&cache_path, salt)
+                ScanCache::load_from_dir(&self.usage_dir, salt)
             });
         }
-        let scan = scan_sources(
+        let (scan, delta) = scan_sources_incremental(
             roots,
             salt,
             &mut audit,
-            ScanOptions { cache: guard.as_mut(), prepared: Some(&walk) },
+            guard.as_mut(),
+            Some(&walk),
+            store_seq,
         );
-        if !self.probe {
-            if let Some(cache) = guard.as_mut() {
-                cache.save_to_file(&cache_path);
-            }
-        }
-        Ok((stamp, Some(scan)))
+        Ok((stamp, Some((scan, delta))))
     }
 
+    #[cfg(test)]
     fn commit_scan(&self, store: &mut Store, stamp: String, scan: Option<&Scan>) -> Result<(), String> {
+        self.commit_scan_with_delta(store, stamp, scan, None)
+    }
+
+    fn commit_scan_with_delta(
+        &self,
+        store: &mut Store,
+        stamp: String,
+        scan: Option<&Scan>,
+        delta: Option<&ScanDeltaInfo>,
+    ) -> Result<(), String> {
         let custom = custom_sources::collect(store, &self.custom_protected);
         // An unavailable custom grant must not discard a valid built-in scan.
-        let ingested = store.ingest_collection(scan, &Value::Null, custom.as_ref().ok());
+        let ingested = store.ingest_collection_with_delta(scan, delta, &Value::Null, custom.as_ref().ok());
         let outcome = ingested.map_err(|error| (error, "ingest"))
             .and_then(|_| custom.as_ref().map(|_| ()).map_err(|error| (error.clone(), "custom-source")));
-        let mut status = self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?;
-        if outcome.is_ok() {
-            status.checked_at = Some(iso_from_ms(now_ms()));
-            if let Some(scan) = scan {
-                let scan_error = scan.values().any(|source| {
-                    source.errors.iter().any(|code| is_source_read_error(code))
-                });
-                status.scan_had_error = scan_error;
-                status.stamp = (!scan_error).then_some(stamp);
+        let has_custom = store.state["customSources"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty());
+        let new_seq = store.state["sequence"].as_i64().unwrap_or(0);
+        let mut persist_scan_cache: Option<Option<i64>> = None;
+        {
+            let mut status = self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?;
+            status.has_custom_sources = has_custom;
+            if outcome.is_ok() {
+                status.checked_at = Some(iso_from_ms(now_ms()));
+                if let Some(scan) = scan {
+                    let scan_error = scan.values().any(|source| {
+                        source.errors.iter().any(|code| is_source_read_error(code))
+                    });
+                    status.scan_had_error = scan_error;
+                    status.stamp = (!scan_error).then_some(stamp);
+                    if !self.probe {
+                        persist_scan_cache = Some((!scan_error).then_some(new_seq));
+                    }
+                }
+                let has_error = status.scan_had_error
+                    || custom.as_ref().ok().is_some_and(custom_has_read_error);
+                status.partial_error = has_error;
+                status.retry = if has_error { (status.retry + 1).min(3) } else { 0 };
+                status.tray_input = (!has_custom)
+                    .then(|| store.state["salt"].as_str().map(|salt| (salt.to_owned(), store.source_roots())))
+                    .flatten();
+            } else {
+                status.retry = (status.retry + 1).min(3);
             }
-            let has_error = status.scan_had_error
-                || custom.as_ref().ok().is_some_and(custom_has_read_error);
-            status.partial_error = has_error;
-            status.retry = if has_error { (status.retry + 1).min(3) } else { 0 };
-            status.tray_input = store.state["customSources"].as_object()
-                .is_none_or(serde_json::Map::is_empty)
-                .then(|| store.state["salt"].as_str().map(|salt| (salt.to_owned(), store.source_roots())))
-                .flatten();
-        } else {
-            status.retry = (status.retry + 1).min(3);
+            status.failure = outcome.err().map(|(error, stage)| {
+                collection_diagnostic::failure(&json!({"message": error}), stage, "COLLECTION_FAILED")
+            });
         }
-        status.failure = outcome.err().map(|(error, stage)| {
-            collection_diagnostic::failure(&json!({"message": error}), stage, "COLLECTION_FAILED")
-        });
+        if let Some(committed_seq) = persist_scan_cache {
+            if let Ok(mut guard) = self.scan_cache.lock() {
+                if let Some(cache) = guard.as_mut() {
+                    if let Some(seq) = committed_seq {
+                        cache.commit_and_save(&self.usage_dir, seq);
+                    } else {
+                        // Persist parsed good files without committed_sequence so the next run
+                        // safely reconciles via full fold instead of skipping uncommitted rows.
+                        cache.save_to_dir(&self.usage_dir);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
     fn collect_data(&self, require_enabled: bool, interval: Option<u64>) -> Result<bool, String> {
+        self.collect_data_with_hint(require_enabled, interval, None)
+            .map(|outcome| matches!(outcome, CollectOutcome::Updated))
+    }
+
+    fn collect_data_with_hint(
+        &self,
+        require_enabled: bool,
+        interval: Option<u64>,
+        dirty_agents: Option<&std::collections::HashSet<String>>,
+    ) -> Result<CollectOutcome, String> {
         let _collection = match interval {
             Some(_) => match self.collection.try_lock() {
                 Ok(guard) => guard,
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(CollectOutcome::Busy),
             },
             None => self.collection.lock().map_err(|_| "READER_STORAGE_FAILED")?,
         };
         if self.shutdown_pending.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(CollectOutcome::Unchanged);
         }
         let eligible = |store: &Store| {
             (!require_enabled || store.settings["enabled"] != false)
@@ -593,38 +775,89 @@ impl Reader {
         };
         let allow_tray = self.collect_in_tray && interval.is_some();
         let in_tray = !self.active.load(Ordering::Acquire);
-        let known = if in_tray && allow_tray {
-            self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?.tray_input.clone()
-        } else {
-            None
+        let (known, had_error, mut has_custom) = {
+            let status = self
+                .collection_status
+                .lock()
+                .map_err(|_| "READER_STORAGE_FAILED")?;
+            let tray_in = if in_tray && allow_tray {
+                status.tray_input.clone()
+            } else {
+                None
+            };
+            (
+                tray_in,
+                status.scan_had_error || status.partial_error,
+                status.has_custom_sources,
+            )
         };
-        let input = match known {
-            Some(input) => Some(input),
-            None => self.collection_store(allow_tray, |store| {
-                let salt = store.state["salt"].as_str().ok_or("READER_STORAGE_FAILED")?;
-                Ok(eligible(store).then(|| (salt.to_owned(), store.source_roots())))
-            })?.flatten(),
-        };
-        let Some((salt, roots)) = input else { return Ok(false) };
-        let (stamp, scan) = self.scan(&roots, &salt, !require_enabled)?;
-        if self.shutdown_pending.load(Ordering::Acquire) {
-            return Ok(false);
-        }
-        if in_tray && scan.is_none() && !self.active.load(Ordering::Acquire) {
-            let mut status = self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?;
-            if status.tray_input.is_some() {
-                status.checked_at = Some(iso_from_ms(now_ms()));
-                return Ok(true);
+        let (input, store_seq) = match known {
+            Some(input) => {
+                let seq = self
+                    .scan_cache
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|c| c.committed_sequence()));
+                (Some(input), seq)
             }
+            None => {
+                let fetched = self.collection_store(allow_tray, |store| {
+                    let salt = store.state["salt"].as_str().ok_or("READER_STORAGE_FAILED")?;
+                    let seq = store.state["sequence"].as_i64().unwrap_or(0);
+                    let custom_present = store.state["customSources"]
+                        .as_object()
+                        .is_some_and(|m| !m.is_empty());
+                    Ok(eligible(store).then(|| ((salt.to_owned(), store.source_roots()), seq, custom_present)))
+                })?.flatten();
+                match fetched {
+                    Some((pair, seq, custom_present)) => {
+                        has_custom = custom_present;
+                        if let Ok(mut st) = self.collection_status.lock() {
+                            st.has_custom_sources = custom_present;
+                        }
+                        (Some(pair), Some(seq))
+                    }
+                    None => (None, None),
+                }
+            }
+        };
+        let Some((salt, roots)) = input else { return Ok(CollectOutcome::Unchanged) };
+        self.ensure_watcher_for_roots(&roots);
+        // Respect source_stamp on both periodic and normal manual refreshes; only force
+        // a full re-parse when the previous scan had a read/partial error.
+        let force_rescan = had_error;
+        let (stamp, scan_bundle) = self.scan(&roots, &salt, force_rescan, store_seq, dirty_agents)?;
+        if self.shutdown_pending.load(Ordering::Acquire) {
+            return Ok(CollectOutcome::Unchanged);
         }
+        if scan_bundle.is_none() && !has_custom {
+            let mut status = self.collection_status.lock().map_err(|_| "READER_STORAGE_FAILED")?;
+            status.checked_at = Some(iso_from_ms(now_ms()));
+            if in_tray && !self.active.load(Ordering::Acquire) && status.tray_input.is_some() {
+                return Ok(CollectOutcome::Updated);
+            }
+            // Zero-lock idle short-circuit for main window: nothing changed on disk, so skip
+            // acquiring Store mutex, skip recomputing mini_cache, and skip empty usage:update emit.
+            return Ok(CollectOutcome::Unchanged);
+        }
+        let (scan_ref, delta_ref) = match scan_bundle.as_ref() {
+            Some((s, d)) => (Some(s), Some(d)),
+            None => (None, None),
+        };
         self.collection_store(allow_tray, |store| {
             if !eligible(store) || store.state["salt"] != salt || store.source_roots() != roots {
                 return Ok(false);
             }
-            self.commit_scan(store, stamp, scan.as_ref())?;
+            self.commit_scan_with_delta(store, stamp, scan_ref, delta_ref)?;
             self.populate_mini_cache_from_store(store);
             Ok(true)
-        }).map(|updated| updated.unwrap_or(false))
+        }).map(|updated| {
+            if updated.unwrap_or(false) {
+                CollectOutcome::Updated
+            } else {
+                CollectOutcome::Unchanged
+            }
+        })
     }
 
     fn collection_store<T>(
@@ -674,6 +907,10 @@ impl Reader {
     fn invalidate_collection_scope(&self) {
         if let Ok(mut status) = self.collection_status.lock() {
             status.tray_input = None;
+            status.last_full_survey_ms = 0;
+        }
+        if let Ok(mut walk) = self.last_walk.lock() {
+            *walk = None;
         }
         self.collection_wake.notify_one();
     }
@@ -693,6 +930,32 @@ impl Reader {
 
     fn collect_scheduled(&self, interval: u64) -> Result<bool, String> {
         self.collect_data(true, Some(interval))
+    }
+
+    fn collect_scheduled_batch(&self, interval: u64, batch: &WatchBatch) -> Result<CollectOutcome, String> {
+        let hint = (!batch.needs_full_survey && !batch.dirty_agents.is_empty())
+            .then_some(&batch.dirty_agents);
+        self.collect_data_with_hint(true, Some(interval), hint)
+    }
+
+    fn should_skip_idle_timer_walk(&self) -> bool {
+        const CALIBRATION_INTERVAL_MS: i64 = 300_000;
+        let healthy = self
+            .source_watcher
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(SourceWatcher::is_healthy));
+        if !healthy {
+            return false;
+        }
+        let Ok(st) = self.collection_status.lock() else {
+            return false;
+        };
+        st.stamp.is_some()
+            && !st.scan_had_error
+            && !st.partial_error
+            && !st.has_custom_sources
+            && now_ms().saturating_sub(st.last_full_survey_ms) < CALIBRATION_INTERVAL_MS
     }
 
     fn usage_state(&self, store: &mut Store) -> Result<Value, String> {
@@ -886,7 +1149,13 @@ fn import_legacy_usage(
     if let Ok(mut cache) = reader.scan_cache.lock() {
         *cache = None;
     }
+    if let Ok(mut walk) = reader.last_walk.lock() {
+        *walk = None;
+    }
     let _ = fs::remove_file(reader.usage_dir.join("scan-cache-v1.zst"));
+    usage_engine::scan_cache_db::ScanCacheDb::remove_db_files(
+        &reader.usage_dir.join(usage_engine::scan_cache_db::SCAN_CACHE_DB_FILE),
+    );
     if let Ok(mut version) = reader.snapshot_version.lock() {
         version.fingerprint = None;
         version.last_selected = None;
@@ -923,17 +1192,52 @@ fn start_collection_timer(app: &AppHandle) {
         loop {
             let interval = blocking(app.clone(), Reader::scheduled_interval).await;
             let wake = reader.collection_wake.notified();
+            let watcher_wake = reader.watcher_wake.notified();
             let Ok(Some(interval)) = interval else {
                 wake.await;
                 continue;
             };
             let delay = reader.collection_delay(interval);
-            tokio::select! {
+            let triggered_by_watcher = tokio::select! {
                 biased;
                 _ = wake => continue,
-                _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
-            }
-            let collected = blocking(app.clone(), move |reader| reader.collect_scheduled(interval)).await;
+                _ = watcher_wake => true,
+                _ = tokio::time::sleep(Duration::from_millis(delay)) => false,
+            };
+            let collected = if triggered_by_watcher {
+                let batch = reader
+                    .source_watcher
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(SourceWatcher::drain_dirty));
+                match batch {
+                    Some(b) => {
+                        let retry_batch = b.clone();
+                        match blocking(app.clone(), move |r| r.collect_scheduled_batch(interval, &b)).await {
+                            Ok(CollectOutcome::Updated) => Ok(true),
+                            Ok(CollectOutcome::Unchanged) => Ok(false),
+                            Ok(CollectOutcome::Busy) => {
+                                if let Ok(guard) = reader.source_watcher.lock() {
+                                    if let Some(ref watcher) = *guard {
+                                        watcher.requeue_dirty(retry_batch);
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                                Ok(false)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                    None => Ok(false),
+                }
+            } else if reader.should_skip_idle_timer_walk() {
+                if let Ok(mut st) = reader.collection_status.lock() {
+                    st.checked_at = Some(iso_from_ms(now_ms()));
+                }
+                Ok(false)
+            } else {
+                blocking(app.clone(), move |r| r.collect_scheduled(interval)).await
+            };
             if matches!(collected, Ok(true)) {
                 if app.get_webview_window(MAIN).is_some() {
                     let _ = app.emit_to(MAIN, "usage:update", ());
@@ -1825,6 +2129,9 @@ pub(crate) fn prepare_shutdown(app: &AppHandle, _close_update: bool) -> Result<(
     if reader.shutdown_pending.swap(true, Ordering::AcqRel) {
         return Err("READER_EXIT_BUSY");
     }
+    if let Ok(mut watcher) = reader.source_watcher.lock() {
+        watcher.take();
+    }
     reader.collection_wake.notify_one();
     let result = (|| {
         drop(reader.store.lock().map_err(|_| "READER_STORAGE_FAILED")?);
@@ -2013,33 +2320,48 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
             }),
             refresh_mini: Box::new(|app| {
                 Box::pin(async move {
-                    let _ = crate::quota_host::refresh_from_mini(&app).await;
-                    let owned = app.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        let reader = owned.state::<Reader>();
+                    // Kick off usage refresh asynchronously so mini-window quota refresh returns
+                    // immediately without blocking on disk scans, and emit tray:update once usage finishes.
+                    let bg_app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let reader = bg_app.state::<Reader>();
                         if reader.active.load(Ordering::Acquire) {
-                            let _ = reader.collect_data(false, None);
-                            if let Ok(mut owner) = reader.store.lock() {
-                                if let Some(store) = owner.as_mut() {
-                                    populate_mini_cache(&owned, store);
-                                }
+                            let updated = reader.collect_data(false, None).unwrap_or(false);
+                            if updated {
+                                let _ = bg_app.emit_to(MAIN, "usage:update", ());
+                                #[cfg(windows)]
+                                let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
                             }
-                        } else if let Ok(dir) = reader.directory_name() {
-                            if let Ok(mut temp_store) = Store::new(dir, &reader.roots) {
-                                let salt = temp_store.state["salt"].as_str().map(str::to_owned);
-                                let roots = temp_store.source_roots();
-                                if let Some(salt) = salt {
-                                    if let Ok((stamp, scan)) = reader.scan(&roots, &salt, false) {
-                                        let _ = reader.commit_scan(&mut temp_store, stamp, scan.as_ref());
+                        } else if let Ok(_collection) = reader.collection.try_lock() {
+                            if let Ok(dir) = reader.directory_name() {
+                                if let Ok(mut temp_store) = Store::new(dir, &reader.roots) {
+                                    let salt = temp_store.state["salt"].as_str().map(str::to_owned);
+                                    let roots = temp_store.source_roots();
+                                    let seq = temp_store.state["sequence"].as_i64().unwrap_or(0);
+                                    if let Some(salt) = salt {
+                                        if let Ok((stamp, scan_bundle)) =
+                                            reader.scan(&roots, &salt, false, Some(seq), None)
+                                        {
+                                            if let Some((scan, delta)) = scan_bundle {
+                                                let _ = reader.commit_scan_with_delta(
+                                                    &mut temp_store,
+                                                    stamp,
+                                                    Some(&scan),
+                                                    Some(&delta),
+                                                );
+                                            }
+                                        }
                                     }
+                                    populate_mini_cache(&bg_app, &mut temp_store);
+                                    drop(temp_store);
+                                    crate::mini_cache::reclaim_process_memory();
+                                    #[cfg(windows)]
+                                    let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
                                 }
-                                populate_mini_cache(&owned, &mut temp_store);
-                                drop(temp_store);
-                                crate::mini_cache::reclaim_process_memory();
                             }
                         }
-                    })
-                    .await;
+                    });
+                    let _ = crate::quota_host::refresh_from_mini(&app).await;
                     crate::app_bus::emit_quota_events(&app);
                     Ok(())
                 })
@@ -2146,6 +2468,7 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
         };
         app.manage(dock);
         crate::app_bus::sync_dock_bar(app.handle());
+        crate::quota_host::warm_http(app.handle());
         crate::quota_host::start_timer(app.handle());
         crate::quota_host::start_passive(app.handle());
     }
@@ -2397,12 +2720,16 @@ pub fn run() -> Result<(), String> {
                 #[cfg(windows)]
                 agent_setup: agent_setup_host::SetupHost::default(),
                 projects: project_host::ProjectHost::default(),
+                governance: helm_governance::GovernanceScheduler::default(),
                 custom_protected,
                 price_sync: price_sync::PriceSync::default(),
                 tasks: TranscriptTasks::new(Duration::from_secs(30)),
                 mini_cache: crate::mini_cache::MiniCache::default(),
                 collection_status: Mutex::default(),
                 scan_cache: Mutex::new(None),
+                last_walk: Mutex::new(None),
+                source_watcher: Mutex::new(None),
+                watcher_wake: std::sync::Arc::new(tokio::sync::Notify::new()),
                 snapshot_version: Mutex::default(),
                 discovered_sources: Mutex::new(Value::Null),
                 usage_dir,
@@ -2658,6 +2985,15 @@ pub fn run() -> Result<(), String> {
             project_host::project_storage_clean,
             project_host::project_open_folder,
             project_host::project_open_url,
+            governance_host::governance_state,
+            governance_host::governance_run,
+            governance_host::governance_cancel,
+            governance_host::governance_save_contract,
+            governance_host::governance_clear_contract,
+            governance_host::governance_save_policy,
+            governance_host::governance_init_review,
+            governance_host::governance_sync_hooks,
+            governance_host::governance_save_budget,
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {
@@ -2750,6 +3086,7 @@ mod tests {
             #[cfg(windows)]
             agent_setup: agent_setup_host::SetupHost::default(),
             projects: project_host::ProjectHost::default(),
+                governance: helm_governance::GovernanceScheduler::default(),
             custom_protected: Vec::new(),
             roots: json!({}),
             price_sync: price_sync::PriceSync::default(),
@@ -2759,6 +3096,9 @@ mod tests {
             source_home: None,
             collection_status: Mutex::default(),
             scan_cache: Mutex::new(None),
+            last_walk: Mutex::new(None),
+            source_watcher: Mutex::new(None),
+            watcher_wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             snapshot_version: Mutex::default(),
             discovered_sources: Mutex::new(Value::Null),
             probe: false,

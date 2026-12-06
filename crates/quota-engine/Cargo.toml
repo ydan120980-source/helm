@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 chrono = "0.4"
 getrandom = "0.3"
 hmac = "0.12"
@@ -15,12 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = "0.10"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "fs", "io-util"] }
 usage-engine = { path = "../usage-engine" }
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
 regex = "1"
 flate2 = "1"
 tar = { version = "0.4.46", default-features = false }

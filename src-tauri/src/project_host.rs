@@ -83,11 +83,59 @@ impl CachedGitSummary {
     }
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct GitStateCacheKey {
+    project_id: String,
+    worktree_id: Option<String>,
+    branch: Option<String>,
+    query: Option<String>,
+    limit: Option<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct ProjectHost {
     registry: Mutex<HashMap<String, RegisteredProject>>,
     git_cache: Mutex<HashMap<String, CachedGitSummary>>,
+    overview_cache: Mutex<HashMap<String, (u64, Instant, Value)>>,
+    git_state_cache: Mutex<HashMap<GitStateCacheKey, (u64, Instant, Value)>>,
     shared_caches: Mutex<Option<(Instant, Vec<SharedCacheInfo>)>>,
+}
+
+fn dir_mtime_ms(path: &Path) -> u64 {
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn project_fast_stamp(root: &Path, project_id: &str) -> u64 {
+    let root_ms = dir_mtime_ms(root);
+    let mut git_stamp = 0u64;
+    let mut refs_ms = 0u64;
+    if let Some(cd) = project_workspace::git_common_dir(root) {
+        if let Some(fast) = project_workspace::fast_git_summary(&cd, root, project_id) {
+            git_stamp = fast.state_stamp;
+        }
+        let cd_path = Path::new(&cd);
+        refs_ms = dir_mtime_ms(&cd_path.join("refs").join("heads"));
+    }
+    git_stamp
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ refs_ms.rotate_left(17)
+        ^ root_ms.rotate_left(33)
+}
+
+fn invalidate_project_caches(reader: &Reader, project_id: &str) {
+    if let Ok(mut guard) = reader.projects.overview_cache.lock() {
+        guard.remove(project_id);
+    }
+    if let Ok(mut guard) = reader.projects.git_state_cache.lock() {
+        guard.retain(|k, _| k.project_id != project_id);
+    }
+    if let Ok(mut guard) = reader.projects.git_cache.lock() {
+        guard.remove(project_id);
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -377,6 +425,24 @@ fn resolve_worktree_path(
     }
 }
 
+pub(super) fn resolve_project_worktree_dir(
+    reader: &Reader,
+    project_id: &str,
+    worktree_id: Option<&str>,
+) -> Result<(String, String, PathBuf), String> {
+    let entry = resolve_project(reader, project_id)?;
+    let path = resolve_worktree_path(&entry, worktree_id)?;
+    let effective_wt = worktree_id
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| worktree_id_for_path(&entry.id, &path));
+    Ok((entry.id, effective_wt, path))
+}
+
+pub(super) fn invalidate_overview_cache(reader: &Reader, project_id: &str) {
+    invalidate_project_caches(reader, project_id);
+}
+
 fn ok_or_err<F>(f: F) -> Value
 where
     F: FnOnce() -> Result<Value, String>,
@@ -598,6 +664,7 @@ pub(super) async fn project_remove(window: WebviewWindow, project_id: String) ->
             })
             .collect();
         save_manual_roots(&manual_file, &filtered)?;
+        invalidate_project_caches(reader, &project_id);
         let projects = discover_projects(reader)?;
         Ok(json!({ "ok": true, "projects": projects }))
     })
@@ -605,11 +672,33 @@ pub(super) async fn project_remove(window: WebviewWindow, project_id: String) ->
 }
 
 #[tauri::command]
-pub(super) async fn project_overview(window: WebviewWindow, project_id: String) -> Value {
+pub(super) async fn project_overview(
+    window: WebviewWindow,
+    project_id: String,
+    force: Option<bool>,
+) -> Value {
     run_task(&window, move |reader| {
+        const OVERVIEW_TTL: Duration = Duration::from_secs(20);
         let entry = resolve_project(reader, &project_id)?;
+        let stamp = project_fast_stamp(&entry.root, &entry.id);
+        if !force.unwrap_or(false) {
+            if let Ok(guard) = reader.projects.overview_cache.lock() {
+                if let Some((cached_stamp, at, val)) = guard.get(&entry.id) {
+                    if *cached_stamp == stamp && at.elapsed() < OVERVIEW_TTL {
+                        return Ok(val.clone());
+                    }
+                }
+            }
+        }
         let overview = project_workspace::inspect_project_overview(&entry.root, &entry.id)?;
-        Ok(json!({ "ok": true, "overview": overview }))
+        let payload = json!({ "ok": true, "overview": overview });
+        if let Ok(mut guard) = reader.projects.overview_cache.lock() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(entry.id.clone(), (stamp, Instant::now(), payload.clone()));
+        }
+        Ok(payload)
     })
     .await
 }
@@ -764,10 +853,29 @@ pub(super) async fn project_git_state(
     window: WebviewWindow,
     project_id: String,
     options: Option<GitInspectOptions>,
+    force: Option<bool>,
 ) -> Value {
     run_task(&window, move |reader| {
+        const GIT_STATE_TTL: Duration = Duration::from_secs(10);
         let entry = resolve_project(reader, &project_id)?;
         let opts = options.unwrap_or_default();
+        let cache_key = GitStateCacheKey {
+            project_id: entry.id.clone(),
+            worktree_id: opts.worktree_id.clone(),
+            branch: opts.branch.clone(),
+            query: opts.query.clone(),
+            limit: opts.limit,
+        };
+        let stamp = project_fast_stamp(&entry.root, &entry.id);
+        if !force.unwrap_or(false) {
+            if let Ok(guard) = reader.projects.git_state_cache.lock() {
+                if let Some((cached_stamp, at, val)) = guard.get(&cache_key) {
+                    if *cached_stamp == stamp && at.elapsed() < GIT_STATE_TTL {
+                        return Ok(val.clone());
+                    }
+                }
+            }
+        }
         let git = project_workspace::inspect_project_git(&entry.root, &entry.id, &opts);
         if git.is_git {
             if let Ok(mut guard) = reader.projects.registry.lock() {
@@ -782,17 +890,24 @@ pub(super) async fn project_git_state(
                         .collect();
                 }
             }
-            let stamp = project_workspace::git_common_dir(&entry.root)
+            let summary_stamp = project_workspace::git_common_dir(&entry.root)
                 .and_then(|cd| project_workspace::fast_git_summary(&cd, &entry.root, &entry.id))
                 .map_or(0, |f| f.state_stamp);
             if let Ok(mut cache_guard) = reader.projects.git_cache.lock() {
                 cache_guard.insert(
                     entry.id.clone(),
-                    CachedGitSummary::from_git_state(&git, &entry.root, stamp),
+                    CachedGitSummary::from_git_state(&git, &entry.root, summary_stamp),
                 );
             }
         }
-        Ok(json!({ "ok": true, "git": git }))
+        let payload = json!({ "ok": true, "git": git });
+        if let Ok(mut guard) = reader.projects.git_state_cache.lock() {
+            if guard.len() >= 64 {
+                guard.clear();
+            }
+            guard.insert(cache_key, (stamp, Instant::now(), payload.clone()));
+        }
+        Ok(payload)
     })
     .await
 }
@@ -840,6 +955,7 @@ pub(super) async fn project_git_fetch(window: WebviewWindow, project_id: String)
     run_task(&window, move |reader| {
         let entry = resolve_project(reader, &project_id)?;
         let msg = project_workspace::git_fetch(&entry.root)?;
+        invalidate_project_caches(reader, &entry.id);
         Ok(json!({ "ok": true, "message": msg }))
     })
     .await
@@ -854,6 +970,7 @@ pub(super) async fn project_worktree_create(
     run_task(&window, move |reader| {
         let entry = resolve_project(reader, &project_id)?;
         let worktree_path = project_workspace::create_worktree(&entry.root, &request)?;
+        invalidate_project_caches(reader, &entry.id);
         let _ = discover_projects(reader);
         Ok(json!({ "ok": true, "worktreePath": worktree_path }))
     })
@@ -876,6 +993,7 @@ pub(super) async fn project_worktree_remove(
             &entry.main_worktree_path,
             force.unwrap_or(false),
         )?;
+        invalidate_project_caches(reader, &entry.id);
         let _ = discover_projects(reader);
         Ok(json!({ "ok": true }))
     })

@@ -12,7 +12,11 @@ export function usePageStages(page: ViewName, last: number, activeSubTab?: Stats
   });
   const [progress, setProgress] = useState<{ visit: Visit; visible: number } | null>(null);
   const retained = useRef(0);
-  const visible = !visit ? 0 : visit.restoreTop > 0 ? last : progress?.visit === visit ? progress.visible : 0;
+  const visible = !visit
+    ? 0
+    : visit.restoreTop > 0
+      ? last
+      : Math.max(retained.current, progress?.visit === visit ? progress.visible : 0);
   useLayoutEffect(() => { retained.current = Math.max(retained.current, visible); }, [visible]);
   const reveal = useCallback((atLeast: number) => {
     const shell = appShell.get();

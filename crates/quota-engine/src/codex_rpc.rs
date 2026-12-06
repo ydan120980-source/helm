@@ -70,6 +70,7 @@ pub struct CodexRpc {
     child: LineSession,
     request_id: u32,
     login_event: Option<(String, bool)>,
+    cached_plan: Option<Value>,
 }
 
 /// Check a desktop-distributed Codex executable before automatic selection.
@@ -122,6 +123,7 @@ impl CodexRpc {
             child,
             request_id: 0,
             login_event: None,
+            cached_plan: None,
         };
         rpc.call("initialize", json!({
             "clientInfo":{"name":"agent_usage_quota","title":"Agent Usage Quota","version":"0.1.0"},
@@ -170,6 +172,10 @@ impl CodexRpc {
         Ok(())
     }
 
+    pub fn is_alive(&self) -> bool {
+        self.child.is_alive()
+    }
+
     fn call(
         &mut self,
         method: &'static str,
@@ -179,6 +185,7 @@ impl CodexRpc {
         if canceled() {
             return Err(Error::Canceled);
         }
+        self.child.reset_turn_budget();
         self.request_id += 1;
         let id = self.request_id;
         let mut request = json!({"id":id,"method":method});
@@ -255,14 +262,38 @@ impl CodexRpc {
         if account["type"] != "chatgpt" {
             return Err(Error::AuthRequired);
         }
+        let plan_type = account["planType"].clone();
         let rates = self.call("account/rateLimits/read", Value::Null, canceled)?;
         let quota = codex_resources::from_codex(
             &rates.0,
             &json!(iso_from_ms(now_ms())),
-            &account["planType"],
+            &plan_type,
         )
         .map_err(|_| Error::Protocol)?;
         let identity = rates.0["accountId"].as_str()
+            .filter(|id| !id.is_empty() && id.encode_utf16().count() <= 512)
+            .map(|id| usage_engine::normalize::digest(local_account_key, id));
+        self.cached_plan = Some(plan_type);
+        Ok((quota, identity))
+    }
+
+    pub fn refresh_warm(
+        &mut self,
+        local_account_key: &str,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<(Value, Option<String>), Error> {
+        let Some(plan_type) = self.cached_plan.clone() else {
+            return self.refresh(local_account_key, canceled);
+        };
+        let rates = self.call("account/rateLimits/read", Value::Null, canceled)?;
+        let quota = codex_resources::from_codex(
+            &rates.0,
+            &json!(iso_from_ms(now_ms())),
+            &plan_type,
+        )
+        .map_err(|_| Error::Protocol)?;
+        let identity = rates.0["accountId"]
+            .as_str()
             .filter(|id| !id.is_empty() && id.encode_utf16().count() <= 512)
             .map(|id| usage_engine::normalize::digest(local_account_key, id));
         Ok((quota, identity))

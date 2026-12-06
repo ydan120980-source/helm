@@ -14,7 +14,13 @@ use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fmt, path::Path};
+use std::{
+    collections::HashMap,
+    fmt,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::UNIX_EPOCH,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +318,98 @@ fn decode(id: &str, adapter: &str, plaintext: &[u8]) -> Result<Secret, VaultErro
     outcome
 }
 
+const SAFE_STORAGE_CACHE_MAX_ENTRIES: usize = 16;
+
+struct CachedSafeStorageKey {
+    len: u64,
+    mtime_nanos: u128,
+    raw_key: Zeroizing<Vec<u8>>,
+}
+
+fn safe_storage_key_cache() -> &'static Mutex<HashMap<PathBuf, CachedSafeStorageKey>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSafeStorageKey>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_electron_aes_key(profile: &Path) {
+    let state_path = profile.join("Local State");
+    if let Ok(mut guard) = safe_storage_key_cache().lock() {
+        guard.remove(&state_path);
+    }
+}
+
+fn load_electron_aes_key(
+    profile: &Path,
+    force_refresh: bool,
+) -> Result<(Zeroizing<Vec<u8>>, bool), VaultError> {
+    let state_path = profile.join("Local State");
+    let stamp = std::fs::symlink_metadata(&state_path).ok().map(|meta| {
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (meta.len(), mtime_nanos)
+    });
+    if !force_refresh {
+        if let Some((len, mtime_nanos)) = stamp {
+            if let Ok(guard) = safe_storage_key_cache().lock() {
+                if let Some(cached) = guard.get(&state_path) {
+                    if cached.len == len && cached.mtime_nanos == mtime_nanos {
+                        return Ok((cached.raw_key.clone(), true));
+                    }
+                }
+            }
+        }
+    }
+    let state = read_bounded(&state_path, 1024 * 1024)
+        .map_err(|_| VaultError::Read)?
+        .ok_or(VaultError::Decrypt)?;
+    let state: Value = serde_json::from_slice(&state).map_err(|_| VaultError::Record)?;
+    let wire = STANDARD
+        .decode(
+            state["os_crypt"]["encrypted_key"]
+                .as_str()
+                .ok_or(VaultError::Decrypt)?,
+        )
+        .map_err(|_| VaultError::Decrypt)?;
+    let protected = wire.strip_prefix(b"DPAPI").ok_or(VaultError::Decrypt)?;
+    let raw_key = dpapi::unprotect(protected, &[]).map_err(|_| VaultError::Decrypt)?;
+    let owned = Zeroizing::new(raw_key.as_ref().to_vec());
+    if let Some((len, mtime_nanos)) = stamp {
+        if let Ok(mut guard) = safe_storage_key_cache().lock() {
+            if guard.len() >= SAFE_STORAGE_CACHE_MAX_ENTRIES && !guard.contains_key(&state_path) {
+                guard.clear();
+            }
+            guard.insert(
+                state_path,
+                CachedSafeStorageKey {
+                    len,
+                    mtime_nanos,
+                    raw_key: owned.clone(),
+                },
+            );
+        }
+    }
+    Ok((owned, false))
+}
+
+fn decrypt_v10_with_key(v10: &[u8], raw_key: &[u8]) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, raw_key).map_err(|_| VaultError::Decrypt)?,
+    );
+    let (nonce, encrypted) = v10.split_at_checked(12).ok_or(VaultError::Decrypt)?;
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| VaultError::Decrypt)?;
+    let mut encrypted = Zeroizing::new(encrypted.to_vec());
+    let plain_len = key
+        .open_in_place(nonce, Aad::empty(), encrypted.as_mut_slice())
+        .map_err(|_| VaultError::Decrypt)?
+        .len();
+    encrypted.truncate(plain_len);
+    Ok(encrypted)
+}
+
 /// Decrypts a Chromium/Electron `safeStorage` payload (`v10` + nonce + AES-256-GCM
 /// using `<profile>/Local State`, or raw DPAPI) without persisting plaintext.
 pub(crate) fn decrypt_electron_safe_storage(
@@ -319,31 +417,16 @@ pub(crate) fn decrypt_electron_safe_storage(
     bytes: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     if let Some(v10) = bytes.strip_prefix(b"v10") {
-        let state = read_bounded(&profile.join("Local State"), 1024 * 1024)
-            .map_err(|_| VaultError::Read)?
-            .ok_or(VaultError::Decrypt)?;
-        let state: Value = serde_json::from_slice(&state).map_err(|_| VaultError::Record)?;
-        let wire = STANDARD
-            .decode(
-                state["os_crypt"]["encrypted_key"]
-                    .as_str()
-                    .ok_or(VaultError::Decrypt)?,
-            )
-            .map_err(|_| VaultError::Decrypt)?;
-        let protected = wire.strip_prefix(b"DPAPI").ok_or(VaultError::Decrypt)?;
-        let raw_key = dpapi::unprotect(protected, &[]).map_err(|_| VaultError::Decrypt)?;
-        let key = LessSafeKey::new(
-            UnboundKey::new(&AES_256_GCM, raw_key.as_ref()).map_err(|_| VaultError::Decrypt)?,
-        );
-        let (nonce, encrypted) = v10.split_at_checked(12).ok_or(VaultError::Decrypt)?;
-        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| VaultError::Decrypt)?;
-        let mut encrypted = Zeroizing::new(encrypted.to_vec());
-        let plain_len = key
-            .open_in_place(nonce, Aad::empty(), encrypted.as_mut_slice())
-            .map_err(|_| VaultError::Decrypt)?
-            .len();
-        encrypted.truncate(plain_len);
-        Ok(encrypted)
+        let (raw_key, from_cache) = load_electron_aes_key(profile, false)?;
+        match decrypt_v10_with_key(v10, raw_key.as_ref()) {
+            Ok(plain) => Ok(plain),
+            Err(_) if from_cache => {
+                evict_electron_aes_key(profile);
+                let (fresh_key, _) = load_electron_aes_key(profile, true)?;
+                decrypt_v10_with_key(v10, fresh_key.as_ref())
+            }
+            Err(err) => Err(err),
+        }
     } else {
         let plain = dpapi::unprotect(bytes, &[]).map_err(|_| VaultError::Decrypt)?;
         Ok(Zeroizing::new(plain.as_ref().to_vec()))
@@ -367,4 +450,75 @@ pub fn import_legacy(
     };
     let plain = decrypt_electron_safe_storage(profile, &bytes)?;
     decode(id, adapter, plain.as_slice()).map(Some)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn electron_safe_storage_key_cache_evicts_and_retries_on_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let real_key = [0x42u8; 32];
+        let stale_key = [0x99u8; 32];
+
+        // Write DPAPI-wrapped real_key into Local State.
+        let mut wire = b"DPAPI".to_vec();
+        wire.extend_from_slice(&dpapi::protect(&real_key, &[]).unwrap());
+        let state_path = profile.join("Local State");
+        std::fs::write(
+            &state_path,
+            serde_json::to_vec(&json!({
+                "os_crypt": { "encrypted_key": STANDARD.encode(&wire) }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Encrypt a v10 AES-256-GCM payload with real_key.
+        let nonce_bytes = [0x11u8; 12];
+        let aes_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &real_key).unwrap());
+        let mut ciphertext = b"secret-token-value".to_vec();
+        aes_key
+            .seal_in_place_append_tag(
+                Nonce::try_assume_unique_for_key(&nonce_bytes).unwrap(),
+                Aad::empty(),
+                &mut ciphertext,
+            )
+            .unwrap();
+        let mut payload = b"v10".to_vec();
+        payload.extend_from_slice(&nonce_bytes);
+        payload.extend_from_slice(&ciphertext);
+
+        // Poison the cache for this profile with a stale key matching Local State's (len, mtime).
+        let meta = std::fs::symlink_metadata(&state_path).unwrap();
+        let mtime_nanos = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        {
+            let mut guard = safe_storage_key_cache().lock().unwrap();
+            guard.insert(
+                state_path.clone(),
+                CachedSafeStorageKey {
+                    len: meta.len(),
+                    mtime_nanos,
+                    raw_key: Zeroizing::new(stale_key.to_vec()),
+                },
+            );
+        }
+
+        // First call hits poisoned cache, fails AES-GCM, evicts, reloads Local State, and succeeds!
+        let decrypted = decrypt_electron_safe_storage(profile, &payload).unwrap();
+        assert_eq!(decrypted.as_slice(), b"secret-token-value");
+
+        // Second call hits refreshed cache cleanly.
+        let (cached_key, from_cache) = load_electron_aes_key(profile, false).unwrap();
+        assert!(from_cache);
+        assert_eq!(cached_key.as_slice(), &real_key);
+    }
 }

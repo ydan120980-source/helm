@@ -47,6 +47,14 @@ pub fn emit_quota_events(app: &AppHandle) {
     sync_dock_bar(app);
 }
 
+/// Broadcasts a single-account quota delta so the UI updates one card in place without full reload IPCs.
+#[cfg(windows)]
+pub fn emit_quota_delta(app: &AppHandle, delta: Value) {
+    let _ = app.emit_to(MAIN_WINDOW, "quota:providerUpdate", delta);
+    let _ = app.emit_to(TRAY_CARD_WINDOW, "tray:update", ());
+    sync_dock_bar(app);
+}
+
 /// Immutable startup flags shared across host modules without coupling to `reader::Reader`.
 pub struct AppRuntime {
     pub probe: bool,

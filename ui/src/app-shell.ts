@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { appShell, ownNavigation, showShellView, views } from "./app-store";
 import type { ViewName } from "./data/types";
 import { attachSidebarResize } from "./sidebar-resize";
-import { flushShellDeferred, glideShellTransition, measureShellMain } from "./kit/shell-transition";
+import { cancelShellTransition, flushShellDeferred, glideShellTransition, measureShellMain } from "./kit/shell-transition";
 import { subscribeAgeTick } from "./data/age-tick";
 
 // Current shared presentation policy. Source, account and credential capabilities
@@ -72,23 +72,35 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     const top = pendingTop.current;
     // A top-to-top switch has no scroll to restore. Reading scrollY again
     // after the new page mounts would synchronously lay out that page.
+    // On page navigation, jump synchronously in layout so the newly visible view
+    // never renders a single frame at the departed scroll offset or springs back.
     if (top !== 0 || departedTop.current !== 0) {
-      if (view === "stats") restoreFrame.current = requestAnimationFrame(() => { if (appShell.get().view === view) presentation.uiDetail?.scrollTo(top); });
-      else presentation.uiDetail?.scrollTo(top);
+      presentation.uiDetail?.cancelScroll();
+      const targetTop = top <= 0 ? 0 : Math.max(0, Math.min(document.documentElement.scrollHeight - innerHeight, top));
+      window.scrollTo({ top: targetTop, behavior: "instant" });
+      if (top > 0 && Math.abs(window.scrollY - top) > 2) {
+        restoreFrame.current = requestAnimationFrame(() => {
+          if (appShell.get().view === view) {
+            const clamped = Math.max(0, Math.min(document.documentElement.scrollHeight - innerHeight, top));
+            window.scrollTo({ top: clamped, behavior: "instant" });
+          }
+        });
+      }
     }
     presentation.uiMotion?.indicators();
     return () => cancelAnimationFrame(restoreFrame.current);
   }, [ready, view]);
-  const prevGeometryRef = useRef<{ collapsed: boolean; dock: boolean; projects: boolean } | null>(null);
+  const prevGeometryRef = useRef<{ view: ViewName; collapsed: boolean; dock: boolean; projects: boolean } | null>(null);
   useLayoutEffect(() => {
     const isProjects = view === "projects";
     const prev = prevGeometryRef.current;
-    const geometryChanged = prev !== null && (
+    const viewChanged = prev !== null && prev.view !== view;
+    const geometryChanged = prev !== null && !viewChanged && (
       prev.collapsed !== collapsed || prev.dock !== dock || prev.projects !== isProjects
     );
-    const sidebarChanged = prev !== null && prev.collapsed !== collapsed;
+    const sidebarChanged = !viewChanged && prev !== null && prev.collapsed !== collapsed;
     const beforeRect = geometryChanged && integrated ? measureShellMain() : null;
-    prevGeometryRef.current = { collapsed, dock, projects: isProjects };
+    prevGeometryRef.current = { view, collapsed, dock, projects: isProjects };
 
     document.body.classList.toggle("projects-workbench", isProjects);
     document.body.classList.toggle("integrated-titlebar", integrated);
@@ -99,7 +111,9 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     document.body.classList.toggle("dark", dark);
     presentation.uiDetail?.cancelScroll();
 
-    if (geometryChanged && beforeRect) {
+    if (viewChanged) {
+      cancelShellTransition();
+    } else if (geometryChanged && beforeRect) {
       glideShellTransition(beforeRect, sidebarChanged);
     }
     const frame = requestAnimationFrame(() => presentation.uiMotion?.indicators());

@@ -48,7 +48,7 @@ fn categorize_doc(rel_path: &str) -> &'static str {
         "changelog"
     } else if matches!(
         base.as_str(),
-        "AGENTS.MD" | "CLAUDE.MD" | "CONTRIBUTING.MD" | "SECURITY.MD"
+        "AGENTS.MD" | "CLAUDE.MD" | "GEMINI.MD" | "REVIEW.MD" | "CONTRIBUTING.MD" | "SECURITY.MD"
     ) {
         "guide"
     } else if ["PLAN", "ROADMAP", "TODO", "HANDOFF", "AUDIT", "RESULTS", "MIGRATION"]

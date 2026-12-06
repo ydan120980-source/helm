@@ -208,3 +208,55 @@ async fn codex_refresh_keeps_its_cached_quota_and_restores_backoff_after_restart
     assert_eq!(state["accounts"][0]["quota"], cached);
     Ok(())
 }
+
+#[tokio::test]
+async fn debounced_refresh_persists_on_close_and_delta_view_matches_contract(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let service = AccountService::open(root.path())?;
+    service
+        .connect(manual(true), |_| async { observation() })
+        .await?;
+    let id = service.provider_state(now_ms())?["accounts"][0]["id"]
+        .as_str()
+        .expect("account id")
+        .to_owned();
+
+    // Refresh updates in-memory immediately and schedules debounced disk flush.
+    let updated_obs = || {
+        let resources = from_provider(
+            "deepseek-api",
+            &json!({"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"77.5"}]}),
+            &json!(iso_from_ms(now_ms())),
+            AdapterOptions::default(),
+        )?;
+        Ok(ReadResult {
+            observation: Observation {
+                resources,
+                identity_context: None,
+            },
+            renewed: None,
+        })
+    };
+    service.refresh(&id, |_| async { updated_obs() }).await?;
+    let delta = service
+        .account_delta_view(&id, now_ms())?
+        .expect("delta view for provider");
+    assert_eq!(delta["delta"], json!(true));
+    assert_eq!(delta["kind"], json!("provider"));
+    assert_eq!(delta["account"]["id"], json!(id));
+    assert_eq!(
+        delta["account"]["quota"]["pools"][0]["balances"][0]["remaining"],
+        json!("77.5")
+    );
+
+    // close() flushes any pending debounced refresh before shutdown.
+    service.close().await?;
+    let reopened = AccountService::open(root.path())?;
+    assert_eq!(
+        reopened.provider_state(now_ms())?["accounts"][0]["quota"]["pools"][0]["balances"][0]
+            ["remaining"],
+        json!("77.5")
+    );
+    Ok(())
+}

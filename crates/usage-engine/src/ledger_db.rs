@@ -1524,20 +1524,41 @@ impl LedgerDb {
             return;
         };
         let compressed = zstd::bulk::compress(&encoded, 1).ok();
-        let _ = self.conn.execute("DELETE FROM snapshot_cache", []);
-        if let Some(blob) = compressed {
-            let _ = self.conn.execute(
-                "INSERT INTO snapshot_cache(cache_key, sequence, timezone, today, price_hash, snapshot_json)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![key, sequence, timezone, today, price_hash, blob],
-            );
-        } else if let Ok(text) = String::from_utf8(encoded) {
-            let _ = self.conn.execute(
-                "INSERT INTO snapshot_cache(cache_key, sequence, timezone, today, price_hash, snapshot_json)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![key, sequence, timezone, today, price_hash, text],
-            );
+        if self.conn.execute_batch("BEGIN IMMEDIATE;").is_err() {
+            return;
         }
+        let write_ok = self.conn.execute("DELETE FROM snapshot_cache", []).is_ok()
+            && if let Some(blob) = compressed {
+                self.conn
+                    .execute(
+                        "INSERT INTO snapshot_cache(cache_key, sequence, timezone, today, price_hash, snapshot_json)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![key, sequence, timezone, today, price_hash, blob],
+                    )
+                    .is_ok()
+            } else if let Ok(text) = String::from_utf8(encoded) {
+                self.conn
+                    .execute(
+                        "INSERT INTO snapshot_cache(cache_key, sequence, timezone, today, price_hash, snapshot_json)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![key, sequence, timezone, today, price_hash, text],
+                    )
+                    .is_ok()
+            } else {
+                false
+            };
+        let _ = self
+            .conn
+            .execute_batch(if write_ok { "COMMIT;" } else { "ROLLBACK;" });
+    }
+
+    pub fn has_any_shared_key(&self) -> bool {
+        self.conn
+            .prepare_cached("SELECT 1 FROM records WHERE shared_key IS NOT NULL LIMIT 1")
+            .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)).optional())
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     pub fn clear_snapshot_cache(&self) {
@@ -1582,15 +1603,18 @@ impl LedgerDb {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT session_key,
-                        (SELECT r2.agent FROM records r2
-                         WHERE r2.is_duplicate = 0 AND r2.session_key = r.session_key
-                         ORDER BY r2.seq_order ASC LIMIT 1) AS first_agent,
-                        MAX(timestamp)
-                 FROM records r
-                 WHERE is_duplicate = 0 AND session_key IS NOT NULL AND session_key != ''
-                 GROUP BY session_key
-                 ORDER BY MIN(seq_order) ASC",
+                "WITH spans AS (
+                     SELECT session_key,
+                            MIN(seq_order) AS min_seq,
+                            MAX(timestamp) AS max_ts
+                     FROM records
+                     WHERE is_duplicate = 0 AND session_key IS NOT NULL AND session_key != ''
+                     GROUP BY session_key
+                 )
+                 SELECT s.session_key, r.agent, s.max_ts
+                 FROM spans s
+                 JOIN records r ON r.seq_order = s.min_seq AND r.is_duplicate = 0 AND r.session_key = s.session_key
+                 ORDER BY s.min_seq ASC",
             )
             .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         let rows = stmt
@@ -2471,16 +2495,19 @@ impl LedgerDb {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT session_key,
-                        (SELECT r2.agent FROM records r2
-                         WHERE r2.is_duplicate = 0 AND r2.session_key = r.session_key
-                         ORDER BY r2.seq_order ASC LIMIT 1) AS first_agent,
-                        MIN(timestamp),
-                        MAX(timestamp)
-                 FROM records r
-                 WHERE is_duplicate = 0 AND session_key IS NOT NULL AND session_key != ''
-                 GROUP BY session_key
-                 ORDER BY MIN(seq_order) ASC",
+                "WITH spans AS (
+                     SELECT session_key,
+                            MIN(seq_order) AS min_seq,
+                            MIN(timestamp) AS min_ts,
+                            MAX(timestamp) AS max_ts
+                     FROM records
+                     WHERE is_duplicate = 0 AND session_key IS NOT NULL AND session_key != ''
+                     GROUP BY session_key
+                 )
+                 SELECT s.session_key, r.agent, s.min_ts, s.max_ts
+                 FROM spans s
+                 JOIN records r ON r.seq_order = s.min_seq AND r.is_duplicate = 0 AND r.session_key = s.session_key
+                 ORDER BY s.min_seq ASC",
             )
             .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         let rows = stmt
