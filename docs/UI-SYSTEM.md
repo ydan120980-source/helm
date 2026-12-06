@@ -38,9 +38,9 @@ ui/src/pages/                             ← Composition-only pages (zero raw l
 ## 3. Surfaces, Elevation & Control Surface Standard
 
 - **Three-Tier Neutral Canvas**:
-  1. Window chrome (`--bg` / `--sidebar`): `#ececee` (light) / `#111112` (dark).
-  2. Inset rounded page panel (`--panel`, 16px superellipse): `#f5f5f7` (light) / `#18181a` (dark).
-  3. Lifted cards (`--card`, `bg-card shadow-card`): `#ffffff` (light) / `#232326` (dark). Never nest a card inside a card; use flat `--soft` / `bg-surface-2 rounded-xl` sub-tiles.
+  1. Window chrome (`--bg` / `--sidebar`): `#ececee` (light) / `#08080a` (obsidian dark).
+  2. Inset rounded page panel (`--panel`, 16px superellipse): `#f5f5f7` (light) / `#0e0e11` (obsidian dark).
+  3. Lifted cards (`--card`, `bg-card shadow-card`): `#ffffff` (light) / `#141418` (obsidian dark). Never nest a card inside a card; non-overview analytical pages use borderless `Card surface="plain"` sections directly on `--panel` separated by spacing and feathered hairlines.
 - **Borderless Smooth Surfaces**:
   - Main inset page panels (`.panel-frame`) and mini-window panels (`.mini-panel`) separate from `--bg` purely by tonal contrast (`--panel-edge: transparent;`, zero boxy 1px perimeter borders).
   - Cards lift via diffused borderless `--card-edge` shadows rather than harsh 1px wireframes.
@@ -80,7 +80,7 @@ Pages import exclusively from `@ui/kit` (`ui/src/kit/index.ts`):
 
 - **Controls (`controls.tsx`, `extended-controls.tsx`)**: `Button`, `IconButton`, `Segmented`, `SubTabs`, `Select` (supports `error`), `Combobox`, `Menu`, `Switch`, `CheckboxGroup`, `RadioGroup`, `Slider`, `TextField`, `SearchField`, `TextArea`, `Form`, `FileButton`, `AgentFilter`, `CopyButton`, `StatusDot`, `CheckMark`, `CarouselDots`.
 - **Surfaces & Data (`surfaces.tsx`, `data-display.tsx`, `composed-surfaces.tsx`, `fold-list.tsx`)**: `Card`, `Sheet`, `Disclosure`, `Badge`, `Banner`, `DataTable` (`Column.align?: "left" | "right"` aligns both header and tabular cells), `ListRow`, `ResultRow`, `OutlineNav`, `SettingRow`, `PageHeader`, `SectionHeader`, `Value`, `Figure`, `ValueButton`, `AgentMark`, `Avatar`, `Meter`, `EmptyState`, `CodeBlock`, `ScrollArea`, `Toast`, `toast`, `FoldList`, `OpenRow`, `SidePanel`, `SlideOver`, `ResizableBox`, `PaneGroup`, `ActionBar`, `CompareGrid`, `CompareRow`.
-- **Charts & Widgets (`charts/*`, `widgets.tsx`, `mini-shell.tsx`)**: `RingChart`, `BarChart`, `LineChart`, `StackBar`, `StepChart`, `Timeline`, `Heatmap`, `ChartLegend`, `WidgetCard`, `WidgetLine`, `WidgetColumns`, `WidgetMonthLine`, `WidgetShares`, `WidgetHeat`, `WidgetLanes`, `WidgetSpans`, `WidgetGraph`, `MiniFrame`, `MiniPanel`, `MiniSurface`, `MiniTabPanel`, `MiniKpiGrid`, `MiniTrendColumns`, `MiniShareLegend`, `MiniWarnStrip`, `MiniEyeToggle`.
+- **Charts & Widgets (`charts/*`, `widgets.tsx`, `mini-shell.tsx`)**: `RingChart`, `BarChart`, `LineChart`, `StackBar`, `StepChart`, `Timeline`, `Heatmap`, `ChartLegend`, `WidgetCard`, `WidgetLine`, `WidgetColumns`, `WidgetMonthLine`, `WidgetShares`, `WidgetHeat`, `WidgetLanes`, `WidgetSpans`, `WidgetGraph`, `MiniFrame`, `MiniTabPanel`, `MiniAgentPillBar`, `MiniQuotaBar`, `MiniCostBars`, `MiniActivityHeatmap`, `MiniInteractiveRow`, `MiniFigure`, `MiniEyeToggle`.
 
 ## 6. Automated Guards & Verification
 

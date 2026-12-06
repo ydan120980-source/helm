@@ -88,7 +88,7 @@ test('Tokens and typography enforce Apple optical tracking, dark segmented track
   assert.ok(tokens.includes('--ff-track-edge: none;'), 'segmented track must stay borderless without double-outline clutter');
   assert.ok(tokens.includes('--panel-edge: transparent;'), 'main and mini panels must stay borderless without boxy perimeter lines');
   assert.ok(tokens.includes('--badge-warn-bg:') && tokens.includes('--badge-warn-text:'), 'warning badges must define crisp light/dark borderless tokens');
-  assert.ok(/:root:has\(body\.dark\)[^}]*--bg:\s*#111112;/.test(tokens), 'dark root html must inherit dark --bg to prevent white resize flash');
+  assert.ok(/:root:has\(body\.dark\)[^}]*--bg:\s*#08080a;/.test(tokens), 'dark root html must inherit obsidian dark --bg to prevent white resize flash');
   assert.ok(tokens.includes('--cost-muted: var(--muted);'), 'cost-muted must be defined on body/body.dark');
   assert.ok(tokens.includes('--switch-off-disabled:'), 'disabled switch track must have an explicit contrast token');
 });
@@ -142,17 +142,65 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   assert.ok(miniEntry.includes('--track: var(--ff-track);') && miniEntry.includes('--thumb: var(--ff-thumb);'), 'mini-entry.css must map unified segmented track/thumb tokens');
   assert.ok(miniEntry.includes('--text-display--letter-spacing: var(--tracking-display)'), 'mini-entry.css must map optical tracking tokens');
   assert.ok(miniEntry.includes('[role="dialog"]') && miniEntry.includes('--track: var(--ff-track);'), 'mini-entry.css must rebind dialog segmented tokens');
+  assert.ok(!miniEntry.includes('./widgets.css'), 'mini-entry.css must not import removed widgets.css');
 
   const miniCss = read('ui/src/theme/mini.css');
   assert.ok(miniCss.includes('font-weight: 440') && miniCss.includes('-webkit-font-smoothing: auto'), 'mini.css must use crisp Windows ClearType base typography');
   assert.ok(!miniCss.includes('optimizeLegibility'), 'mini.css must not force text-rendering: optimizeLegibility');
   assert.ok(!miniCss.includes('.mini-status-pill'), 'mini.css must not retain removed .mini-status-pill badge');
   assert.ok(!miniCss.includes('border: 1px solid var(--panel-edge)'), '.mini-panel must remain borderless');
+  assert.ok(!/\.mini-frame\s+\[role="tablist"\]/.test(miniCss), 'mini.css must scope [role="tablist"] to segmented wrappers so .mini-agent-bar never gets grey track padding');
+  assert.ok(miniCss.includes('aspect-ratio: 1 / 1;'), 'mini.css heatmap cells must enforce true 1:1 square aspect ratio');
   assert.ok(miniCss.includes('--mini-seg-track: var(--ff-track);') && miniCss.includes('--mini-seg-thumb: var(--ff-thumb);'), 'mini.css segmented controls must consume unified --ff-track/--ff-thumb tokens');
   assert.ok(miniCss.includes('body[data-motion="off"] *'), 'mini.css must disable all transitions under body[data-motion="off"]');
+  assert.ok(miniCss.includes('.mini-scroll {\n  scrollbar-width: none;'), 'mini.css .mini-scroll must hide native Windows arrow scrollbars');
+  assert.ok(miniCss.includes('background: var(--category-input);') && !miniCss.includes('var(--input)'), 'mini.css composition bar must use --category-input (never shadowed form border --input)');
+  assert.ok(!miniCss.includes('will-change: transform;'), 'mini.css must not keep idle will-change: transform layers on static chart bars');
+  const fluidCss = read('ui/src/theme/fluid-helpers.css');
+  assert.ok(!/\.kit-bar-active\s*\{[^}]*transition:/.test(fluidCss), '.kit-bar-active must not override .kit-column-bar transition shorthand');
+  const miniCacheRs = read('src-tauri/src/mini_cache.rs');
+  assert.ok(miniCacheRs.includes('"records": b.records'), 'mini_cache.rs daily projection must emit records count for 7d/30d mini stats');
+  const readerRsBg = read('src-tauri/src/reader.rs');
+  const windowShellRs = read('src-tauri/src/window_shell.rs');
+  assert.ok(readerRsBg.includes('.background_color(crate::tray_card::theme_background('), 'reader.rs must set obsidian/light native background_color on main window creation');
+  assert.ok(windowShellRs.includes('set_background_color(Some(crate::tray_card::theme_background('), 'window_shell.rs must sync native background_color on theme switch');
+  const reqLogs = read('ui/src/pages/stats/request-logs.tsx');
+  assert.ok(reqLogs.includes('min-w-0 items-center justify-end gap-1 overflow-hidden'), 'request-logs cost cell must clip safely within its column without colliding with speed column');
+  assert.ok(read('ui/src/theme/shell.css').includes('minmax(136px, 1.15fr)'), 'request-logs-grid must reserve >=136px for cost range + session link column');
+
+  const miniShell = read('ui/src/kit/mini-shell.tsx');
+  assert.ok(!miniShell.includes('offset.jump('), 'MiniOdometerDigit must never jump on cleanup (preserve Apple interruptible spring physics)');
+  assert.ok(miniShell.includes('if (isPinnedActive)') && miniShell.includes('left: 0'), 'MiniAgentPillBar must reset horizontal scroll cleanly when returning to pinned overview/stats tabs');
+  assert.ok(miniShell.includes('export function MiniCompositionBar') && miniShell.includes('export function MiniStackedBars'), 'mini-shell.tsx must export MiniCompositionBar and MiniStackedBars for mini stats tab');
+  const miniMain = read('ui/src/mini-main.tsx');
+  assert.ok(miniMain.includes('agentusage.motion.v1'), 'mini-main.tsx must sync Helm in-app motion preference into mini window');
 
   const surfaces = read('ui/src/kit/surfaces.tsx');
   assert.ok(surfaces.includes('column.align === "right" ? "text-right tabular-nums" : ""'), 'DataTable must align both header and body cells for right-aligned columns');
+  assert.ok(surfaces.includes('surface?: "card" | "plain"') && surfaces.includes('ff-plain-divider'), 'Card must support plain surface for Usage Hero while preserving default card surface');
+  const usageOverview = read('ui/src/pages/usage/overview.tsx');
+  assert.ok(usageOverview.includes('data-usage-hero-cache-hit') && usageOverview.includes('<Card surface="plain">') && usageOverview.includes('<section data-usage-today>\n      <Card>'), 'Usage Hero must be borderless with inline cacheHit + cost CTA while Today preserves its Card');
+  for (const guardedPage of [
+    'ui/src/pages/quota/details.tsx',
+    'ui/src/pages/usage/activity.tsx',
+    'ui/src/pages/usage/trend.tsx',
+    'ui/src/pages/cost/hero.tsx',
+    'ui/src/pages/cost/table.tsx',
+    'ui/src/pages/stats/request-logs.tsx',
+    'ui/src/pages/sessions/index.tsx',
+    'ui/src/pages/sources/index.tsx',
+    'ui/src/pages/settings/general.tsx',
+  ]) {
+    assert.ok(!read(guardedPage).includes('surface="plain"'), `${guardedPage} must preserve its original Card layout`);
+  }
+  const usageActivity = read('ui/src/pages/usage/activity.tsx');
+  assert.ok(usageActivity.includes('<h2 className="text-title font-semibold text-foreground">{"Token 活动"}</h2>') && !usageActivity.includes('{"每天"}'), 'Token 活动 must use unified single-row header without redundant 每天 subtitle');
+  const heatmapTsx = read('ui/src/kit/charts/heatmap.tsx');
+  assert.ok(heatmapTsx.includes('data-heat-edge-fade') && heatmapTsx.includes('stopOpacity="0.16"'), 'Calendar Heatmap must feather left edge cleanly via SVG mask');
+  const barChartTsx = read('ui/src/kit/charts/bar-chart.tsx');
+  assert.ok(barChartTsx.includes('isRefinedDaily') && !barChartTsx.includes('data-day-today') && barChartTsx.includes('data-mark={item.mark}'), 'Usage 30-day strip and 7-day summary bars must share refined rounded-top dailyBarPath with luminance ramp and zero clunky double-outline today box');
+  const shellCssCheck = read('ui/src/theme/shell.css');
+  assert.ok(shellCssCheck.includes('.ff-plain-divider-bottom::after') && shellCssCheck.includes('linear-gradient(90deg, transparent'), 'Usage Hero bottom divider must use feathered gradient, never crude solid lines');
   const controls = read('ui/src/kit/controls.tsx');
   assert.ok(controls.includes('error?: string') && controls.includes('error={error}'), 'Kit Select must forward error state to SelectTrigger');
 
@@ -168,8 +216,13 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   assert.ok(!trayCard.includes('non_client_frame') && !trayCard.includes('outer_rect_for_inner'), 'tray_card.rs must stay unified fixed-size without non-client outer_rect compensation');
   const miniIndex = read('ui/src/pages/mini/index.tsx');
   assert.ok(!miniIndex.includes('WidgetsDrawer') && !miniIndex.includes('MiniDrawerPanel'), 'mini window must stay single-column fixed size without removed widgets drawer');
+  assert.ok(miniIndex.includes('MiniAgentPillBar') && miniIndex.includes('AgentCockpit'), 'mini window must render Scheme A1 Agent pill switcher and single-agent cockpit');
   const miniQuota = read('ui/src/pages/mini/quota-tab.tsx');
   assert.ok(miniQuota.includes('CreditBalanceRowView'), 'mini quota-tab must render credit/balance agents cleanly without progress bars');
+  const miniCockpit = read('ui/src/pages/mini/agent-cockpit.tsx');
+  assert.ok(miniCockpit.includes('MiniQuotaBar') && miniCockpit.includes('MiniCostBars') && miniCockpit.includes('MiniActivityHeatmap'), 'single-agent cockpit must delegate all motion bars and heatmap to @ui/kit');
+  const miniCss = read('ui/src/theme/mini.css');
+  assert.ok(miniCss.includes('mask-image: linear-gradient(90deg') && miniCss.includes('--mini-quota-ok'), 'mini.css must enforce left-feathered activity heatmap and restrained quota color tokens');
   const shellCss = read('ui/src/theme/shell.css');
   const shellExtras = read('ui/src/shell-extras.tsx');
   assert.ok(!shellCss.includes('.right-rail-popover'), 'abrupt right-rail focus popover must stay removed');

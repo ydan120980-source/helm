@@ -52,7 +52,7 @@ export function SourceCard({ id, active = true, section, issues, spark, today, p
         <span className="min-w-0 text-body font-semibold text-foreground" data-source-today>{today}</span>
         <MiniBars values={spark} aria-label={meta.name + " 近 14 天每天的 Token"} />
       </div>
-      <p className="break-words text-caption text-muted-foreground" data-source-reading title={meta.hint}><span>{line}</span><QuotaLine agent={id} active={active} prefix={line ? " · " : ""} /></p>
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 break-words text-caption text-muted-foreground" data-source-reading title={meta.hint}><span>{line}</span><QuotaLine agent={id} active={active} /></p>
     </div>
     {issues.map(item => <Issue key={item.key} row={item} active={active} lookOpen={pathsOpen} onLook={togglePaths} />)}
     <div className="flex flex-wrap items-center gap-2">

@@ -1,7 +1,7 @@
-/* Helm Mini-Window stylesheet — 1:1 Original Scheme 2 (helm-mini-v4-dualspace)
-   Authentic Helm window chrome (--bg) framing floating rounded inset panels (--panel, Layer 1)
-   holding crisp concentric cards (--card, Layer 2), with zero 3rd-layer card nesting.
-   Zero raw hex literals, zero !important: every value derives from design/desktop-reference/tokens.css. */
+/* Helm Mini-Window stylesheet — Scheme A1 Minimal Monochrome Cockpit (520 x 560 fixed)
+   Solid matte Apple surfaces (--bg / --card), zero hard borders, zero vertical hairline dividers,
+   restrained quota colors (sage healthy, muted amber ONLY < 20%), and left-feathered square heatmap.
+   Zero raw hex literals, zero !important: every value derives strictly from tokens.css. */
 
 html.mini-doc,
 body.mini-doc {
@@ -42,6 +42,11 @@ body.mini-doc.dark {
   --mini-seg-track: var(--ff-track);
   --mini-seg-thumb: var(--ff-thumb);
   --mini-seg-thumb-shadow: var(--ff-thumb-shadow);
+  /* Restrained Apple quota tones — calm sage-emerald for primary, muted warm amber ONLY < 20%. */
+  --mini-quota-ok: color-mix(in srgb, var(--palette-green) 88%, var(--good-text));
+  --mini-quota-warn: color-mix(in srgb, var(--warn) 78%, var(--warn-text));
+  --mini-quota-secondary: color-mix(in srgb, var(--foreground) 34%, transparent);
+  --mini-quota-neutral: color-mix(in srgb, var(--foreground) 58%, transparent);
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -51,21 +56,28 @@ body.mini-doc.dark {
   overflow: hidden;
 }
 
-/* Topbar directly on --bg window chrome (outer buttons flush with 8px panel grid). */
+body.dark .mini-frame {
+  --mini-quota-ok: color-mix(in srgb, var(--palette-green) 78%, var(--good-text));
+  --mini-quota-warn: var(--warn-text);
+  --mini-quota-secondary: color-mix(in srgb, var(--foreground) 32%, transparent);
+  --mini-quota-neutral: color-mix(in srgb, var(--foreground) 64%, transparent);
+}
+
+/* ── Header ──────────────────────────────────────────────────────────────── */
 .mini-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   height: 40px;
-  padding: 0 8px;
+  padding: 6px 16px 0;
   flex: none;
 }
 
 .mini-brand {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -73,399 +85,1587 @@ body.mini-doc.dark {
   font-size: 14.5px;
   line-height: 20px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.024em;
   color: var(--foreground);
+  flex: none;
+}
+
+.mini-header-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mini-header-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: none;
 }
 
 .mini-header button {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 8px;
   corner-shape: var(--corner);
+  background: var(--fill);
   color: var(--muted-foreground);
 }
 
 .mini-header button:hover {
+  background: var(--fill-strong);
   color: var(--foreground);
 }
 
-/* Header icon toggle active state (drawer open / window pinned). */
 .mini-header .mini-tool-active,
 .mini-tool-active {
   background: var(--fill-strong);
   color: var(--foreground);
 }
 
-/* Unified fixed-size single-column body with 8px outer chrome inset. */
+/* ── Top Agent Pill Switcher (Fixed 总览 + Wheel-Scrollable Agents) ──────── */
+.mini-agent-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px 8px;
+  flex: none;
+  min-width: 0;
+}
+
+.mini-pill-pinned-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.mini-agent-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.mini-agent-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.mini-agent-scroll[data-fade-right="true"]:not([data-fade-left="true"]) {
+  -webkit-mask-image: linear-gradient(90deg, black 0%, black 76%, rgb(0 0 0 / 0.45) 89%, transparent 100%);
+  mask-image: linear-gradient(90deg, black 0%, black 76%, rgb(0 0 0 / 0.45) 89%, transparent 100%);
+}
+
+.mini-agent-scroll[data-fade-left="true"]:not([data-fade-right="true"]) {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.45) 11%, black 22%, black 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.45) 11%, black 22%, black 100%);
+}
+
+.mini-agent-scroll[data-fade-left="true"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.45) 11%, black 22%, black 76%, rgb(0 0 0 / 0.45) 89%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.45) 11%, black 22%, black 76%, rgb(0 0 0 / 0.45) 89%, transparent 100%);
+}
+
+.mini-agent-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 0;
+}
+
+.mini-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--muted-foreground);
+  font-family: var(--ui-font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  outline: none;
+  transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.mini-pill:hover {
+  color: var(--foreground);
+}
+
+.mini-pill:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--focus-ring);
+}
+
+.mini-pill[data-active="true"] {
+  color: var(--foreground);
+  font-weight: 600;
+  background: transparent;
+}
+
+.mini-pill-overview {
+  padding: 0 11px;
+}
+
+.mini-pill-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--card);
+  box-shadow: var(--card-edge);
+  z-index: 0;
+}
+
+.mini-pill-content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+}
+
+.mini-pill-warn-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--mini-quota-warn);
+  flex: none;
+}
+
+/* ── Main Scrollable Body (Borderless Matte Surface) ─────────────────────── */
 .mini-body {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  padding: 0 8px;
   min-height: 0;
-  overflow: hidden;
-}
-
-.mini-right-col {
-  width: 100%;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* Layer 1: Borderless Apple tonal inset panel on --bg chrome (16px concentric superellipse, zero boxy perimeter line). */
-.mini-panel {
-  background: var(--panel);
-  border-radius: var(--panel-radius);
-  corner-shape: var(--corner);
-  border: 0;
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.mini-panel-main {
-  flex: 1 1 auto;
-  padding: 10px 10px 14px;
-  gap: 10px;
+  padding: 4px 16px 8px;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
-.mini-panel-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 2px;
-}
-
-.mini-panel-meta {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-
-.mini-group-title {
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-  color: var(--foreground);
-}
-
-.mini-inline-tag {
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 6px;
-  corner-shape: var(--corner);
-  background: var(--fill);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
 .mini-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--hairline) transparent;
+  scrollbar-width: none;
 }
 
 .mini-scroll::-webkit-scrollbar {
-  width: 5px;
+  display: none;
 }
 
-.mini-scroll::-webkit-scrollbar-track {
-  background: transparent;
+/* ── Unified Kit Segmented Styling inside Mini Window (Strictly Scoped) ──── */
+.mini-seg-pill {
+  flex: none;
 }
 
-.mini-scroll::-webkit-scrollbar-thumb {
-  background: var(--hairline);
-  border-radius: var(--radius-pill);
-}
-
-/* Segmented Controls — 1:1 rounded-rect track & soft-lifted thumb (no heavy pill ring). */
-.mini-seg-full {
-  width: 100%;
-}
-
-.mini-seg-full > div,
-.mini-seg-full [role="tablist"] {
-  width: 100%;
-  display: flex;
-}
-
-.mini-seg-full [role="tab"] {
-  flex: 1 1 0%;
-  justify-content: center;
-}
-
-.mini-frame [role="tablist"] {
+.mini-frame .mini-seg-pill [role="tablist"],
+.mini-frame .mini-seg-acct [role="tablist"] {
   background: var(--mini-seg-track);
-  border-radius: 10px;
+  border-radius: 9px;
   corner-shape: var(--corner);
   padding: 2px;
   box-shadow: var(--ff-track-edge);
 }
 
-.mini-frame .mini-seg-primary [role="tablist"] {
-  height: 30px;
+.mini-frame .mini-seg-pill [role="tablist"] > div:first-child,
+.mini-frame .mini-seg-acct [role="tablist"] > div:first-child {
+  background: var(--mini-seg-thumb);
+  box-shadow: var(--mini-seg-thumb-shadow);
+  border-radius: 7px;
+  corner-shape: var(--corner);
 }
 
-.mini-frame .mini-seg-primary [role="tab"] {
-  height: 26px;
-  font-size: 12px;
-}
-
-.mini-frame .mini-seg-inline [role="tablist"] {
-  height: 26px;
-  border-radius: 8px;
+.mini-frame .mini-seg-pill [role="tablist"] {
+  height: 24px;
+  border-radius: var(--radius-pill);
   padding: 2px;
 }
 
-.mini-frame .mini-seg-inline [role="tab"] {
-  height: 22px;
-  padding-inline: 8px;
+.mini-frame .mini-seg-pill [role="tablist"] > div:first-child {
+  border-radius: var(--radius-pill);
+}
+
+.mini-frame .mini-seg-pill [role="tab"] {
+  height: 20px;
+  padding-inline: 9px;
   font-size: 11px;
+  font-weight: 500;
 }
 
-/* Active spring indicator inside Fluid TabsList */
-.mini-frame [role="tablist"] > div:first-child {
-  background: var(--mini-seg-thumb);
-  box-shadow: var(--mini-seg-thumb-shadow);
-  border-radius: 8px;
-  corner-shape: var(--corner);
-}
-
-.mini-frame .mini-seg-inline [role="tablist"] > div:first-child {
-  border-radius: 6px;
-}
-
-/* Layer 2: elevated card sitting directly inside Layer 1 --panel (strictly 2 card layers). */
-.mini-surface {
-  background: var(--card);
-  border-radius: 12px;
-  corner-shape: var(--corner);
-  box-shadow: var(--card-edge);
-  padding: 12px 13px;
+.mini-frame .mini-seg-acct [role="tablist"] {
+  width: 100%;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.mini-frame .mini-seg-acct [role="tab"] {
+  flex: 1 1 0%;
+  min-width: 0;
+  justify-content: center;
+  height: 22px;
+  padding-inline: 6px;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Restrained GPU-Composited Quota Progress Bars ───────────────────────── */
+.mini-qbar-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
   overflow: hidden;
 }
 
-/* 5px outer card pad + 8px Disclosure trigger/content pad = exact 13px text alignment with symmetric 8px hover cushion. */
-.mini-surface-compact {
-  padding: 3px 5px;
-  border-radius: 12px;
-  gap: 4px;
+body.dark .mini-qbar-track {
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
 }
 
-.mini-surface-compact button[aria-expanded] {
-  font-size: 12px;
-  color: var(--muted-foreground);
-  padding-block: 5px;
-  padding-inline: 8px;
+.mini-qbar-track[data-size="slim"] {
+  height: 4.5px;
 }
 
-.mini-surface-compact [role="region"] > div {
-  padding-inline: 8px;
-  padding-bottom: 9px;
+.mini-qbar-track[data-hatched="true"] {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--foreground) 14%, transparent) 0 3px,
+    color-mix(in srgb, var(--foreground) 5%, transparent) 3px 6px
+  );
 }
 
-/* Sleek Apple-style continuous rounded-pill quota progress bar inside mini-window. */
-.mini-frame [data-widget-cells] {
-  height: 7px;
+.mini-qbar-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  transform-origin: left center;
 }
 
-/* Stats 2x2 Bento metric tiles (1:1 Original Scheme 2: flat --soft sub-blocks inside ONE Layer-2 card, no 3rd-layer shadow/border). */
-.mini-kpi-grid {
+.mini-qbar-fill[data-tone="ok"] {
+  background: var(--mini-quota-ok);
+}
+
+.mini-qbar-fill[data-tone="warn"] {
+  background: var(--mini-quota-warn);
+}
+
+.mini-qbar-fill[data-tone="secondary"] {
+  background: var(--mini-quota-secondary);
+}
+
+.mini-qbar-fill[data-tone="neutral"] {
+  background: var(--mini-quota-neutral);
+}
+
+/* ── Scheme A1 Single-Agent Cockpit ──────────────────────────────────────── */
+.mini-a1-cockpit {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 0;
+}
+
+.mini-a1-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.mini-a1-hero-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 11px;
+  min-width: 0;
+  padding: 2px 2px 0;
+}
+
+.mini-a1-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.mini-kpi-cell {
-  background: var(--soft);
-  border-radius: 10px;
-  corner-shape: var(--corner);
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+.mini-a1-agent-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  color: var(--foreground);
   min-width: 0;
 }
 
-.mini-kpi-label {
-  font-size: 11px;
-  line-height: 14px;
+.mini-a1-reset-note {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini-a1-quota-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mini-a1-quota-readout {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mini-a1-hero-num-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mini-a1-hero-num {
+  font-size: 27px;
+  line-height: 1.06;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.mini-a1-hero-num[data-low="true"] {
+  color: var(--mini-quota-warn);
+}
+
+.mini-a1-hero-unit {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.mini-a1-secondary-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.mini-a1-secondary-stat {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini-a1-secondary-val {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.mini-a1-secondary-val[data-low="true"] {
+  color: var(--mini-quota-warn);
+}
+
+.mini-a1-bars-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mini-a1-credit-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.mini-a1-credit-hero-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-a1-usage-only {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.mini-a1-usage-only-title {
+  font-size: 13px;
+  font-weight: 500;
   color: var(--muted-foreground);
 }
 
-.mini-kpi-value {
-  font-size: 20px;
-  line-height: 1.15;
-  font-weight: 600;
+.mini-a1-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mini-a1-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mini-a1-kpi-label {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-kpi-val {
+  font-size: 16.5px;
+  line-height: 21px;
+  font-weight: 650;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--foreground);
 }
 
-.mini-kpi-sub {
+/* Single Softly Elevated Account Card on Top-Right */
+.mini-a1-account-card {
+  background: var(--card);
+  border-radius: 13px;
+  corner-shape: var(--corner);
+  box-shadow: var(--card-edge);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mini-a1-acct-top {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mini-a1-acct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mini-a1-acct-kicker {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-acct-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mini-a1-plan-pill {
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.mini-a1-acct-name {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font-family: var(--ui-font);
+  font-size: 14px;
+  line-height: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-a1-acct-name:hover {
+  opacity: 0.78;
+}
+
+.mini-a1-acct-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 8px;
+  corner-shape: var(--corner);
+  background: var(--mini-seg-track);
+  min-width: 0;
+}
+
+.mini-a1-acct-stepper button {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-acct-stepper button:hover {
+  background: var(--fill);
+  color: var(--foreground);
+}
+
+.mini-a1-acct-stepper-label {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.mini-a1-acct-stepper-name {
+  font-weight: 560;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-a1-acct-stepper-idx {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.mini-a1-acct-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mini-a1-fact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.mini-a1-fact-label {
+  color: var(--muted-foreground);
+}
+
+.mini-a1-fact-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.mini-a1-fact-val[data-status="warn"] {
+  color: var(--mini-quota-warn);
+}
+
+.mini-a1-fact-val[data-status="muted"] {
+  color: var(--muted-foreground);
+}
+
+.mini-a1-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--mini-quota-ok);
+  flex: none;
+}
+
+.mini-a1-status-dot[data-status="warn"] {
+  background: var(--mini-quota-warn);
+}
+
+.mini-a1-status-dot[data-status="muted"] {
+  background: var(--muted-foreground);
+  opacity: 0.5;
+}
+
+/* ── Middle Band: Borderless Cost + Monochrome Sparkline Bars ────────────── */
+.mini-a1-cost-band {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2px 2px;
+}
+
+.mini-a1-cost-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 96px;
+  flex: none;
+}
+
+.mini-a1-cost-col.is-right {
+  min-width: 72px;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.mini-a1-cost-label {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-cost-fig {
+  font-size: 19.5px;
+  line-height: 23px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.mini-a1-cost-fig[data-muted="true"] {
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-cost-sub {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-cost-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 46px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 2px 2px;
+}
+
+.mini-cost-bar-slot {
+  flex: 1 1 0%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  cursor: default;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.mini-cost-bar-slot[data-dimmed="true"] {
+  opacity: 0.42;
+}
+
+.mini-cost-bar-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 3px 3px 1.5px 1.5px;
+  transform-origin: bottom center;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.mini-cost-bar-fill[data-level="1"] {
+  background: color-mix(in srgb, var(--foreground) 28%, transparent);
+}
+
+.mini-cost-bar-fill[data-level="2"] {
+  background: color-mix(in srgb, var(--foreground) 56%, transparent);
+}
+
+.mini-cost-bar-fill[data-level="3"] {
+  background: color-mix(in srgb, var(--foreground) 90%, transparent);
+}
+
+.mini-cost-bar-slot[data-active="true"] .mini-cost-bar-fill {
+  background: var(--foreground);
+}
+
+/* ── Bottom Band: Left-Feathered Square-Tile Monochrome Activity Heatmap ─── */
+.mini-hm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.mini-hm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mini-hm-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mini-hm-title {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  color: var(--foreground);
+  flex: none;
+}
+
+.mini-hm-readout {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-hm-viewport {
+  width: 100%;
+}
+
+/* Atmospheric left-edge dissolve + true 1:1 square rounded tiles matching reference close-up. */
+.mini-hm-grid {
+  display: grid;
+  grid-template-rows: repeat(7, auto);
+  grid-auto-flow: column;
+  gap: 3.5px;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    rgb(0 0 0 / 0.02) 0%,
+    rgb(0 0 0 / 0.34) 9%,
+    rgb(0 0 0 / 0.84) 19%,
+    black 30%,
+    black 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    rgb(0 0 0 / 0.02) 0%,
+    rgb(0 0 0 / 0.34) 9%,
+    rgb(0 0 0 / 0.84) 19%,
+    black 30%,
+    black 100%
+  );
+}
+
+.mini-hm-cell {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 2.5px;
+  display: block;
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  transition: transform 110ms var(--ease-out), background-color 180ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+
+body.dark .mini-hm-cell {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.mini-hm-cell[data-future="true"] {
+  opacity: 0.22;
+}
+
+.mini-hm-cell[data-level="1"] {
+  background: color-mix(in srgb, var(--foreground) 15%, transparent);
+}
+
+body.dark .mini-hm-cell[data-level="1"] {
+  background: color-mix(in srgb, var(--foreground) 17%, transparent);
+}
+
+.mini-hm-cell[data-level="2"] {
+  background: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+
+body.dark .mini-hm-cell[data-level="2"] {
+  background: color-mix(in srgb, var(--foreground) 34%, transparent);
+}
+
+.mini-hm-cell[data-level="3"] {
+  background: color-mix(in srgb, var(--foreground) 50%, transparent);
+}
+
+body.dark .mini-hm-cell[data-level="3"] {
+  background: color-mix(in srgb, var(--foreground) 56%, transparent);
+}
+
+.mini-hm-cell[data-level="4"] {
+  background: color-mix(in srgb, var(--foreground) 76%, transparent);
+}
+
+body.dark .mini-hm-cell[data-level="4"] {
+  background: color-mix(in srgb, var(--foreground) 84%, transparent);
+}
+
+.mini-hm-cell:not([data-future="true"]):hover {
+  transform: scale(1.22);
+  position: relative;
+  z-index: 2;
+}
+
+.mini-hm-months {
+  display: grid;
+  gap: 3.5px;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.mini-hm-month {
+  white-space: nowrap;
+}
+
+/* ── Scheme A1 Overview View (总览) ──────────────────────────────────────── */
+.mini-a1-overview {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 13px;
+  min-height: 0;
+}
+
+.mini-a1-ov-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mini-a1-ov-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mini-a1-section-label {
+  font-size: 11.5px;
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-ov-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mini-interactive-row {
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms var(--ease-out);
+}
+
+.mini-interactive-row:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--focus-ring);
+}
+
+.mini-a1-ov-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 10px;
+  corner-shape: var(--corner);
+}
+
+.mini-a1-ov-row:hover {
+  background: var(--fill);
+}
+
+.mini-a1-ov-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mini-a1-ov-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mini-a1-ov-name {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.mini-a1-ov-meta {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-a1-ov-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-a1-ov-pct {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.mini-a1-ov-pct[data-low="true"] {
+  color: var(--mini-quota-warn);
+}
+
+.mini-a1-ov-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+/* Credit & Balance Cards (2-col clean typographic, zero progress bars) */
+.mini-a1-credit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mini-a1-credit-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mini-a1-credit-card {
+  background: var(--card);
+  border-radius: 12px;
+  corner-shape: var(--corner);
+  box-shadow: var(--card-edge);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mini-a1-credit-card:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+}
+
+.mini-a1-credit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mini-a1-credit-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--foreground);
+  min-width: 0;
+}
+
+.mini-a1-credit-alias {
+  font-weight: 400;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-a1-credit-tag {
   font-size: 10.5px;
   line-height: 14px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex: none;
+}
+
+.mini-a1-credit-figure {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-a1-credit-num {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+}
+
+.mini-a1-credit-num[data-low="true"] {
+  color: var(--mini-quota-warn);
+}
+
+.mini-a1-credit-cap {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.mini-a1-credit-sub {
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Share bar colored dot legend (1:1 with helm-mini-v4-dualspace). */
-.mini-share-legend {
+/* Bottom Today Pulse Strip */
+.mini-a1-pulse-strip {
+  background: var(--card);
+  border-radius: 12px;
+  corner-shape: var(--corner);
+  box-shadow: var(--card-edge);
+  padding: 10px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mini-a1-pulse-strip:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+}
+
+.mini-a1-pulse-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mini-a1-pulse-col.is-right {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.mini-a1-pulse-main {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 19px;
+  line-height: 23px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.mini-a1-pulse-main[data-muted="true"] {
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-connect-card {
+  background: var(--card);
+  border-radius: 13px;
+  corner-shape: var(--corner);
+  box-shadow: var(--card-edge);
+  padding: 16px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.mini-a1-connect-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mini-a1-connect-title {
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.mini-a1-connect-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-pulse-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 440;
+  letter-spacing: 0;
+  color: var(--muted-foreground);
+}
+
+.mini-a1-pulse-tok {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.mini-a1-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── Mini Stats Tab (Scheme A1 Deep Obsidian Borderless) ─────────────────── */
+.mini-st {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mini-st-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mini-st-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+  padding: 0 2px;
+}
+
+.mini-st-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+  min-width: 0;
+}
+
+.mini-st-kpi-val {
+  font-size: 19px;
+  line-height: 23px;
+  font-weight: 660;
+  letter-spacing: -0.026em;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.mini-st-kpi-sub {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-st-comp-band {
+  position: relative;
+  padding: 8px 2px 0;
+}
+
+.mini-st-comp-band::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, var(--hairline) 8%, var(--hairline) 92%, transparent 100%);
+  pointer-events: none;
+}
+
+.mini-comp {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mini-comp-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.mini-comp-seg {
+  display: block;
+  min-width: 4px;
+  border-radius: var(--radius-pill);
+  transform-origin: left center;
+}
+
+.mini-comp-seg[data-kind="input"],
+.mini-comp-dot[data-kind="input"] {
+  background: var(--category-input);
+}
+
+.mini-comp-seg[data-kind="output"],
+.mini-comp-dot[data-kind="output"] {
+  background: var(--category-output);
+}
+
+.mini-comp-seg[data-kind="cacheRead"],
+.mini-comp-dot[data-kind="cacheRead"] {
+  background: var(--category-cache-read);
+}
+
+.mini-comp-seg[data-kind="cacheWrite"],
+.mini-comp-dot[data-kind="cacheWrite"] {
+  background: var(--category-cache-write);
+}
+
+.mini-comp-legend {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px 10px;
+}
+
+.mini-comp-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-comp-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: var(--radius-pill);
+  flex: none;
+}
+
+.mini-comp-pct {
+  font-weight: 560;
+  color: var(--foreground);
+}
+
+.mini-st-trend {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 2px 0;
+}
+
+.mini-st-trend::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, var(--hairline) 8%, var(--hairline) 92%, transparent 100%);
+  pointer-events: none;
+}
+
+.mini-st-trend-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.mini-st-trend-title-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.mini-st-trend-title {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.mini-st-trend-range {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+
+.mini-st-trend-readout {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-st-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mini-st-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 64px;
+  width: 100%;
+}
+
+.mini-st-bar-slot {
+  flex: 1 1 0%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  cursor: pointer;
+  transition: opacity 110ms var(--ease-out);
+}
+
+.mini-st-bar-slot[data-dimmed="true"] {
+  opacity: 0.38;
+}
+
+.mini-st-bar-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1.5px;
+  transform-origin: bottom center;
+}
+
+.mini-st-bar-zero {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.mini-st-bar-seg {
+  display: block;
+  width: 100%;
+  min-height: 2.5px;
+  border-radius: 2.5px;
+  background: color-mix(in srgb, var(--mini-seg-tone, var(--series-other)) 82%, var(--bg));
+}
+
+body.dark .mini-st-bar-seg {
+  background: color-mix(in srgb, var(--mini-seg-tone, var(--series-other)) 78%, var(--bg));
+}
+
+.mini-st-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
   line-height: 14px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
 
-.mini-share-legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.mini-share-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  display: inline-block;
-  flex: none;
-}
-
-/* Soft translucent low-quota highlight matching helm-mini-v4-dualspace with 0.0px vertical column alignment. */
-.mini-warn-strip {
-  background: var(--warn-soft);
-  border-radius: 10px;
-  corner-shape: var(--corner);
-  padding: 7px 9px;
-  margin: 0 -9px;
-}
-
-.mini-quota-hit {
-  cursor: pointer;
-  border-radius: 6px;
-}
-
-.mini-quota-hit:focus-visible {
-  outline: 1px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-/* Clean typographic row for credit/balance agents (WorkBuddy / Qoder / DeepSeek) matching main card reference. */
-.mini-credit-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 2px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: background-color 120ms var(--motion-ease);
-}
-
-.mini-credit-row:hover {
-  background: color-mix(in srgb, var(--text) 4%, transparent);
-}
-
-.mini-credit-row + .mini-credit-row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-}
-
-.mini-credit-meta {
+.mini-st-agents {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1px;
+  padding-top: 6px;
+}
+
+.mini-st-agents::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, var(--hairline) 8%, var(--hairline) 92%, transparent 100%);
+  pointer-events: none;
+}
+
+.mini-st-agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  padding: 3px 7px;
+  margin-inline: -7px;
+  border-radius: 8px;
+  corner-shape: var(--corner);
+  cursor: pointer;
+  transition: background-color 100ms var(--ease-out);
+}
+
+.mini-st-agent-row:hover {
+  background: var(--fill);
+}
+
+.mini-st-agent-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.mini-credit-title {
-  font-size: 12.5px;
-  line-height: 17px;
-  font-weight: 500;
-  color: var(--foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mini-credit-sub {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mini-credit-val {
+.mini-st-agent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--mini-seg-tone, var(--series-other)) 84%, var(--bg));
   flex: none;
+}
+
+.mini-st-agent-name {
   font-size: 12.5px;
   line-height: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-weight: 520;
   color: var(--foreground);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.mini-credit-val[data-low="true"] {
-  color: var(--warn-text);
+.mini-st-agent-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Quota eye button for Windows taskbar Dock pinning (26x26 quiet inactive, soft fill active). */
+.mini-st-agent-tok {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  min-width: 38px;
+  text-align: right;
+}
+
+.mini-st-agent-cost {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--foreground);
+  min-width: 56px;
+  text-align: right;
+}
+
+.mini-st-agent-share {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  min-width: 28px;
+  text-align: right;
+}
+
+.mini-st-agent-chev {
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  flex: none;
+}
+
+/* ── Eye Toggle for Desktop Dock Capsule Pinning ─────────────────────────── */
 .mini-eye-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
   corner-shape: var(--corner);
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  opacity: 0.52;
+  opacity: 0.48;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex: none;
-  transition: background-color 80ms var(--motion-ease), color 80ms var(--motion-ease), opacity 80ms var(--motion-ease);
+  transition: background-color 80ms var(--ease-out), color 80ms var(--ease-out), opacity 80ms var(--ease-out);
 }
 
-.mini-eye-btn:hover {
-  background: var(--fill);
-  color: var(--foreground);
-  opacity: 1;
-}
-
+.mini-eye-btn:hover,
 .mini-eye-btn[data-active="true"] {
   background: var(--fill);
   color: var(--foreground);
@@ -478,208 +1678,73 @@ body.mini-doc.dark {
   opacity: 1;
 }
 
-/* Compact trend column chart inside Layer 2 card. */
-.mini-trend-cols {
-  display: grid;
-  gap: 2.5px;
-  height: 92px;
-  align-items: end;
-  border-bottom: 1px solid var(--hairline);
-  padding-bottom: 1px;
-}
-
-.mini-trend-col {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  position: relative;
-}
-
-.mini-trend-stack {
-  flex: 1;
-  display: flex;
-  flex-direction: column-reverse;
-  gap: 1.5px;
-  justify-content: flex-start;
-}
-
-.mini-trend-seg {
-  width: 100%;
-  border-radius: 2.5px;
-  display: block;
-}
-
-.mini-trend-hatch {
-  position: absolute;
-  bottom: -5px;
-  left: 0;
-  right: 0;
-  height: 3px;
-  border-radius: 1.5px;
-  background: repeating-linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--muted-foreground) 55%, transparent) 0 1.5px,
-    transparent 1.5px 3.5px
-  );
-}
-
-/* Compact widget detail rows matching helm-mini-v4-dualspace. */
-.mini-frame [data-widget-details] {
-  padding-top: 3px;
-}
-
-.mini-frame [data-widget-details] [data-widget-row] {
-  min-height: 22px;
-  font-size: 12px;
-}
-
-/* Continuous concentric corners & balanced compact density on all DIY widget cards inside left panel. */
-.mini-frame [data-widget-bg] {
-  border-radius: 12px;
-  corner-shape: var(--corner);
-  padding: 10px 12px;
-  gap: 6px;
-}
-
-.mini-frame [data-widget-bg="soft"] {
-  background: var(--soft);
-  box-shadow: none;
-}
-
-.mini-frame [data-mini-editing="true"] [data-widget-bg] {
-  box-shadow: var(--card-edge), 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
-}
-
-.mini-frame [data-widget-tools] {
-  padding-inline: 2px;
-}
-
-.mini-frame [data-widget-add] {
-  height: auto;
-  min-height: 54px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  corner-shape: var(--corner);
-}
-
-.mini-frame [data-widget-figure] {
-  letter-spacing: -0.025em;
-}
-
-.mini-frame [data-widget-figure].text-figure-lg {
-  font-size: 26px;
-  line-height: 1.12;
-}
-
-/* Bottom shared lightweight control bar directly on --bg chrome (no harsh top divider). */
+/* ── Minimal Single-Row Footer (Scheme A1) ───────────────────────────────── */
 .mini-footer {
-  padding: 10px 12px 10px;
+  height: 38px;
+  padding: 0 16px 4px;
   display: flex;
-  flex-direction: column;
-  gap: 7px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   flex: none;
   background: var(--bg);
 }
 
-.mini-footer-lite {
+.mini-footer-left {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
+  min-width: 0;
 }
 
-.mini-footer-lite > div {
-  padding-inline: 0;
-  padding-block: 1px;
-}
-
-.mini-footer-ram {
-  font-size: 11px;
-  line-height: 14px;
+.mini-footer-time {
+  font-size: 11.5px;
+  line-height: 16px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+.mini-footer-lite {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mini-footer-lite > div {
+  padding-inline: 0;
+  padding-block: 0;
+  gap: 7px;
+}
+
+.mini-footer-lite span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
 .mini-footer-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--hairline);
+  gap: 4px;
+  flex: none;
 }
 
-.mini-footer-btn {
-  height: 24px;
-  padding-inline: 2px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--foreground);
-}
-
-.mini-footer-actions > .mini-footer-btn:first-child {
-  margin-left: -2px;
-}
-
-.mini-footer-quit {
-  margin-right: -2px;
+.mini-footer-actions button {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   color: var(--muted-foreground);
+}
+
+.mini-footer-actions button:hover {
+  color: var(--foreground);
 }
 
 .mini-footer-quit:hover {
   color: var(--destructive);
 }
 
-/* 14-widget catalog picker card inside left Layer-1 panel. */
-.mini-widget-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 11px;
-  background: var(--card);
-  border-radius: 12px;
-  corner-shape: var(--corner);
-  box-shadow: var(--card-edge);
-}
-
-.mini-widget-picker > div:has([role="tablist"]),
-.mini-widget-picker [role="tablist"] {
-  width: 100%;
-  display: flex;
-}
-
-.mini-widget-picker [role="tab"] {
-  flex: 1 1 auto;
-  justify-content: center;
-  padding-inline: 4px;
-  font-size: 11px;
-}
-
-.mini-picker-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 0;
-  border-top: 1px solid var(--hairline);
-}
-
-.mini-picker-row:first-of-type {
-  border-top: 0;
-}
-
-.mini-spin {
-  animation: mini-rotate 0.8s linear infinite;
-}
-
-@keyframes mini-rotate {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
+/* ── Reduced / Off Motion Guarantees ─────────────────────────────────────── */
 body[data-motion="off"],
 body[data-motion="off"] *,
 body[data-motion="off"] *::before,
@@ -690,11 +1755,14 @@ body[data-motion="off"] *::after {
   animation-delay: 0ms;
 }
 
-body[data-motion="off"] .mini-eye-btn {
+body[data-motion="off"] .mini-eye-btn,
+body[data-motion="off"] .mini-hm-cell,
+body[data-motion="off"] .mini-pill,
+body[data-motion="off"] .mini-interactive-row {
   transition: none;
 }
 
-body[data-motion="off"] .mini-spin,
-body[data-motion="reduced"] .mini-spin {
-  animation: none;
+body[data-motion="off"] .mini-hm-cell:hover,
+body[data-motion="reduced"] .mini-hm-cell:hover {
+  transform: none;
 }

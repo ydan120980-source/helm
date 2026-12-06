@@ -148,7 +148,7 @@ class DesktopShell {
     // Windows gives the blur to the click that closes the card first, so that click must not open it again.
     if (Date.now() - (this.cardClosed ?? 0) < 250) return;
     const { BrowserWindow, nativeTheme } = this.electron, dark = nativeTheme.shouldUseDarkColors;
-    this.card = new BrowserWindow({ show: false, width: CARD_WIDTH, height: 520, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: dark ? '#111112' : '#ececee', webPreferences: { preload: this.preload, contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    this.card = new BrowserWindow({ show: false, width: CARD_WIDTH, height: 520, frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: dark ? '#08080a' : '#ececee', webPreferences: { preload: this.preload, contextIsolation: true, nodeIntegration: false, sandbox: true } });
     this.card.setMenu(null);
     this.card.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); this.card.webContents.on('will-navigate', event => event.preventDefault());
     this.place(520);

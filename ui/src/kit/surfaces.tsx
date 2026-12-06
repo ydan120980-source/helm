@@ -169,10 +169,17 @@ export function SettingRow({ title, description, control }: { title: ReactNode; 
     {control ? <div className="flex shrink-0 items-center gap-3">{control}</div> : null}
   </div>;
 }
-// A card is white on the grey page, lifted by a soft shadow rather than outlined (owner 2026-10-28).
-// fill: the card takes its grid cell's full height, so a row of cards lines up.
-export function Card({ children, compact = false, title, meta, onClick, fill = false }: { children: ReactNode; compact?: boolean; title?: string; meta?: ReactNode; onClick?: () => void; fill?: boolean }) {
-  return <div className={(compact ? "p-4" : "p-6") + " flex flex-col gap-3 rounded-2xl bg-card shadow-card" + (fill ? " h-full" : "")} onClick={onClick ? event => { if (!(event.target as Element).closest("button,a,input,select,textarea,summary,[role=button],[role=slider],[contenteditable]") && !String(window.getSelection?.() || "")) onClick(); } : undefined}>
+// A card is lifted by a soft shadow when surface="card" (default: Overview and discrete entity cards),
+// or sits directly on the matte workspace canvas when surface="plain" (Scheme M1 analytical/list/settings views).
+// fill: takes its grid cell's full height; divider: adds a feathered top hairline above a plain section.
+export function Card({ children, compact = false, title, meta, onClick, fill = false, surface = "card", divider = false }: {
+  children: ReactNode; compact?: boolean; title?: string; meta?: ReactNode; onClick?: () => void; fill?: boolean;
+  surface?: "card" | "plain"; divider?: boolean;
+}) {
+  const box = surface === "plain"
+    ? "ff-plain-section flex flex-col gap-3" + (divider ? " ff-plain-divider pt-6" : "") + (fill ? " h-full" : "")
+    : (compact ? "p-4" : "p-6") + " flex flex-col gap-3 rounded-2xl bg-card shadow-card" + (fill ? " h-full" : "");
+  return <div className={box} data-card-surface={surface} onClick={onClick ? event => { if (!(event.target as Element).closest("button,a,input,select,textarea,summary,[role=button],[role=slider],[contenteditable]") && !String(window.getSelection?.() || "")) onClick(); } : undefined}>
     {title || meta ? <div className="flex items-center justify-between gap-3">{title ? <h3 className="text-subtitle font-semibold text-foreground">{title}</h3> : <span />}{meta ? <span className="text-caption tabular-nums text-muted-foreground">{meta}</span> : null}</div> : null}
     {children}
   </div>;

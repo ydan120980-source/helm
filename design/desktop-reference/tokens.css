@@ -109,10 +109,10 @@
   --category-cache-write: #a5c7f5;
   --category-reasoning: #cbe0fc;
   --heat0: #e8e9eb;
-  --heat1: #f3c29e;
-  --heat2: #e8955d;
-  --heat3: #ce713b;
-  --heat4: #914b28;
+  --heat1: #dadcde;
+  --heat2: #a8adb2;
+  --heat3: #6d747d;
+  --heat4: #333a43;
 
   /* Type: system UI stack, fixed scale. Smallest step is 11px. */
   --ui-font: Inter, 'Noto Sans SC', system-ui, 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
@@ -213,25 +213,25 @@
 }
 :root:has(body.dark) {
   color-scheme: dark;
-  --bg: #111112;
-  --scrollbar-thumb: rgba(255, 255, 255, .18);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, .34);
+  --bg: #08080a;
+  --scrollbar-thumb: rgba(255, 255, 255, .16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, .30);
 }
 
-/* Dark surfaces and text follow fluid-functionalism's dark theme (owner, 2026-10-25,
-   UI-REACT-FOUNDATION-20261025.md); light keeps the approved 2026-10-14 greys. */
+/* Deep obsidian dark surfaces (Scheme M1): rich satin-black chrome (#08080a), matte canvas (#0e0e11),
+   and restrained focal surfaces (#141418); light keeps the approved 2026-10-14 greys. */
 body.dark {
   color-scheme: dark;
-  --bg: #111112;
-  --card: #232326;
-  --panel: #18181a;
+  --bg: #08080a;
+  --card: #141418;
+  --panel: #0e0e11;
   --panel-edge: transparent;
-  --sidebar: #111112;
-  --soft: #2c2c2f;
-  --line: #333336;
-  --text: #f5f5f5;
-  --muted: #b2b2b8;
-  --nav-selected: #333333;
+  --sidebar: #08080a;
+  --soft: #1a1a20;
+  --line: #23232a;
+  --text: #f3f3f6;
+  --muted: #93949d;
+  --nav-selected: #1c1c22;
   --blue: #5ea0ff;
   --accent-text: #72aeff;
   --warn-text: #e0b25c;
@@ -252,8 +252,8 @@ body.dark {
   --category-cache-read: #5d88c2;
   --category-cache-write: #3f6496;
   --category-reasoning: #2d496d;
-  --heat0: #2c2c2c;
-  --heat1: #914b28; --heat2: #ce713b; --heat3: #e8955d; --heat4: #f3c29e;
+  --heat0: #1c1d22;
+  --heat1: #2c2d35; --heat2: #545764; --heat3: #9297a6; --heat4: #eceef2;
   --ticket-shade: rgba(0, 0, 0, .45);
   --series-claude: var(--agent-claude); --series-mimo: var(--agent-mimo); --series-antigravity: var(--agent-antigravity); --series-workbuddy: var(--agent-workbuddy); --series-zcode: var(--agent-zcode); --series-codex: var(--agent-codex); --series-deepseek: var(--agent-deepseek); --series-cursor: var(--agent-cursor); --series-gemini: var(--agent-gemini); --series-opencode: var(--agent-opencode); --series-copilot: var(--agent-copilot); --series-cline: var(--agent-cline); --series-pi: var(--agent-pi); --series-continue: var(--agent-continue); --series-kilo: var(--agent-kilo); --series-qwen: var(--agent-qwen); --series-kimi: var(--agent-kimi); --series-qoder: var(--agent-qoder);
   --series-other: #b9bdc6;
@@ -327,24 +327,24 @@ body {
   --drag-slot-stripe: rgba(17, 19, 24, .075);
 }
 body.dark {
-  --fill: color-mix(in srgb, var(--text) 7.5%, transparent);
-  --fill-strong: color-mix(in srgb, var(--text) 17%, transparent);
-  --pop-shadow: 0 24px 60px -8px rgba(0, 0, 0, .62), 0 4px 14px -2px rgba(0, 0, 0, .38), 0 0 0 0.5px rgba(255, 255, 255, .10), inset 0 0.5px 0 rgba(255, 255, 255, .08);
-  /* Dark cards: whisper-thin top highlight and deep soft shadow, no boxy outline. */
-  --card-edge: inset 0 0.5px 0 rgba(255, 255, 255, .07), 0 2px 10px -2px rgba(0, 0, 0, .40), 0 6px 18px -6px rgba(0, 0, 0, .28);
+  --fill: color-mix(in srgb, var(--text) 6.5%, transparent);
+  --fill-strong: color-mix(in srgb, var(--text) 14%, transparent);
+  --pop-shadow: 0 24px 64px -8px rgba(0, 0, 0, .78), 0 4px 16px -2px rgba(0, 0, 0, .50), 0 0 0 0.5px rgba(255, 255, 255, .09), inset 0 0.5px 0 rgba(255, 255, 255, .07);
+  /* Deep obsidian cards: whisper-thin top sheen and deep soft shadow, zero boxy outlines. */
+  --card-edge: inset 0 0.5px 0 rgba(255, 255, 255, .055), 0 2px 10px -2px rgba(0, 0, 0, .52), 0 6px 20px -6px rgba(0, 0, 0, .38);
   --switch-on: #4c8ff8;
   --switch-on-hover: #5e9cfa;
-  --switch-off: rgba(255, 255, 255, .24);
-  --switch-off-hover: rgba(255, 255, 255, .32);
-  --switch-off-disabled: rgba(255, 255, 255, .17);
-  --switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 0 0 0.5px rgba(0, 0, 0, .22);
-  --badge-neutral-bg: rgba(255, 255, 255, .07);
-  --badge-neutral-text: #c8c8ce;
-  --badge-warn-bg: rgba(251, 191, 36, .15);
-  --badge-warn-text: #f7c96e;
+  --switch-off: rgba(255, 255, 255, .20);
+  --switch-off-hover: rgba(255, 255, 255, .28);
+  --switch-off-disabled: rgba(255, 255, 255, .14);
+  --switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .55), 0 0 0 0.5px rgba(0, 0, 0, .28);
+  --badge-neutral-bg: rgba(255, 255, 255, .065);
+  --badge-neutral-text: #c2c3cc;
+  --badge-warn-bg: rgba(251, 191, 36, .14);
+  --badge-warn-text: #f3c268;
   --cost-muted: var(--muted);
   --cost-input: var(--input);
-  --summary-tile-bg: color-mix(in srgb, var(--text) 5.5%, var(--card));
+  --summary-tile-bg: color-mix(in srgb, var(--text) 5%, var(--card));
   --summary-tile-edge: none;
   --warn: #e3a06a;
   /* The lifted card keeps a faint top highlight; the slot behind it is a lit rather than shaded stripe. */
@@ -443,17 +443,17 @@ body {
   --ff-shadow-3-inset: var(--ff-shadow-2-inset), 0 3px 3px -1.5px var(--ff-shadow-color);
 }
 body.dark {
-  --ff-surface-1: #111112;
-  --ff-surface-2: #2c2c2f;
-  --ff-bubble: #4a4a50;
+  --ff-surface-1: #08080a;
+  --ff-surface-2: #1a1a20;
+  --ff-bubble: #35353d;
   --ff-diff-add: #4cc38a;
   --ff-diff-del: #f0717f;
   --ff-count-add: #4cc38a;
   --ff-count-del: #ff8f99;
   --ff-count-edit: #e0b25c;
-  --ff-side-selected: rgb(255 255 255 / .12);
-  --ff-pane-drop: rgb(235 235 245 / .16);
-  --ff-pane-drop-edge: rgb(235 235 245 / .5);
+  --ff-side-selected: rgb(255 255 255 / .09);
+  --ff-pane-drop: rgb(235 235 245 / .14);
+  --ff-pane-drop-edge: rgb(235 235 245 / .45);
   --ff-file-blue: #8fb8f0;
   --ff-file-amber: #e0b25c;
   --ff-file-green: #8fd1a6;
@@ -462,26 +462,26 @@ body.dark {
   --ff-code-keyword: #8fb8f0;
   --ff-code-string: #8fd1a6;
   --ff-code-number: #e6b27a;
-  --ff-surface-3: #232326;
-  --ff-surface-4: #2c2c2f;
-  --ff-surface-5: #333336;
-  --ff-surface-6: #3a3a3d;
-  --ff-surface-7: #414144;
-  --ff-surface-8: #48484b;
-  --ff-background: #111112;
-  --ff-foreground: #f5f5f5;
-  --ff-card: #232326;
-  --ff-muted: #1c1c1f;
-  --ff-muted-foreground: #b2b2b8;
-  --ff-track: rgba(255, 255, 255, .075);
+  --ff-surface-3: #141418;
+  --ff-surface-4: #1a1a20;
+  --ff-surface-5: #202027;
+  --ff-surface-6: #26262e;
+  --ff-surface-7: #2d2d36;
+  --ff-surface-8: #353540;
+  --ff-background: #08080a;
+  --ff-foreground: #f3f3f6;
+  --ff-card: #141418;
+  --ff-muted: #16161b;
+  --ff-muted-foreground: #93949d;
+  --ff-track: rgba(255, 255, 255, .055);
   --ff-track-edge: none;
-  --ff-thumb: #3f3f46;
-  --ff-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .40), inset 0 0.5px 0 rgba(255, 255, 255, .10);
-  --ff-accent: #525252;
-  --ff-selected: #525252;
-  --ff-border: color-mix(in oklab, #f5f5f5 12%, transparent);
-  --ff-ring: #404040;
-  --ff-input: #404040;
+  --ff-thumb: #26262f;
+  --ff-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .55), inset 0 0.5px 0 rgba(255, 255, 255, .09);
+  --ff-accent: #35353e;
+  --ff-selected: #282831;
+  --ff-border: color-mix(in oklab, #f3f3f6 10%, transparent);
+  --ff-ring: #30303a;
+  --ff-input: #2c2c35;
   --ff-destructive: #fca5a5;
   --ff-destructive-light: #450a0a;
   --ff-info: #93c5fd;
@@ -506,8 +506,8 @@ body.dark {
   --ff-shadow-3-inset: var(--ff-shadow-3);
 }
 body.dark [role="dialog"] {
-  --ff-track: rgba(0, 0, 0, .24);
-  --ff-thumb: #46464d;
+  --ff-track: rgba(0, 0, 0, .34);
+  --ff-thumb: #2c2c35;
 }
 
 /* Heatmap palettes live purely in CSS tokens (light = deeper for higher usage; dark = reversed for contrast). */
@@ -518,4 +518,4 @@ body.dark[data-heat-palette='blue'] { --heat1: #304d80; --heat2: #506fa7; --heat
 body[data-heat-palette='green'] { --heat1: #bcd5c3; --heat2: #8cb498; --heat3: #5c8e6c; --heat4: #386349; }
 body.dark[data-heat-palette='green'] { --heat1: #386349; --heat2: #5c8e6c; --heat3: #8cb498; --heat4: #bcd5c3; }
 body[data-heat-palette='mono'] { --heat1: #dadcde; --heat2: #a8adb2; --heat3: #6d747d; --heat4: #333a43; }
-body.dark[data-heat-palette='mono'] { --heat1: #333a43; --heat2: #6d747d; --heat3: #a8adb2; --heat4: #dadcde; }
+body.dark[data-heat-palette='mono'] { --heat1: #2c2d35; --heat2: #545764; --heat3: #9297a6; --heat4: #eceef2; }

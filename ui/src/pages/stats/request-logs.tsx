@@ -19,12 +19,19 @@ function formatTokenCount(n: number | null): string {
 
 function formatCost(lower: number | null, upper: number | null): string {
   if (lower === null || !Number.isFinite(lower)) return "未定价";
-  const fmt = (v: number) =>
-    v === 0 ? "$0.00" : v < 0.0001 ? "<$0.0001" : v < 1 ? "$" + v.toFixed(4) : "$" + v.toFixed(2);
-  if (upper !== null && Number.isFinite(upper) && upper > lower + 1e-9) {
-    return fmt(lower) + "–" + fmt(upper);
+  const isRange = upper !== null && Number.isFinite(upper) && upper > lower + 1e-9;
+  const fmt = (v: number, compactRange: boolean) =>
+    v === 0
+      ? "$0.00"
+      : v < 0.0001
+        ? "<$0.0001"
+        : v >= 0.01 && (compactRange || v >= 1)
+          ? "$" + v.toFixed(2)
+          : "$" + v.toFixed(4);
+  if (isRange) {
+    return fmt(lower, true) + "–" + fmt(upper, true);
   }
-  return fmt(lower);
+  return fmt(lower, false);
 }
 
 function formatSeconds(ms: number | null): string | null {
@@ -322,8 +329,11 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                           </span>
                         ) : null}
                       </span>
-                      <span className="flex items-center justify-end gap-1 whitespace-nowrap">
-                        <span className={"font-semibold " + (row.costLower === null ? "text-muted-foreground" : "text-foreground")}>
+                      <span className="flex min-w-0 items-center justify-end gap-1 overflow-hidden whitespace-nowrap">
+                        <span
+                          className={"min-w-0 truncate font-semibold " + (row.costLower === null ? "text-muted-foreground" : "text-foreground")}
+                          title={formatCost(row.costLower, row.costUpper)}
+                        >
                           {formatCost(row.costLower, row.costUpper)}
                         </span>
                         {row.sessionKey ? (

@@ -2,8 +2,8 @@
 // Only window presentation and existing UI commands. No filesystem/account capabilities.
 // Windows paints the caption buttons over the title bar; their ground must equal tokens.css --bg
 // (UI-SURFACES-20261028.md), or they show as a lighter box in the corner.
-const GROUND = { light:'#ececee', dark:'#111112' };
-const titleBarOverlay = theme => ({ color:GROUND[theme], symbolColor:theme==='dark'?'#f5f5f5':'#242426', height:44 });
+const GROUND = { light:'#ececee', dark:'#08080a' };
+const titleBarOverlay = theme => ({ color:GROUND[theme], symbolColor:theme==='dark'?'#f3f3f6':'#242426', height:44 });
 function installWindowShell(window, { ipcMain, Menu, dialog }, valid) {
   const send = command => { if (!window.isDestroyed()) window.webContents.send('window:command', command); };
   const state = () => ({ focused:window.isFocused(), maximized:window.isMaximized() });

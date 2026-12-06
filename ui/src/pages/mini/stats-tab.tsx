@@ -1,336 +1,495 @@
 import { useMemo, useState } from "react";
+import { IconChevronRight } from "@tabler/icons-react";
+import { AgentMark } from "@ui/kit/agent-mark";
 import { Segmented } from "@ui/kit/core-controls";
 import { EmptyState } from "@ui/kit/core-surfaces";
-import { compactTokens, formatUsdSummary } from "@ui/kit/format";
 import {
-  MiniKpiGrid,
-  MiniShareLegend,
-  MiniSurface,
-  MiniTrendColumns,
-  type MiniKpiCell,
-  type MiniTrendColumn,
+  MiniAgentDot,
+  MiniCompositionBar,
+  MiniFigure,
+  MiniInteractiveRow,
+  MiniStackedBars,
+  type MiniCompositionSegment,
+  type MiniStackedColumn,
 } from "@ui/kit/mini-shell";
-import { WidgetDetails, WidgetShares, widgetTone, type DetailRow } from "@ui/kit/widgets";
-import { getGlobals } from "@ui/data/globals";
-import type { UsageRow } from "@ui/data/types";
 import type { MiniUsageSummary } from "@ui/data/mini-host";
+import {
+  agentDisplayName,
+  formatMiniTokens,
+  formatMiniUsd,
+  localTodayIso,
+  shiftIsoDate,
+} from "./format";
 
-type Period = "today" | "7d" | "30d" | "all";
-type TrendMetric = "tokens" | "cost";
+type StatsRange = "today" | "7d" | "30d" | "all";
+type StatsMetric = "tokens" | "cost";
 
-function shiftIsoDate(iso: string, days: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  return dt.toISOString().slice(0, 10);
+const RANGE_ITEMS: { value: StatsRange; label: string }[] = [
+  { value: "today", label: "今天" },
+  { value: "7d", label: "近 7 天" },
+  { value: "30d", label: "近 30 天" },
+  { value: "all", label: "全部" },
+];
+
+const METRIC_ITEMS: { value: StatsMetric; label: string }[] = [
+  { value: "tokens", label: "Token" },
+  { value: "cost", label: "费用" },
+];
+
+const RANGE_LABELS: Record<StatsRange, string> = {
+  today: "今天",
+  "7d": "近 7 天",
+  "30d": "近 30 天",
+  all: "全部",
+};
+
+function shortMd(iso: string): string {
+  const m = Number(iso.slice(5, 7));
+  const d = Number(iso.slice(8, 10));
+  return `${m}/${d}`;
 }
 
-function shortDate(iso: string): string {
-  return Number(iso.slice(5, 7)) + "/" + Number(iso.slice(8, 10));
+function formatSharePct(ratio: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) return "0%";
+  const pct = ratio * 100;
+  if (pct < 1) return "<1%";
+  return `${Math.round(pct)}%`;
 }
 
-function agentDisplayName(id: string): string {
-  return getGlobals().agentCatalog?.agents?.[id]?.name ?? id;
+function formatHitPct(ratio: number | null): string {
+  if (ratio === null || !Number.isFinite(ratio)) return "—";
+  const pct = ratio * 100;
+  if (pct >= 99.5 && pct < 100) return `${(Math.floor(pct * 10) / 10).toFixed(1)}%`;
+  return `${pct.toFixed(1)}%`;
 }
 
-function sumNullable(rows: UsageRow[], field: "inputUncached" | "output" | "cacheRead" | "cacheWrite" | "estimatedCostUsd"): number | null {
-  const known = rows.filter(r => r[field] !== null && r[field] !== undefined);
-  if (!known.length) return null;
-  return known.reduce((acc, r) => acc + (r[field] ?? 0), 0);
-}
+export function MiniStatsTab({
+  usage,
+  nowMs,
+  onSelectAgent,
+}: {
+  usage: MiniUsageSummary | null;
+  nowMs: number;
+  onSelectAgent: (agentId: string) => void;
+}) {
+  const [range, setRange] = useState<StatsRange>("all");
+  const [metric, setMetric] = useState<StatsMetric>("cost");
+  const [hoveredBar, setHoveredBar] = useState<string | null>(null);
 
-function fmtUsd(value: number | null): string {
-  const usd = getGlobals().displayValues?.usd ?? ((v: number | null) => (v === null ? "未计价" : "$" + v.toFixed(2)));
-  return formatUsdSummary(value, usd);
-}
+  const today = usage?.today || localTodayIso(nowMs);
 
-function fmtTok(value: number | null): string {
-  return value === null ? "未报告" : compactTokens(value, { trimZeros: true });
-}
+  const model = useMemo(() => {
+    const daily = usage?.daily ?? [];
+    const hourly = usage?.hourly ?? [];
+    const allTime = usage?.allTime ?? null;
 
-/** Largest-remainder integer percentages guaranteeing exact sum of 100 across positive parts. */
-function roundPercentsTo100(values: number[]): number[] {
-  const sum = values.reduce((a, b) => a + b, 0);
-  if (sum <= 0) return values.map(() => 0);
-  const exact = values.map(v => (v / sum) * 100);
-  const floored = exact.map(v => Math.floor(v));
-  let remainder = 100 - floored.reduce((a, b) => a + b, 0);
-  const order = exact
-    .map((v, idx) => ({ idx, frac: v - floored[idx] }))
-    .sort((a, b) => b.frac - a.frac);
-  for (let i = 0; i < order.length && remainder > 0; i += 1) {
-    floored[order[i].idx] += 1;
-    remainder -= 1;
-  }
-  return floored;
-}
-
-export function StatsTab({ usage }: { usage: MiniUsageSummary | null }) {
-  const [period, setPeriod] = useState<Period>("today");
-  const [metric, setMetric] = useState<TrendMetric>("cost");
-
-  const view = useMemo(() => {
-    if (!usage || !usage.today) return null;
-    const today = usage.today;
-    const cutoff =
-      period === "today"
+    const startDate =
+      range === "today"
         ? today
-        : period === "7d"
+        : range === "7d"
           ? shiftIsoDate(today, -6)
-          : period === "30d"
+          : range === "30d"
             ? shiftIsoDate(today, -29)
             : null;
 
-    const scoped = cutoff ? usage.daily.filter(r => r.date >= cutoff) : usage.daily;
-    const useAllTime = period === "all";
+    const scopedDaily = startDate
+      ? daily.filter(r => r.date >= startDate && r.date <= today)
+      : daily;
 
-    const totalTokens = useAllTime ? usage.allTime.totalTokens : scoped.reduce((s, r) => s + r.totalTokens, 0);
-    const input = useAllTime ? usage.allTime.inputUncached : sumNullable(scoped, "inputUncached");
-    const output = useAllTime ? usage.allTime.output : sumNullable(scoped, "output");
-    const cacheRead = useAllTime ? usage.allTime.cacheRead : sumNullable(scoped, "cacheRead");
-    const cacheWrite = useAllTime ? usage.allTime.cacheWrite : sumNullable(scoped, "cacheWrite");
-    const cost = useAllTime ? usage.allTime.estimatedCostUsd : sumNullable(scoped, "estimatedCostUsd");
-    const agentsCount = useAllTime
-      ? usage.allTime.activeAgents
-      : new Set(scoped.filter(r => r.totalTokens > 0).map(r => r.agent)).size;
-    const sessionsCount =
-      period === "today" ? usage.todaySessions : useAllTime ? usage.allTime.sessions : null;
+    let totalTokens = 0;
+    let costUsd: number | null = null;
+    let input: number | null = null;
+    let output: number | null = null;
+    let cacheRead: number | null = null;
+    let cacheWrite: number | null = null;
+    let records = 0;
+    const activeAgentSet = new Set<string>();
 
-    const yesterdayDate = shiftIsoDate(today, -1);
-    const yesterdayCost = period === "today" ? sumNullable(usage.daily.filter(r => r.date === yesterdayDate), "estimatedCostUsd") : null;
-    let costSub = "估算值";
-    if (period === "today" && cost !== null && yesterdayCost !== null && yesterdayCost > 0) {
-      const pct = Math.round(((cost - yesterdayCost) / yesterdayCost) * 100);
-      costSub = "比昨日 " + (pct >= 0 ? "↑" : "↓") + Math.abs(pct) + "%";
-    } else if (totalTokens === 0) {
-      costSub = "当前周期无用量";
-    } else if (cost === null) {
-      costSub = "缺少模型定价";
+    const addNullable = (cur: number | null, incoming: number | null | undefined): number | null =>
+      incoming !== null && incoming !== undefined && Number.isFinite(incoming)
+        ? (cur ?? 0) + incoming
+        : cur;
+
+    if (range === "all" && allTime) {
+      totalTokens = allTime.totalTokens;
+      costUsd = allTime.estimatedCostUsd;
+      input = allTime.inputUncached;
+      output = allTime.output;
+      cacheRead = allTime.cacheRead;
+      cacheWrite = allTime.cacheWrite;
     } else {
-      costSub = period === "today" ? "今日累计" : period === "7d" ? "近 7 天累计" : period === "30d" ? "近 30 天累计" : "全周期累计";
-    }
-
-    const cacheBase = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
-    const cacheRate = input !== null && cacheRead !== null && cacheBase > 0 ? (cacheRead / cacheBase) * 100 : null;
-
-    const kpis: MiniKpiCell[] = [
-      {
-        key: "cost",
-        label: "估算费用",
-        value: fmtUsd(cost),
-        sub: costSub,
-        unknown: cost === null,
-      },
-      {
-        key: "tokens",
-        label: "总 Token",
-        value: compactTokens(totalTokens, { trimZeros: true }),
-        sub: "输入 " + fmtTok(input) + " · 输出 " + fmtTok(output),
-      },
-      {
-        key: "cache",
-        label: "缓存命中",
-        value: cacheRate === null ? "未报告" : cacheRate.toFixed(1) + "%",
-        sub: "写入 " + fmtTok(cacheWrite) + " · 命中 " + fmtTok(cacheRead),
-        unknown: cacheRate === null,
-      },
-      {
-        key: "sessions",
-        label: period === "today" ? "今日会话" : period === "all" ? "累计会话" : "活跃 Agent",
-        value: sessionsCount !== null ? String(sessionsCount) : String(agentsCount),
-        sub: sessionsCount !== null ? agentsCount + " 个 Agent" : scoped.length + " 条日记录",
-      },
-    ];
-
-    const shareTotal = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
-    const shares = [
-      { key: "input", label: "输入", value: input ?? 0, tone: widgetTone("mono", 0) },
-      { key: "output", label: "输出", value: output ?? 0, tone: widgetTone("mono", 1) },
-      { key: "read", label: "缓存读取", value: cacheRead ?? 0, tone: widgetTone("mono", 2) },
-      { key: "write", label: "缓存写入", value: cacheWrite ?? 0, tone: widgetTone("mono", 3) },
-    ];
-
-    const positiveShares = shares.filter(s => s.value > 0);
-    const sharePcts = roundPercentsTo100(positiveShares.map(s => s.value));
-    const shareLegend = positiveShares.map((s, idx) => ({
-      key: s.key,
-      label: s.label,
-      pct: sharePcts[idx],
-      tone: s.tone,
-    }));
-
-    // Agent breakdown ranked by selected metric
-    const agentIds = [...new Set(scoped.map(r => r.agent))];
-    const byAgent = agentIds
-      .map(agent => {
-        const own = scoped.filter(r => r.agent === agent);
-        const tok = own.reduce((s, r) => s + r.totalTokens, 0);
-        const usd = sumNullable(own, "estimatedCostUsd");
-        const models = [...new Set(own.map(r => r.model).filter(Boolean))].slice(0, 3);
-        return { agent, tok, usd, models };
-      })
-      .sort((a, b) => (metric === "cost" ? (b.usd ?? -1) - (a.usd ?? -1) : b.tok - a.tok) || b.tok - a.tok);
-
-    // Trend columns: 24h hourly for "today", daily bars for 7d/30d/all
-    let columns: MiniTrendColumn[] = [];
-    let axis: string[] = [];
-    if (period === "today") {
-      const todayHourly = usage.hourly.filter(r => r.date === today);
-      columns = Array.from({ length: 24 }, (_, hr) => {
-        const rowsAt = todayHourly.filter(r => r.hour === hr);
-        const under = metric === "cost" && rowsAt.some(r => r.totalTokens > r.pricedTokens);
-        const segs = byAgent
-          .map(entry => {
-            const own = rowsAt.filter(r => r.agent === entry.agent);
-            const val =
-              metric === "cost"
-                ? own.reduce((s, r) => s + (r.estimatedCostUsd ?? 0), 0)
-                : own.reduce((s, r) => s + r.totalTokens, 0);
-            return { key: entry.agent, value: val, tone: widgetTone("agent", 0, entry.agent) };
-          })
-          .filter(seg => seg.value > 0);
-        return { key: "h-" + hr, label: String(hr).padStart(2, "0") + ":00", under, segments: segs };
-      });
-      axis = ["00:00", "06:00", "12:00", "18:00", "23:00"];
-    } else {
-      let dates: string[];
-      if (period === "all") {
-        const distinct = [...new Set(scoped.map(r => r.date))].sort();
-        if (distinct.length > 0) {
-          const anchor = distinct[distinct.length - 1];
-          const span = Math.min(30, Math.max(7, distinct.length));
-          dates =
-            distinct.length >= 7
-              ? distinct.slice(-span)
-              : Array.from({ length: 7 }, (_, i) => shiftIsoDate(anchor, -(6 - i)));
-        } else {
-          dates = Array.from({ length: 7 }, (_, i) => shiftIsoDate(today, -(6 - i)));
-        }
-      } else {
-        const span = period === "7d" ? 7 : 30;
-        dates = Array.from({ length: span }, (_, i) => shiftIsoDate(today, -(span - 1 - i)));
+      for (const r of scopedDaily) {
+        totalTokens += r.totalTokens;
+        records += r.records ?? 0;
+        if (r.agent && r.totalTokens > 0) activeAgentSet.add(r.agent);
+        costUsd = addNullable(costUsd, r.estimatedCostUsd);
+        input = addNullable(input, r.inputUncached);
+        output = addNullable(output, r.output);
+        cacheRead = addNullable(cacheRead, r.cacheRead);
+        cacheWrite = addNullable(cacheWrite, r.cacheWrite);
       }
-      columns = dates.map(date => {
-        const rowsAt = scoped.filter(r => r.date === date);
-        const under = metric === "cost" && rowsAt.some(r => r.totalTokens > r.pricedTokens);
-        const segs = byAgent
-          .map(entry => {
-            const own = rowsAt.filter(r => r.agent === entry.agent);
-            const val =
-              metric === "cost"
-                ? own.reduce((s, r) => s + (r.estimatedCostUsd ?? 0), 0)
-                : own.reduce((s, r) => s + r.totalTokens, 0);
-            return { key: entry.agent, value: val, tone: widgetTone("agent", 0, entry.agent) };
-          })
-          .filter(seg => seg.value > 0);
-        return { key: date, label: shortDate(date), under, segments: segs };
-      });
-      axis = [shortDate(dates[0]), shortDate(dates[Math.floor(dates.length / 2)]), shortDate(dates[dates.length - 1])];
     }
 
-    const breakdownCost = byAgent.reduce((sum, entry) => sum + (entry.usd ?? 0), 0);
-    const breakdownTokens = byAgent.reduce((sum, entry) => sum + entry.tok, 0);
-    const detailRows: DetailRow[] = byAgent.slice(0, 3).map(entry => ({
-      key: entry.agent,
-      tone: widgetTone("agent", 0, entry.agent),
-      name: agentDisplayName(entry.agent),
-      value: (
-        <span className="inline-flex items-baseline gap-1.5">
-          <span className="text-caption font-normal text-muted-foreground">
-            {compactTokens(entry.tok, { trimZeros: true })}
-          </span>
-          <b className="font-semibold text-foreground">{fmtUsd(entry.usd)}</b>
-        </span>
-      ),
-      share:
-        metric === "cost" && breakdownCost > 0 && entry.usd !== null
-          ? Math.round((entry.usd / breakdownCost) * 100) + "%"
-          : breakdownTokens > 0
-            ? Math.round((entry.tok / breakdownTokens) * 100) + "%"
-            : undefined,
-      sub: entry.models.map(m => ({ key: m, name: m, value: "" })),
-    }));
+    const hasBreakdown = input !== null || output !== null || cacheRead !== null || cacheWrite !== null;
+    // Never fabricate 100% cache hit when inputUncached is unreported (null).
+    const hitDenom = input !== null && cacheRead !== null ? input + cacheRead + (cacheWrite ?? 0) : 0;
+    const cacheHitRatio = input !== null && cacheRead !== null && hitDenom > 0 ? cacheRead / hitDenom : null;
 
-    const hasTrendData = columns.some(c => c.segments.length > 0);
-    return { kpis, shares, shareLegend, shareTotal, columns, axis, detailRows, hasTrendData, totalTokens };
-  }, [usage, period, metric]);
+    const compTotal = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+    const makeCompSeg = (
+      key: MiniCompositionSegment["key"],
+      label: string,
+      val: number | null,
+    ): MiniCompositionSegment => ({
+      key,
+      label,
+      share: val !== null && compTotal > 0 ? val / compTotal : 0,
+      percentText: val === null ? "未报告" : formatSharePct(compTotal > 0 ? val / compTotal : 0),
+      title: val === null ? `${label}未报告` : `${label} ${formatMiniTokens(val)} Token`,
+    });
+    const composition: MiniCompositionSegment[] =
+      hasBreakdown && compTotal > 0
+        ? [
+            makeCompSeg("input", "输入", input),
+            makeCompSeg("output", "输出", output),
+            makeCompSeg("cacheRead", "缓存读取", cacheRead),
+            makeCompSeg("cacheWrite", "缓存写入", cacheWrite),
+          ]
+        : [];
 
-  if (!view) {
+    // Aggregate per-Agent ranking (use allTimeByAgent for "all" so >260d history stays exact)
+    const agentAgg = new Map<string, { tokens: number; cost: number | null }>();
+    if (range === "all" && usage?.allTimeByAgent && Object.keys(usage.allTimeByAgent).length > 0) {
+      for (const [agent, stat] of Object.entries(usage.allTimeByAgent)) {
+        if (!agent || stat.totalTokens <= 0) continue;
+        agentAgg.set(agent, {
+          tokens: stat.totalTokens,
+          cost: stat.estimatedCostUsd,
+        });
+      }
+    } else {
+      for (const r of scopedDaily) {
+        if (!r.agent || r.totalTokens <= 0) continue;
+        const cur = agentAgg.get(r.agent) ?? { tokens: 0, cost: null };
+        cur.tokens += r.totalTokens;
+        if (r.estimatedCostUsd !== null && r.estimatedCostUsd !== undefined && Number.isFinite(r.estimatedCostUsd)) {
+          cur.cost = (cur.cost ?? 0) + r.estimatedCostUsd;
+        }
+        agentAgg.set(r.agent, cur);
+      }
+    }
+
+    const totalMetricSum = [...agentAgg.values()].reduce(
+      (sum, item) => sum + (metric === "cost" ? (item.cost ?? 0) : item.tokens),
+      0,
+    );
+
+    const agentRows = [...agentAgg.entries()]
+      .map(([agent, stat]) => {
+        const unpricedInCost = metric === "cost" && stat.cost === null;
+        const value = metric === "cost" ? (stat.cost ?? 0) : stat.tokens;
+        const share = unpricedInCost ? null : totalMetricSum > 0 ? value / totalMetricSum : 0;
+        return {
+          agent,
+          name: agentDisplayName(agent),
+          tokens: stat.tokens,
+          cost: stat.cost,
+          share,
+        };
+      })
+      .sort((a, b) =>
+        metric === "cost"
+          ? (b.cost ?? -1) - (a.cost ?? -1) || b.tokens - a.tokens
+          : b.tokens - a.tokens || (b.cost ?? -1) - (a.cost ?? -1),
+      );
+
+    // Canonical stack order (bottom = largest Agent, top = smaller Agents)
+    const agentOrder = agentRows.map(r => r.agent);
+
+    // Build stacked trend columns
+    const columns: MiniStackedColumn[] = [];
+    let axisLabels: [string, string, string] = ["", "", ""];
+
+    const rowMetric = (r: { totalTokens: number; estimatedCostUsd?: number | null }) =>
+      metric === "cost"
+        ? r.estimatedCostUsd !== null && r.estimatedCostUsd !== undefined && Number.isFinite(r.estimatedCostUsd)
+          ? r.estimatedCostUsd
+          : 0
+        : r.totalTokens;
+
+    const formatColumnTotal = (val: number) =>
+      metric === "cost" ? (val > 0 ? formatMiniUsd(val) : "$0") : `${formatMiniTokens(val)} Token`;
+
+    if (range === "today") {
+      const byHour = new Map<number, Map<string, number>>();
+      for (const r of hourly) {
+        if (r.date && r.date !== today) continue;
+        const hour = typeof r.hour === "number" ? r.hour : null;
+        if (hour === null || hour < 0 || hour > 23) continue;
+        const val = rowMetric(r);
+        if (val <= 0) continue;
+        let map = byHour.get(hour);
+        if (!map) {
+          map = new Map();
+          byHour.set(hour, map);
+        }
+        map.set(r.agent, (map.get(r.agent) ?? 0) + val);
+      }
+      for (let h = 0; h < 24; h += 1) {
+        const map = byHour.get(h);
+        const segs: { agent: string; value: number }[] = [];
+        let total = 0;
+        if (map) {
+          for (const agent of agentOrder) {
+            const v = map.get(agent) ?? 0;
+            if (v > 0) {
+              segs.push({ agent, value: v });
+              total += v;
+            }
+          }
+          for (const [agent, v] of map.entries()) {
+            if (v > 0 && !agentOrder.includes(agent)) {
+              segs.push({ agent, value: v });
+              total += v;
+            }
+          }
+        }
+        const hh = `${String(h).padStart(2, "0")}:00`;
+        columns.push({
+          key: `h-${h}`,
+          label: hh,
+          total,
+          detail: total > 0 ? `${hh} · ${formatColumnTotal(total)}` : `${hh} · 无记录`,
+          segments: segs,
+        });
+      }
+      axisLabels = ["00:00", "12:00", "23:00"];
+    } else {
+      const numDays = range === "7d" ? 7 : 30;
+      const trendStart = shiftIsoDate(today, -(numDays - 1));
+      const byDate = new Map<string, Map<string, number>>();
+      for (const r of daily) {
+        if (!r.date || r.date < trendStart || r.date > today) continue;
+        const val = rowMetric(r);
+        if (val <= 0) continue;
+        let map = byDate.get(r.date);
+        if (!map) {
+          map = new Map();
+          byDate.set(r.date, map);
+        }
+        map.set(r.agent, (map.get(r.agent) ?? 0) + val);
+      }
+      for (let i = 0; i < numDays; i += 1) {
+        const iso = shiftIsoDate(trendStart, i);
+        const map = byDate.get(iso);
+        const segs: { agent: string; value: number }[] = [];
+        let total = 0;
+        if (map) {
+          for (const agent of agentOrder) {
+            const v = map.get(agent) ?? 0;
+            if (v > 0) {
+              segs.push({ agent, value: v });
+              total += v;
+            }
+          }
+          for (const [agent, v] of map.entries()) {
+            if (v > 0 && !agentOrder.includes(agent)) {
+              segs.push({ agent, value: v });
+              total += v;
+            }
+          }
+        }
+        const label = shortMd(iso);
+        columns.push({
+          key: iso,
+          label,
+          total,
+          detail: total > 0 ? `${label} · ${formatColumnTotal(total)}` : `${label} · 无记录`,
+          segments: segs,
+        });
+      }
+      const midIso = shiftIsoDate(trendStart, Math.floor((numDays - 1) / 2));
+      axisLabels = [shortMd(trendStart), shortMd(midIso), shortMd(today)];
+    }
+
+    const fourthLabel = range === "all" ? "累计会话" : range === "today" ? "今日会话" : "用量记录";
+    const fourthValue =
+      range === "all"
+        ? String(allTime?.sessions ?? 0)
+        : range === "today"
+          ? String(usage?.todaySessions ?? 0)
+          : records >= 10_000
+            ? formatMiniTokens(records)
+            : records.toLocaleString("zh-CN");
+    const activeAgentsCount =
+      range === "all"
+        ? allTime?.activeAgents ?? agentRows.length
+        : range === "today"
+          ? usage?.todayActiveAgents ?? activeAgentSet.size
+          : activeAgentSet.size;
+
+    const costSub =
+      range === "all"
+        ? "全周期累计"
+        : range === "today"
+          ? "今日估算"
+          : range === "7d"
+            ? "近 7 天估算"
+            : "近 30 天估算";
+
+    return {
+      totalTokens,
+      costUsd,
+      costSub,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      hasBreakdown,
+      cacheHitRatio,
+      composition,
+      fourthLabel,
+      fourthValue,
+      activeAgentsCount,
+      columns,
+      axisLabels,
+      agentRows,
+    };
+  }, [usage, range, metric, today]);
+
+  if (!usage || (model.totalTokens === 0 && !(usage.allTime?.totalTokens ?? 0))) {
     return (
-      <MiniSurface data-mini-card="stats-empty">
-        <EmptyState message="还没有用量统计记录" />
-      </MiniSurface>
+      <div className="mini-a1-empty" data-mini-stats-empty="">
+        <EmptyState message="还没有本地用量统计记录" />
+      </div>
     );
   }
 
-  const periodLabel = period === "today" ? "今天" : period === "7d" ? "近 7 天" : period === "30d" ? "近 30 天" : "全部";
-
   return (
-    <>
-      <div className="mini-seg-full mini-seg-primary" data-mini-period-tabs="">
-        <Segmented
-          size="compact"
-          value={period}
-          onChange={setPeriod}
-          aria-label="统计周期"
-          items={[
-            { value: "today", label: "今天" },
-            { value: "7d", label: "近 7 天" },
-            { value: "30d", label: "近 30 天" },
-            { value: "all", label: "全部" },
-          ]}
-        />
+    <div className="mini-st" data-mini-stats="" data-range={range} data-metric={metric}>
+      {/* Top Range Switcher + Metric Toggle */}
+      <div className="mini-st-controls">
+        <div className="mini-seg-pill mini-st-range">
+          <Segmented
+            size="compact"
+            value={range}
+            onChange={setRange}
+            aria-label="统计周期"
+            items={RANGE_ITEMS}
+          />
+        </div>
+        <div className="mini-seg-pill">
+          <Segmented
+            size="compact"
+            value={metric}
+            onChange={setMetric}
+            aria-label="趋势指标"
+            items={METRIC_ITEMS}
+          />
+        </div>
       </div>
 
-      <MiniSurface data-mini-card="stats-kpi">
-        <MiniKpiGrid items={view.kpis} />
-        {view.shareTotal > 0 ? (
-          <div className="flex flex-col gap-2 pt-0.5">
-            <WidgetShares
-              aria-label="Token 构成占比"
-              segments={view.shares.map(s => ({
-                key: s.key,
-                value: s.value,
-                tone: s.tone,
-                label: s.label + " " + compactTokens(s.value, { trimZeros: true }),
-              }))}
-            />
-            <MiniShareLegend items={view.shareLegend} />
-          </div>
-        ) : null}
-      </MiniSurface>
-
-      <MiniSurface data-mini-card="stats-trend">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-baseline gap-1.5">
-            <span className="mini-group-title">使用趋势</span>
-            <span className="text-caption text-muted-foreground">{periodLabel}</span>
-          </div>
-          <div className="mini-seg-inline">
-            <Segmented
-              size="compact"
-              value={metric}
-              onChange={setMetric}
-              aria-label="趋势指标"
-              items={[
-                { value: "tokens", label: "Token" },
-                { value: "cost", label: "费用" },
-              ]}
-            />
-          </div>
+      {/* 4 Borderless Obsidian KPIs (Zero nested cards, crisp tabular typography) */}
+      <section className="mini-st-kpis" aria-label="核心统计指标">
+        <div className="mini-st-kpi" data-mini-stat-kpi="cost">
+          <span className="mini-a1-section-label">估算费用</span>
+          <span className="mini-st-kpi-val">
+            <MiniFigure text={model.totalTokens === 0 ? "—" : formatMiniUsd(model.costUsd)} />
+          </span>
+          <span className="mini-st-kpi-sub">{model.costSub}</span>
         </div>
-        {view.hasTrendData ? (
-          <MiniTrendColumns
-            columns={view.columns}
-            axis={view.axis}
-            aria-label={periodLabel + "使用趋势"}
-          />
-        ) : (
-          <p className="py-5 text-center text-caption text-muted-foreground">
-            {metric === "cost" && view.totalTokens > 0 ? "当前周期暂无已计价费用" : "该周期暂无趋势记录"}
-          </p>
-        )}
-        {view.detailRows.length ? <WidgetDetails aria-label="按 Agent 排行" rows={view.detailRows} /> : null}
-      </MiniSurface>
-    </>
+
+        <div className="mini-st-kpi" data-mini-stat-kpi="tokens">
+          <span className="mini-a1-section-label">总 Token</span>
+          <span className="mini-st-kpi-val">
+            <MiniFigure text={formatMiniTokens(model.totalTokens)} />
+          </span>
+          <span className="mini-st-kpi-sub">
+            {model.input !== null || model.output !== null
+              ? [
+                  model.input !== null ? `入 ${formatMiniTokens(model.input)}` : "入 未报告",
+                  model.output !== null ? `出 ${formatMiniTokens(model.output)}` : "出 未报告",
+                ].join(" · ")
+              : "已观测总量"}
+          </span>
+        </div>
+
+        <div className="mini-st-kpi" data-mini-stat-kpi="cache">
+          <span className="mini-a1-section-label">缓存命中</span>
+          <span className="mini-st-kpi-val">
+            <MiniFigure text={formatHitPct(model.cacheHitRatio)} />
+          </span>
+          <span className="mini-st-kpi-sub">
+            {model.cacheRead !== null || model.cacheWrite !== null
+              ? [
+                  model.cacheWrite !== null ? `写 ${formatMiniTokens(model.cacheWrite)}` : "写 未报告",
+                  model.cacheRead !== null ? `读 ${formatMiniTokens(model.cacheRead)}` : "读 未报告",
+                ].join(" · ")
+              : "来源未报告缓存"}
+          </span>
+        </div>
+
+        <div className="mini-st-kpi" data-mini-stat-kpi="sessions">
+          <span className="mini-a1-section-label">{model.fourthLabel}</span>
+          <span className="mini-st-kpi-val">
+            <MiniFigure text={model.fourthValue} />
+          </span>
+          <span className="mini-st-kpi-sub">{model.activeAgentsCount} 个 Agent</span>
+        </div>
+      </section>
+
+      {/* Token Composition Bar + 4-Item Legend */}
+      {model.composition.length > 0 ? (
+        <section className="mini-st-comp-band" aria-label="Token 构成比例">
+          <MiniCompositionBar segments={model.composition} ariaLabel="Token 构成比例" />
+        </section>
+      ) : null}
+
+      {/* Multi-Agent Stacked Usage Trend */}
+      <section className="mini-st-trend" aria-label="使用趋势">
+        <div className="mini-st-trend-head">
+          <div className="mini-st-trend-title-wrap">
+            <span className="mini-st-trend-title">使用趋势</span>
+            <span className="mini-st-trend-range">{RANGE_LABELS[range]}</span>
+          </div>
+          <span className="mini-st-trend-readout" data-mini-st-readout="">
+            {hoveredBar ?? (range === "all" ? "近 30 天分布" : "")}
+          </span>
+        </div>
+        <MiniStackedBars
+          columns={model.columns}
+          axisLabels={model.axisLabels}
+          ariaLabel={`使用趋势 · ${RANGE_LABELS[range]}`}
+          onHoverChange={setHoveredBar}
+        />
+      </section>
+
+      {/* Clickable Agent Ranking Rows (Click jumps to Agent Scheme A1 Cockpit) */}
+      {model.agentRows.length > 0 ? (
+        <section className="mini-st-agents" aria-label="各 Agent 用量占比">
+          {model.agentRows.slice(0, 6).map(item => (
+            <MiniInteractiveRow
+              key={item.agent}
+              className="mini-st-agent-row"
+              data-mini-row={`stats-agent-${item.agent}`}
+              ariaLabel={`查看 ${item.name} 额度与活动详情`}
+              onClick={() => onSelectAgent(item.agent)}
+            >
+              <div className="mini-st-agent-left">
+                <MiniAgentDot agent={item.agent} />
+                <AgentMark agent={item.agent} variant="icon" size={14} />
+                <span className="mini-st-agent-name">{item.name}</span>
+              </div>
+              <div className="mini-st-agent-right">
+                <span className="mini-st-agent-tok">{formatMiniTokens(item.tokens)}</span>
+                <span className="mini-st-agent-cost">{formatMiniUsd(item.cost)}</span>
+                <span className="mini-st-agent-share">{item.share === null ? "—" : formatSharePct(item.share)}</span>
+                <IconChevronRight size={12} className="mini-st-agent-chev" aria-hidden="true" />
+              </div>
+            </MiniInteractiveRow>
+          ))}
+        </section>
+      ) : null}
+    </div>
   );
 }

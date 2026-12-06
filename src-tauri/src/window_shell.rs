@@ -181,6 +181,10 @@ pub fn desktop_theme(window: WebviewWindow, value: String) -> Result<bool, Strin
     };
     window.set_theme(Some(theme)).map_err(rejected)?;
     #[cfg(windows)]
+    {
+        let _ = window.set_background_color(Some(crate::tray_card::theme_background(value == "dark")));
+    }
+    #[cfg(windows)]
     if let Err(code) = window
         .state::<crate::desktop_shell::DesktopShell>()
         .remember_theme(&value)

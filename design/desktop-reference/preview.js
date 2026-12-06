@@ -16,7 +16,7 @@ let usageStatus = { collecting: false, error: null }, usageRevision = null, last
 let refreshing = false, hostReadError = null, revision = 0, hostSnapshot = null;
 const hiddenKey = 'agentusage.trendHidden.v1';
 const state = { period: 'all', metric: 'tokens', agent: 'all', source: 'all', model: 'all', mode: 'flow',
-  display: 'daily', grain: 'auto', trendRange: null, selectedDay: null, heatRange: '365', palette: 'orange', slot: null, hidden: [] };
+  display: 'daily', grain: 'auto', trendRange: null, selectedDay: null, heatRange: '365', palette: 'mono', slot: null, hidden: [] };
 try { const saved = JSON.parse(localStorage.getItem(hiddenKey)); if (Array.isArray(saved)) state.hidden = saved.filter(key => typeof key === 'string').slice(0, 64); } catch { /* Default cost overlay shown. */ }
 try { const saved = localStorage.getItem('agentusage.heatColor'); if (['orange', 'blue', 'green', 'mono'].includes(saved)) state.palette = saved; } catch { /* Existing default. */ }
 function shift(date, days) { return window.usageModel.shift(date, days); }

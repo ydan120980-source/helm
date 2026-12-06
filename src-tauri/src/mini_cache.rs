@@ -14,7 +14,7 @@ use usage_engine::{
     time::{iso_from_ms, now_ms},
 };
 
-const MAX_DAILY_DAYS: usize = 185;
+const MAX_DAILY_DAYS: usize = 260;
 const MAX_HOURLY_ROWS: usize = 512;
 const MAX_RECENT_SESSIONS: usize = 6;
 
@@ -190,6 +190,7 @@ pub fn project_sessions_from_store(store: &mut Store) -> MiniSessionsInput {
 #[derive(Default)]
 struct Bucket {
     total_tokens: f64,
+    records: u64,
     input_uncached: Option<f64>,
     output: Option<f64>,
     cache_read: Option<f64>,
@@ -204,6 +205,10 @@ impl Bucket {
     fn add_row(&mut self, row: &Value) {
         let total = row["totalTokens"].as_f64().unwrap_or(0.0);
         self.total_tokens += total;
+        self.records += row["records"]
+            .as_u64()
+            .or_else(|| row["records"].as_f64().map(|v| v.max(0.0).round() as u64))
+            .unwrap_or(0);
         add_opt(&mut self.input_uncached, row["inputUncached"].as_f64());
         add_opt(&mut self.output, row["output"].as_f64());
         add_opt(&mut self.cache_read, row["cacheRead"].as_f64());
@@ -266,6 +271,7 @@ pub fn project_mini_summary(
         .map_or(&[][..], Vec::as_slice);
 
     let mut all_time = Bucket::default();
+    let mut all_time_by_agent: BTreeMap<String, Bucket> = BTreeMap::new();
     let mut all_agents: HashSet<String> = HashSet::new();
     let mut today_agents: HashSet<String> = HashSet::new();
     let mut daily_map: BTreeMap<(String, String), Bucket> = BTreeMap::new();
@@ -278,6 +284,10 @@ pub fn project_mini_summary(
             continue;
         }
         all_time.add_row(row);
+        all_time_by_agent
+            .entry(agent.to_owned())
+            .or_default()
+            .add_row(row);
         all_agents.insert(agent.to_owned());
         if date == today && row["totalTokens"].as_f64().unwrap_or(0.0) > 0.0 {
             today_agents.insert(agent.to_owned());
@@ -306,6 +316,7 @@ pub fn project_mini_summary(
                 "date": date,
                 "agent": agent,
                 "model": b.top_model.map(|(m, _)| m).unwrap_or_default(),
+                "records": b.records,
                 "totalTokens": b.total_tokens.round(),
                 "inputUncached": round_int_opt(b.input_uncached),
                 "output": round_int_opt(b.output),
@@ -369,6 +380,21 @@ pub fn project_mini_summary(
         recent_sessions,
     } = sessions;
 
+    let all_time_by_agent_json: serde_json::Map<String, Value> = all_time_by_agent
+        .into_iter()
+        .map(|(agent, b)| {
+            (
+                agent,
+                json!({
+                    "totalTokens": b.total_tokens.round(),
+                    "pricedTokens": b.priced_tokens.round(),
+                    "estimatedCostUsd": round_opt(b.cost_lower),
+                    "estimatedCostUpperUsd": round_opt(b.cost_upper),
+                }),
+            )
+        })
+        .collect();
+
     json!({
         "today": if today.is_empty() { Value::Null } else { json!(today) },
         "collectedAt": checked_at
@@ -393,6 +419,7 @@ pub fn project_mini_summary(
             "activeAgents": all_agents.len(),
             "sessions": total_sessions
         },
+        "allTimeByAgent": all_time_by_agent_json,
         "todayActiveAgents": today_agents.len(),
         "todaySessions": today_sessions,
         "daily": daily,
@@ -593,6 +620,7 @@ mod tests {
                     "date": "2026-11-30",
                     "agent": "codex",
                     "model": "gpt-5.4-codex",
+                    "records": 12,
                     "totalTokens": 1000,
                     "inputUncached": 200,
                     "output": 100,
@@ -605,6 +633,7 @@ mod tests {
                     "date": "2026-11-30",
                     "agent": "codex",
                     "model": "gpt-5-mini",
+                    "records": 5,
                     "totalTokens": 500,
                     "inputUncached": 100,
                     "output": 50,
@@ -625,10 +654,62 @@ mod tests {
         assert_eq!(out["today"], "2026-11-30");
         assert_eq!(out["daily"].as_array().unwrap().len(), 1);
         assert_eq!(out["daily"][0]["totalTokens"], 1500.0);
+        assert_eq!(out["daily"][0]["records"], 17);
         assert_eq!(out["daily"][0]["cacheWrite"], Value::Null);
         assert_eq!(out["daily"][0]["model"], "gpt-5.4-codex");
         assert_eq!(out["allTime"]["estimatedCostUsd"], 0.5);
         assert_eq!(out["todayActiveAgents"], 1);
+        assert_eq!(out["allTimeByAgent"]["codex"]["totalTokens"], 1500.0);
+    }
+
+    #[test]
+    fn project_mini_summary_emits_all_time_by_agent_and_keeps_260_days() {
+        let mut daily = Vec::new();
+        // 275 distinct days for codex (100 tokens/day) + 5 days for claude (200 tokens/day).
+        let base = 2026 * 365; // monotonic synthetic calendar via chrono-free UTC math
+        let _ = base;
+        for i in 0..275u32 {
+            // Simple valid YYYY-MM-DD progression across 2026 (months of 28 days for deterministic uniqueness)
+            let day_of_year = i;
+            let month = (day_of_year / 28) + 1;
+            let day = (day_of_year % 28) + 1;
+            let date = format!("2026-{month:02}-{day:02}");
+            daily.push(json!({
+                "date": date,
+                "agent": "codex",
+                "model": "gpt-5-codex",
+                "totalTokens": 100,
+                "pricedTokens": 100,
+                "estimatedCostUsd": 0.01
+            }));
+            if i >= 270 {
+                daily.push(json!({
+                    "date": date,
+                    "agent": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "totalTokens": 200,
+                    "pricedTokens": 200,
+                    "estimatedCostUsd": 0.02
+                }));
+            }
+        }
+        let snapshot = json!({
+            "today": "2026-10-23",
+            "collectedAt": "2026-10-23T12:00:00Z",
+            "daily": daily,
+            "hourly": [],
+            "sources": []
+        });
+        let out = project_mini_summary(&snapshot, MiniSessionsInput::default(), true, false, None);
+        let daily_out = out["daily"].as_array().unwrap();
+        let distinct_days: HashSet<&str> = daily_out
+            .iter()
+            .filter_map(|row| row["date"].as_str())
+            .collect();
+        assert_eq!(distinct_days.len(), MAX_DAILY_DAYS);
+        // allTimeByAgent MUST retain full history beyond the 260-day daily projection cutoff.
+        assert_eq!(out["allTimeByAgent"]["codex"]["totalTokens"], 27500.0);
+        assert_eq!(out["allTimeByAgent"]["claude"]["totalTokens"], 1000.0);
     }
 
     #[test]

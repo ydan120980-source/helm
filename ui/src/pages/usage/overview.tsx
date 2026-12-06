@@ -15,8 +15,8 @@ function TodayFigure({ label, data, children }: { label: string; data: string; c
 export function Overview({ host, snapshot, showClients, mountClients }: { host: UsageHost; snapshot: UsageSnapshot; showClients: boolean; mountClients: boolean }) {
   const { hero, today } = snapshot.view;
   return <div className="flex min-w-0 flex-col gap-6">
-    <section data-usage-hero>
-      <Card>
+    <section data-usage-hero className="ff-plain-divider-bottom pb-6">
+      <Card surface="plain">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span role="status" className="text-caption text-muted-foreground">{snapshot.view.scope}</span>
           {snapshot.view.filtered ?
@@ -27,32 +27,37 @@ export function Overview({ host, snapshot, showClients, mountClients }: { host: 
         <div data-usage-total-tokens aria-label="总 Token">
           <Figure text={hero.tokens} size="xl" unit="Token" />
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <div className="flex min-w-0 flex-col gap-2" data-usage-total-cost>
-            <span className="text-caption text-muted-foreground">{"API 等价估算"}</span>
-            <Price value={hero.price} size="md" />
-          </div>
-          <Button variant="ghost" trailingIcon={IconChevronRight} onClick={host.cost}>{"查看费用明细"}</Button>
+        <div className="flex min-w-0 flex-col gap-1.5" data-usage-total-cost>
+          <span className="text-caption text-muted-foreground">{"API 等价估算"}</span>
+          <Price value={hero.price} size="md" />
         </div>
-        <div className="flex flex-wrap items-baseline gap-4 text-caption">
-          <span>
-            {"记录 "}
-            <Value value={hero.records} />
-          </span>
-          {hero.average !== null ?
-            <span title={hero.averageTitle}>
-              {"日均 "}
-              <Value value={hero.average} />
-            </span> : null}
-          {hero.comparison !== null ?
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-caption">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-muted-foreground">
             <span>
-              {"较前 "}{snapshot.state.period}{" 天 "}
-              <Value value={hero.comparison} />
-            </span> : null}
+              {"记录 "}
+              <Value value={hero.records} className="font-medium text-foreground" />
+            </span>
+            {hero.average !== null ?
+              <span title={hero.averageTitle}>
+                {"日均 "}
+                <Value value={hero.average} className="font-medium text-foreground" />
+              </span> : null}
+            {hero.cacheHit ?
+              <span data-usage-hero-cache-hit>
+                {"缓存命中 "}
+                <Value value={hero.cacheHit} className="font-medium text-foreground" />
+              </span> : null}
+            {hero.comparison !== null ?
+              <span>
+                {"较前 "}{snapshot.state.period}{" 天 "}
+                <Value value={hero.comparison} className="font-medium text-foreground" />
+              </span> : null}
+          </div>
+          <Button variant="ghost" size="compact" trailingIcon={IconChevronRight} onClick={host.cost}>{"查看费用明细"}</Button>
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-3 text-caption text-muted-foreground">
+        <div className="flex flex-wrap items-baseline justify-between gap-3 pt-1 text-caption text-muted-foreground">
           <span>{"近 30 天"}</span>
-          <span role="status">{hero.today}</span>
+          <span role="status" className="tabular-nums">{hero.today}</span>
         </div>
         <div data-usage-strip>
           <Hovered>{(active, setActive) => <BarChart

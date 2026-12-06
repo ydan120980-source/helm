@@ -6,12 +6,10 @@
 @import "./preflight.scoped.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./fluid-helpers.css";
-@import "./widgets.css" layer(utilities);
 @import "./mini.css";
 
 @source "../kit";
 @source "../pages/mini";
-@source "../pages/widgets";
 @source "../vendor/fluid";
 
 @custom-variant dark (&:where(.dark, .dark *));

@@ -1974,6 +1974,8 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
         return window.set_focus();
     }
     reader.active.store(true, Ordering::Release);
+    #[cfg(windows)]
+    let dark_theme = crate::tray_card::current_dark_theme(app);
     let builder = WebviewWindowBuilder::new(
         app,
         MAIN,
@@ -1994,6 +1996,12 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
     .on_menu_event(window_shell::menu_event);
     #[cfg(windows)]
     let builder = builder
+        .theme(Some(if dark_theme {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        }))
+        .background_color(crate::tray_card::theme_background(dark_theme))
         .visible(false)
         .maximized(app.state::<crate::desktop_shell::DesktopShell>().maximized());
     let _window = builder.build()?;

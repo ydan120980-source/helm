@@ -55,7 +55,7 @@ export interface UsageTrend {
 export interface UsageView {
   periodLabel: string; scope: string; filtered: boolean;
   hero: { tokens: string | null; records: string | null; price: UsagePrice; average: string | null;
-    averageTitle: string; comparison: string | null; perf?: PerfView | null; today: string; bars: UsageBar[] };
+    averageTitle: string; cacheHit?: string | null; comparison: string | null; perf?: PerfView | null; today: string; bars: UsageBar[] };
   today: { date: string; tokens: string | null; records: string | null; price: UsagePrice;
     sessions: number | null; perf?: PerfView | null; categories: UsageCategories; clients: UsageClient[]; empty: string };
   calendar: { start: string; end: string; columns: number; cells: UsageHeatCell[]; labels: { col: number; label: string }[] };

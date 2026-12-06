@@ -103,21 +103,27 @@ function Days({ rows, today, count, pick, label, selectedDay, onSelectDay }: {
   selectedDay?: string | null;
   onSelectDay?: (day: string) => void;
 }) {
+  const [active, setActive] = useState<string | null>(null);
   const days = Array.from({ length: count }, (_, index) => shift(today, index - count + 1));
-  const bars = days.map(day => {
-    const own = rows.filter(row => row.date === day), value = own.length ? pick(own) : null;
-    return {
-      key: day, value,
-      state: !own.length ? "unobserved" as const : value === null ? "unpriced" as const : value === 0 ? "zero" as const : "value" as const,
-      tone: (selectedDay === day ? "accent" : "ink:2") as ChartTone,
-      mark: day === today ? "today" as const : undefined,
-      label: md(day) + " " + label(value),
-    };
+  const raw = days.map(day => {
+    const own = rows.filter(row => row.date === day);
+    return { day, own, value: own.length ? pick(own) : null };
   });
+  const peakVal = Math.max(0, ...raw.map(item => (item.value !== null && Number.isFinite(item.value) ? item.value : 0)));
+  const bars = raw.map(({ day, own, value }) => ({
+    key: day,
+    value,
+    state: !own.length ? "unobserved" as const : value === null ? "unpriced" as const : value === 0 ? "zero" as const : "value" as const,
+    tone: (selectedDay === day ? "accent" : "ink:1") as ChartTone,
+    mark: day === today ? "today" as const : (value !== null && value > 0 && value === peakVal ? "peak" as const : undefined),
+    label: md(day) + " " + label(value),
+  }));
   return <BarChart
     variant="columns"
     height="days"
     bars={bars}
+    active={active}
+    onActiveChange={setActive}
     selected={selectedDay ?? null}
     onSelect={onSelectDay}
     tooltip={key => bars.find(bar => bar.key === key)?.label}

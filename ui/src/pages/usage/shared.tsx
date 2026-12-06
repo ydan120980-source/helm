@@ -33,11 +33,11 @@ export function Price({ value, size, animated = true }: { value: UsagePrice; siz
 export function Facts({ items, onDay, inline = false }: {
   items: UsageFact[]; onDay?: (day: string) => void; inline?: boolean;
 }) {
-  return <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+  return <div className={inline ? "flex flex-wrap items-baseline gap-x-4 gap-y-1.5 text-caption" : "flex flex-wrap items-start gap-x-8 gap-y-4"}>
     {items.map(item =>
-      <div key={item.label} className={inline ? "flex items-baseline gap-1" : "flex min-w-0 flex-col gap-1"} title={item.title}>
+      <div key={item.label} className={inline ? "flex items-baseline gap-1 whitespace-nowrap" : "flex min-w-0 flex-col gap-1"} title={item.title}>
         <span className="text-caption text-muted-foreground">{item.label}</span>
-        <span className="font-semibold">
+        <span className={inline ? "text-caption font-semibold text-foreground" : "font-semibold"}>
           {item.day && onDay ?
             <ValueButton onClick={() => onDay(item.day!)}>{item.value}</ValueButton> :
             <Value value={item.value} />}

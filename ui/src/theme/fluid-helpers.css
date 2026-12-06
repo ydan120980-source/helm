@@ -227,8 +227,8 @@
 /* Column bars (the 30-day strip, the hour bars) move as the old usage page's did (owner 2026-10-29): a
    CSS height transition on the bar itself, no stagger and no per-frame script, and a short fill change
    under the pointer. Chromium transitions SVG geometry properties set in style. */
-.kit-column-bar { transition: y 420ms var(--motion-ease), height 420ms var(--motion-ease), d 420ms var(--motion-ease), fill-opacity 140ms var(--motion-ease); }
-body:not([data-motion='full']) .kit-column-bar { transition: fill-opacity 140ms var(--motion-ease); }
+.kit-column-bar { transition: y 340ms var(--ease-out), height 340ms var(--ease-out), d 340ms var(--ease-out), fill-opacity 130ms var(--ease-out), filter 140ms var(--ease-out); }
+body:not([data-motion='full']) .kit-column-bar { transition: fill-opacity 130ms var(--ease-out), filter 140ms var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { .kit-column-bar { transition: none; } }
 
 /* Heatmap cells (the old Token 活动 calendar, owner 2026-10-29): a palette change cross-fades; a first view or a
@@ -247,7 +247,7 @@ body:not([data-motion='full']) .kit-column-bar { transition: fill-opacity 140ms 
 @keyframes kit-heat-fade { from { opacity: 0; } }
 .kit-bar-rule { transition: opacity 140ms var(--motion-ease); }
 .kit-window-tooltip { --foreground: var(--chart-tip-ink); --muted-foreground: var(--chart-tip-muted); background: var(--chart-tip-surface); color: var(--chart-tip-ink); }
-.kit-bar-active { filter: saturate(1.25) brightness(1.06); transition: filter 140ms var(--motion-ease); }
+.kit-bar-active { filter: saturate(1.25) brightness(1.06); }
 @media (prefers-reduced-motion: reduce) { [data-heat-sweep] .kit-heat-label { animation: none; } }
 
 /* Agent Usage: the reading view (SESSIONS-READER-20261101.md, UI-READER-PAGE-POLISH-20261102.md). */

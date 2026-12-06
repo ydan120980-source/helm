@@ -41,8 +41,13 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
   // to the lowest swatch and marked cells take a ring. A cell without records (unknown, not zero) is a lighter fill of
   // that swatch, and a day not yet reached lighter still.
   const marking = cells.some(cell => cell.highlighted);
+  const cellRx = variant === "calendar" ? Number(Math.min(3, Math.max(2, cellWidth * 0.24)).toFixed(2)) : 3.5;
+  const ringRx = variant === "calendar" ? Number(Math.min(4.5, Math.max(3, cellWidth * 0.34)).toFixed(2)) : 5.5;
+  const hasEdgeFade = variant === "calendar" && cols >= 20;
+  const fadeGradId = `${id}-edge-grad`;
+  const fadeMaskId = `${id}-edge-mask`;
   const fillOf = (cell: Cell) => chartTone(cell.level === null ? "heat:0" : `heat:${marking && !cell.highlighted && cell.level > 0 ? 0 : cell.level}`).fill;
-  const ring = (cell: Cell, kind: "hover" | "mark") => <rect key={kind + cell.key} data-heat-ring={kind} aria-hidden="true" pointerEvents="none" x={gridLeft + cell.col * (cellWidth + gap) - 2.5} y={gridTop + cell.row * (cellHeight + gap) - 2.5} width={cellWidth + 5} height={cellHeight + 5} rx={6} fill="none" strokeWidth={1.5} className={(kind === "mark" ? "stroke-foreground" : "stroke-muted-foreground") + " kit-heat-ring"}/>;
+  const ring = (cell: Cell, kind: "hover" | "mark") => <rect key={kind + cell.key} data-heat-ring={kind} aria-hidden="true" pointerEvents="none" x={gridLeft + cell.col * (cellWidth + gap) - 2.5} y={gridTop + cell.row * (cellHeight + gap) - 2.5} width={cellWidth + 5} height={cellHeight + 5} rx={ringRx} fill="none" strokeWidth={1.5} className={(kind === "mark" ? "stroke-foreground" : "stroke-muted-foreground") + " kit-heat-ring"}/>;
   const activeCell = cells.find(cell => cell.key === active && !cell.disabled);
   const enabled = cells.filter(cell => !cell.disabled), entry = enabled.find(cell => cell.key === (focus ?? selected ?? active))?.key ?? enabled[0]?.key;
   const show = (cell: Cell, anchor: Element, point: { x: number; y: number } | null = null) => { if (cell.disabled) return; onActiveChange?.(cell.key); tip.show(cell.key, tooltip?.(cell.key) ?? cell.label, anchor, point, "annotation"); };
@@ -72,10 +77,23 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
         column (theme/fluid-helpers.css .kit-heat-cell), a palette change cross-fades, and the hovered cell takes a
         thin ring outside a card-coloured gap; it never grows. */}
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} data-heat-sweep={plot.full && plot.entered && plot.initial ? "" : undefined}>
+      {hasEdgeFade ? <defs>
+        <linearGradient id={fadeGradId} x1="0" y1="0" x2={width} y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="white" stopOpacity="0.16" />
+          <stop offset="7%" stopColor="white" stopOpacity="0.72" />
+          <stop offset="14%" stopColor="white" stopOpacity="1" />
+          <stop offset="100%" stopColor="white" stopOpacity="1" />
+        </linearGradient>
+        <mask id={fadeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width={width} height={height}>
+          <rect x="0" y="0" width={width} height={height} fill={`url(#${fadeGradId})`} />
+        </mask>
+      </defs> : null}
       {colLabels.map(item => <text key={item.col} x={gridLeft + item.col * (cellWidth + gap)} y={labelY} data-heat-col-label={item.col} className={(activeCell?.col === item.col ? "fill-foreground font-semibold" : "fill-muted-foreground") + " kit-heat-label text-micro tabular-nums"}>{item.label}</text>)}
       {variant === "weekHour" && activeCell && !colLabels.some(item => item.col === activeCell.col) ? <text data-heat-hover-label x={gridLeft + activeCell.col * (cellWidth + gap)} y={labelY} className="fill-foreground font-semibold text-micro tabular-nums">{activeCell.col}</text> : null}
       {rowLabels.map(item => <text key={item.row} x={0} y={gridTop + item.row * (cellHeight + gap) + cellHeight / 2 + 4} className={(activeCell?.row === item.row ? "fill-foreground font-semibold" : "fill-muted-foreground") + " kit-heat-label text-micro tabular-nums"}>{item.label}</text>)}
-      {(plot.width > 0 ? cells : []).map(cell => <rect key={cell.key} id={id + cell.key} data-heat-key={cell.key} data-level={cell.level === null ? "unknown" : cell.level} data-highlighted={cell.highlighted || undefined} role="button" aria-label={cell.label} aria-pressed={selected === cell.key} aria-disabled={cell.disabled || undefined} aria-describedby={tip.open && tip.active === cell.key ? sharedTooltipId : undefined} tabIndex={!cell.disabled && entry === cell.key ? 0 : -1} x={gridLeft + cell.col * (cellWidth + gap)} y={gridTop + cell.row * (cellHeight + gap)} width={cellWidth} height={cellHeight} rx={4} className={fillOf(cell) + " kit-heat-cell outline-none focus-visible:stroke-ring"} style={{ ["--c" as string]: cell.col, opacity: plot.mode !== "off" && !plot.entered ? 0 : undefined, fillOpacity: cell.level !== null ? undefined : cell.disabled ? .28 : .55 }} onPointerEnter={event => show(cell, event.currentTarget, { x: event.clientX, y: event.clientY })} onPointerMove={event => show(cell, event.currentTarget, { x: event.clientX, y: event.clientY })} onFocus={event => { setFocus(cell.key); show(cell, event.currentTarget); }} onClick={() => { if (!cell.disabled) onSelect?.(cell.key); }}/>) }
+      <g mask={hasEdgeFade ? `url(#${fadeMaskId})` : undefined} data-heat-edge-fade={hasEdgeFade ? "true" : undefined}>
+        {(plot.width > 0 ? cells : []).map(cell => <rect key={cell.key} id={id + cell.key} data-heat-key={cell.key} data-level={cell.level === null ? "unknown" : cell.level} data-highlighted={cell.highlighted || undefined} role="button" aria-label={cell.label} aria-pressed={selected === cell.key} aria-disabled={cell.disabled || undefined} aria-describedby={tip.open && tip.active === cell.key ? sharedTooltipId : undefined} tabIndex={!cell.disabled && entry === cell.key ? 0 : -1} x={gridLeft + cell.col * (cellWidth + gap)} y={gridTop + cell.row * (cellHeight + gap)} width={cellWidth} height={cellHeight} rx={cellRx} className={fillOf(cell) + " kit-heat-cell outline-none focus-visible:stroke-ring"} style={{ ["--c" as string]: cell.col, opacity: plot.mode !== "off" && !plot.entered ? 0 : undefined, fillOpacity: cell.level !== null ? undefined : cell.disabled ? .32 : .72 }} onPointerEnter={event => show(cell, event.currentTarget, { x: event.clientX, y: event.clientY })} onPointerMove={event => show(cell, event.currentTarget, { x: event.clientX, y: event.clientY })} onFocus={event => { setFocus(cell.key); show(cell, event.currentTarget); }} onClick={() => { if (!cell.disabled) onSelect?.(cell.key); }}/>) }
+      </g>
       {cells.filter(cell => cell.key === selected || cell.highlighted).map(cell => ring(cell, "mark"))}
       {activeCell && activeCell.key !== selected && !activeCell.highlighted ? ring(activeCell, "hover") : null}
     </svg>{tip.layer}

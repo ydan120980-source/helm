@@ -28,20 +28,22 @@ const intensity = Array.from({ length: 5 }, (_, level) => ({ key: String(level),
 export function Activity({ host, snapshot }: { host: UsageHost; snapshot: UsageSnapshot }) {
   const { state, view } = snapshot, { calendar, activity, day } = view;
   return <section className="flex min-w-0 flex-col gap-4" data-usage-activity>
-    <SectionHeader title="Token 活动" />
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div data-usage-calendar-range>
-          <Segmented
-            value={state.heatRange}
-            onChange={heatRange => host.set({ heatRange })}
-            items={[{ value: "365", label: "最近一年" }, { value: snapshot.today.slice(0, 4), label: snapshot.today.slice(0, 4) + " 年" }]}
-            aria-label="活动日期范围"
-          />
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-title font-semibold text-foreground">{"Token 活动"}</h2>
+          <div data-usage-calendar-range>
+            <Segmented
+              size="compact"
+              value={state.heatRange}
+              onChange={heatRange => host.set({ heatRange })}
+              items={[{ value: "365", label: "最近一年" }, { value: snapshot.today.slice(0, 4), label: snapshot.today.slice(0, 4) + " 年" }]}
+              aria-label="活动日期范围"
+            />
+          </div>
         </div>
         <Facts inline items={activity.stats} />
       </div>
-      <span className="text-caption text-muted-foreground">{"每天"}</span>
       <div data-usage-calendar>
         <Hovered>{(calendarActive, setCalendarActive) => <Heatmap
           variant="calendar"

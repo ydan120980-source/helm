@@ -1,22 +1,40 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  IconChevronUp,
   IconExternalLink,
   IconPin,
   IconPinnedFilled,
   IconPower,
   IconRefresh,
 } from "@tabler/icons-react";
-import { Button, IconButton, Segmented, Switch } from "@ui/kit/core-controls";
-import { MiniFrame, MiniPanel, MiniTabPanel } from "@ui/kit/mini-shell";
+import { IconButton, Switch } from "@ui/kit/core-controls";
+import {
+  MiniAgentPillBar,
+  MiniFrame,
+  MiniTabPanel,
+  type MiniAgentPillItem,
+} from "@ui/kit/mini-shell";
 import { miniStore, useMiniStore } from "@ui/data/mini-host";
+import { AgentCockpit } from "./agent-cockpit";
+import {
+  formatShortClockOrDate,
+  formatUpdatedClock,
+  isCreditOrBalanceRow,
+  shortAgentPillName,
+} from "./format";
 import { QuotaTab } from "./quota-tab";
-import { StatsTab } from "./stats-tab";
-
-type MiniTab = "quota" | "stats";
+import { MiniStatsTab } from "./stats-tab";
 
 export function MiniApp() {
   const { snapshot, refreshing, measure, store } = useMiniStore();
-  const [tab, setTab] = useState<MiniTab>("quota");
+  const [view, setView] = useState<string>("overview");
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const selectView = (nextView: string, accountId?: string) => {
+    setView(nextView);
+    setSelectedAccountId(accountId ?? null);
+  };
 
   const pinned = Boolean(snapshot?.pinned);
   const pinnedRef = useRef(pinned);
@@ -26,6 +44,7 @@ export function MiniApp() {
     void miniStore.init();
     const mountedAt = Date.now();
     let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 30_000);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) {
         void miniStore.dismiss();
@@ -50,35 +69,93 @@ export function MiniApp() {
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
     return () => {
+      window.clearInterval(tick);
       if (blurTimer) clearTimeout(blurTimer);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
     };
   }, []);
+
+  const rows = snapshot?.rows ?? [];
+  const usage = snapshot?.usage ?? null;
+
+  // Build ordered Agent pills: 「总览」 + quota-connected Agents (urgent first) + usage-only Agents (including >260d allTime)
+  const pillItems = useMemo<MiniAgentPillItem[]>(() => {
+    const seen = new Map<string, { label: string; warn: boolean }>();
+    for (const r of rows) {
+      const low = !isCreditOrBalanceRow(r) && r.fresh && r.remaining < 20;
+      const prev = seen.get(r.agent);
+      if (!prev) {
+        seen.set(r.agent, { label: shortAgentPillName(r.agent, r.agentName), warn: low });
+      } else if (low) {
+        prev.warn = true;
+      }
+    }
+    const daily = usage?.daily ?? [];
+    for (const d of daily) {
+      if (d.agent && (d.totalTokens ?? 0) > 0 && !seen.has(d.agent)) {
+        seen.set(d.agent, { label: shortAgentPillName(d.agent), warn: false });
+      }
+    }
+    for (const [agentId, stat] of Object.entries(usage?.allTimeByAgent ?? {})) {
+      if (agentId && (stat?.totalTokens ?? 0) > 0 && !seen.has(agentId)) {
+        seen.set(agentId, { label: shortAgentPillName(agentId), warn: false });
+      }
+    }
+    const items: MiniAgentPillItem[] = [
+      { id: "overview", label: "总览", isOverview: true, isPinned: true, icon: "overview" },
+      { id: "stats", label: "统计", isPinned: true, icon: "stats" },
+    ];
+    for (const [id, meta] of seen.entries()) {
+      items.push({ id, label: meta.label, warn: meta.warn });
+    }
+    return items;
+  }, [rows, usage]);
+
+  // Guard if selected Agent disappears after account removal
+  useEffect(() => {
+    if (view !== "overview" && view !== "stats" && !pillItems.some(i => i.id === view)) {
+      setView("overview");
+    }
+  }, [view, pillItems]);
+
+  const connectedAccounts = useMemo(() => new Set(rows.map(r => r.account)).size, [rows]);
+  const soonestResetIso = useMemo(() => {
+    const times = rows
+      .filter(r => !isCreditOrBalanceRow(r) && r.resetsAt)
+      .map(r => ({ iso: r.resetsAt!, ms: Date.parse(r.resetsAt!) }))
+      .filter(x => Number.isFinite(x.ms) && x.ms > nowMs)
+      .sort((a, b) => a.ms - b.ms);
+    return times[0]?.iso ?? null;
+  }, [rows, nowMs]);
+
+  const headerSub = view === "overview"
+    ? [
+        connectedAccounts > 0 ? `${connectedAccounts} 个连接` : "本地统计",
+        soonestResetIso ? `下次恢复 ${formatShortClockOrDate(soonestResetIso, nowMs)}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : view === "stats"
+      ? "本地用量统计"
+      : "用量与额度";
+
   const lightweightMode = snapshot?.lightweightMode ?? true;
-  const memoryText =
-    snapshot?.memoryMb != null
-      ? (snapshot.mainOpen ? "主窗口运行中 · 约 " : "主窗口已释放 · 约 ") + snapshot.memoryMb.toFixed(1) + " MB"
-      : snapshot?.mainOpen
-        ? "主窗口运行中"
-        : "主窗口已释放 · 极致轻量";
+  const updatedClock = formatUpdatedClock(usage?.collectedAt ?? rows[0]?.fetchedAt ?? null);
+  // Only append live RAM beside 「极致轻量」 when the main window is actually closed in lightweight residency.
+  const showLightweightRam = lightweightMode && snapshot?.mainOpen === false && snapshot?.memoryMb != null;
+  const ramLabel = showLightweightRam ? `${snapshot.memoryMb!.toFixed(0)} MB` : null;
 
   return (
     <MiniFrame>
       <header className="mini-header">
         <div className="mini-brand">
           <span className="mini-wordmark">Helm</span>
+          <span className="mini-header-sub">{headerSub}</span>
         </div>
 
         <div className="mini-header-actions">
-          <IconButton
-            icon={IconRefresh}
-            size="compact"
-            label="刷新额度与用量"
-            loading={refreshing}
-            onClick={() => store.refresh()}
-          />
           <IconButton
             icon={pinned ? IconPinnedFilled : IconPin}
             size="compact"
@@ -90,84 +167,95 @@ export function MiniApp() {
             icon={IconExternalLink}
             size="compact"
             label="打开 Helm 主窗口"
-            onClick={() => store.openMain(tab === "stats" ? "show-usage" : "show-quota")}
+            onClick={() => store.openMain(view === "overview" ? "show-quota" : "show-usage")}
+          />
+          <IconButton
+            icon={IconChevronUp}
+            size="compact"
+            label="收起悬浮小窗"
+            onClick={() => store.dismiss()}
           />
         </div>
       </header>
 
-      <div className="mini-body">
-        <div className="mini-right-col">
-          <div className="mini-seg-full mini-seg-primary" data-mini-primary-tabs="">
-            <Segmented
-              size="compact"
-              value={tab}
-              onChange={setTab}
-              aria-label="小窗视图"
-              items={[
-                { value: "quota", label: "额度" },
-                { value: "stats", label: "统计" },
-              ]}
-            />
-          </div>
+      <MiniAgentPillBar items={pillItems} activeId={view} onChange={next => selectView(next)} />
 
-          <MiniPanel className="mini-panel-main mini-scroll" data-mini-panel="main">
-            <MiniTabPanel tabKey={tab}>
-              {tab === "quota" ? (
-                <QuotaTab
-                  rows={snapshot?.rows ?? []}
-                  measure={measure}
-                  dockPins={snapshot?.dockPins ?? []}
-                  onMeasureChange={next => store.setMeasure(next)}
-                  onToggleDockPin={key => {
-                    void store.toggleDockPin(key);
-                  }}
-                  onOpenQuota={() => {
-                    void store.openMain("show-quota");
-                  }}
-                  onOpenConnect={() => {
-                    void store.openMain("show-connect");
-                  }}
-                />
-              ) : (
-                <StatsTab usage={snapshot?.usage ?? null} />
-              )}
-            </MiniTabPanel>
-          </MiniPanel>
-        </div>
+      <div className="mini-body mini-scroll" data-mini-panel="main">
+        <MiniTabPanel tabKey={view}>
+          {view === "overview" ? (
+            <QuotaTab
+              rows={rows}
+              usage={usage}
+              measure={measure}
+              dockPins={snapshot?.dockPins ?? []}
+              nowMs={nowMs}
+              onMeasureChange={next => store.setMeasure(next)}
+              onToggleDockPin={key => {
+                void store.toggleDockPin(key);
+              }}
+              onSelectAgent={(agentId, accountId) => selectView(agentId, accountId)}
+              onOpenStats={() => selectView("stats")}
+              onOpenConnect={() => {
+                void store.openMain("show-connect");
+              }}
+            />
+          ) : view === "stats" ? (
+            <MiniStatsTab
+              usage={usage}
+              nowMs={nowMs}
+              onSelectAgent={agentId => selectView(agentId)}
+            />
+          ) : (
+            <AgentCockpit
+              agent={view}
+              initialAccountId={selectedAccountId}
+              rows={rows}
+              usage={usage}
+              measure={measure}
+              dockPins={snapshot?.dockPins ?? []}
+              nowMs={nowMs}
+              onToggleDockPin={key => {
+                void store.toggleDockPin(key);
+              }}
+              onOpenConnect={() => {
+                void store.openMain("show-connect");
+              }}
+              onOpenQuota={() => {
+                void store.openMain("show-quota");
+              }}
+            />
+          )}
+        </MiniTabPanel>
       </div>
 
       <footer className="mini-footer">
-        <div className="mini-footer-lite">
-          <Switch
-            checked={lightweightMode}
-            onChange={checked => {
-              void store.setLightweight(checked);
-            }}
-            label="极致轻量模式"
-          />
-          <span className="mini-footer-ram" data-mini-ram="">
-            {memoryText}
-          </span>
+        <div className="mini-footer-left">
+          {updatedClock ? <span className="mini-footer-time">更新于 {updatedClock}</span> : null}
+          <div className="mini-footer-lite">
+            <Switch
+              checked={lightweightMode}
+              onChange={checked => {
+                void store.setLightweight(checked);
+              }}
+              label={ramLabel ? `极致轻量 · ${ramLabel}` : "极致轻量"}
+            />
+          </div>
         </div>
         <div className="mini-footer-actions">
-          <Button
-            variant="ghost"
+          <IconButton
+            icon={IconRefresh}
             size="compact"
-            className="mini-footer-btn"
-            leadingIcon={IconExternalLink}
-            onClick={() => store.openMain(tab === "stats" ? "show-usage" : "show-quota")}
-          >
-            打开主窗口
-          </Button>
-          <Button
-            variant="ghost"
+            label="刷新额度与用量"
+            loading={refreshing}
+            onClick={() => store.refresh()}
+          />
+          <IconButton
+            icon={IconPower}
             size="compact"
-            className="mini-footer-btn mini-footer-quit"
-            leadingIcon={IconPower}
+            label="退出 Helm"
+            className="mini-footer-quit"
             onClick={() => store.quit()}
-          >
-            退出
-          </Button>
+          />
         </div>
       </footer>
     </MiniFrame>

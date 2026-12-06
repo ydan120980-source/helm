@@ -39,12 +39,16 @@ pub struct DockGeometry {
 pub fn compute_dock_geometry(items: &[DockItem]) -> Option<DockGeometry> {
     match items.len() {
         0 => None,
-        1 => Some(DockGeometry {
-            logical_width: 76,
-            logical_height: 30,
-            dual_line: false,
-            same_agent: true,
-        }),
+        1 => {
+            let label_chars = short_agent_label(&items[0].agent_name).chars().count() as i32;
+            let width = (72 + label_chars * 6).clamp(100, 146);
+            Some(DockGeometry {
+                logical_width: width,
+                logical_height: 30,
+                dual_line: false,
+                same_agent: true,
+            })
+        }
         _ => {
             let same_agent = items[0].agent == items[1].agent;
             let max_label_chars = items
@@ -60,7 +64,7 @@ pub fn compute_dock_geometry(items: &[DockItem]) -> Option<DockGeometry> {
                 })
                 .max()
                 .unwrap_or(2);
-            let width = (92 + (max_label_chars as i32) * 9).clamp(112, 152);
+            let width = (94 + (max_label_chars as i32) * 8).clamp(116, 162);
             Some(DockGeometry {
                 logical_width: width,
                 logical_height: 34,
@@ -83,8 +87,8 @@ pub fn short_window_label(window: &str) -> String {
 
 pub fn short_agent_label(name: &str) -> String {
     let first = name.split([' ', '·', '-']).next().unwrap_or(name).trim();
-    if first.chars().count() > 6 {
-        first.chars().take(6).collect()
+    if first.chars().count() > 11 {
+        first.chars().take(11).collect()
     } else {
         first.to_owned()
     }
@@ -848,76 +852,120 @@ mod win32 {
         }
     }
 
+    /// Pure SDF circular progress ring with true anti-aliased semicircular round endcaps.
     #[allow(clippy::too_many_arguments)]
-    fn paint_layered(
-        hwnd: HWND,
+    pub(super) fn draw_ring_arc(
+        buf: &mut [u32],
+        w: i32,
+        h: i32,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        fraction: f32,
+        track: (u8, u8, u8, u8),
+        arc: (u8, u8, u8, u8),
+    ) {
+        let half_t = thickness * 0.5;
+        let outer = radius + half_t + 1.5;
+        let x0 = (cx - outer).floor().max(0.0) as i32;
+        let x1 = (cx + outer).ceil().min((w - 1) as f32) as i32;
+        let y0 = (cy - outer).floor().max(0.0) as i32;
+        let y1 = (cy + outer).ceil().min((h - 1) as f32) as i32;
+        let frac = fraction.clamp(0.0, 1.0);
+        let sweep = frac * std::f32::consts::TAU;
+        // Start cap sits at 12 o'clock (0, -radius); end cap sits clockwise by `sweep`.
+        let sx = 0.0_f32;
+        let sy = -radius;
+        let ex = radius * sweep.sin();
+        let ey = -radius * sweep.cos();
+
+        for py in y0..=y1 {
+            for px in x0..=x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dy = py as f32 + 0.5 - cy;
+                let dist = dx.hypot(dy);
+                let ring_d = (dist - radius).abs() - half_t;
+                let track_cov = (0.5 - ring_d).clamp(0.0, 1.0);
+                if track_cov > 0.0 {
+                    let ta = (track_cov * track.3 as f32).round() as u8;
+                    blend_pixel(buf, w, h, px, py, track.0, track.1, track.2, ta);
+                }
+                if sweep > 0.01 {
+                    let arc_d = if sweep >= std::f32::consts::TAU - 0.002 {
+                        ring_d
+                    } else {
+                        let ang = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2)
+                            .rem_euclid(std::f32::consts::TAU);
+                        let cap_d = (dx - sx)
+                            .hypot(dy - sy)
+                            .min((dx - ex).hypot(dy - ey))
+                            - half_t;
+                        if ang <= sweep {
+                            ring_d.min(cap_d)
+                        } else {
+                            cap_d
+                        }
+                    };
+                    let arc_cov = (0.5 - arc_d).clamp(0.0, 1.0);
+                    if arc_cov > 0.0 {
+                        let aa = (arc_cov * arc.3 as f32).round() as u8;
+                        blend_pixel(buf, w, h, px, py, arc.0, arc.1, arc.2, aa);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_dock_into_buf(
+        buf: &mut [u32],
         snapshot: &DockSnapshot,
         geom: DockGeometry,
         w: i32,
         h: i32,
         scale: f64,
-        x: i32,
-        y: i32,
         hovered: bool,
     ) {
-        let dc: HDC = unsafe { CreateCompatibleDC(None) };
-        if dc.is_invalid() {
-            return;
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let Ok(bmp): Result<HBITMAP, _> =
-            (unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
-        else {
-            let _ = unsafe { DeleteDC(dc) };
-            return;
-        };
-        if bits.is_null() {
-            let _ = unsafe { DeleteObject(bmp.into()) };
-            let _ = unsafe { DeleteDC(dc) };
-            return;
-        }
-        let old = unsafe { SelectObject(dc, bmp.into()) };
-        let buf = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize) };
         buf.fill(0);
 
         let dark = snapshot.dark;
         let fill = match (dark, hovered) {
-            (false, false) => (0xff, 0xff, 0xff, 0xd8),
-            (false, true) => (0xff, 0xff, 0xff, 0xf2),
-            (true, false) => (0x26, 0x26, 0x2a, 0xdc),
-            (true, true) => (0x32, 0x32, 0x38, 0xf2),
+            (false, false) => (0xff, 0xff, 0xff, 0xee),
+            (false, true) => (0xff, 0xff, 0xff, 0xfa),
+            (true, false) => (0x0e, 0x0e, 0x12, 0xf0),
+            (true, true) => (0x16, 0x16, 0x1c, 0xf8),
         };
         let border = if dark {
-            (0xff, 0xff, 0xff, 0x22)
+            (0xff, 0xff, 0xff, 0x18)
         } else {
-            (0x11, 0x13, 0x18, 0x1a)
+            (0x11, 0x13, 0x18, 0x16)
         };
         let fg = if dark {
-            (0xf5, 0xf5, 0xf5, 0xff)
+            (0xf4, 0xf4, 0xf6, 0xff)
         } else {
             (0x20, 0x22, 0x26, 0xff)
         };
         let muted = if dark {
-            (0xb4, 0xb6, 0xbc, 0xff)
+            (0xa6, 0xa8, 0xb2, 0xff)
         } else {
-            (0x62, 0x64, 0x6a, 0xff)
+            (0x5e, 0x60, 0x68, 0xff)
         };
         let warn = if dark {
-            (0xe0, 0xb2, 0x5c, 0xff)
+            (0xd6, 0x94, 0x45, 0xff)
         } else {
-            (0x8a, 0x5a, 0x12, 0xff)
+            (0xb2, 0x65, 0x2f, 0xff)
+        };
+        // Restrained Apple sage-emerald matching Scheme A1 `--mini-quota-ok`.
+        let healthy_ring = if dark {
+            (0x5e, 0xab, 0x7a, 0xff)
+        } else {
+            (0x4b, 0x87, 0x61, 0xff)
+        };
+        let ring_track = if dark {
+            (0xff, 0xff, 0xff, 0x24)
+        } else {
+            (0x11, 0x13, 0x18, 0x1e)
         };
 
         let s = |v: f64| (v * scale).round() as i32;
@@ -930,7 +978,7 @@ mod win32 {
             0.5,
             w as f32 - 0.5,
             h as f32 - 0.5,
-            sf(8.0),
+            (h as f32 - 1.0) * 0.5,
             fill,
             Some(border),
         );
@@ -947,27 +995,44 @@ mod win32 {
 
         if !geom.dual_line {
             let item = &snapshot.items[0];
-            let (ar, ag, ab) = agent_rgb(&item.agent, dark);
-            let badge_r = sf(8.5);
-            let cx = sf(17.0);
+            let ring_col = if !item.fresh {
+                muted
+            } else if item.remaining <= 20 {
+                warn
+            } else {
+                healthy_ring
+            };
+            let cx = sf(15.5);
             let cy = h as f32 * 0.5;
-            draw_circle(buf, w, h, cx, cy, badge_r, (ar, ag, ab, 0xff));
+            draw_ring_arc(
+                buf,
+                w,
+                h,
+                cx,
+                cy,
+                sf(6.3),
+                sf(2.0),
+                (item.remaining as f32 / 100.0).max(0.05),
+                ring_track,
+                ring_col,
+            );
+            let lbl = short_agent_label(&item.agent_name);
             draw_text_alpha(
                 buf,
                 w,
                 h,
-                agent_monogram(&item.agent),
+                &lbl,
                 RECT {
-                    left: (cx - badge_r).round() as i32,
-                    top: (cy - badge_r).round() as i32,
-                    right: (cx + badge_r).round() as i32,
-                    bottom: (cy + badge_r).round() as i32,
+                    left: s(26.5),
+                    top: 0,
+                    right: w - s(39.0),
+                    bottom: h,
                 },
-                s(10.5),
-                FW_SEMIBOLD.0 as i32,
-                TextAlign::Center,
-                false,
-                (0xff, 0xff, 0xff, 0xff),
+                s(11.5),
+                FW_MEDIUM.0 as i32,
+                TextAlign::Left,
+                true,
+                muted,
             );
             let text = format!("{}%", item.remaining);
             draw_text_alpha(
@@ -976,12 +1041,12 @@ mod win32 {
                 h,
                 &text,
                 RECT {
-                    left: s(30.0),
+                    left: w - s(40.0),
                     top: 0,
-                    right: w - s(9.0),
+                    right: w - s(10.0),
                     bottom: h,
                 },
-                s(13.0),
+                s(12.0),
                 FW_SEMIBOLD.0 as i32,
                 TextAlign::Right,
                 false,
@@ -990,27 +1055,44 @@ mod win32 {
         } else if geom.same_agent {
             let first = &snapshot.items[0];
             let second = &snapshot.items[1];
-            let (ar, ag, ab) = agent_rgb(&first.agent, dark);
-            let badge_r = sf(9.0);
+            let lowest = first.remaining.min(second.remaining);
+            let ring_col = if !first.fresh && !second.fresh {
+                muted
+            } else if lowest <= 20 {
+                warn
+            } else {
+                healthy_ring
+            };
             let cx = sf(17.5);
             let cy = h as f32 * 0.5;
-            draw_circle(buf, w, h, cx, cy, badge_r, (ar, ag, ab, 0xff));
+            draw_ring_arc(
+                buf,
+                w,
+                h,
+                cx,
+                cy,
+                sf(8.0),
+                sf(2.0),
+                (lowest as f32 / 100.0).max(0.05),
+                ring_track,
+                ring_col,
+            );
             draw_text_alpha(
                 buf,
                 w,
                 h,
                 agent_monogram(&first.agent),
                 RECT {
-                    left: (cx - badge_r).round() as i32,
-                    top: (cy - badge_r).round() as i32,
-                    right: (cx + badge_r).round() as i32,
-                    bottom: (cy + badge_r).round() as i32,
+                    left: s(10.0),
+                    top: s(1.0),
+                    right: s(25.0),
+                    bottom: h - s(1.0),
                 },
-                s(11.0),
+                s(9.5),
                 FW_SEMIBOLD.0 as i32,
                 TextAlign::Center,
                 false,
-                (0xff, 0xff, 0xff, 0xff),
+                fg,
             );
             let half = h / 2;
             for (idx, item) in [first, second].iter().enumerate() {
@@ -1024,7 +1106,7 @@ mod win32 {
                     h,
                     &lbl,
                     RECT {
-                        left: s(31.0),
+                        left: s(32.0),
                         top,
                         right: w - s(42.0),
                         bottom,
@@ -1106,6 +1188,51 @@ mod win32 {
                 );
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_layered(
+        hwnd: HWND,
+        snapshot: &DockSnapshot,
+        geom: DockGeometry,
+        w: i32,
+        h: i32,
+        scale: f64,
+        x: i32,
+        y: i32,
+        hovered: bool,
+    ) {
+        let dc: HDC = unsafe { CreateCompatibleDC(None) };
+        if dc.is_invalid() {
+            return;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(bmp): Result<HBITMAP, _> =
+            (unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
+        else {
+            let _ = unsafe { DeleteDC(dc) };
+            return;
+        };
+        if bits.is_null() {
+            let _ = unsafe { DeleteObject(bmp.into()) };
+            let _ = unsafe { DeleteDC(dc) };
+            return;
+        }
+        let old = unsafe { SelectObject(dc, bmp.into()) };
+        let buf = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize) };
+        draw_dock_into_buf(buf, snapshot, geom, w, h, scale, hovered);
 
         let dst = POINT { x, y };
         let size = SIZE { cx: w, cy: h };
@@ -1159,7 +1286,7 @@ mod tests {
 
         let single = compute_dock_geometry(&[item("codex", "Codex", "5 小时", 36)]).unwrap();
         assert!(!single.dual_line);
-        assert_eq!(single.logical_width, 76);
+        assert!((100..=146).contains(&single.logical_width));
         assert_eq!(single.logical_height, 30);
 
         let dual_same = compute_dock_geometry(&[
@@ -1169,7 +1296,7 @@ mod tests {
         .unwrap();
         assert!(dual_same.dual_line);
         assert!(dual_same.same_agent);
-        assert!((112..=152).contains(&dual_same.logical_width));
+        assert!((116..=162).contains(&dual_same.logical_width));
 
         let dual_diff = compute_dock_geometry(&[
             item("codex", "Codex", "5 小时", 36),
@@ -1178,6 +1305,41 @@ mod tests {
         .unwrap();
         assert!(dual_diff.dual_line);
         assert!(!dual_diff.same_agent);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn draw_ring_arc_renders_antialiased_round_endcaps() {
+        let (w, h) = (32, 32);
+        let mut buf = vec![0u32; (w * h) as usize];
+        win32::draw_ring_arc(
+            &mut buf,
+            w,
+            h,
+            16.5,
+            16.5,
+            8.0,
+            2.4,
+            0.25,
+            (0xff, 0xff, 0xff, 0x24),
+            (0x5e, 0xab, 0x7a, 0xff),
+        );
+        // Right at the 3 o'clock endcap center (cx + r = 24, cy = 16), pixel must be solidly green.
+        let end_px = buf[(16 * w + 24) as usize];
+        assert_eq!((end_px >> 24) & 0xff, 0xff);
+        assert!(((end_px >> 8) & 0xff) > ((end_px >> 16) & 0xff));
+        // Just past the endcap (24, 17 -> inside rounded semicircle cap), arc must still render smoothly.
+        let cap_px = buf[(17 * w + 24) as usize];
+        assert!(((cap_px >> 24) & 0xff) > 0x40);
+        // Anti-aliased partial-alpha edge pixels exist around the ring/caps.
+        let partial_alpha_count = buf
+            .iter()
+            .filter(|&&p| {
+                let a = (p >> 24) & 0xff;
+                a > 0x28 && a < 0xf0
+            })
+            .count();
+        assert!(partial_alpha_count >= 12, "expected smooth AA fringe, got {partial_alpha_count}");
     }
 
     #[test]
@@ -1189,5 +1351,67 @@ mod tests {
         let (vx, vy) = compute_taskbar_dock_pos(1858, 0, 1920, 1080, None, 120, 34, 6);
         assert_eq!(vx, 1732); // 1858 - 120 - 6
         assert_eq!(vy, 1040); // 1080 - 34 - 6
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn draw_dock_into_buf_renders_single_and_dual_capsules() {
+        let cases = [
+            (
+                "dock-single-dark",
+                DockSnapshot {
+                    items: vec![item("codex", "Codex", "每周", 97)],
+                    dark: true,
+                },
+            ),
+            (
+                "dock-single-light",
+                DockSnapshot {
+                    items: vec![item("codex", "Codex", "每周", 97)],
+                    dark: false,
+                },
+            ),
+            (
+                "dock-dual-same-dark",
+                DockSnapshot {
+                    items: vec![
+                        item("antigravity", "Antigravity", "5 小时", 14),
+                        item("antigravity", "Antigravity", "每周", 68),
+                    ],
+                    dark: true,
+                },
+            ),
+            (
+                "dock-dual-same-light",
+                DockSnapshot {
+                    items: vec![
+                        item("antigravity", "Antigravity", "5 小时", 14),
+                        item("antigravity", "Antigravity", "每周", 68),
+                    ],
+                    dark: false,
+                },
+            ),
+        ];
+        let preview_dir = std::env::var("HELM_DOCK_PREVIEW_DIR").ok();
+        let scale = 2.0_f64;
+        for (name, snap) in &cases {
+            let geom = compute_dock_geometry(&snap.items).unwrap();
+            let w = (geom.logical_width as f64 * scale).round() as i32;
+            let h = (geom.logical_height as f64 * scale).round() as i32;
+            let mut buf = vec![0u32; (w * h) as usize];
+            win32::draw_dock_into_buf(&mut buf, snap, geom, w, h, scale, false);
+            let opaque = buf.iter().filter(|&&p| ((p >> 24) & 0xff) > 0xd0).count();
+            assert!(opaque > ((w * h) as usize / 2), "{name} should render solid capsule");
+            if let Some(ref dir) = preview_dir {
+                let path = std::path::Path::new(dir).join(format!("{name}.raw"));
+                let mut out = Vec::with_capacity(8 + buf.len() * 4);
+                out.extend_from_slice(&(w as u32).to_le_bytes());
+                out.extend_from_slice(&(h as u32).to_le_bytes());
+                for &px in &buf {
+                    out.extend_from_slice(&px.to_le_bytes());
+                }
+                let _ = std::fs::write(path, out);
+            }
+        }
     }
 }

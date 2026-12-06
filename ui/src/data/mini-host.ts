@@ -10,6 +10,8 @@ export interface MiniQuotaRow {
   agent: string;
   agentName: string;
   alias?: string | null;
+  plan?: string | null;
+  status?: "ok" | "warn";
   poolLabel?: string | null;
   window: string;
   kind?: "percent" | "credit" | "balance";
@@ -61,11 +63,19 @@ export interface MiniSessionRow {
   }[];
 }
 
+export interface MiniAgentAllTime {
+  totalTokens: number;
+  pricedTokens: number;
+  estimatedCostUsd: number | null;
+  estimatedCostUpperUsd: number | null;
+}
+
 export interface MiniUsageSummary {
   today: string | null;
   collectedAt: string | null;
   collection: { enabled: boolean; collecting: boolean; checkedAt: string | null; error: string | null };
   allTime: MiniAllTime;
+  allTimeByAgent?: Record<string, MiniAgentAllTime>;
   todayActiveAgents: number;
   todaySessions: number;
   daily: UsageRow[];

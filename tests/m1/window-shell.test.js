@@ -21,7 +21,7 @@ test('window IPC admits only fixed menu/theme values and the product sender',()=
 test('product menus route existing actions; theme/state are presentation-only',()=>{
  const f=fixture();assert.deepEqual(f.menu.items.map(i=>i.label),['统计','外观','关于']);
  f.menu.items[0].submenu[0].click();assert.deepEqual(f.messages.pop(),['window:command','refresh']);
- f.handlers.get('window:theme')(f.event,'dark');assert.deepEqual(f.overlays[0],{color:'#111112',symbolColor:'#f5f5f5',height:44});
+ f.handlers.get('window:theme')(f.event,'dark');assert.deepEqual(f.overlays[0],{color:'#08080a',symbolColor:'#f3f3f6',height:44});
  f.window.emit('focus');assert.deepEqual(f.messages.pop(),['window:state',{focused:true,maximized:false}]);
  f.handlers.get('window:menu')(f.event,'about');assert.equal(f.notices[0].message,'Helm '+version);
 });

@@ -363,8 +363,8 @@
           stats: [{ label: '活跃', value: String([...cal.totals.values()].filter(value => value > 0).length) + ' 天' },
             { label: '当前连续', value: runs.current + ' 天' }, { label: '最长连续', value: runs.longest.length + ' 天',
               title: runs.longest.from ? runs.longest.from + ' 至 ' + runs.longest.to : '' },
-            ...(peak ? [{ label: '高峰三小时', value: pad(peak.start) + '–' + (peak.end ? pad(peak.end) : '24') + ' 点',
-              title: '这三个小时占范围内 ' + (peak.share * 100).toFixed(0) + '% 的 token' }] : [])],
+            ...(peak ? [{ label: '高峰', value: pad(peak.start) + '–' + (peak.end ? pad(peak.end) : '24') + ' 点',
+              title: '最集中的三个小时，占范围内 ' + (peak.share * 100).toFixed(0) + '% 的 token' }] : [])],
           facts: [{ label: '最集中的时段', value: grid.peak ? slotName(grid.peak.weekday, grid.peak.hour) : null },
             { label: '最活跃的星期', value: grid.peakWeekday === null ? null : weekdays[grid.peakWeekday] },
             { label: '有用量的时段', value: grid.active + ' / 168' }],
@@ -470,11 +470,18 @@
     const sourceOptions = [...new Set(input.allRows.filter(row => state.agent === 'all' || row.agent === state.agent).map(row => row.provider || 'unknown'))].sort();
     const modelOptions = [...new Set(input.allRows.filter(row => (state.agent === 'all' || row.agent === state.agent) &&
       (state.source === 'all' || (row.provider || 'unknown') === state.source)).map(row => row.model))].sort();
+    const heroHit = insights.cacheHitRate(scoped, recorded);
+    const heroHitText = heroHit === null ? null : heroHit >= .995 && heroHit < 1
+      ? (Math.floor(heroHit * 1000) / 10).toFixed(1) + '%'
+      : heroHit > 0 && heroHit < .005
+        ? '<1%'
+        : (heroHit * 100).toFixed(1) + '%';
     return {
       periodLabel, scope: scope + ' · ' + periodLabel, filtered: state.agent !== 'all' || state.source !== 'all' || state.model !== 'all',
       hero: { tokens: tokens(total, true), records: scoped.length ? exact(total.records) : null, price: price(total, 'API 等价估算'),
         average: state.period !== 'today' && observed.size > 1 && average > 0 ? short(Math.round(average)) : null,
         averageTitle: average === null ? '' : '区间日均 ' + short(Math.round(average)) + ' Token（按 ' + observed.size + ' 个有记录日计算）',
+        cacheHit: heroHitText,
         comparison: state.period !== 'all' && state.period !== 'today' ? signed(delta) : null,
         perf: formatPerf(mergePerf(scoped)),
         today: daily.length ? '今天 ' + short(current.total) + (change === null ? '' : ' · 较日均 ' + signed(change)) : '今天暂无记录', bars },

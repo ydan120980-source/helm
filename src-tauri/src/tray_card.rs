@@ -26,7 +26,7 @@ use tauri::{
 use usage_engine::{agent_catalog::builtin_agents, collate, time::now_ms};
 
 const PATH: &str = "design/desktop-reference/tray/card.html";
-pub const SINGLE_WIDTH: f64 = 380.0;
+pub const SINGLE_WIDTH: f64 = 520.0;
 pub const FIXED_HEIGHT: f64 = 560.0;
 
 #[derive(Default)]
@@ -38,10 +38,10 @@ pub struct TrayCard {
     closed_at: AtomicI64,
 }
 
-fn theme_background(dark: bool) -> Color {
+pub(crate) fn theme_background(dark: bool) -> Color {
     // Exact Helm window ground `--bg` colors (tokens.css) so there is zero flash on open or theme switch.
     if dark {
-        Color(0x11, 0x11, 0x12, 0xff)
+        Color(0x08, 0x08, 0x0a, 0xff)
     } else {
         Color(0xec, 0xec, 0xee, 0xff)
     }
@@ -289,9 +289,9 @@ mod mini_chrome {
     static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
     fn bg_colorref(dark: bool) -> COLORREF {
-        // COLORREF is 0x00BBGGRR matching tokens.css --bg (#111112 dark, #ececee light).
+        // COLORREF is 0x00BBGGRR matching tokens.css --bg (#08080a dark, #ececee light).
         if dark {
-            COLORREF(0x0012_1111)
+            COLORREF(0x000a_0808)
         } else {
             COLORREF(0x00ee_ecec)
         }
@@ -379,8 +379,8 @@ fn apply_native_chrome(card: &WebviewWindow, dark: bool) {
     let Ok(hwnd) = card.hwnd() else { return };
     let corner = DWMWCP_ROUND;
     let dark_flag: u32 = u32::from(dark);
-    // COLORREF is 0x00BBGGRR: whisper-quiet outer DWM window seam blending cleanly into light/dark chrome.
-    let border_color: u32 = if dark { 0x0022_2224 } else { 0x00e2_e2e5 };
+    // COLORREF is 0x00BBGGRR: whisper-quiet outer DWM window seam blending cleanly into obsidian/light chrome.
+    let border_color: u32 = if dark { 0x002a_2323 } else { 0x00e2_e2e5 };
     // SAFETY: `hwnd` is a valid top-level window owned by Tauri; all attribute values have
     // exact Win32 ABI sizes for DwmSetWindowAttribute.
     unsafe {
@@ -442,34 +442,6 @@ pub(crate) fn card_position_sized(
     (
         PhysicalSize::new(width.round() as u32, height.round() as u32),
         PhysicalPosition::new(x.round() as i32, y.round() as i32),
-    )
-}
-
-#[allow(dead_code)]
-pub(crate) fn card_position(
-    icon_x: f64,
-    icon_y: f64,
-    icon_w: f64,
-    icon_h: f64,
-    area_x: f64,
-    area_y: f64,
-    area_w: f64,
-    area_h: f64,
-    scale: f64,
-    logical_height: f64,
-) -> (PhysicalSize<u32>, PhysicalPosition<i32>) {
-    card_position_sized(
-        icon_x,
-        icon_y,
-        icon_w,
-        icon_h,
-        area_x,
-        area_y,
-        area_w,
-        area_h,
-        scale,
-        SINGLE_WIDTH,
-        logical_height,
     )
 }
 
@@ -599,6 +571,8 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
         agent: String,
         agent_name: String,
         raw_alias: Option<String>,
+        plan: Option<String>,
+        status: &'static str,
         pool_label: Option<String>,
         window: String,
         kind: &'static str,
@@ -633,6 +607,17 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let plan = account["plan"]
+            .as_str()
+            .or_else(|| quota["entitlement"]["plan"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let status = if account["errorCode"].as_str().is_some_and(|s| !s.is_empty()) {
+            "warn"
+        } else {
+            "ok"
+        };
 
         for pool in quota["pools"].as_array().into_iter().flatten() {
             let Some(pool_id) = pool["id"].as_str() else {
@@ -703,6 +688,8 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                     agent: agent.to_owned(),
                     agent_name: agent_name.clone(),
                     raw_alias: raw_alias.clone(),
+                    plan: plan.clone(),
+                    status,
                     pool_label: clean_pool_label,
                     window,
                     kind,
@@ -776,6 +763,57 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
     }
     let mut raw_rows = merged_rows;
 
+    // Compute stable per-agent account aliases BEFORE sorting by volatile remaining percentages,
+    // so multi-account numbering (账号 1 / 账号 2) never swaps when quotas fluctuate, and
+    // single-account custom aliases (e.g. DeepSeek "API 余额") are preserved cleanly.
+    let mut agent_accounts: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    for row in &raw_rows {
+        let entry = agent_accounts.entry(row.agent.clone()).or_default();
+        if !entry.iter().any(|(acct, _)| acct == &row.account) {
+            let cleaned = row
+                .raw_alias
+                .as_deref()
+                .filter(|alias| {
+                    !alias.eq_ignore_ascii_case(&row.agent_name)
+                        && !alias.eq_ignore_ascii_case(&row.agent)
+                })
+                .map(str::to_owned);
+            entry.push((row.account.clone(), cleaned));
+        }
+    }
+    let mut resolved_alias: HashMap<(String, String), Option<String>> = HashMap::new();
+    for (agent, list) in &agent_accounts {
+        if list.len() <= 1 {
+            if let Some((acct, alias)) = list.first() {
+                resolved_alias.insert((agent.clone(), acct.clone()), alias.clone());
+            }
+            continue;
+        }
+        let mut counts: HashMap<Option<&str>, usize> = HashMap::new();
+        for (_, alias) in list {
+            *counts.entry(alias.as_deref()).or_insert(0) += 1;
+        }
+        let mut seq: HashMap<Option<&str>, usize> = HashMap::new();
+        for (acct, alias) in list {
+            let alias_ref = alias.as_deref();
+            let dup = counts.get(&alias_ref).copied().unwrap_or(0) > 1;
+            let label = match (alias_ref, dup) {
+                (Some(name), false) => Some(name.to_owned()),
+                (Some(name), true) => {
+                    let n = seq.entry(alias_ref).or_insert(0);
+                    *n += 1;
+                    Some(format!("{name} {n}"))
+                }
+                (None, _) => {
+                    let n = seq.entry(None).or_insert(0);
+                    *n += 1;
+                    Some(format!("账号 {n}"))
+                }
+            };
+            resolved_alias.insert((agent.clone(), acct.clone()), label);
+        }
+    }
+
     raw_rows.sort_by(|left, right| {
         let left_rank = if left.kind == "percent" { 0u8 } else { 1u8 };
         let right_rank = if right.kind == "percent" { 0u8 } else { 1u8 };
@@ -804,55 +842,11 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
             })
     });
 
-    // Stable account disambiguation per agent: never duplicate `Agent · Agent`; number colliding accounts.
-    let mut agent_accounts: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
-    for row in &raw_rows {
-        let entry = agent_accounts.entry(row.agent.as_str()).or_default();
-        if !entry.iter().any(|(acct, _)| *acct == row.account.as_str()) {
-            let cleaned = row.raw_alias.as_deref().filter(|alias| {
-                !alias.eq_ignore_ascii_case(&row.agent_name)
-                    && !alias.eq_ignore_ascii_case(&row.agent)
-            });
-            entry.push((row.account.as_str(), cleaned));
-        }
-    }
-    let mut resolved_alias: HashMap<(&str, &str), Option<String>> = HashMap::new();
-    for (agent, list) in &agent_accounts {
-        if list.len() <= 1 {
-            if let Some((acct, _)) = list.first() {
-                resolved_alias.insert((*agent, *acct), None);
-            }
-            continue;
-        }
-        let mut counts: HashMap<Option<&str>, usize> = HashMap::new();
-        for (_, alias) in list {
-            *counts.entry(*alias).or_insert(0) += 1;
-        }
-        let mut seq: HashMap<Option<&str>, usize> = HashMap::new();
-        for (acct, alias) in list {
-            let dup = counts.get(alias).copied().unwrap_or(0) > 1;
-            let label = match (alias, dup) {
-                (Some(name), false) => Some((*name).to_owned()),
-                (Some(name), true) => {
-                    let n = seq.entry(*alias).or_insert(0);
-                    *n += 1;
-                    Some(format!("{name} {n}"))
-                }
-                (None, _) => {
-                    let n = seq.entry(None).or_insert(0);
-                    *n += 1;
-                    Some(format!("账号 {n}"))
-                }
-            };
-            resolved_alias.insert((*agent, *acct), label);
-        }
-    }
-
     raw_rows
         .iter()
         .map(|row| {
             let alias = resolved_alias
-                .get(&(row.agent.as_str(), row.account.as_str()))
+                .get(&(row.agent.clone(), row.account.clone()))
                 .and_then(|v| v.as_deref());
             json!({
                 "key": row.key,
@@ -860,6 +854,8 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                 "agent": row.agent,
                 "agentName": row.agent_name,
                 "alias": alias,
+                "plan": row.plan,
+                "status": row.status,
                 "poolLabel": row.pool_label,
                 "window": row.window,
                 "kind": row.kind,
@@ -1202,5 +1198,77 @@ mod tests {
         assert_eq!(wb1["totalAmount"], 1700.0);
         assert_eq!(wb1["packCount"], 2);
         assert_eq!(wb1["poolLabel"], "个人月度包");
+    }
+
+    #[test]
+    fn build_mini_quota_rows_preserves_single_custom_alias_and_stabilizes_multi_account_order() {
+        let accounts = vec![
+            json!({
+                "id": "ag-first",
+                "provider": "antigravity",
+                "alias": "Antigravity",
+                "quota": {
+                    "fetchedAt": "2026-12-06T10:00:00Z",
+                    "pools": [{
+                        "id": "main",
+                        "label": "Antigravity",
+                        "windows": [{
+                            "id": "w5h",
+                            "label": "5 小时",
+                            "remainingPercent": 80,
+                            "freshness": { "state": "fresh" }
+                        }]
+                    }]
+                }
+            }),
+            json!({
+                "id": "ag-second",
+                "provider": "antigravity",
+                "alias": "Antigravity",
+                "quota": {
+                    "fetchedAt": "2026-12-06T10:00:00Z",
+                    "pools": [{
+                        "id": "main",
+                        "label": "Antigravity",
+                        "windows": [{
+                            "id": "w5h",
+                            "label": "5 小时",
+                            "remainingPercent": 12,
+                            "freshness": { "state": "fresh" }
+                        }]
+                    }]
+                }
+            }),
+            json!({
+                "id": "ds-only",
+                "provider": "deepseek",
+                "alias": "API 余额",
+                "quota": {
+                    "fetchedAt": "2026-12-06T10:00:00Z",
+                    "pools": [{
+                        "id": "wallet",
+                        "label": "账户余额",
+                        "windows": [],
+                        "balances": [{
+                            "id": "usd",
+                            "label": "美元余额",
+                            "unit": "currency",
+                            "currency": "USD",
+                            "remaining": "18.40"
+                        }]
+                    }]
+                }
+            }),
+        ];
+        let rows = build_mini_quota_rows(&accounts);
+        // Even though ag-second has lower remaining (12% < 80%) and sorts first,
+        // numbering must follow original account order (ag-first = 账号 1, ag-second = 账号 2).
+        assert_eq!(rows[0]["account"], "ag-second");
+        assert_eq!(rows[0]["alias"], "账号 2");
+        assert_eq!(rows[1]["account"], "ag-first");
+        assert_eq!(rows[1]["alias"], "账号 1");
+        // Single-account custom alias is preserved (not wiped to null).
+        let ds = rows.iter().find(|r| r["account"] == "ds-only").unwrap();
+        assert_eq!(ds["alias"], "API 余额");
     }
 }
