@@ -40,8 +40,8 @@ function Frame({ title, sub, action, children }: { title: string; sub?: string; 
 function Lead({ figure, unit, unknown, caption }: { figure: string | null; unit?: string; unknown?: "未定价"; caption?: ReactNode }) {
   return <div className="flex min-w-0 flex-col gap-1" data-summary-lead><Figure text={figure} size="md" unit={unit} unknown={unknown} />{caption ? <span className="text-caption text-muted-foreground">{caption}</span> : null}</div>;
 }
-function Part({ title, action, grow = false, children }: { title: string; action?: ReactNode; grow?: boolean; children: ReactNode }) {
-  return <div className={grow ? "flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2.5" : "flex w-full min-w-0 flex-col gap-2.5"} data-summary-part={title}>
+function Part({ title, partKey, action, grow = false, children }: { title: ReactNode; partKey?: string; action?: ReactNode; grow?: boolean; children: ReactNode }) {
+  return <div className={grow ? "flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2.5" : "flex w-full min-w-0 flex-col gap-2.5"} data-summary-part={partKey ?? (typeof title === "string" ? title : undefined)}>
     <div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-caption font-semibold text-muted-foreground">{title}</span>{action ? <div className="shrink-0">{action}</div> : null}</div>
     {children}
   </div>;
@@ -96,14 +96,18 @@ function WindowRow({ label, when, value, share, shareTone }: { label: string; wh
     {share !== undefined ? <StackBar height={6} unknown={share === null} segments={share === null ? [] : [{ key: "share", value: share, tone: shareTone, label: value }]} aria-label={label + " " + value} /> : null}
   </div>;
 }
-function Days({ rows, today, count, pick, label, selectedDay, onSelectDay }: {
+function Days({ rows, today, count, pick, label, selectedDay, active, onActiveChange, onSelectDay }: {
   rows: UsageRow[]; today: string; count: number;
   pick: (rows: UsageRow[]) => number | null;
   label: (value: number | null) => string;
   selectedDay?: string | null;
+  active?: string | null;
+  onActiveChange?: (day: string | null) => void;
   onSelectDay?: (day: string) => void;
 }) {
-  const [active, setActive] = useState<string | null>(null);
+  const [localActive, setLocalActive] = useState<string | null>(null);
+  const currentActive = active !== undefined ? active : localActive;
+  const setActive = onActiveChange ?? setLocalActive;
   const days = Array.from({ length: count }, (_, index) => shift(today, index - count + 1));
   const raw = days.map(day => {
     const own = rows.filter(row => row.date === day);
@@ -122,11 +126,10 @@ function Days({ rows, today, count, pick, label, selectedDay, onSelectDay }: {
     variant="columns"
     height="days"
     bars={bars}
-    active={active}
+    active={currentActive}
     onActiveChange={setActive}
     selected={selectedDay ?? null}
     onSelect={onSelectDay}
-    tooltip={key => bars.find(bar => bar.key === key)?.label}
     dataKey={today + ":" + count}
     aria-label={"最近 " + count + " 天"}
   />;
@@ -166,6 +169,7 @@ function StatsSummary() {
 
   const [scopeMode, setScopeMode] = useState<"today" | "all">("today");
   const [trendMetric, setTrendMetric] = useState<"tokens" | "cost">("tokens");
+  const [trendActiveDay, setTrendActiveDay] = useState<string | null>(null);
   const [logPulse, setLogPulse] = useState<RequestLogsPage | null>(null);
   const [tick, setTick] = useState(0);
 
@@ -423,29 +427,44 @@ function StatsSummary() {
         )}
       </Part>
 
-      {/* Interactive 7-Day Trend (Clicking any day syncs all 3 tabs) */}
-      <Part
-        title={trendMetric === "cost" ? `近 7 天 · ${money(view.weekCost)}` : `近 7 天 · ${short(view.weekTokens)}`}
-        action={
-          <Segmented
-            size="compact"
-            value={trendMetric}
-            onChange={setTrendMetric}
-            aria-label="近 7 天趋势指标"
-            items={TREND_METRIC_ITEMS}
-          />
+      {/* Interactive 7-Day Trend (Clicking any day syncs all 3 tabs; hovering updates title inline without popup occlusion) */}
+      {(() => {
+        const defaultTitle = trendMetric === "cost" ? `近 7 天 · ${money(view.weekCost)}` : `近 7 天 · ${short(view.weekTokens)}`;
+        let pointedTitle: string | null = null;
+        if (trendActiveDay) {
+          const own = view.baseRows.filter(row => row.date === trendActiveDay);
+          const val = own.length ? (trendMetric === "cost" ? cost(own) : tokens(own)) : null;
+          const text = val === null
+            ? (own.length && trendMetric === "cost" ? "未计价" : "无记录")
+            : trendMetric === "cost" ? money(val) : short(val);
+          pointedTitle = `${md(trendActiveDay)} · ${text}`;
         }
-      >
-        <Days
-          rows={view.baseRows}
-          today={view.todayKey}
-          count={7}
-          selectedDay={uState.selectedDay}
-          onSelectDay={toggleDayFilter}
-          pick={trendMetric === "cost" ? cost : tokens}
-          label={value => value === null ? (trendMetric === "cost" ? "未计价" : "没有记录") : trendMetric === "cost" ? money(value) : short(value) + " Token"}
-        />
-      </Part>
+        return <Part
+          partKey={defaultTitle}
+          title={pointedTitle ? <span data-summary-days-readout className="font-medium tabular-nums text-foreground">{pointedTitle}</span> : <span className="tabular-nums">{defaultTitle}</span>}
+          action={
+            <Segmented
+              size="compact"
+              value={trendMetric}
+              onChange={setTrendMetric}
+              aria-label="近 7 天趋势指标"
+              items={TREND_METRIC_ITEMS}
+            />
+          }
+        >
+          <Days
+            rows={view.baseRows}
+            today={view.todayKey}
+            count={7}
+            selectedDay={uState.selectedDay}
+            active={trendActiveDay}
+            onActiveChange={setTrendActiveDay}
+            onSelectDay={toggleDayFilter}
+            pick={trendMetric === "cost" ? cost : tokens}
+            label={value => value === null ? (trendMetric === "cost" ? "未计价" : "无记录") : trendMetric === "cost" ? money(value) : short(value) + " Token"}
+          />
+        </Part>;
+      })()}
 
       {/* Recent Requests Pulse (Cross-linked directly to Request Logs) */}
       <Part

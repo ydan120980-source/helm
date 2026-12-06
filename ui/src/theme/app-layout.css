@@ -919,35 +919,35 @@ body[data-motion='off'] .summary-panel {
 .integrated-titlebar .skip:focus {
   top: 48px;
 }
-.integrated-titlebar.sidebar-collapsed .topbar {
+.integrated-titlebar.sidebar-collapsed:not(.sidebar-collapsing) .topbar {
   width: var(--sidebar-rail);
 }
 .integrated-titlebar.sidebar-collapsed main {
   margin-left: var(--sidebar-rail);
 }
-.sidebar-collapsed .topbar-inner {
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar-inner {
   padding-inline: 10px;
 }
-.sidebar-collapsed :is(.brand-name, .nav-label, .sidebar-identity, .profile-edit) {
+.sidebar-collapsed:not(.sidebar-collapsing) :is(.brand-name, .nav-label, .sidebar-identity, .profile-edit) {
   display: none;
 }
-.sidebar-collapsed .brand {
+.sidebar-collapsed:not(.sidebar-collapsing) .brand {
   justify-content: center;
   padding: 6px 0;
 }
-.sidebar-collapsed .topbar nav button {
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav button {
   position: relative;
   justify-content: center;
   padding: 8px 0;
 }
-.sidebar-collapsed .nav-caption {
+.sidebar-collapsed:not(.sidebar-collapsing) .nav-caption {
   height: 1px;
   margin: var(--space-3) 6px;
   overflow: hidden;
   background: var(--line);
   color: transparent;
 }
-.sidebar-collapsed .nav-badge {
+.sidebar-collapsed:not(.sidebar-collapsing) .nav-badge {
   position: absolute;
   top: 6px;
   right: 7px;
@@ -958,14 +958,14 @@ body[data-motion='off'] .summary-panel {
   background: var(--warn);
   font-size: 0;
 }
-.sidebar-collapsed .top-actions {
+.sidebar-collapsed:not(.sidebar-collapsing) .top-actions {
   padding-inline: 0;
 }
-.sidebar-collapsed .sidebar-profile {
+.sidebar-collapsed:not(.sidebar-collapsing) .sidebar-profile {
   justify-content: center;
   padding-inline: 0;
 }
-.integrated-titlebar.sidebar-collapsed .sidebar-profile .profile-edit {
+.integrated-titlebar.sidebar-collapsed:not(.sidebar-collapsing) .sidebar-profile .profile-edit {
   display: none;
 }
 @media(max-width:800px) {
@@ -1033,7 +1033,7 @@ body[data-motion='off'] .summary-panel {
   background: var(--nav-selected);
   box-shadow: none;
 }
-.motion-group > button[aria-current='page'], .motion-group > button[aria-pressed='true'] {
+body:not(.sidebar-collapsing):not(.sidebar-expanding) .motion-group > button[aria-current='page'], .motion-group > button[aria-pressed='true'] {
   background: transparent !important;
   box-shadow: none !important;
 }

@@ -84,30 +84,31 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
           alpha = .45;
         } else if (isRefinedDaily && !outline) {
           const hovered = active === item.key;
-          const dimmed = active !== null && !hovered;
           if (item.state === "unobserved" || item.state === "zero") {
-            alpha = hovered ? .42 : .16;
+            alpha = hovered ? .36 : .15;
           } else if (item.mark === "today" || isSelected) {
-            alpha = hovered ? 1 : dimmed ? .62 : .96;
+            alpha = hovered ? 1 : .94;
           } else if (item.mark === "peak") {
-            alpha = hovered ? 1 : dimmed ? .56 : .88;
+            alpha = hovered ? 1 : .88;
           } else {
-            const base = .20 + (ratio ?? 0) * .38;
-            alpha = hovered ? .92 : dimmed ? base * .55 : base;
+            const base = .20 + (ratio ?? 0) * .34;
+            alpha = hovered ? Math.min(.72, base + .22) : base;
           }
         }
         // Daily and strip bars transition their smooth rounded-top path cleanly (4px top / 2px bottom corners).
         const shape = { d: `path("${plot.full && !plot.entered ? collapsed : target}")` } as React.CSSProperties;
-        // Apple-style selection (Swift Charts RuleMark + annotation, owner 2026-11-01): the pointed bar deepens and a
-        // hairline rule rises from it to the card above the plot; no column box around the bar. An hour still to come
-        // stays an outlined column; the invisible column is each slot's frame.
-        const column = isRefinedDaily || height === "hours";
+        // Hourly bars retain the Swift Charts RuleMark selection stem; refined daily charts (30-day strip &
+        // 7-day summary) stay quiet and tactile: a whisper-subtle slot wash and single-bar tonal focus with
+        // inline header readouts instead of sibling dimming, filter glow, or header-covering popups.
+        const isHourly = height === "hours";
         return <g key={item.key} data-bar-key={item.key} data-state={item.state} data-mark={item.mark} data-chart-value={known ? item.value : "unknown"}>
-          {column ? <rect data-bar-column aria-hidden="true" x={index * slot + .5} y={0} width={Math.max(1, slot - 1)} height={h} rx={Math.min(8, slot / 2)} strokeWidth={1}
+          {isHourly ? <rect data-bar-column aria-hidden="true" x={index * slot + .5} y={0} width={Math.max(1, slot - 1)} height={h} rx={Math.min(8, slot / 2)} strokeWidth={1}
             className="fill-transparent stroke-border" strokeOpacity={.8} opacity={item.state === "future" ? 1 : 0}/> : null}
-          {column && item.state !== "future" ? <line data-bar-rule aria-hidden="true" x1={x + barWidth / 2} x2={x + barWidth / 2} y1={0} y2={Math.max(0, (dot ? h - 4 : y) - 4)}
+          {isRefinedDaily && item.state !== "future" ? <rect data-daily-slot aria-hidden="true" x={index * slot + 1} y={0} width={Math.max(1, slot - 2)} height={h} rx={Math.min(6, slot / 2)}
+            className="kit-daily-slot" data-active={active === item.key ? "true" : undefined}/> : null}
+          {isHourly && item.state !== "future" ? <line data-bar-rule aria-hidden="true" x1={x + barWidth / 2} x2={x + barWidth / 2} y1={0} y2={Math.max(0, (dot ? h - 4 : y) - 4)}
             strokeWidth={1} className="stroke-muted-foreground kit-bar-rule" opacity={active === item.key ? .6 : 0}/> : null}
-          {isRefinedDaily ? <path data-bar-shape style={{ ...shape, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeWidth={item.state === "unpriced" ? 1.5 : 1} className={colour + " kit-column-bar" + (column && active === item.key ? " kit-bar-active" : "")}/> : <rect data-bar-shape style={dot ? { x: x + barWidth / 2 - 2, y: h - 4, width: 4, height: 4, rx: 2, fillOpacity: alpha } : { x, y: plot.full && !plot.entered ? h : y, width: barWidth, height: plot.full && !plot.entered ? 0 : barHeight, rx: height === "pair" ? 4 : barWidth / 2, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeDasharray={item.state === "unobserved" && !dot ? "2 2" : undefined} className={colour + " kit-column-bar" + (column && active === item.key ? " kit-bar-active" : "")}/>}
+          {isRefinedDaily ? <path data-bar-shape style={{ ...shape, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeWidth={item.state === "unpriced" ? 1.5 : 1} className={colour + " kit-daily-bar"}/> : <rect data-bar-shape style={dot ? { x: x + barWidth / 2 - 2, y: h - 4, width: 4, height: 4, rx: 2, fillOpacity: alpha } : { x, y: plot.full && !plot.entered ? h : y, width: barWidth, height: plot.full && !plot.entered ? 0 : barHeight, rx: height === "pair" ? 4 : barWidth / 2, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeDasharray={item.state === "unobserved" && !dot ? "2 2" : undefined} className={colour + " kit-column-bar" + (isHourly && active === item.key ? " kit-bar-active" : "")}/>}
           {item.mark === "peak" && height !== "hours" && !isRefinedDaily ? <circle cx={x + barWidth / 2} cy={Math.max(2, y - 4)} r={2} className="fill-muted-foreground"/> : null}
           <rect {...interactive(item.key, item.label, item.state !== "future")} x={index * slot} y={0} width={slot} height={h} fill="transparent" className={"outline-none focus-visible:stroke-ring " + (item.state === "future" ? "" : "cursor-pointer")}/>
         </g>;

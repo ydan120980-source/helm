@@ -112,6 +112,20 @@ export function App() {
     const timer = setTimeout(() => setSummaryMounted(false), 260);
     return () => clearTimeout(timer);
   }, [summaryOpen]);
+  const sidebarOpen = !shell.collapsed;
+  const [sidebarWorkspaceOpen, setSidebarWorkspaceOpen] = useState(sidebarOpen);
+  useEffect(() => {
+    if (sidebarOpen) {
+      setSidebarWorkspaceOpen(true);
+      return;
+    }
+    if (document.body.dataset.motion === "off") {
+      setSidebarWorkspaceOpen(false);
+      return;
+    }
+    const timer = setTimeout(() => setSidebarWorkspaceOpen(false), 260);
+    return () => clearTimeout(timer);
+  }, [sidebarOpen]);
   const wasSummaryOpen = useRef(summaryOpen);
   const summaryView = wasSummaryOpen.current ? deferredSummaryView : activeSummaryView;
   const summaryAnimateSwitch = wasSummaryOpen.current && summaryOpen;
@@ -389,7 +403,7 @@ export function App() {
     <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
       <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
       <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={navigateAndReset} />
-      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={navigateAndReset} /> : null}
+      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={!sidebarWorkspaceOpen} onNavigate={navigateAndReset} /> : null}
       <div className="top-actions" ref={accountAnchorRef}>
         <AnimatePresence>
           {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"

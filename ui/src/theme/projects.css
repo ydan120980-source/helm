@@ -51,7 +51,7 @@
   flex-shrink: 0;
 }
 
-/* Outer IDE workbench frame — flush inside .panel-frame with matching continuous corners */
+/* Outer IDE workbench frame — flush inside .panel-frame which owns the continuous 16px corners */
 .pj-workbench {
   container: pj-workbench / inline-size;
   display: flex;
@@ -60,7 +60,7 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  border-radius: var(--panel-radius);
+  border-radius: 0;
   background: var(--card);
   box-shadow: none;
   font-family: var(--ui-font);
@@ -215,7 +215,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface-1);
+  background: var(--panel);
   overflow-y: auto;
   overflow-x: hidden;
 }

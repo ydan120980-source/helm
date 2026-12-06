@@ -229,7 +229,12 @@
    under the pointer. Chromium transitions SVG geometry properties set in style. */
 .kit-column-bar { transition: y 340ms var(--ease-out), height 340ms var(--ease-out), d 340ms var(--ease-out), fill-opacity 130ms var(--ease-out), filter 140ms var(--ease-out); }
 body:not([data-motion='full']) .kit-column-bar { transition: fill-opacity 130ms var(--ease-out), filter 140ms var(--ease-out); }
-@media (prefers-reduced-motion: reduce) { .kit-column-bar { transition: none; } }
+.kit-daily-bar { transition: d 180ms cubic-bezier(0.22, 1, 0.36, 1), fill-opacity 80ms var(--ease-out); }
+body:not([data-motion='full']) .kit-daily-bar { transition: fill-opacity 80ms var(--ease-out); }
+.kit-daily-slot { fill: rgb(0 0 0 / 0.045); opacity: 0; transition: opacity 75ms var(--ease-out); }
+:where(.dark) .kit-daily-slot { fill: rgb(255 255 255 / 0.055); }
+.kit-daily-slot[data-active='true'] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .kit-column-bar, .kit-daily-bar, .kit-daily-slot { transition: none; } }
 
 /* Heatmap cells (the old Token 活动 calendar, owner 2026-10-29): a palette change cross-fades; a first view or a
    new range sweeps in column by column (5ms a column so a year lands within the plot's settle time). */

@@ -333,25 +333,112 @@ function buildPackedFixture() {
     const offChildren = await page.evaluate(() => document.querySelector('#summaryPanel [data-page-root="widgets"]')?.children.length ?? -1);
     assert.equal(offChildren, 0, '[P1-2] data-motion=off must unmount closed summary immediately');
 
-    // 7. [P1-5] Standalone mini-window render at fixed 368x620 (zero errors, zero broken images).
-    const miniCtx = await browser.newContext({ viewport: { width: 368, height: 620 }, deviceScaleFactor: 2 });
+    // 6b. Smooth sidebar collapse/expand on Projects view switch + restrained inline hover on 30d/7d daily bars.
+    await page.evaluate(() => { document.body.dataset.motion = 'full'; });
+    await page.locator('#windowSidebar').click(); // expand sidebar back
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { window.appShell.navigate('usage'); });
+    await page.waitForSelector('[data-usage-strip] [data-chart-key]');
+    await page.locator('#windowSummary').click(); // open docked summary for 7d bar check + full projects glide
+    await page.waitForTimeout(320);
+
+    const stripBefore = await page.evaluate(() => {
+      const bars = [...document.querySelectorAll('[data-usage-strip] [data-bar-shape]')];
+      const target = document.querySelectorAll('[data-usage-strip] [data-chart-key]')[5];
+      return { beforeAlphas: bars.map(el => el.style.fillOpacity), targetKey: target.getAttribute('data-chart-key') };
+    });
+    await page.locator('[data-usage-strip] [data-chart-key]').nth(5).hover();
+    await page.waitForTimeout(80);
+    const stripAfter = await page.evaluate(({ beforeAlphas, targetKey }) => {
+      const bars = [...document.querySelectorAll('[data-usage-strip] [data-bar-shape]')];
+      const afterAlphas = bars.map(el => el.style.fillOpacity);
+      const siblingUnchanged = beforeAlphas.every((v, idx) => idx === 5 || afterAlphas[idx] === v);
+      const activeSlots = document.querySelectorAll('[data-usage-strip] [data-daily-slot][data-active="true"]').length;
+      const rules = document.querySelectorAll('[data-usage-strip] [data-bar-rule]').length;
+      const tip = document.querySelector('#kit-window-chart-tooltip');
+      const readout = document.querySelector('[data-usage-strip-readout]')?.textContent || '';
+      const activeBar = document.querySelector(`[data-usage-strip] [data-bar-key="${targetKey}"] [data-bar-shape]`);
+      return { siblingUnchanged, activeSlots, rules, hasTip: Boolean(tip), readout, activeClass: activeBar?.getAttribute('class') || '' };
+    }, stripBefore);
+    assert.equal(stripAfter.siblingUnchanged, true, 'Hovering 30d bar must NOT dim sibling bars');
+    assert.equal(stripAfter.activeSlots, 1, 'Hovering 30d bar must activate subtle single-slot wash');
+    assert.equal(stripAfter.rules, 0, 'Refined 30d bar chart must NOT render floating vertical rule sticks');
+    assert.equal(stripAfter.hasTip, false, 'Refined 30d bar chart must NOT pop a header-covering floating tooltip');
+    assert.ok(!stripAfter.activeClass.includes('kit-bar-active'), 'Refined 30d bar chart must NOT apply filter glow class');
+    assert.ok(stripAfter.readout.includes('月') && stripAfter.readout.includes('日'), `30d inline readout must show hovered date, got: ${stripAfter.readout}`);
+
+    // Summary 7-day bar inline hover
+    await page.locator('#summaryPanel [data-chart="bar"][data-height="days"] [data-chart-key]').nth(3).hover();
+    await page.waitForTimeout(80);
+    const daysAfter = await page.evaluate(() => ({
+      readout: document.querySelector('[data-summary-days-readout]')?.textContent || '',
+      hasTip: Boolean(document.querySelector('#kit-window-chart-tooltip')),
+      rules: document.querySelectorAll('#summaryPanel [data-chart="bar"][data-height="days"] [data-bar-rule]').length,
+    }));
+    assert.ok(daysAfter.readout.includes('月') && daysAfter.readout.includes('日'), `7d inline readout must show hovered date, got: ${daysAfter.readout}`);
+    assert.equal(daysAfter.hasTip, false, '7d bar chart must NOT cover header/segmented control with floating tooltip');
+    assert.equal(daysAfter.rules, 0, '7d bar chart must NOT render floating vertical rule sticks');
+
+    // Switching from stats -> projects must smoothly GPU-glide sidebar collapse instead of hard-snapping.
+    const toProjects = await page.evaluate(() => new Promise(resolve => {
+      const btn = document.querySelector('.topbar nav button[data-view="projects"]');
+      btn.click();
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const topbar = document.querySelector('.topbar');
+        const main = document.getElementById('main');
+        const frame = document.getElementById('panelFrame');
+        resolve({
+          gliding: document.body.classList.contains('shell-gliding'),
+          collapsing: document.body.classList.contains('sidebar-collapsing'),
+          collapsed: document.body.classList.contains('sidebar-collapsed'),
+          topbarAnims: topbar.getAnimations().length,
+          mainAnims: main.getAnimations().length,
+          frameAnims: frame.getAnimations().length,
+        });
+      }));
+    }));
+    assert.equal(toProjects.gliding, true, 'Switching to Projects must activate GPU shell-gliding');
+    assert.equal(toProjects.collapsing, true, 'Switching to Projects must activate sidebar-collapsing clip glide');
+    assert.ok(toProjects.topbarAnims >= 1 && toProjects.mainAnims >= 1 && toProjects.frameAnims >= 1, `Switching to Projects must animate topbar/main/panelFrame smoothly (got ${JSON.stringify(toProjects)})`);
+    await page.waitForTimeout(320);
+
+    // Switching back projects -> stats must smoothly GPU-glide sidebar expand.
+    const fromProjects = await page.evaluate(() => new Promise(resolve => {
+      const btn = document.querySelector('.topbar nav button[data-view="stats"]');
+      btn.click();
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const topbar = document.querySelector('.topbar');
+        resolve({
+          gliding: document.body.classList.contains('shell-gliding'),
+          expanding: document.body.classList.contains('sidebar-expanding'),
+          topbarAnims: topbar.getAnimations().length,
+        });
+      }));
+    }));
+    assert.equal(fromProjects.gliding, true, 'Leaving Projects must activate GPU shell-gliding');
+    assert.equal(fromProjects.expanding, true, 'Leaving Projects must activate sidebar-expanding clip unveil');
+    assert.ok(fromProjects.topbarAnims >= 1, 'Leaving Projects must animate .topbar clipPath smoothly');
+    await page.waitForTimeout(300);
+
+    // 7. [P1-5] Standalone Scheme A1 mini-window render at fixed 520x560 (zero errors, zero broken images).
+    const miniCtx = await browser.newContext({ viewport: { width: 520, height: 560 }, deviceScaleFactor: 2 });
     const miniPage = await miniCtx.newPage();
     miniPage.on('pageerror', err => errors.push('mini-pageerror: ' + err.message));
     miniPage.on('console', msg => { if (msg.type() === 'error') errors.push('mini-console: ' + msg.text()); });
     await miniPage.goto(base + '/design/desktop-reference/tray/card.html?theme=light&motion=full', { waitUntil: 'networkidle' });
-    await miniPage.waitForSelector('[data-tray-row]');
+    await miniPage.waitForSelector('[data-mini-pill]');
     const miniAudit = await miniPage.evaluate(() => ({
-      rows: document.querySelectorAll('[data-tray-row]').length,
+      pills: document.querySelectorAll('[data-mini-pill]').length,
       brokenImgs: [...document.querySelectorAll('img')].filter(img => !img.complete || img.naturalWidth === 0).length,
       overflow: document.getElementById('card').scrollWidth - document.getElementById('card').clientWidth,
     }));
-    assert.ok(miniAudit.rows >= 1, 'Mini window must render quota rows standalone');
+    assert.ok(miniAudit.pills >= 2, 'Mini window must render pinned and agent pill controls standalone');
     assert.equal(miniAudit.brokenImgs, 0, 'Mini window must have zero broken images');
-    assert.ok(miniAudit.overflow <= 1, 'Mini window must not overflow horizontally at 368px');
+    assert.ok(miniAudit.overflow <= 1, 'Mini window must not overflow horizontally at 520px');
     await miniCtx.close();
 
     assert.deepEqual(errors, [], 'Zero console/page errors across all Tier 1-2 regression checks: ' + errors.join('; '));
-    console.log('PASS: Tier 1-2 real Chromium regression suite (7/7 groups passed, 0 errors)');
+    console.log('PASS: Tier 1-2 real Chromium regression suite (8/8 groups passed, 0 errors)');
   } finally {
     await browser.close();
     server.close();

@@ -199,6 +199,14 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   assert.ok(heatmapTsx.includes('data-heat-edge-fade') && heatmapTsx.includes('stopOpacity="0.16"'), 'Calendar Heatmap must feather left edge cleanly via SVG mask');
   const barChartTsx = read('ui/src/kit/charts/bar-chart.tsx');
   assert.ok(barChartTsx.includes('isRefinedDaily') && !barChartTsx.includes('data-day-today') && barChartTsx.includes('data-mark={item.mark}'), 'Usage 30-day strip and 7-day summary bars must share refined rounded-top dailyBarPath with luminance ramp and zero clunky double-outline today box');
+  assert.ok(!barChartTsx.includes('const dimmed =') && barChartTsx.includes('data-daily-slot') && barChartTsx.includes('kit-daily-bar'), 'Refined daily 30d/7d bar charts must avoid AI-like sibling dimming, filter glow, and ghost vertical sticks; use quiet single-slot wash and crisp tonal focus');
+  assert.ok(usageOverview.includes('data-usage-strip-readout') && !usageOverview.includes('tooltip={key => hero.bars'), 'Usage 30-day bar chart must update header readout inline on hover without popping a header-covering tooltip');
+  const summaryTsx = read('ui/src/pages/summary/index.tsx');
+  assert.ok(summaryTsx.includes('data-summary-days-readout') && !summaryTsx.includes('tooltip={key => bars.find'), 'Summary 7-day bar chart must update header title inline on hover without covering the header or metric segmented control');
+  const appShellTs = read('ui/src/app-shell.ts');
+  assert.ok(!appShellTs.includes('!viewChanged && (') && appShellTs.includes('const geometryChanged = prev !== null && (sidebarChanged || dockChanged);'), 'Switching to/from Projects or Settings must trigger GPU shell glide whenever sidebar or docked summary geometry changes');
+  const shellTransitionTs = read('ui/src/kit/shell-transition.ts');
+  assert.ok(shellTransitionTs.includes('sidebar-collapsing') && shellTransitionTs.includes('sidebar-expanding') && shellTransitionTs.includes('width: `${startW}px`'), 'shell-transition.ts must animate .topbar width in 1:1 lockstep with #panelFrame on collapse, expand, and mid-flight interrupts');
   const shellCssCheck = read('ui/src/theme/shell.css');
   assert.ok(shellCssCheck.includes('.ff-plain-divider-bottom::after') && shellCssCheck.includes('linear-gradient(90deg, transparent'), 'Usage Hero bottom divider must use feathered gradient, never crude solid lines');
   const controls = read('ui/src/kit/controls.tsx');

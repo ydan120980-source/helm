@@ -87,7 +87,7 @@ function clearGlideVisuals(): void {
     clearTimeout(releaseTimer);
     releaseTimer = null;
   }
-  document.body.classList.remove("shell-gliding");
+  document.body.classList.remove("shell-gliding", "sidebar-collapsing", "sidebar-expanding");
   const root = document.documentElement.style;
   root.removeProperty("--glide-top");
   root.removeProperty("--glide-left");
@@ -247,14 +247,18 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
   );
 
   if (sidebarChanged && dxLeft !== 0) {
-    const topbarInner = document.querySelector<HTMLElement>(".topbar-inner");
-    if (topbarInner && typeof topbarInner.animate === "function") {
-      const shift = dxLeft < 0 ? -10 : 6;
+    const topbar = document.querySelector<HTMLElement>(".topbar");
+    const collapsing = dxLeft > 0;
+    document.body.classList.toggle("sidebar-collapsing", collapsing);
+    document.body.classList.toggle("sidebar-expanding", !collapsing);
+    if (topbar && typeof topbar.animate === "function") {
+      const startW = Math.max(0, Math.round(before.left));
+      const endW = Math.max(0, Math.round(after.left));
       nextAnims.push(
-        topbarInner.animate(
+        topbar.animate(
           [
-            { transform: `translate3d(${shift}px, 0, 0)` },
-            { transform: "translate3d(0px, 0, 0)" },
+            { width: `${startW}px` },
+            { width: `${endW}px` },
           ],
           timing,
         ),

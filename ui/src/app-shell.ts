@@ -95,10 +95,9 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     const isProjects = view === "projects";
     const prev = prevGeometryRef.current;
     const viewChanged = prev !== null && prev.view !== view;
-    const geometryChanged = prev !== null && !viewChanged && (
-      prev.collapsed !== collapsed || prev.dock !== dock || prev.projects !== isProjects
-    );
-    const sidebarChanged = !viewChanged && prev !== null && prev.collapsed !== collapsed;
+    const sidebarChanged = prev !== null && prev.collapsed !== collapsed;
+    const dockChanged = prev !== null && prev.dock !== dock;
+    const geometryChanged = prev !== null && (sidebarChanged || dockChanged);
     const beforeRect = geometryChanged && integrated ? measureShellMain() : null;
     prevGeometryRef.current = { view, collapsed, dock, projects: isProjects };
 
@@ -111,10 +110,10 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     document.body.classList.toggle("dark", dark);
     presentation.uiDetail?.cancelScroll();
 
-    if (viewChanged) {
-      cancelShellTransition();
-    } else if (geometryChanged && beforeRect) {
+    if (geometryChanged && beforeRect) {
       glideShellTransition(beforeRect, sidebarChanged);
+    } else if (viewChanged) {
+      cancelShellTransition();
     }
     const frame = requestAnimationFrame(() => presentation.uiMotion?.indicators());
     return () => cancelAnimationFrame(frame);

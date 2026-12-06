@@ -4,6 +4,23 @@ import { BarChart, Button, Card, EmptyState, Figure, SectionHeader, Value, Value
 import type { UsageHost, UsageSnapshot } from "@ui/data/usage-host";
 import { Clients, Hovered, Price } from "./shared";
 
+function formatStripDate(iso: string) {
+  const parts = iso.split("-");
+  return parts.length === 3 ? `${Number(parts[1])} 月 ${Number(parts[2])} 日` : iso;
+}
+function formatStripTokens(value: number) {
+  if (value >= 1e9) return (value / 1e9).toFixed(1) + "B";
+  if (value >= 1e6) return (value / 1e6).toFixed(1) + "M";
+  if (value >= 1e3) return (value / 1e3).toFixed(1) + "K";
+  return String(value);
+}
+function formatStripReadout(bar: UsageSnapshot["view"]["hero"]["bars"][number]) {
+  const date = formatStripDate(bar.key);
+  if (bar.state === "unobserved") return `${date} · 无记录`;
+  if (bar.value === null) return `${date} · 未知`;
+  return `${date} · ${formatStripTokens(bar.value)} Token`;
+}
+
 // One of today's four readings: caption over figure, right-aligned, spaced apart without rules.
 function TodayFigure({ label, data, children }: { label: string; data: string; children: ReactNode }) {
   return <div className="flex flex-col items-end gap-1" {...{ ["data-usage-today-" + data]: "" }}>
@@ -55,23 +72,33 @@ export function Overview({ host, snapshot, showClients, mountClients }: { host: 
           </div>
           <Button variant="ghost" size="compact" trailingIcon={IconChevronRight} onClick={host.cost}>{"查看费用明细"}</Button>
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-3 pt-1 text-caption text-muted-foreground">
-          <span>{"近 30 天"}</span>
-          <span role="status" className="tabular-nums">{hero.today}</span>
-        </div>
-        <div data-usage-strip>
-          <Hovered>{(active, setActive) => <BarChart
-            variant="columns"
-            height="strip"
-            bars={hero.bars}
-            active={active}
-            onActiveChange={setActive}
-            tooltip={key => hero.bars.find(bar => bar.key === key)?.label}
-            onSelect={host.selectDay}
-            dataKey="usage-recent-30"
-            aria-label="近 30 天用量，选择日期查看明细"
-          />}</Hovered>
-        </div>
+        <Hovered>{(active, setActive) => {
+          const pointed = active ? hero.bars.find(bar => bar.key === active) : undefined;
+          return <>
+            <div className="flex flex-wrap items-baseline justify-between gap-3 pt-1 text-caption text-muted-foreground">
+              <span>{"近 30 天"}</span>
+              <span
+                role="status"
+                data-usage-strip-readout
+                className={"tabular-nums " + (pointed ? "font-medium text-foreground" : "")}
+              >
+                {pointed ? formatStripReadout(pointed) : hero.today}
+              </span>
+            </div>
+            <div data-usage-strip>
+              <BarChart
+                variant="columns"
+                height="strip"
+                bars={hero.bars}
+                active={active}
+                onActiveChange={setActive}
+                onSelect={host.selectDay}
+                dataKey="usage-recent-30"
+                aria-label="近 30 天用量，选择日期查看明细"
+              />
+            </div>
+          </>;
+        }}</Hovered>
       </Card>
     </section>
     <section data-usage-today>
