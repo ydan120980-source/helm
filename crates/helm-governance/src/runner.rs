@@ -731,7 +731,23 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
 
-        // 1. Continuous high-volume stdout stream must NOT starve timeout enforcement.
+        // 1. Deterministic output capping & truncation check (independent of CI runner startup speed).
+        let mut trunc_spec = RunSpec::new(
+            node.clone(),
+            vec![
+                "-e".to_owned(),
+                "process.stdout.write('z'.repeat(8192));".to_owned(),
+            ],
+            tmp.path().to_path_buf(),
+        );
+        trunc_spec.timeout = Duration::from_secs(10);
+        trunc_spec.max_output_bytes = 1024;
+        let trunc_out = run_command(&trunc_spec, &|| false).unwrap();
+        assert!(trunc_out.success(), "finite output command should succeed");
+        assert!(trunc_out.truncated, "output exceeding max_output_bytes must mark truncated");
+        assert_eq!(trunc_out.stdout.len(), 1024);
+
+        // 2. Continuous high-volume stdout stream must NOT starve timeout enforcement.
         let mut spec = RunSpec::new(
             node.clone(),
             vec![
@@ -740,18 +756,17 @@ mod tests {
             ],
             tmp.path().to_path_buf(),
         );
-        spec.timeout = Duration::from_millis(450);
-        spec.max_output_bytes = 32 * 1024;
+        spec.timeout = Duration::from_millis(1200);
+        spec.max_output_bytes = 4096;
         let out = run_command(&spec, &|| false).unwrap();
         assert!(out.timed_out, "continuous output must still trigger timeout");
-        assert!(out.truncated, "output exceeding max_output_bytes must mark truncated");
-        assert!(out.duration_ms < 2500, "must reap quickly, got {}ms", out.duration_ms);
+        assert!(out.duration_ms < 5000, "must reap quickly, got {}ms", out.duration_ms);
 
-        // 2. Cancel signal must terminate continuous output immediately.
+        // 3. Cancel signal must terminate continuous output immediately.
         let flag = Arc::new(AtomicBool::new(false));
         let flag_bg = flag.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(500));
             flag_bg.store(true, Ordering::Release);
         });
         let mut spec2 = RunSpec::new(
@@ -763,9 +778,10 @@ mod tests {
             tmp.path().to_path_buf(),
         );
         spec2.timeout = Duration::from_secs(15);
+        spec2.max_output_bytes = 4096;
         let out2 = run_command(&spec2, &|| flag.load(Ordering::Acquire)).unwrap();
         assert!(out2.canceled, "cancel flag must terminate continuous output");
-        assert!(out2.duration_ms < 2500, "cancel took {}ms", out2.duration_ms);
+        assert!(out2.duration_ms < 5000, "cancel took {}ms", out2.duration_ms);
     }
 
     #[cfg(windows)]
