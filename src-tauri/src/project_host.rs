@@ -9,12 +9,19 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use project_workspace::{
-    self, group_project_candidates, project_id_for_key, project_source_label, read_saved_roots,
-    worktree_id_for_path, CleanArtifactItemResult, CleanItemStatus, CreatePrRequest,
-    GitInspectOptions, GitState, GithubInspectOptions, SharedCacheInfo, StorageProjectInput,
-    StorageWorktreeInput, WorktreeCreateRequest,
+    self, attribute_commits, collect_worktree_commits_for_attribution, derive_worktree_seat,
+    group_project_candidates, project_id_for_key, project_source_label, read_saved_roots,
+    summarize_pr_cost, summarize_worktree_costs, worktree_id_for_path, CleanArtifactItemResult,
+    CleanItemStatus, CommitAttributionRecord, CreatePrRequest, DerivedWorktreeSeat,
+    GitInspectOptions, GitState, GithubInspectOptions, GovernanceRunRecord, NewWorkspaceEvent,
+    PrCheckRecord, PrCostSummary, PrFactRecord, PrReviewThreadRecord, SessionAttributionInput,
+    SharedCacheInfo, StorageProjectInput, StorageWorktreeInput, WorktreeCreateRequest,
+    WorktreeDerivationInput, WorkspaceStateDb, WORKSPACE_STATE_DB_FILE,
 };
-use usage_engine::store_io::atomic;
+use usage_engine::{
+    store_io::atomic,
+    time::{iso_from_ms, now_ms},
+};
 
 #[derive(Clone)]
 struct RegisteredProject {
@@ -23,6 +30,14 @@ struct RegisteredProject {
     main_worktree_path: PathBuf,
     worktrees_by_id: HashMap<String, PathBuf>,
     member_dirs: Vec<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+struct WorktreeGitSummary {
+    dirty_count: usize,
+    conflict_count: usize,
+    ahead: usize,
+    behind: usize,
 }
 
 #[derive(Clone)]
@@ -39,6 +54,7 @@ struct CachedGitSummary {
     ahead: usize,
     behind: usize,
     remote_repo: Option<String>,
+    per_worktree: HashMap<String, WorktreeGitSummary>,
 }
 
 impl CachedGitSummary {
@@ -46,6 +62,7 @@ impl CachedGitSummary {
         let mut worktrees_by_id = HashMap::new();
         let mut worktree_paths = Vec::new();
         let mut dirty_count = 0usize;
+        let mut per_worktree: HashMap<String, WorktreeGitSummary> = HashMap::new();
         let main_worktree_path = g
             .worktrees
             .first()
@@ -54,7 +71,22 @@ impl CachedGitSummary {
         for wt in &g.worktrees {
             worktrees_by_id.insert(wt.id.clone(), PathBuf::from(&wt.path));
             worktree_paths.push(wt.path.clone());
-            dirty_count += wt.dirty_files.len();
+            let wt_dirty = wt.dirty_files.len();
+            dirty_count += wt_dirty;
+            let wt_conflicts = g
+                .conflicts
+                .iter()
+                .filter(|c| c.worktree_ids.iter().any(|id| id == &wt.id))
+                .count();
+            per_worktree.insert(
+                wt.id.clone(),
+                WorktreeGitSummary {
+                    dirty_count: wt_dirty,
+                    conflict_count: wt_conflicts,
+                    ahead: wt.ahead,
+                    behind: wt.behind,
+                },
+            );
         }
         let active_wt = g
             .active_worktree_id
@@ -79,6 +111,7 @@ impl CachedGitSummary {
             ahead,
             behind,
             remote_repo: g.remote_repo.clone(),
+            per_worktree,
         }
     }
 }
@@ -98,7 +131,9 @@ pub(super) struct ProjectHost {
     git_cache: Mutex<HashMap<String, CachedGitSummary>>,
     overview_cache: Mutex<HashMap<String, (u64, Instant, Value)>>,
     git_state_cache: Mutex<HashMap<GitStateCacheKey, (u64, Instant, Value)>>,
+    parsed_git_cache: Mutex<HashMap<String, (u64, Instant, std::sync::Arc<project_workspace::GitState>)>>,
     shared_caches: Mutex<Option<(Instant, Vec<SharedCacheInfo>)>>,
+    workspace_db: Mutex<Option<WorkspaceStateDb>>,
 }
 
 fn dir_mtime_ms(path: &Path) -> u64 {
@@ -132,6 +167,9 @@ fn invalidate_project_caches(reader: &Reader, project_id: &str) {
     }
     if let Ok(mut guard) = reader.projects.git_state_cache.lock() {
         guard.retain(|k, _| k.project_id != project_id);
+    }
+    if let Ok(mut guard) = reader.projects.parsed_git_cache.lock() {
+        guard.remove(project_id);
     }
     if let Ok(mut guard) = reader.projects.git_cache.lock() {
         guard.remove(project_id);
@@ -170,14 +208,7 @@ fn discover_projects(reader: &Reader) -> Result<Vec<Value>, String> {
     let inventory_roots = read_saved_roots(&inventory_file);
 
     let session_entries: Vec<(String, String)> = reader
-        .with_store(|store| {
-            let list = store.session_list(&json!({"range": "all"}))?;
-            Ok(list
-                .sessions
-                .into_iter()
-                .filter_map(|row| row.cwd.map(|cwd| (cwd, row.end)))
-                .collect())
-        })
+        .with_store(|store| store.db().query_project_session_cwds())
         .unwrap_or_default();
 
     let sorted_groups = group_project_candidates(manual, inventory_roots, session_entries);
@@ -589,30 +620,23 @@ pub(super) async fn project_clone_github(
                 }
             }
             if !already_cloned {
-                #[cfg(windows)]
-                use std::os::windows::process::CommandExt;
-                let mut cmd = std::process::Command::new("git");
-                cmd.args([
-                    "clone",
-                    "--progress",
-                    &format!("https://github.com/{clean_repo}.git"),
-                ])
-                .arg(&target)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .stdin(std::process::Stdio::null());
-                #[cfg(windows)]
-                cmd.creation_flags(0x0800_0000);
-                let out = cmd
-                    .output()
-                    .map_err(|_| "PROJECT_GIT_FAILED".to_owned())?;
-                if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let msg = stderr
+                let clone_url = format!("https://github.com/{clean_repo}.git");
+                let target_str = target.to_string_lossy().to_string();
+                let out = project_workspace::run_git_safe_bounded(
+                    &["clone", "--progress", "--", &clone_url, &target_str],
+                    Some(&parent),
+                    120_000,
+                    2 * 1024 * 1024,
+                );
+                if !out.ok {
+                    let raw_msg = out
+                        .stderr
                         .lines()
                         .rev()
                         .find(|l| !l.trim().is_empty())
                         .unwrap_or("Git 克隆失败，请检查网络或仓库访问权限。")
-                        .trim()
+                        .trim();
+                    let msg = redact_clone_error(raw_msg)
                         .chars()
                         .take(160)
                         .collect::<String>();
@@ -779,8 +803,13 @@ pub(super) async fn project_open_with(
         };
         let launched = project_workspace::launch_open_with(&app_id, &target, line)?;
         if !launched {
-            tauri_plugin_opener::open_path(&target, None::<&str>)
-                .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+            // Security (P0-3): Never launch executables/scripts/shortcuts via ShellExecuteW.
+            if project_workspace::is_blocked_system_open_target(&target) {
+                let _ = project_workspace::launch_open_with("explorer", &target, None);
+            } else {
+                tauri_plugin_opener::open_path(&target, None::<&str>)
+                    .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+            }
         }
         Ok(json!({ "ok": true }))
     })
@@ -837,15 +866,40 @@ pub(super) fn resolve_allowed_session_target(
     if allowed_roots.iter().any(|root| canon.starts_with(root)) {
         return Ok(canon);
     }
-    // Allow opening an existing regular non-sensitive file referenced in the session if cwd is missing or sibling repo
-    if let Some(ref base) = cwd_path {
-        if let Some(parent) = base.parent().and_then(|p| fs::canonicalize(p).ok()) {
-            if canon.starts_with(&parent) {
-                return Ok(canon);
-            }
+    Err("PROJECT_PATH_REJECTED".to_owned())
+}
+
+fn redact_clone_error(raw: &str) -> String {
+    // Strip embedded URL credentials (`https://user:secret@host`) and GitHub tokens before showing to UI.
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(idx) = rest.find("://") {
+        out.push_str(&rest[..idx + 3]);
+        rest = &rest[idx + 3..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
+            .unwrap_or(rest.len());
+        let segment = &rest[..end];
+        if let Some(at) = segment.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&segment[at + 1..]);
+        } else {
+            out.push_str(segment);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_"] {
+        while let Some(pos) = out.find(prefix) {
+            let tail = &out[pos + prefix.len()..];
+            let token_len = tail
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            out.replace_range(pos..pos + prefix.len() + token_len, "[REDACTED]");
         }
     }
-    Err("PROJECT_PATH_REJECTED".to_owned())
+    out
 }
 
 #[tauri::command]
@@ -900,7 +954,15 @@ pub(super) async fn project_git_state(
                 );
             }
         }
-        let payload = json!({ "ok": true, "git": git });
+        let payload = json!({ "ok": true, "git": &git });
+        if opts.worktree_id.is_none() && opts.branch.is_none() && opts.query.is_none() {
+            if let Ok(mut guard) = reader.projects.parsed_git_cache.lock() {
+                if guard.len() >= 32 {
+                    guard.clear();
+                }
+                guard.insert(entry.id.clone(), (stamp, Instant::now(), std::sync::Arc::new(git)));
+            }
+        }
         if let Ok(mut guard) = reader.projects.git_state_cache.lock() {
             if guard.len() >= 64 {
                 guard.clear();
@@ -978,6 +1040,82 @@ pub(super) async fn project_worktree_create(
 }
 
 #[tauri::command]
+pub(super) async fn project_worktree_create_with_task(
+    window: WebviewWindow,
+    project_id: String,
+    request: WorktreeCreateRequest,
+    contract: Option<helm_governance::TaskContractInput>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let created =
+            project_workspace::create_worktree_detailed(&entry.root, &entry.id, &request)?;
+        let mut saved_contract: Option<helm_governance::TaskContract> = None;
+        if let Some(input) = contract {
+            if !input.title.trim().is_empty() {
+                let mut normalized = input;
+                if normalized.goal.trim().is_empty() {
+                    normalized.goal = normalized.title.trim().to_owned();
+                }
+                let changes =
+                    helm_governance::collect_worktree_changes(Path::new(&created.path), None);
+                let built = helm_governance::build_contract(normalized, None, changes.head_sha)?;
+                helm_governance::save_contract(
+                    &reader.usage_dir,
+                    &entry.id,
+                    &created.worktree_id,
+                    &built,
+                )?;
+                saved_contract = Some(built);
+            }
+        }
+        let _ = with_workspace_db(reader, |db| {
+            let now = iso_from_ms(now_ms());
+            let title = match &saved_contract {
+                Some(c) => format!("分配工作树 · {}", c.title),
+                None => format!("新建并行工作树 · {}", created.branch),
+            };
+            let detail = match &saved_contract {
+                Some(c) if !c.allowed_paths.is_empty() => {
+                    format!("允许路径：{}", c.allowed_paths.join("、"))
+                }
+                _ => created.path.clone(),
+            };
+            let _ = db.append_event(&NewWorkspaceEvent {
+                project_id: entry.id.clone(),
+                worktree_id: created.worktree_id.clone(),
+                branch: created.branch.clone(),
+                pr_number: None,
+                kind: "worktree_created".to_owned(),
+                severity: "neutral".to_owned(),
+                actor: "Helm".to_owned(),
+                title,
+                detail,
+                ref_sha: String::new(),
+                tokens: 0,
+                cost_usd: 0.0,
+                dedupe_key: format!("wt:created:{}:{}", created.worktree_id, now),
+                created_at: now,
+            });
+            Ok(())
+        });
+        invalidate_project_caches(reader, &entry.id);
+        let _ = discover_projects(reader);
+        let summaries = load_project_contract_summaries(reader, &entry.id, &HashMap::new());
+        let scope_overlaps = helm_governance::detect_contract_scope_overlaps(&summaries);
+        Ok(json!({
+            "ok": true,
+            "worktreeId": created.worktree_id,
+            "worktreePath": created.path,
+            "branch": created.branch,
+            "contract": saved_contract,
+            "scopeOverlaps": scope_overlaps,
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_worktree_remove(
     window: WebviewWindow,
     project_id: String,
@@ -1009,8 +1147,327 @@ pub(super) async fn project_github_state(
     run_task(&window, move |reader| {
         let entry = resolve_project(reader, &project_id)?;
         let opts = options.unwrap_or_default();
-        let github = project_workspace::inspect_project_github(&entry.root, &opts);
+        let github = with_workspace_db(reader, |db| {
+            Ok(project_workspace::inspect_project_github_with_cache(
+                &entry.root,
+                &entry.id,
+                &opts,
+                db,
+            ))
+        })
+        .unwrap_or_else(|_| project_workspace::inspect_project_github(&entry.root, &opts));
         Ok(json!({ "ok": true, "github": github }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_pr_detail(
+    window: WebviewWindow,
+    project_id: String,
+    pr_number: u64,
+    force: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let (mut detail, attrs) = with_workspace_db(reader, |db| {
+            let detail = project_workspace::inspect_pr_detail(
+                &entry.root,
+                &entry.id,
+                pr_number,
+                force.unwrap_or(false),
+                db,
+            )?;
+            let attrs = db
+                .list_commit_attributions(&entry.id, None, None)
+                .unwrap_or_default();
+            Ok((detail, attrs))
+        })?;
+        let head_ref = detail["pr"]["headRef"].as_str().unwrap_or("").to_owned();
+        let pr_cost = summarize_pr_cost(pr_number, &head_ref, &attrs);
+        let mut matched_worktree_id: Option<String> = None;
+        for (wt_id, wt_path) in &entry.worktrees_by_id {
+            if project_workspace::fast_worktree_branch(wt_path).as_deref()
+                == Some(head_ref.as_str())
+            {
+                matched_worktree_id = Some(wt_id.clone());
+                break;
+            }
+        }
+        let gov_latest = matched_worktree_id.as_deref().and_then(|wt_id| {
+            helm_governance::load_ledger(&reader.usage_dir, &entry.id)
+                .into_iter()
+                .find(|r| r.worktree_id == wt_id)
+        });
+        if let Some(obj) = detail.as_object_mut() {
+            obj.insert("prCost".to_owned(), json!(pr_cost));
+            obj.insert("matchedWorktreeId".to_owned(), json!(matched_worktree_id));
+            obj.insert("governanceLatest".to_owned(), json!(gov_latest));
+            obj.insert("ok".to_owned(), json!(true));
+        }
+        Ok(detail)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_collaboration_state(
+    window: WebviewWindow,
+    project_id: String,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let payload = build_project_collaboration(reader, &entry)?;
+        Ok(payload)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_timeline(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+    branch: Option<String>,
+    pr_number: Option<u64>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let wt_filter = worktree_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut br_filter = branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let need_initial_attr = with_workspace_db(reader, |db| {
+            if br_filter.is_none() {
+                if let Some(pr_num) = pr_number {
+                    let prs = db
+                        .list_pr_facts(Some(&entry.id), None, None)
+                        .unwrap_or_default();
+                    if let Some(found) = prs.into_iter().find(|p| p.number == pr_num) {
+                        if !found.head_ref.trim().is_empty() {
+                            br_filter = Some(found.head_ref);
+                        }
+                    }
+                }
+            }
+            let existing_any = db
+                .list_commit_attributions(&entry.id, None, None)
+                .unwrap_or_default();
+            Ok(existing_any.is_empty())
+        })?;
+        // Populate initial attributions outside DB lock if the project hasn't opened its workbench yet
+        // (e.g. clicking Timeline directly on a project card in the multi-project Action Board).
+        if need_initial_attr {
+            let git = project_workspace::inspect_project_git(
+                &entry.root,
+                &entry.id,
+                &GitInspectOptions {
+                    limit: Some(30),
+                    ..Default::default()
+                },
+            );
+            if git.is_git && !git.worktrees.is_empty() {
+                let all_sessions = collect_all_sessions(reader);
+                let inputs = collect_worktree_commits_for_attribution(
+                    &git.worktrees,
+                    git.base_branch.as_deref(),
+                    30,
+                );
+                let computed = attribute_commits(&entry.id, &inputs, &all_sessions);
+                let _ = with_workspace_db(reader, |db| db.upsert_commit_attributions(&computed).map(|_| ()));
+            }
+        }
+        let (events, commits, revision) = with_workspace_db(reader, |db| {
+            let events = db.list_events(
+                &entry.id,
+                wt_filter.as_deref(),
+                br_filter.as_deref(),
+                pr_number,
+                80,
+            )?;
+            // Scope commits consistently: prefer branch scope (covers PRs & worktree branch),
+            // fall back to worktree scope when no branch is known, and never leak all-project
+            // commits when a PR number was requested without a matching branch.
+            let commits = if let Some(ref br) = br_filter {
+                db.list_commit_attributions(&entry.id, Some(br.as_str()), None)?
+            } else if let Some(ref wt) = wt_filter {
+                db.list_commit_attributions(&entry.id, None, Some(wt.as_str()))?
+            } else if pr_number.is_some() {
+                Vec::new()
+            } else {
+                db.list_commit_attributions(&entry.id, None, None)?
+            };
+            let revision = db.latest_event_seq(Some(&entry.id)).unwrap_or(0);
+            Ok((events, commits, revision))
+        })?;
+
+        let mut total_tokens = 0u64;
+        let mut total_cost = 0.0_f64;
+        let mut attributed_count = 0usize;
+        let mut agent_totals: HashMap<String, f64> = HashMap::new();
+        for c in &commits {
+            if c.confidence != "unattributed" {
+                attributed_count += 1;
+                total_tokens = total_tokens.saturating_add(c.tokens);
+                total_cost += c.cost_usd;
+                if !c.agent.is_empty() {
+                    *agent_totals.entry(c.agent.clone()).or_insert(0.0) += c.cost_usd;
+                }
+            }
+        }
+        let primary_agent = agent_totals
+            .into_iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(ag, _)| ag);
+
+        Ok(json!({
+            "ok": true,
+            "projectId": entry.id,
+            "events": events,
+            "commits": commits,
+            "summary": {
+                "totalTokens": total_tokens,
+                "estimatedCostUsd": (total_cost * 10_000.0).round() / 10_000.0,
+                "commitCount": commits.len(),
+                "attributedCount": attributed_count,
+                "primaryAgent": primary_agent,
+                "eventCount": events.len(),
+            },
+            "revision": revision,
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_board_snapshot(
+    window: WebviewWindow,
+    scope_project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let need_discover = reader
+            .projects
+            .registry
+            .lock()
+            .map_or(true, |guard| guard.is_empty());
+        if need_discover {
+            let _ = discover_projects(reader);
+        }
+        let registered: Vec<RegisteredProject> = reader
+            .projects
+            .registry
+            .lock()
+            .map(|guard| guard.values().cloned().collect())
+            .unwrap_or_default();
+        let scope_id = scope_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let all_sessions = collect_all_sessions(reader);
+        let (all_seats, mut project_counts, revision) = with_workspace_db(reader, |db| {
+            let mut all_seats: Vec<DerivedWorktreeSeat> = Vec::new();
+            let mut project_counts: Vec<Value> = Vec::new();
+            for proj in &registered {
+                if !proj.root.is_dir() {
+                    continue;
+                }
+                let seats = build_fast_project_seats(reader, proj, Some(db), &all_sessions);
+                let proj_name = proj
+                    .root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("project")
+                    .to_owned();
+                project_counts.push(json!({
+                    "id": proj.id,
+                    "name": proj_name,
+                    "seatCount": seats.len(),
+                }));
+                if scope_id.is_none() || scope_id == Some(proj.id.as_str()) {
+                    all_seats.extend(seats);
+                }
+            }
+            let revision = db.latest_event_seq(scope_id).unwrap_or(0);
+            Ok((all_seats, project_counts, revision))
+        })
+        .unwrap_or_else(|_| {
+            let mut all_seats: Vec<DerivedWorktreeSeat> = Vec::new();
+            let mut project_counts: Vec<Value> = Vec::new();
+            for proj in &registered {
+                if !proj.root.is_dir() {
+                    continue;
+                }
+                let seats = build_fast_project_seats(reader, proj, None, &all_sessions);
+                let proj_name = proj
+                    .root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("project")
+                    .to_owned();
+                project_counts.push(json!({
+                    "id": proj.id,
+                    "name": proj_name,
+                    "seatCount": seats.len(),
+                }));
+                if scope_id.is_none() || scope_id == Some(proj.id.as_str()) {
+                    all_seats.extend(seats);
+                }
+            }
+            (all_seats, project_counts, 0)
+        });
+        project_counts.sort_by(|a, b| {
+            b["seatCount"]
+                .as_u64()
+                .unwrap_or(0)
+                .cmp(&a["seatCount"].as_u64().unwrap_or(0))
+                .then_with(|| {
+                    a["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .cmp(b["name"].as_str().unwrap_or(""))
+                })
+        });
+
+        let mut working = Vec::new();
+        let mut needs_you = Vec::new();
+        let mut in_review = Vec::new();
+        let mut ready = Vec::new();
+        for seat in all_seats {
+            match seat.board_lane.as_str() {
+                "needs_you" => needs_you.push(seat),
+                "in_review" => in_review.push(seat),
+                "ready" => ready.push(seat),
+                _ => working.push(seat),
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "scopeProjectId": scope_id,
+            "lanes": {
+                "working": working,
+                "needsYou": needs_you,
+                "inReview": in_review,
+                "ready": ready,
+            },
+            "counts": {
+                "working": working.len(),
+                "needsYou": needs_you.len(),
+                "inReview": in_review.len(),
+                "ready": ready.len(),
+                "total": working.len() + needs_you.len() + in_review.len() + ready.len(),
+            },
+            "projects": project_counts,
+            "revision": revision,
+            "fetchedAt": iso_from_ms(now_ms()),
+        }))
     })
     .await
 }
@@ -1300,4 +1757,618 @@ pub(super) async fn project_open_url(window: WebviewWindow, url: String) -> Valu
     };
     let ok = tauri_plugin_opener::open_url(&safe, None::<&str>).is_ok();
     json!({ "ok": ok })
+}
+
+fn open_workspace_db(reader: &Reader) -> Result<WorkspaceStateDb, String> {
+    WorkspaceStateDb::open(&reader.usage_dir.join(WORKSPACE_STATE_DB_FILE))
+}
+
+/// Reuses a single persistent `WorkspaceStateDb` handle for fast local SQLite reads/writes,
+/// avoiding repeated file opens and DDL checks while never holding the lock across network calls.
+fn with_workspace_db<T>(
+    reader: &Reader,
+    f: impl FnOnce(&mut WorkspaceStateDb) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = reader
+        .projects
+        .workspace_db
+        .lock()
+        .map_err(|_| "WORKSPACE_DB_LOCK_POISONED".to_owned())?;
+    if guard.is_none() {
+        *guard = Some(open_workspace_db(reader)?);
+    }
+    let db = guard.as_mut().ok_or_else(|| "WORKSPACE_DB_UNAVAILABLE".to_owned())?;
+    let res = f(db);
+    if res.is_err() {
+        // Drop handle on error so the next call reopens cleanly.
+        *guard = None;
+    }
+    res
+}
+
+pub(super) fn record_governance_event(reader: &Reader, run: &helm_governance::EvidenceLedgerEntry) {
+    let _ = with_workspace_db(reader, |db| {
+        let status_str = serde_json::to_value(run.overall_status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "not_run".to_owned());
+        let tier_str = serde_json::to_value(run.tier)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "quick".to_owned());
+        let summary_json = serde_json::to_string(&json!({
+            "verdictLabel": run.verdict_label,
+            "coverage": run.coverage,
+            "violations": run.protected_violations.len(),
+        }))
+        .unwrap_or_else(|_| "{}".to_owned());
+
+        let _ = db.record_governance_run(&GovernanceRunRecord {
+            run_id: run.run_id.clone(),
+            project_id: run.project_id.clone(),
+            worktree_id: run.worktree_id.clone(),
+            branch: run.branch.clone().unwrap_or_default(),
+            head_sha: run.head_sha.clone().unwrap_or_default(),
+            tier: tier_str,
+            overall_status: status_str.clone(),
+            passed_count: run.coverage.passed as u64,
+            failed_count: (run.coverage.failed + run.coverage.blocked) as u64,
+            missing_count: run.coverage.missing as u64,
+            duration_ms: run.duration_ms,
+            summary_json,
+            finished_at: run.finished_at.clone(),
+        });
+
+        let severity = match status_str.as_str() {
+            "pass" => "good",
+            "blocked" | "fail" => "error",
+            "partial" => "warn",
+            _ => "neutral",
+        };
+        let short_sha: String = run
+            .head_sha
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(7)
+            .collect();
+        let _ = db.append_event(&NewWorkspaceEvent {
+            project_id: run.project_id.clone(),
+            worktree_id: run.worktree_id.clone(),
+            branch: run.branch.clone().unwrap_or_default(),
+            pr_number: None,
+            kind: "gate_run".to_owned(),
+            severity: severity.to_owned(),
+            actor: "质量门禁".to_owned(),
+            title: format!("{} · {}", run.tier.label(), run.verdict_label),
+            detail: format!(
+                "通过 {} · 失败 {} · 缺工具 {}",
+                run.coverage.passed,
+                run.coverage.failed + run.coverage.blocked,
+                run.coverage.missing
+            ),
+            ref_sha: short_sha,
+            tokens: 0,
+            cost_usd: 0.0,
+            dedupe_key: format!("gov:run:{}", run.run_id),
+            created_at: run.finished_at.clone(),
+        });
+        Ok(())
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_governance_action_event(
+    reader: &Reader,
+    project_id: &str,
+    worktree_id: &str,
+    branch: Option<&str>,
+    kind: &str,
+    severity: &str,
+    title: &str,
+    detail: &str,
+    dedupe_key: &str,
+) {
+    let _ = with_workspace_db(reader, |db| {
+        let _ = db.append_event(&NewWorkspaceEvent {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            branch: branch.unwrap_or("").to_owned(),
+            pr_number: None,
+            kind: kind.to_owned(),
+            severity: severity.to_owned(),
+            actor: "人工处置".to_owned(),
+            title: title.to_owned(),
+            detail: detail.to_owned(),
+            ref_sha: String::new(),
+            tokens: 0,
+            cost_usd: 0.0,
+            dedupe_key: dedupe_key.to_owned(),
+            created_at: iso_from_ms(now_ms()),
+        });
+        Ok(())
+    });
+}
+
+fn collect_all_sessions(reader: &Reader) -> Vec<SessionAttributionInput> {
+    reader
+        .with_store(|store| {
+            let rows = store.session_attribution_summaries()?;
+            Ok(rows
+                .into_iter()
+                .map(|row| SessionAttributionInput {
+                    session_key: row.session_key,
+                    agent: row.agent,
+                    model: row.model,
+                    cwd: row.cwd,
+                    start_ms: row.start_ms,
+                    end_ms: row.end_ms,
+                    tokens: row.tokens,
+                    cost_usd: row.cost_usd,
+                })
+                .collect())
+        })
+        .unwrap_or_default()
+}
+
+fn match_worktree_sessions(
+    worktrees: &[(String, String)],
+    sessions: &[SessionAttributionInput],
+) -> (HashMap<String, Vec<String>>, HashMap<String, (u64, f64, Option<String>)>) {
+    let mut agents_by_wt: HashMap<String, Vec<String>> = HashMap::new();
+    let mut totals_by_wt: HashMap<String, (u64, f64, HashMap<String, f64>)> = HashMap::new();
+    let norm_wts: Vec<(&str, String)> = worktrees
+        .iter()
+        .map(|(id, path)| (id.as_str(), project_workspace::normalize_raw_path(path)))
+        .collect();
+
+    for sess in sessions {
+        let s_norm = project_workspace::normalize_raw_path(&sess.cwd);
+        if s_norm.is_empty() {
+            continue;
+        }
+        // Longest prefix match so nested worktrees resolve to the exact worktree directory.
+        let mut best: Option<(&str, usize)> = None;
+        for (wt_id, wt_norm) in &norm_wts {
+            let matched = s_norm == *wt_norm
+                || s_norm
+                    .strip_prefix(wt_norm.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if matched {
+                let len = wt_norm.len();
+                if best.is_none_or(|(_, blen)| len > blen) {
+                    best = Some((*wt_id, len));
+                }
+            }
+        }
+        if let Some((wt_id, _)) = best {
+            let list = agents_by_wt.entry(wt_id.to_owned()).or_default();
+            if !list.contains(&sess.agent) {
+                list.push(sess.agent.clone());
+            }
+            let entry = totals_by_wt
+                .entry(wt_id.to_owned())
+                .or_insert_with(|| (0, 0.0, HashMap::new()));
+            entry.0 = entry.0.saturating_add(sess.tokens);
+            entry.1 += sess.cost_usd;
+            *entry.2.entry(sess.agent.clone()).or_insert(0.0) += sess.cost_usd;
+        }
+    }
+
+    let summary = totals_by_wt
+        .into_iter()
+        .map(|(wt_id, (tokens, cost, by_ag))| {
+            let primary = by_ag
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(ag, _)| ag);
+            (wt_id, (tokens, (cost * 10_000.0).round() / 10_000.0, primary))
+        })
+        .collect();
+    (agents_by_wt, summary)
+}
+
+fn load_project_contract_summaries(
+    reader: &Reader,
+    project_id: &str,
+    wt_meta: &HashMap<String, (String, Option<String>)>,
+) -> Vec<helm_governance::WorktreeContractSummary> {
+    helm_governance::load_all_project_contracts(&reader.usage_dir, project_id)
+        .into_iter()
+        .map(|(wt_id, contract)| {
+            let (name, branch) = wt_meta
+                .get(&wt_id)
+                .cloned()
+                .unwrap_or((wt_id.clone(), None));
+            helm_governance::WorktreeContractSummary {
+                worktree_id: wt_id,
+                worktree_name: Some(name),
+                branch,
+                contract,
+            }
+        })
+        .collect()
+}
+
+fn index_cached_prs(
+    db: Option<&WorkspaceStateDb>,
+    project_id: &str,
+    remote_repo: Option<&str>,
+) -> (
+    HashMap<String, PrFactRecord>,
+    HashMap<u64, Vec<PrCheckRecord>>,
+    HashMap<u64, Vec<PrReviewThreadRecord>>,
+) {
+    let mut pr_by_branch: HashMap<String, PrFactRecord> = HashMap::new();
+    let mut checks_by_pr: HashMap<u64, Vec<PrCheckRecord>> = HashMap::new();
+    let mut threads_by_pr: HashMap<u64, Vec<PrReviewThreadRecord>> = HashMap::new();
+    let Some(db) = db else {
+        return (pr_by_branch, checks_by_pr, threads_by_pr);
+    };
+    let prs = db
+        .list_pr_facts(Some(project_id), None, None)
+        .unwrap_or_default();
+    let repo_key = remote_repo
+        .map(str::to_owned)
+        .or_else(|| prs.first().map(|p| p.repo_full_name.clone()));
+    if let Some(ref repo) = repo_key {
+        for ck in db.list_pr_checks_for_repo(repo).unwrap_or_default() {
+            checks_by_pr.entry(ck.pr_number).or_default().push(ck);
+        }
+        for th in db.list_pr_review_threads_for_repo(repo).unwrap_or_default() {
+            threads_by_pr.entry(th.pr_number).or_default().push(th);
+        }
+    }
+    // Prefer OPEN PR over MERGED/CLOSED for the same head_ref.
+    for pr in prs {
+        let replace = match pr_by_branch.get(&pr.head_ref) {
+            None => true,
+            Some(existing) => {
+                pr.state.eq_ignore_ascii_case("OPEN")
+                    && !existing.state.eq_ignore_ascii_case("OPEN")
+            }
+        };
+        if replace {
+            pr_by_branch.insert(pr.head_ref.clone(), pr);
+        }
+    }
+    (pr_by_branch, checks_by_pr, threads_by_pr)
+}
+
+fn build_project_collaboration(reader: &Reader, entry: &RegisteredProject) -> Result<Value, String> {
+    const COLLAB_GIT_TTL: Duration = Duration::from_secs(5);
+    let stamp = project_fast_stamp(&entry.root, &entry.id);
+    let cached_git = reader
+        .projects
+        .parsed_git_cache
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .get(&entry.id)
+                .filter(|(s, at, _)| *s == stamp && at.elapsed() < COLLAB_GIT_TTL)
+                .map(|(_, _, g)| std::sync::Arc::clone(g))
+        });
+    let git = match cached_git {
+        Some(g) => g,
+        None => {
+            let fresh = std::sync::Arc::new(project_workspace::inspect_project_git(
+                &entry.root,
+                &entry.id,
+                &GitInspectOptions {
+                    limit: Some(60),
+                    ..Default::default()
+                },
+            ));
+            if let Ok(mut guard) = reader.projects.parsed_git_cache.lock() {
+                if guard.len() >= 32 {
+                    guard.clear();
+                }
+                guard.insert(entry.id.clone(), (stamp, Instant::now(), std::sync::Arc::clone(&fresh)));
+            }
+            fresh
+        }
+    };
+
+    let mut wt_meta: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut wt_pairs: Vec<(String, String)> = Vec::new();
+    for wt in &git.worktrees {
+        wt_meta.insert(wt.id.clone(), (wt.name.clone(), wt.branch.clone()));
+        wt_pairs.push((wt.id.clone(), wt.path.clone()));
+    }
+    if wt_pairs.is_empty() {
+        let fallback_id = worktree_id_for_path(&entry.id, &entry.root);
+        let fallback_name = entry
+            .root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("project")
+            .to_owned();
+        wt_meta.insert(fallback_id.clone(), (fallback_name, None));
+        wt_pairs.push((fallback_id, entry.root.to_string_lossy().to_string()));
+    }
+
+    let contracts = load_project_contract_summaries(reader, &entry.id, &wt_meta);
+    let scope_overlaps = helm_governance::detect_contract_scope_overlaps(&contracts);
+    let contract_by_wt: HashMap<&str, &helm_governance::TaskContract> = contracts
+        .iter()
+        .map(|c| (c.worktree_id.as_str(), &c.contract))
+        .collect();
+
+    let all_sessions = collect_all_sessions(reader);
+    let (agents_by_wt, session_totals_by_wt) = match_worktree_sessions(&wt_pairs, &all_sessions);
+
+    // Refresh per-worktree git summary cache so the multi-project Action Board stays in sync.
+    if git.is_git {
+        let summary_stamp = project_fast_stamp(&entry.root, &entry.id);
+        if let Ok(mut guard) = reader.projects.git_cache.lock() {
+            guard.insert(
+                entry.id.clone(),
+                CachedGitSummary::from_git_state(&git, &entry.root, summary_stamp),
+            );
+        }
+    }
+
+    // Collect commits per worktree with full %B bodies (feature worktrees first) so
+    // Helm-Session trailers and feature-branch ownership attribute accurately.
+    let commit_inputs = collect_worktree_commits_for_attribution(
+        &git.worktrees,
+        git.base_branch.as_deref(),
+        40,
+    );
+    let computed_attrs: Vec<CommitAttributionRecord> =
+        attribute_commits(&entry.id, &commit_inputs, &all_sessions);
+    let (stored_attrs, (pr_by_branch, checks_by_pr, threads_by_pr), gov_history, revision) =
+        with_workspace_db(reader, |db| {
+            let _ = db.upsert_commit_attributions(&computed_attrs);
+            let stored = db
+                .list_commit_attributions(&entry.id, None, None)
+                .unwrap_or_else(|_| computed_attrs.clone());
+            let prs = index_cached_prs(Some(db), &entry.id, git.remote_repo.as_deref());
+            let gov = db
+                .list_governance_runs(&entry.id, None, 40)
+                .unwrap_or_default();
+            let rev = db.latest_event_seq(Some(&entry.id)).unwrap_or(0);
+            Ok((stored, prs, gov, rev))
+        })?;
+    let worktree_costs = summarize_worktree_costs(&stored_attrs, &agents_by_wt);
+
+    let mut pr_costs: HashMap<u64, PrCostSummary> = HashMap::new();
+    for pr in pr_by_branch.values() {
+        pr_costs.insert(
+            pr.number,
+            summarize_pr_cost(pr.number, &pr.head_ref, &stored_attrs),
+        );
+    }
+
+    let ledger = helm_governance::load_ledger(&reader.usage_dir, &entry.id);
+    let budget_policy = helm_governance::load_budget_policy(&reader.usage_dir, &entry.id);
+    let project_name = entry
+        .root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project")
+        .to_owned();
+    let now = iso_from_ms(now_ms());
+
+    let mut seats = Vec::new();
+    for wt in &git.worktrees {
+        let file_conflict_count = git
+            .conflicts
+            .iter()
+            .filter(|c| c.worktree_ids.iter().any(|id| id == &wt.id))
+            .count();
+        let scope_overlap_count = scope_overlaps
+            .iter()
+            .filter(|w| w.worktree_ids.iter().any(|id| id == &wt.id))
+            .count();
+        let contract = contract_by_wt.get(wt.id.as_str()).copied();
+        let latest_gov = ledger.iter().find(|r| r.worktree_id == wt.id);
+        let gov_status = latest_gov.and_then(|r| {
+            serde_json::to_value(r.overall_status)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+        });
+        let gov_failed = latest_gov
+            .map(|r| r.coverage.failed + r.coverage.blocked)
+            .unwrap_or(0);
+        let breaker = helm_governance::evaluate_circuit_breaker(&ledger, &wt.id, &budget_policy);
+        let pr = wt
+            .branch
+            .as_deref()
+            .and_then(|b| pr_by_branch.get(b))
+            .cloned();
+        let pr_checks = pr
+            .as_ref()
+            .and_then(|p| checks_by_pr.get(&p.number))
+            .cloned()
+            .unwrap_or_default();
+        let pr_threads = pr
+            .as_ref()
+            .and_then(|p| threads_by_pr.get(&p.number))
+            .cloned()
+            .unwrap_or_default();
+        let wt_cost = worktree_costs.get(&wt.id);
+        let sess_tot = session_totals_by_wt.get(&wt.id);
+        let total_tokens = wt_cost
+            .map(|c| c.total_tokens)
+            .filter(|t| *t > 0)
+            .or_else(|| sess_tot.map(|s| s.0))
+            .unwrap_or(0);
+        let estimated_cost_usd = wt_cost
+            .map(|c| c.estimated_cost_usd)
+            .filter(|c| *c > 0.0)
+            .or_else(|| sess_tot.map(|s| s.1))
+            .unwrap_or(0.0);
+        let primary_agent = wt_cost
+            .and_then(|c| c.primary_agent.clone())
+            .or_else(|| sess_tot.and_then(|s| s.2.clone()));
+        let active_agents = wt_cost
+            .map(|c| c.active_agents.clone())
+            .or_else(|| agents_by_wt.get(&wt.id).cloned())
+            .unwrap_or_default();
+
+        seats.push(derive_worktree_seat(WorktreeDerivationInput {
+            project_id: entry.id.clone(),
+            project_name: project_name.clone(),
+            worktree_id: wt.id.clone(),
+            worktree_name: wt.name.clone(),
+            worktree_path: wt.path.clone(),
+            branch: wt.branch.clone(),
+            is_main: wt.is_main,
+            dirty_count: wt.dirty_files.len(),
+            ahead: wt.ahead,
+            behind: wt.behind,
+            file_conflict_count,
+            scope_overlap_count,
+            task_title: contract.map(|c| c.title.clone()),
+            allowed_paths: contract.map(|c| c.allowed_paths.clone()).unwrap_or_default(),
+            governance_status: gov_status,
+            governance_failed_count: gov_failed,
+            governance_tripped: breaker.level == helm_governance::BreakerLevel::Tripped,
+            pr,
+            pr_checks,
+            pr_threads,
+            primary_agent,
+            active_agents,
+            total_tokens,
+            estimated_cost_usd,
+            updated_at: now.clone(),
+        }));
+    }
+
+    Ok(json!({
+        "ok": true,
+        "projectId": entry.id,
+        "revision": revision,
+        "seats": seats,
+        "contracts": contracts,
+        "scopeOverlaps": scope_overlaps,
+        "commitAttributions": stored_attrs,
+        "worktreeCosts": worktree_costs,
+        "prCosts": pr_costs,
+        "governanceHistory": gov_history,
+        "fetchedAt": now,
+    }))
+}
+
+fn build_fast_project_seats(
+    reader: &Reader,
+    entry: &RegisteredProject,
+    db: Option<&WorkspaceStateDb>,
+    all_sessions: &[SessionAttributionInput],
+) -> Vec<DerivedWorktreeSeat> {
+    let storage_input = build_storage_project_input(reader, entry);
+    let mut wt_meta: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut wt_pairs: Vec<(String, String)> = Vec::new();
+    for wt in &storage_input.worktrees {
+        wt_meta.insert(wt.id.clone(), (wt.name.clone(), wt.branch.clone()));
+        wt_pairs.push((wt.id.clone(), wt.path.to_string_lossy().to_string()));
+    }
+    let contracts = load_project_contract_summaries(reader, &entry.id, &wt_meta);
+    let scope_overlaps = helm_governance::detect_contract_scope_overlaps(&contracts);
+    let contract_by_wt: HashMap<&str, &helm_governance::TaskContract> = contracts
+        .iter()
+        .map(|c| (c.worktree_id.as_str(), &c.contract))
+        .collect();
+    let (agents_by_wt, session_totals_by_wt) = match_worktree_sessions(&wt_pairs, all_sessions);
+    let stored_attrs = db
+        .and_then(|d| d.list_commit_attributions(&entry.id, None, None).ok())
+        .unwrap_or_default();
+    let worktree_costs = summarize_worktree_costs(&stored_attrs, &agents_by_wt);
+    let (pr_by_branch, checks_by_pr, threads_by_pr) = index_cached_prs(db, &entry.id, None);
+    let ledger = helm_governance::load_ledger(&reader.usage_dir, &entry.id);
+    let budget_policy = helm_governance::load_budget_policy(&reader.usage_dir, &entry.id);
+    let cached_summary = reader
+        .projects
+        .git_cache
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&entry.id).cloned());
+    let now = iso_from_ms(now_ms());
+
+    let mut seats = Vec::new();
+    for wt in &storage_input.worktrees {
+        let scope_overlap_count = scope_overlaps
+            .iter()
+            .filter(|w| w.worktree_ids.iter().any(|id| id == &wt.id))
+            .count();
+        let contract = contract_by_wt.get(wt.id.as_str()).copied();
+        let latest_gov = ledger.iter().find(|r| r.worktree_id == wt.id);
+        let gov_status = latest_gov.and_then(|r| {
+            serde_json::to_value(r.overall_status)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+        });
+        let gov_failed = latest_gov
+            .map(|r| r.coverage.failed + r.coverage.blocked)
+            .unwrap_or(0);
+        let breaker = helm_governance::evaluate_circuit_breaker(&ledger, &wt.id, &budget_policy);
+        let pr = wt
+            .branch
+            .as_deref()
+            .and_then(|b| pr_by_branch.get(b))
+            .cloned();
+        let pr_checks = pr
+            .as_ref()
+            .and_then(|p| checks_by_pr.get(&p.number))
+            .cloned()
+            .unwrap_or_default();
+        let pr_threads = pr
+            .as_ref()
+            .and_then(|p| threads_by_pr.get(&p.number))
+            .cloned()
+            .unwrap_or_default();
+        let wt_cost = worktree_costs.get(&wt.id);
+        let sess_tot = session_totals_by_wt.get(&wt.id);
+        let total_tokens = wt_cost
+            .map(|c| c.total_tokens)
+            .filter(|t| *t > 0)
+            .or_else(|| sess_tot.map(|s| s.0))
+            .unwrap_or(0);
+        let estimated_cost_usd = wt_cost
+            .map(|c| c.estimated_cost_usd)
+            .filter(|c| *c > 0.0)
+            .or_else(|| sess_tot.map(|s| s.1))
+            .unwrap_or(0.0);
+        let primary_agent = wt_cost
+            .and_then(|c| c.primary_agent.clone())
+            .or_else(|| sess_tot.and_then(|s| s.2.clone()));
+        let active_agents = wt_cost
+            .map(|c| c.active_agents.clone())
+            .or_else(|| agents_by_wt.get(&wt.id).cloned())
+            .unwrap_or_default();
+        let wt_git = cached_summary
+            .as_ref()
+            .and_then(|s| s.per_worktree.get(&wt.id));
+
+        seats.push(derive_worktree_seat(WorktreeDerivationInput {
+            project_id: entry.id.clone(),
+            project_name: storage_input.project_name.clone(),
+            worktree_id: wt.id.clone(),
+            worktree_name: wt.name.clone(),
+            worktree_path: wt.path.to_string_lossy().to_string(),
+            branch: wt.branch.clone(),
+            is_main: wt.is_main,
+            dirty_count: wt_git.map_or(0, |g| g.dirty_count),
+            ahead: wt_git.map_or(0, |g| g.ahead),
+            behind: wt_git.map_or(0, |g| g.behind),
+            file_conflict_count: wt_git.map_or(0, |g| g.conflict_count),
+            scope_overlap_count,
+            task_title: contract.map(|c| c.title.clone()),
+            allowed_paths: contract.map(|c| c.allowed_paths.clone()).unwrap_or_default(),
+            governance_status: gov_status,
+            governance_failed_count: gov_failed,
+            governance_tripped: breaker.level == helm_governance::BreakerLevel::Tripped,
+            pr,
+            pr_checks,
+            pr_threads,
+            primary_agent,
+            active_agents,
+            total_tokens,
+            estimated_cost_usd,
+            updated_at: now.clone(),
+        }));
+    }
+    seats
 }

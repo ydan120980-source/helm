@@ -17,11 +17,74 @@ use std::{
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
 const MAX_HEADERS: usize = 5000;
 const HEAD: usize = 64 * 1024;
 const MAX_SUBAGENTS: usize = 4096;
+const MAX_PATH_HINTS: usize = 512;
+
+#[derive(Clone)]
+struct PathHint {
+    path: PathBuf,
+    dir_epochs: Vec<(PathBuf, Option<i64>)>,
+}
+
+static PATH_HINT_CACHE: LazyLock<Mutex<HashMap<(Format, String, Vec<String>), PathHint>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn dir_mtime_ms(dir: &Path) -> Option<i64> {
+    let meta = fs::metadata(dir).ok()?;
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(dur.as_millis() as i64)
+}
+
+fn record_path_hint(format: Format, id: &str, roots: &[String], path: &Path) {
+    let mut dirs: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    if let Some(parent) = path.parent() {
+        let mut cur = Some(parent);
+        let mut depth = 0usize;
+        while let Some(d) = cur {
+            if !dirs.iter().any(|existing| existing == d) {
+                dirs.push(d.to_path_buf());
+            }
+            if roots.iter().any(|r| Path::new(r) == d) || depth >= 4 {
+                break;
+            }
+            cur = d.parent();
+            depth += 1;
+        }
+    }
+    let dir_epochs: Vec<(PathBuf, Option<i64>)> = dirs
+        .into_iter()
+        .map(|d| {
+            let m = dir_mtime_ms(&d);
+            (d, m)
+        })
+        .collect();
+    if let Ok(mut guard) = PATH_HINT_CACHE.lock() {
+        if guard.len() >= MAX_PATH_HINTS {
+            guard.clear();
+        }
+        guard.insert(
+            (format, id.to_owned(), roots.to_vec()),
+            PathHint {
+                path: path.to_path_buf(),
+                dir_epochs,
+            },
+        );
+    }
+}
+
+fn lookup_path_hint(format: Format, id: &str, roots: &[String]) -> Option<PathHint> {
+    PATH_HINT_CACHE
+        .lock()
+        .ok()?
+        .get(&(format, id.to_owned(), roots.to_vec()))
+        .cloned()
+}
 
 pub struct Source {
     pub path: PathBuf,
@@ -366,13 +429,37 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn resolve_file(
+    pub fn resolve_file_with_stamp(
         format: Format,
         id: &str,
         roots: &[String],
+        expected_stamp: Option<&str>,
         control: &TranscriptControl<'_>,
     ) -> Result<Self, ReaderError> {
+        if let Some(hint) = lookup_path_hint(format, id, roots) {
+            if transcript_lines::epoch(&hint.path).is_ok() {
+                if let Some(stamp) = expected_stamp {
+                    if let Ok(sources) = Self::from_listed(format, hint.path.clone(), id, true, control) {
+                        if sources.stamp() == stamp {
+                            return Ok(sources);
+                        }
+                    }
+                } else {
+                    let dirs_unchanged = !hint.dir_epochs.is_empty()
+                        && hint
+                            .dir_epochs
+                            .iter()
+                            .all(|(dir, prev)| prev.is_some() && dir_mtime_ms(dir) == *prev);
+                    if dirs_unchanged && (by_name(&hint.path, format, id) || header_matches(&hint.path, format, id)) {
+                        if let Ok(sources) = Self::from_listed(format, hint.path, id, true, control) {
+                            return Ok(sources);
+                        }
+                    }
+                }
+            }
+        }
         let main = main_file(format, id, roots, control)?;
+        record_path_hint(format, id, roots, &main);
         Self::from_listed(format, main, id, true, control)
     }
 
@@ -490,7 +577,30 @@ pub(super) fn stamp_now_file(
     roots: &[String],
     control: &TranscriptControl<'_>,
 ) -> Result<String, ReaderError> {
+    if let Some(hint) = lookup_path_hint(format, id, roots) {
+        let dirs_unchanged = !hint.dir_epochs.is_empty()
+            && hint
+                .dir_epochs
+                .iter()
+                .all(|(dir, prev)| prev.is_some() && dir_mtime_ms(dir) == *prev);
+        if dirs_unchanged
+            && transcript_lines::epoch(&hint.path).is_ok()
+            && (by_name(&hint.path, format, id) || header_matches(&hint.path, format, id))
+        {
+            if hint
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                return Ok(stamp_of([transcript_lines::epoch(&hint.path).ok()]));
+            }
+            if let Ok(sources) = Sources::from_listed(format, hint.path, id, true, control) {
+                return Ok(sources.stamp());
+            }
+        }
+    }
     let file = main_file(format, id, roots, control)?;
+    record_path_hint(format, id, roots, &file);
     if file
         .extension()
         .is_some_and(|extension| extension == "json")
@@ -506,10 +616,15 @@ pub fn prepare_codex(
     control: &TranscriptControl<'_>,
 ) -> Result<(), ReaderError> {
     let mut messages = false;
-    reader.visit(|_, _, row| {
+    reader.visit_raw(|_, raw| {
         if control.check().is_err() {
             return ControlFlow::Break(());
         }
+        // Fast byte prefilter: skip JSON parsing on lines that cannot be a `response_item` message.
+        if memchr::memmem::find(raw, b"\"response_item\"").is_none() {
+            return ControlFlow::Continue(());
+        }
+        let row = serde_json::from_slice::<Value>(raw).ok();
         if row.as_ref().is_some_and(transcript_events::codex_message) {
             messages = true;
             ControlFlow::Break(())

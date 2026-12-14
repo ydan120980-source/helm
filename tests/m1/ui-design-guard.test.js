@@ -41,6 +41,8 @@ const COMPOSE_RULES = [
   { id: 'page-hover', test: /\b(group-)?hover:/g, why: 'hover behaviour lives in kit components' },
   { id: 'page-style', test: /\bstyle=\{/g, why: 'pages do not style elements inline' },
   { id: 'page-transition', test: /\btransition(-[a-z]+)?\b(?=[^"'`]*["'`])/g, why: 'pages do not declare transitions' },
+  { id: 'opacity-dimmed-text', test: /\btext-(foreground|muted-foreground|background|card-foreground|accent-foreground)\/\d+\b/g, why: 'never dim body/caption text with alpha slashes; use text-foreground or text-muted-foreground' },
+  { id: 'icon-size-explicit', test: /<Icon(?!Button\b)[A-Za-z0-9]+\b[^>]*>/g, filter: hit => !/\bsize=\{/.test(hit) || /\b(?:size|w|h)-\d/.test(hit), why: 'icons must specify an explicit numeric size={...} prop without Tailwind w-/h-/size- overrides' },
 ];
 
 function violations() {

@@ -15,6 +15,24 @@ pub fn is_absolute(p: &str) -> bool {
 }
 
 fn split_root(p: &str) -> (String, &str) {
+    // Strip Windows verbatim long-path prefix `\\?\` (converting `\\?\UNC\server\share` to UNC)
+    // so canonicalized long paths never get misclassified as UNC server `?`.
+    let p = if let Some(rest) = p.strip_prefix(r"\\?\UNC\").or_else(|| p.strip_prefix(r"\\?\unc\")) {
+        let server_end = rest.find(is_sep).unwrap_or(rest.len());
+        let after_server = &rest[server_end..];
+        let share = after_server.trim_start_matches(is_sep);
+        let share_end = share.find(is_sep).unwrap_or(share.len());
+        let prefix_len = server_end + (after_server.len() - share.len()) + share_end;
+        let mut root = format!(r"\\{}", &rest[..prefix_len]);
+        if !root.ends_with('\\') {
+            root.push('\\');
+        }
+        return (root.replace('/', "\\"), &rest[prefix_len..]);
+    } else if let Some(stripped) = p.strip_prefix(r"\\?\") {
+        stripped
+    } else {
+        p
+    };
     let bytes = p.as_bytes();
     if p.starts_with("\\\\") || p.starts_with("//") {
         // UNC: \\server\share\

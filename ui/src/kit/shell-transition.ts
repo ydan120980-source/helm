@@ -88,22 +88,25 @@ function clearGlideVisuals(): void {
     releaseTimer = null;
   }
   document.body.classList.remove("shell-gliding", "sidebar-collapsing", "sidebar-expanding");
-  const root = document.documentElement.style;
-  root.removeProperty("--glide-top");
-  root.removeProperty("--glide-left");
-  root.removeProperty("--glide-width");
-  root.removeProperty("--glide-height");
+  const frameStyle = document.getElementById("panelFrame")?.style;
+  if (frameStyle) {
+    frameStyle.removeProperty("--glide-top");
+    frameStyle.removeProperty("--glide-left");
+    frameStyle.removeProperty("--glide-width");
+    frameStyle.removeProperty("--glide-height");
+  }
 }
 
 function finishShellTransition(): void {
   transitioning = false;
   clearGlideVisuals();
+  window.dispatchEvent(new Event("ui-shell-layout"));
   flushShellDeferred();
 }
 
-/** Cancels any active shell glide immediately (used on view navigation so layout commits in 1 frame with zero flash). */
+/** Cancels any active shell glide immediately (used on view navigation when shell geometry is unchanged). */
 export function cancelShellTransition(): void {
-  if (!transitioning && activeAnimations.length === 0 && !document.body.classList.contains("shell-gliding")) {
+  if (!transitioning && activeAnimations.length === 0 && !activeGlide && !document.body.classList.contains("shell-gliding")) {
     flushShellDeferred();
     return;
   }
@@ -125,7 +128,87 @@ function measureFrameOrMain(): ShellRect | null {
   return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
 }
 
-export function measureShellMain(): ShellRect | null {
+export interface ShellGeometry {
+  collapsed: boolean;
+  dock: boolean;
+  projects: boolean;
+  reading: boolean;
+}
+
+let cachedTokens: {
+  panelInset: number;
+  sidebarRail: number;
+  summaryWidth: number;
+  summaryGap: number;
+  rightRail: number;
+  panelRadius: string;
+} | null = null;
+let cachedSidebarDefault: number | null = null;
+
+function readShellTokens() {
+  if (cachedTokens) return cachedTokens;
+  const cs = getComputedStyle(document.body);
+  const rootCs = getComputedStyle(document.documentElement);
+  const px = (v: string, fallback: number) => {
+    const n = parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  cachedTokens = {
+    panelInset: px(cs.getPropertyValue("--panel-inset") || rootCs.getPropertyValue("--panel-inset"), 8),
+    sidebarRail: px(cs.getPropertyValue("--sidebar-rail") || rootCs.getPropertyValue("--sidebar-rail"), 60),
+    summaryWidth: px(cs.getPropertyValue("--summary-width"), 288),
+    summaryGap: px(cs.getPropertyValue("--summary-gap"), 10),
+    rightRail: px(cs.getPropertyValue("--right-rail"), 42),
+    panelRadius: (cs.getPropertyValue("--panel-radius") || rootCs.getPropertyValue("--panel-radius")).trim() || "16px",
+  };
+  return cachedTokens;
+}
+
+/** Reads the stylesheet default --sidebar-width only when no inline custom drag width is set,
+ *  preventing saved custom widths from poisoning the default fallback after a resizer reset. */
+function readSidebarWidth(): number {
+  const inlineSidebar = parseFloat(document.documentElement.style.getPropertyValue("--sidebar-width"));
+  if (Number.isFinite(inlineSidebar) && inlineSidebar > 0) return inlineSidebar;
+  if (cachedSidebarDefault !== null) return cachedSidebarDefault;
+  const computed = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"));
+  cachedSidebarDefault = Number.isFinite(computed) && computed > 0 ? computed : 176;
+  return cachedSidebarDefault;
+}
+
+let cachedViewport: { key: string; w: number; h: number } | null = null;
+
+function readViewport() {
+  const key = `${window.innerWidth}x${window.innerHeight}`;
+  if (cachedViewport && cachedViewport.key === key) return cachedViewport;
+  // With html { scrollbar-gutter: stable }, Blink aligns position:fixed right insets
+  // to document.body.clientWidth (excluding the reserved 9px scrollbar gutter).
+  const w = document.body.clientWidth || document.documentElement.clientWidth || window.innerWidth;
+  const h = document.documentElement.clientHeight || window.innerHeight;
+  cachedViewport = { key, w, h };
+  return cachedViewport;
+}
+
+/** O(1) pure-math ShellRect matching .integrated-titlebar .panel-frame with zero DOM reflow. */
+function computeShellRect(geom: ShellGeometry): ShellRect {
+  const t = readShellTokens();
+  const { w, h } = readViewport();
+  const narrow = window.innerWidth <= 800;
+  const sidebarWidth = readSidebarWidth();
+  const left = narrow ? t.panelInset : (geom.collapsed ? t.sidebarRail : sidebarWidth);
+  const rightInset = narrow
+    ? t.panelInset
+    : (geom.dock && !geom.projects && !geom.reading
+        ? t.summaryWidth + t.rightRail + t.summaryGap
+        : t.rightRail);
+  return {
+    left,
+    right: Math.max(left, w - rightInset),
+    top: 44,
+    bottom: Math.max(44, h - t.panelInset),
+  };
+}
+
+export function measureShellMain(geom?: ShellGeometry): ShellRect | null {
   if (activeGlide) {
     const elapsed = Math.max(0, performance.now() - activeGlide.startTime);
     const t = Math.min(1, elapsed / activeGlide.durationMs);
@@ -137,14 +220,22 @@ export function measureShellMain(): ShellRect | null {
       bottom: lerp(activeGlide.from.bottom, activeGlide.to.bottom, p),
     };
   }
-  return measureFrameOrMain();
+  return geom ? computeShellRect(geom) : measureFrameOrMain();
 }
 
 /** Animates sidebar collapse/expand and right summary dock/undock strictly on the GPU
- *  compositor (transform + clip-path), keeping layout to a single synchronous commit. */
-export function glideShellTransition(before: ShellRect | null, sidebarChanged: boolean): void {
+ *  compositor (transform + clip-path), keeping layout to a single synchronous commit.
+ *  When `viewChanged` is true (e.g. entering/leaving Projects or Settings), the new page
+ *  stays anchored at its exact resting geometry with zero horizontal translate shove and
+ *  zero deferred chart/widget reflow, while `.topbar` and `#panelFrame` glide 1:1. */
+export function glideShellTransition(
+  before: ShellRect | null,
+  sidebarChanged: boolean,
+  options?: { viewChanged?: boolean; afterGeom?: ShellGeometry },
+): void {
   if (!before) return;
   clearGlideVisuals();
+  const viewChanged = Boolean(options?.viewChanged);
 
   const motionFull = document.body.dataset.motion === "full";
   if (
@@ -166,7 +257,7 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
     return;
   }
 
-  const after = measureFrameOrMain();
+  const after = options?.afterGeom ? computeShellRect(options.afterGeom) : measureFrameOrMain();
   if (!after) {
     transitioning = false;
     flushShellDeferred();
@@ -180,27 +271,40 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
     return;
   }
 
-  const mainRect = main.getBoundingClientRect();
   const unionLeft = Math.min(before.left, after.left);
   const unionRight = Math.max(before.right, after.right);
   const unionTop = Math.min(before.top, after.top);
   const unionBottom = Math.max(before.bottom, after.bottom);
-  const radius = getComputedStyle(document.body).getPropertyValue("--panel-radius").trim() || "16px";
+  const radius = readShellTokens().panelRadius;
 
-  const root = document.documentElement.style;
-  root.setProperty("--glide-top", `${Math.max(0, Math.round(unionTop))}px`);
-  root.setProperty("--glide-left", `${Math.max(0, Math.round(unionLeft))}px`);
-  root.setProperty("--glide-width", `${Math.max(0, Math.round(unionRight - unionLeft))}px`);
-  root.setProperty("--glide-height", `${Math.max(0, Math.round(unionBottom - unionTop))}px`);
+  // Avoid forcing a full synchronous document layout of newly unhidden pages during view switches.
+  // Only measure <main> when scrolled mid-page on a same-view toggle so rounded corners stay viewport-aligned.
+  const scrollTop = window.scrollY;
+  const mainRect: ShellRect = !viewChanged && scrollTop > 0
+    ? main.getBoundingClientRect()
+    : { left: after.left, right: after.right, top: after.top - scrollTop, bottom: after.bottom };
 
-  transitioning = true;
+  // Scope --glide-* CSS custom properties strictly to #panelFrame (leaf node) instead of
+  // document.documentElement so toggling glide never invalidates inherited styles on ~5,800 nodes.
+  if (frame) {
+    const frameStyle = frame.style;
+    frameStyle.setProperty("--glide-top", `${Math.max(0, Math.round(unionTop))}px`);
+    frameStyle.setProperty("--glide-left", `${Math.max(0, Math.round(unionLeft))}px`);
+    frameStyle.setProperty("--glide-width", `${Math.max(0, Math.round(unionRight - unionLeft))}px`);
+    frameStyle.setProperty("--glide-height", `${Math.max(0, Math.round(unionBottom - unionTop))}px`);
+  }
+
+  // On view switches the newly visible page is already laid out at its final resting width;
+  // do NOT defer ResizeObserver measurements for 240ms or charts will jump after landing.
+  transitioning = !viewChanged;
+  if (viewChanged) flushShellDeferred();
   activeGlide = { from: before, to: after, startTime: performance.now(), durationMs: shellGlide.durationMs };
   document.body.classList.add("shell-gliding");
 
   const timing: KeyframeAnimationOptions = {
     duration: shellGlide.durationMs,
     easing: shellGlide.easing,
-    fill: "none",
+    fill: "forwards",
   };
   const nextAnims: Animation[] = [];
 
@@ -222,29 +326,37 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
 
   // Viewport-aligned rounded clip on <main> keeps crisp 16px corners and bottom inset
   // throughout the 240ms glide even when scrolled down (scrollY > 0).
+  // Same-view toggles glide <main> laterally with the sidebar edge; view switches keep the
+  // incoming page anchored (shiftX = 0) and only unveil/frame its rounded viewport aperture.
+  const shiftX = viewChanged ? 0 : dxLeft;
   const clipTopStart = Math.max(0, Math.round(before.top - mainRect.top));
   const clipTopEnd = Math.max(0, Math.round(after.top - mainRect.top));
   const clipBottomStart = Math.max(0, Math.round(mainRect.bottom - before.bottom));
   const clipBottomEnd = Math.max(0, Math.round(mainRect.bottom - after.bottom));
-  const clipLeftStart = Math.max(0, Math.round(before.left - (mainRect.left + dxLeft)));
+  const clipLeftStart = Math.max(0, Math.round(before.left - (mainRect.left + shiftX)));
   const clipLeftEnd = Math.max(0, Math.round(after.left - mainRect.left));
-  const clipRightStart = Math.max(0, Math.round((mainRect.right + dxLeft) - before.right));
+  const clipRightStart = Math.max(0, Math.round((mainRect.right + shiftX) - before.right));
   const clipRightEnd = Math.max(0, Math.round(mainRect.right - after.right));
-  nextAnims.push(
-    main.animate(
-      [
+  const mainKeyframes: Keyframe[] = shiftX !== 0
+    ? [
         {
-          transform: `translate3d(${dxLeft}px, 0, 0)`,
+          transform: `translate3d(${shiftX}px, 0, 0)`,
           clipPath: `inset(${clipTopStart}px ${clipRightStart}px ${clipBottomStart}px ${clipLeftStart}px round ${radius})`,
         },
         {
           transform: "translate3d(0px, 0, 0)",
           clipPath: `inset(${clipTopEnd}px ${clipRightEnd}px ${clipBottomEnd}px ${clipLeftEnd}px round ${radius})`,
         },
-      ],
-      timing,
-    ),
-  );
+      ]
+    : [
+        {
+          clipPath: `inset(${clipTopStart}px ${clipRightStart}px ${clipBottomStart}px ${clipLeftStart}px round ${radius})`,
+        },
+        {
+          clipPath: `inset(${clipTopEnd}px ${clipRightEnd}px ${clipBottomEnd}px ${clipLeftEnd}px round ${radius})`,
+        },
+      ];
+  nextAnims.push(main.animate(mainKeyframes, timing));
 
   if (sidebarChanged && dxLeft !== 0) {
     const topbar = document.querySelector<HTMLElement>(".topbar");
@@ -252,13 +364,18 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
     document.body.classList.toggle("sidebar-collapsing", collapsing);
     document.body.classList.toggle("sidebar-expanding", !collapsing);
     if (topbar && typeof topbar.animate === "function") {
+      // Animate pure compositor clip-path instead of layout-thrashing width so the
+      // 240ms glide triggers 0 per-frame document layouts on 120-300Hz displays.
       const startW = Math.max(0, Math.round(before.left));
       const endW = Math.max(0, Math.round(after.left));
+      const fullW = Math.max(startW, endW);
+      const clipStart = Math.max(0, fullW - startW);
+      const clipEnd = Math.max(0, fullW - endW);
       nextAnims.push(
         topbar.animate(
           [
-            { width: `${startW}px` },
-            { width: `${endW}px` },
+            { clipPath: `inset(0px ${clipStart}px 0px 0px)` },
+            { clipPath: `inset(0px ${clipEnd}px 0px 0px)` },
           ],
           timing,
         ),
@@ -281,5 +398,5 @@ export function glideShellTransition(before: ShellRect | null, sidebarChanged: b
   primary.onfinish = done;
   primary.oncancel = () => { settled = true; };
   // Safety guard if WebView pauses or skips WAAPI finish callback.
-  releaseTimer = setTimeout(done, shellGlide.durationMs + 48);
+  releaseTimer = setTimeout(done, shellGlide.durationMs + 160);
 }

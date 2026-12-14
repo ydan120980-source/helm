@@ -1,9 +1,10 @@
-import { Activity as ReactActivity, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   IconAlertTriangle,
   IconChartBar,
   IconChevronDown,
   IconDatabase,
+  IconDots,
   IconFileText,
   IconFolder,
   IconGitBranch,
@@ -11,6 +12,8 @@ import {
   IconGitMerge,
   IconPlus,
   IconRefresh,
+  IconRobot,
+  IconShieldCheck,
   IconTrash,
 } from "@tabler/icons-react";
 import {
@@ -22,12 +25,13 @@ import {
   EmptyState,
   Form,
   IconButton,
-  OpenWithMenu,
+  Menu,
   SearchField,
   Select,
   Sheet,
   SideRow,
   SplitPane,
+  TextArea,
   TextField,
   formatBytes,
   toast,
@@ -41,8 +45,11 @@ import {
   useProjectSelection,
   useSessionsHost,
   useViewActive,
+  type ActionBoardSnapshot,
+  type DerivedWorktreeSeat,
   type GateTier,
   type GitState,
+  type ProjectCollaborationState,
   type ProjectGovernanceState,
   type ProjectOverview,
   type StorageScanResult,
@@ -51,13 +58,75 @@ import { useGithub } from "@ui/data/github-host";
 import { OverviewTab } from "./overview-tab";
 import { GitTab, type GitSubView } from "./git-tab";
 import { GithubTab } from "./github-tab";
-import { GovernanceTopbarPill } from "./governance-panels";
+import { summarizeGovernanceState, type GovernanceTone } from "./governance-copy";
+import { GovernanceTab } from "./governance-tab";
 import { SessionsBudgetTab } from "./sessions-budget-tab";
 import { StorageTab } from "./storage-tab";
+import { ActionBoard } from "./action-board";
+import { TimelineSheet, type TimelineSheetTarget } from "./timeline-sheet";
+import {
+  aggregateWorktreeConflicts,
+  buildGitConflictsHandoff,
+  buildGitWorkingChangesHandoff,
+  buildGovernanceContractBriefHandoff,
+  buildGovernanceRunHandoff,
+  buildGovernanceToolGapHandoff,
+  buildGovernanceViolationHandoff,
+  buildProjectSnapshotHandoff,
+  buildScopeOverlapHandoff,
+  sanitizePromptText,
+  type ProjectHandoffContext,
+} from "./agent-handoff";
+import { AgentHandoffSheet, closeAgentHandoff, copyAgentHandoffPack, openAgentHandoff } from "./agent-handoff-ui";
 
 const LOCAL_BRANCH_INITIAL_LIMIT = 20;
 const OVERVIEW_CACHE_TTL_MS = 15_000;
 const GIT_CACHE_TTL_MS = 10_000;
+const PROJECT_CACHE_MAX = 8;
+
+const MemoOverviewTab = memo(OverviewTab);
+const MemoGitTab = memo(GitTab);
+const MemoGithubTab = memo(GithubTab);
+const MemoGovernanceTab = memo(GovernanceTab);
+const MemoSessionsBudgetTab = memo(SessionsBudgetTab);
+const MemoStorageTab = memo(StorageTab);
+const MemoActionBoard = memo(ActionBoard);
+
+// Freeze hidden kept-alive tab subtrees so switching tabs never reconciles hidden tabs or their inline callbacks.
+const FrozenTabPane = memo(
+  function FrozenTabPane({ children }: { active: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (prev, next) => !prev.active && !next.active,
+);
+
+const moduleProjectCache = new Map<string, { overview: ProjectOverview | null; git: GitState | null; overviewAt: number; gitAt: number }>();
+const moduleStorageCache = new Map<string, StorageScanResult>();
+const moduleGovernanceCache = new Map<string, ProjectGovernanceState>();
+const moduleCollabCache = new Map<string, ProjectCollaborationState>();
+
+function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, max = PROJECT_CACHE_MAX) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function touchProjectCache(
+  id: string,
+  entry: { overview: ProjectOverview | null; git: GitState | null; overviewAt: number; gitAt: number },
+) {
+  moduleProjectCache.delete(id);
+  moduleProjectCache.set(id, entry);
+  while (moduleProjectCache.size > PROJECT_CACHE_MAX) {
+    const oldest = moduleProjectCache.keys().next().value;
+    if (oldest === undefined) break;
+    moduleProjectCache.delete(oldest);
+  }
+}
 
 function overviewFingerprint(ov: ProjectOverview | null): string {
   if (!ov) return "";
@@ -71,6 +140,33 @@ function gitFingerprint(g: GitState | null): string {
   return `${g.projectId}|${g.activeWorktreeId ?? ""}|${g.baseBranch ?? ""}|${head}|${g.branches.length}|${g.tags.length}|${g.changes.length}|${g.conflicts.length}|${wtSig}`;
 }
 
+// Persist lightweight workspace selection & filter state across view eviction.
+let savedProjectsUi: {
+  viewMode: "workbench" | "board";
+  boardScopeProjectId: string | null;
+  boardQuery: string;
+  projectQuery: string;
+  railQuery: string;
+  showAllLocalBranches: boolean;
+  gitSubView: GitSubView;
+  worktreeId: string | null;
+  branchFilter: string | null;
+  gitQuery: string;
+  storageScope: "project" | "all";
+} = {
+  viewMode: "workbench",
+  boardScopeProjectId: null,
+  boardQuery: "",
+  projectQuery: "",
+  railQuery: "",
+  showAllLocalBranches: false,
+  gitSubView: "graph",
+  worktreeId: null,
+  branchFilter: null,
+  gitQuery: "",
+  storageScope: "project",
+};
+
 export function ProjectsPage() {
   const active = useViewActive("projects");
   const bridge = getProjectBridge();
@@ -79,42 +175,84 @@ export function ProjectsPage() {
   const sessionsHost = useSessionsHost(active);
   const allSessions = (sessionsHost.get().all ?? sessionsHost.get().list)?.sessions ?? [];
 
+  const [viewMode, setViewMode] = useState<"workbench" | "board">(() => savedProjectsUi.viewMode);
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<typeof sel.tab, boolean>>>(() => ({ [sel.tab]: true }));
+  if (viewMode === "workbench" && !visitedTabs[sel.tab]) {
+    setVisitedTabs(prev => (prev[sel.tab] ? prev : { ...prev, [sel.tab]: true }));
+  }
+  const [visitedBoard, setVisitedBoard] = useState(() => viewMode === "board");
+  if (viewMode === "board" && !visitedBoard) {
+    setVisitedBoard(true);
+  }
+
+  const initialProjectId = sel.projects.find(p => p.id === sel.selectedId)?.id ?? sel.projects[0]?.id ?? null;
+  const initialCachedProject = initialProjectId ? moduleProjectCache.get(initialProjectId) : undefined;
+
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [projectQuery, setProjectQuery] = useState("");
-  const [railQuery, setRailQuery] = useState("");
-  const [showAllLocalBranches, setShowAllLocalBranches] = useState(false);
+  const [boardScopeProjectId, setBoardScopeProjectId] = useState<string | null>(() => savedProjectsUi.boardScopeProjectId);
+  const [boardQuery, setBoardQuery] = useState(() => savedProjectsUi.boardQuery);
+  const [boardSnapshot, setBoardSnapshot] = useState<ActionBoardSnapshot | null>(null);
+  const [boardLoading, setBoardLoading] = useState(false);
+  const [collaboration, setCollaboration] = useState<ProjectCollaborationState | null>(() => (initialProjectId ? moduleCollabCache.get(initialProjectId) ?? null : null));
+  const [timelineTarget, setTimelineTarget] = useState<TimelineSheetTarget | null>(null);
+  const [projectQuery, setProjectQuery] = useState(() => savedProjectsUi.projectQuery);
+  const [railQuery, setRailQuery] = useState(() => savedProjectsUi.railQuery);
+  const [showAllLocalBranches, setShowAllLocalBranches] = useState(() => savedProjectsUi.showAllLocalBranches);
   const switcherRef = useRef<HTMLDivElement>(null);
 
-  const [overview, setOverview] = useState<ProjectOverview | null>(null);
+  const [overview, setOverview] = useState<ProjectOverview | null>(() => initialCachedProject?.overview ?? null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState("");
 
-  const [git, setGit] = useState<GitState | null>(null);
+  const [git, setGit] = useState<GitState | null>(() => initialCachedProject?.git ?? null);
   const [gitLoading, setGitLoading] = useState(false);
   const [gitError, setGitError] = useState("");
-  const [gitSubView, setGitSubView] = useState<GitSubView>("graph");
-  const [worktreeId, setWorktreeId] = useState<string | null>(null);
-  const [branchFilter, setBranchFilter] = useState<string | null>(null);
-  const [gitQuery, setGitQuery] = useState("");
+  const [gitSubView, setGitSubView] = useState<GitSubView>(() => savedProjectsUi.gitSubView);
+  const [worktreeId, setWorktreeId] = useState<string | null>(() => savedProjectsUi.worktreeId);
+  const [branchFilter, setBranchFilter] = useState<string | null>(() => savedProjectsUi.branchFilter);
+  const [gitQuery, setGitQuery] = useState(() => savedProjectsUi.gitQuery);
   const [fetching, setFetching] = useState(false);
 
   const [createWtOpen, setCreateWtOpen] = useState(false);
   const [newBranch, setNewBranch] = useState("");
   const [newBaseBranch, setNewBaseBranch] = useState("");
   const [newDirSuffix, setNewDirSuffix] = useState("");
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newAllowedPaths, setNewAllowedPaths] = useState("");
+  const [newForbiddenPaths, setNewForbiddenPaths] = useState("");
   const [creatingWt, setCreatingWt] = useState(false);
+  const collabSeqRef = useRef(0);
+  const boardSeqRef = useRef(0);
 
-  const [storageScope, setStorageScope] = useState<"project" | "all">("project");
+  const [storageScope, setStorageScope] = useState<"project" | "all">(() => savedProjectsUi.storageScope);
+  useEffect(() => {
+    savedProjectsUi = {
+      viewMode,
+      boardScopeProjectId,
+      boardQuery,
+      projectQuery,
+      railQuery,
+      showAllLocalBranches,
+      gitSubView,
+      worktreeId,
+      branchFilter,
+      gitQuery,
+      storageScope,
+    };
+  }, [viewMode, boardScopeProjectId, boardQuery, projectQuery, railQuery, showAllLocalBranches, gitSubView, worktreeId, branchFilter, gitQuery, storageScope]);
   const [storageFocusWorktreeId, setStorageFocusWorktreeId] = useState<string | null>(null);
-  const [storageResult, setStorageResult] = useState<StorageScanResult | null>(null);
+  const [storageResult, setStorageResult] = useState<StorageScanResult | null>(() => (initialProjectId ? moduleStorageCache.get(initialProjectId) ?? null : null));
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageError, setStorageError] = useState("");
-  const [governance, setGovernance] = useState<ProjectGovernanceState | null>(null);
+  const [governance, setGovernance] = useState<ProjectGovernanceState | null>(() => (initialProjectId ? moduleGovernanceCache.get(initialProjectId) ?? null : null));
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceRunning, setGovernanceRunning] = useState(false);
-  const [overviewSubTabSignal, setOverviewSubTabSignal] = useState<{ tab: "docs" | "stack" | "plans"; seq: number } | null>(null);
+  const [governanceError, setGovernanceError] = useState<string | null>(null);
+  const [focusDocSignal, setFocusDocSignal] = useState<{ projectId: string; path: string; seq: number } | null>(null);
   const govSeqRef = useRef(0);
   const govRunSeqRef = useRef(0);
+  const governanceRef = useRef<ProjectGovernanceState | null>(null);
+  governanceRef.current = governance;
   const activeWorktreeIdRef = useRef<string | null>(null);
 
   const wtRef = useRef(worktreeId);
@@ -134,10 +272,8 @@ export function ProjectsPage() {
   const prevProjectIdRef = useRef<string | null>(null);
   const lastHandledSeqRef = useRef(0);
   const prevProjectsKeyRef = useRef<string>("");
-  const projectCacheRef = useRef(
-    new Map<string, { overview: ProjectOverview | null; git: GitState | null; overviewAt: number; gitAt: number }>(),
-  );
-  const storageCacheRef = useRef(new Map<string, StorageScanResult>());
+  const projectCacheRef = useRef(moduleProjectCache);
+  const storageCacheRef = useRef(moduleStorageCache);
   const storageDisplayedKeyRef = useRef<string | null>(null);
 
   const invalidateStorageCache = useCallback((projectId?: string | null) => {
@@ -202,7 +338,7 @@ export function ProjectsPage() {
     if (ovReply.ok) {
       setOverview(ovReply.overview);
       const prev = projectCacheRef.current.get(projectId);
-      projectCacheRef.current.set(projectId, {
+      touchProjectCache(projectId, {
         overview: ovReply.overview,
         git: prev?.git ?? null,
         overviewAt: Date.now(),
@@ -243,7 +379,7 @@ export function ProjectsPage() {
     const isDefaultWorktree = !nextWt || reply.git.worktrees.find(w => w.id === nextWt)?.isMain === true;
     if (!nextBr && !nextQ && isDefaultWorktree) {
       const prev = projectCacheRef.current.get(projectId);
-      projectCacheRef.current.set(projectId, {
+      touchProjectCache(projectId, {
         overview: prev?.overview ?? null,
         git: reply.git,
         overviewAt: prev?.overviewAt ?? 0,
@@ -260,22 +396,85 @@ export function ProjectsPage() {
 
   const selectedProjectId = selectedProject?.id ?? null;
 
+  const loadCollaboration = useCallback(async (projectId: string) => {
+    if (!bridge?.collaborationState) {
+      setCollaboration(null);
+      return;
+    }
+    const seq = ++collabSeqRef.current;
+    try {
+      const reply = await bridge.collaborationState(projectId);
+      if (collabSeqRef.current !== seq || prevProjectIdRef.current !== projectId) return;
+      if (reply.ok) {
+        setBoundedMap(moduleCollabCache, projectId, reply);
+        setCollaboration(reply);
+      }
+    } catch {
+      // keep previous collaboration snapshot if transient error occurs
+    }
+  }, [bridge]);
+
+  const handleGithubCollaborationSync = useCallback(() => {
+    if (selectedProjectId) void loadCollaboration(selectedProjectId);
+  }, [selectedProjectId, loadCollaboration]);
+
+  const loadBoard = useCallback(async (scopeId: string | null) => {
+    if (!bridge?.boardSnapshot) {
+      setBoardSnapshot(null);
+      return;
+    }
+    const seq = ++boardSeqRef.current;
+    setBoardLoading(true);
+    try {
+      const reply = await bridge.boardSnapshot(scopeId);
+      if (boardSeqRef.current !== seq) return;
+      setBoardLoading(false);
+      if (reply.ok) setBoardSnapshot(reply);
+    } catch {
+      if (boardSeqRef.current === seq) setBoardLoading(false);
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!active || viewMode !== "board") return;
+    void loadBoard(boardScopeProjectId);
+  }, [active, viewMode, boardScopeProjectId, loadBoard]);
+
+  useEffect(() => {
+    if (!active || !selectedProjectId) return;
+    void loadCollaboration(selectedProjectId);
+  }, [active, selectedProjectId, loadCollaboration]);
+
   const applyGovernanceState = useCallback((next: ProjectGovernanceState) => {
     if (next.projectId !== prevProjectIdRef.current) return;
     if (activeWorktreeIdRef.current && next.worktreeId !== activeWorktreeIdRef.current) return;
+    setGovernanceError(null);
+    setBoundedMap(moduleGovernanceCache, next.projectId, next);
     setGovernance(next);
     setGovernanceRunning(next.running);
-  }, []);
+    void loadCollaboration(next.projectId);
+  }, [loadCollaboration]);
 
-  const loadGovernance = useCallback(async (projectId: string, wtId?: string | null) => {
+  const loadGovernance = useCallback(async (
+    projectId: string,
+    wtId?: string | null,
+    opts?: { forceSpinner?: boolean },
+  ) => {
     if (!bridge?.governanceState) {
       setGovernance(null);
       setGovernanceRunning(false);
+      setGovernanceError(null);
       return;
     }
     const reqSeq = ++govSeqRef.current;
     const expectedWt = wtId ?? null;
-    setGovernanceLoading(true);
+    const hasWarmState = Boolean(
+      governanceRef.current &&
+      governanceRef.current.projectId === projectId &&
+      governanceRef.current.worktreeId === expectedWt,
+    );
+    if (opts?.forceSpinner || !hasWarmState) setGovernanceLoading(true);
+    setGovernanceError(null);
     try {
       const reply = await bridge.governanceState(projectId, expectedWt);
       if (
@@ -287,11 +486,30 @@ export function ProjectsPage() {
       }
       setGovernanceLoading(false);
       if (reply.ok) {
+        setGovernanceError(null);
+        setBoundedMap(moduleGovernanceCache, projectId, reply.state);
         setGovernance(reply.state);
         setGovernanceRunning(reply.state.running);
+      } else {
+        const msg = governanceErrorMessage(reply.error);
+        setGovernanceError(msg);
+        if (governanceRef.current) {
+          toast.show(msg, { tone: "warn" });
+        }
       }
-    } catch {
-      if (govSeqRef.current === reqSeq) setGovernanceLoading(false);
+    } catch (err) {
+      if (
+        govSeqRef.current === reqSeq &&
+        prevProjectIdRef.current === projectId &&
+        activeWorktreeIdRef.current === expectedWt
+      ) {
+        setGovernanceLoading(false);
+        const msg = governanceErrorMessage(err instanceof Error ? err.message : null);
+        setGovernanceError(msg);
+        if (governanceRef.current) {
+          toast.show(msg, { tone: "warn" });
+        }
+      }
     }
   }, [bridge]);
 
@@ -317,7 +535,9 @@ export function ProjectsPage() {
         return;
       }
       setGovernance(reply.state);
-      toast.show(reply.run.verdictLabel, {
+      void loadCollaboration(targetProjectId);
+      const nextSummary = summarizeGovernanceState(reply.state, false);
+      toast.show(nextSummary.headline, {
         tone: reply.run.overallStatus === "fail" || reply.run.overallStatus === "blocked" ? "warn" : undefined,
       });
     } catch (err) {
@@ -330,7 +550,7 @@ export function ProjectsPage() {
         toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
       }
     }
-  }, [bridge, selectedProjectId, loadGovernance]);
+  }, [bridge, selectedProjectId, loadGovernance, loadCollaboration]);
 
   const handleCancelGovernance = useCallback(async () => {
     if (!bridge?.governanceCancel || !selectedProjectId) return;
@@ -345,10 +565,12 @@ export function ProjectsPage() {
       void loadOverviewOnly(selectedProjectId, true);
       void loadGitOnly(selectedProjectId, undefined, true);
       void loadGovernance(selectedProjectId, activeWorktreeIdRef.current);
+      void loadCollaboration(selectedProjectId);
+      if (viewMode === "board") void loadBoard(boardScopeProjectId);
     };
     window.addEventListener("projects-refresh-request", onRefreshRequest);
     return () => window.removeEventListener("projects-refresh-request", onRefreshRequest);
-  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly, loadGovernance]);
+  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly, loadGovernance, loadCollaboration, loadBoard, viewMode, boardScopeProjectId]);
 
   useEffect(() => {
     if (!active || !selectedProjectId || !bridge) return;
@@ -376,6 +598,8 @@ export function ProjectsPage() {
     const gitFresh = Boolean(cached?.git) && !sel.focusWorktreeId && now - (cached?.gitAt ?? 0) < GIT_CACHE_TTL_MS;
 
     if (isSwitch) {
+      setFocusDocSignal(null);
+      setGovernanceError(null);
       setOverview(cached?.overview ?? null);
       setGit(cached?.git ?? null);
       if (cached?.git) projectNavigation.setActiveGit(cached.git);
@@ -498,15 +722,20 @@ export function ProjectsPage() {
 
   useEffect(() => {
     if (!active || !selectedProjectId) return;
-    govRunSeqRef.current += 1;
-    setGovernanceRunning(false);
-    setGovernance(prev => (
-      prev && prev.projectId === selectedProjectId && (!activeWorktreeId || prev.worktreeId === activeWorktreeId)
-        ? prev
-        : null
-    ));
+    // Wait for initial gitState on git projects so loadGovernance runs once with the resolved activeWorktreeId.
+    if (selectedProject?.isGit && !git && gitLoading) return;
+    const sameScope = Boolean(
+      governanceRef.current &&
+      governanceRef.current.projectId === selectedProjectId &&
+      governanceRef.current.worktreeId === activeWorktreeId,
+    );
+    if (!sameScope) {
+      govRunSeqRef.current += 1;
+      setGovernanceRunning(false);
+    }
+    setGovernance(prev => (prev && prev.projectId === selectedProjectId ? prev : null));
     void loadGovernance(selectedProjectId, activeWorktreeId);
-  }, [active, selectedProjectId, activeWorktreeId, loadGovernance]);
+  }, [active, selectedProjectId, selectedProject?.isGit, git, gitLoading, activeWorktreeId, loadGovernance]);
 
   const railNeedle = railQuery.trim().toLowerCase();
   const visibleWorktrees = useMemo(() => {
@@ -575,24 +804,147 @@ export function ProjectsPage() {
   const handleCreateWorktree = async () => {
     if (!bridge || !selectedProject || !newBranch.trim()) return;
     setCreatingWt(true);
-    const reply = await bridge.worktreeCreate(selectedProject.id, {
-      branch: newBranch.trim(),
-      baseBranch: newBaseBranch || git?.baseBranch || null,
-      dirName: newDirSuffix.trim() || null,
-    });
-    setCreatingWt(false);
-    if (!reply.ok) {
-      toast.show(projectErrorMessage(reply.error), { tone: "warn" });
-      return;
+    const parseLines = (raw: string) =>
+      raw
+        .split(/[\n,]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+    const title = newTaskTitle.trim();
+    const allowed = parseLines(newAllowedPaths);
+    const forbidden = parseLines(newForbiddenPaths);
+    const contractInput = title
+      ? {
+          title,
+          goal: title,
+          stage: "implement" as const,
+          allowedPaths: allowed,
+          forbiddenPaths: forbidden,
+          acceptance: [],
+        }
+      : null;
+
+    let worktreePath = "";
+    let createdWtId: string | null = null;
+    let createdBranch = newBranch.trim();
+    let createdContract: ProjectGovernanceState["contract"] = null;
+    let overlapCount = 0;
+    if (bridge.worktreeCreateWithTask) {
+      const reply = await bridge.worktreeCreateWithTask(
+        selectedProject.id,
+        {
+          branch: newBranch.trim(),
+          baseBranch: newBaseBranch || git?.baseBranch || null,
+          dirName: newDirSuffix.trim() || null,
+        },
+        contractInput,
+      );
+      setCreatingWt(false);
+      if (!reply.ok) {
+        toast.show(projectErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      worktreePath = reply.worktreePath;
+      createdWtId = reply.worktreeId;
+      createdBranch = reply.branch || createdBranch;
+      createdContract = reply.contract ?? null;
+      overlapCount = reply.scopeOverlaps.length;
+    } else {
+      const reply = await bridge.worktreeCreate(selectedProject.id, {
+        branch: newBranch.trim(),
+        baseBranch: newBaseBranch || git?.baseBranch || null,
+        dirName: newDirSuffix.trim() || null,
+      });
+      setCreatingWt(false);
+      if (!reply.ok) {
+        toast.show(projectErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      worktreePath = reply.worktreePath;
     }
-    toast.show("已创建工作树：" + reply.worktreePath);
+
+    toast.show(
+      overlapCount > 0
+        ? `已创建工作树（注意：检测到 ${overlapCount} 处目录范围重叠预警）`
+        : contractInput
+          ? `已分配工作树并冻结任务范围：${title}`
+          : "已创建工作树：" + worktreePath,
+      overlapCount > 0 ? { tone: "warn" } : undefined,
+    );
     setCreateWtOpen(false);
     setNewBranch("");
     setNewDirSuffix("");
+    setNewTaskTitle("");
+    setNewAllowedPaths("");
+    setNewForbiddenPaths("");
     invalidateStorageCache(selectedProject.id);
     setStorageResult(null);
-    await loadGitOnly(selectedProject.id, undefined, true);
+    if (createdWtId) {
+      activeWorktreeIdRef.current = createdWtId;
+      setWorktreeId(createdWtId);
+    }
+    await loadGitOnly(selectedProject.id, createdWtId ? { wtId: createdWtId } : undefined, true);
+    void loadCollaboration(selectedProject.id);
+    if (viewMode === "board") void loadBoard(boardScopeProjectId);
     void projectNavigation.refreshList();
+    if (contractInput) {
+      let freshGov: ProjectGovernanceState | null = null;
+      if (createdWtId && bridge.governanceState) {
+        const reqSeq = ++govSeqRef.current;
+        try {
+          const govReply = await bridge.governanceState(selectedProject.id, createdWtId);
+          if (
+            govReply.ok &&
+            govSeqRef.current === reqSeq &&
+            prevProjectIdRef.current === selectedProject.id &&
+            activeWorktreeIdRef.current === createdWtId
+          ) {
+            freshGov = govReply.state;
+            setGovernance(govReply.state);
+          }
+        } catch {
+          // fallback below uses newly created contract
+        }
+      }
+      if (!freshGov && governance && createdContract) {
+        freshGov = {
+          ...governance,
+          worktreeId: createdWtId ?? governance.worktreeId,
+          worktreePath: worktreePath || governance.worktreePath,
+          branch: createdBranch,
+          contract: createdContract,
+        };
+      }
+      const createdWorktree = createdWtId
+        ? {
+            id: createdWtId,
+            path: worktreePath,
+            name: worktreePath.split(/[\\/]/).filter(Boolean).pop() || createdBranch,
+            branch: createdBranch,
+            head: "",
+            detached: false,
+            isMain: false,
+            locked: false,
+            prunable: false,
+            dirtyFiles: [],
+            stagedCount: 0,
+            unstagedCount: 0,
+            untrackedCount: 0,
+            unmergedFiles: [],
+            ahead: 0,
+            behind: 0,
+            baseChangedFiles: [],
+          }
+        : activeWorktree;
+      openAgentHandoff(
+        buildGovernanceContractBriefHandoff({
+          project: selectedProject,
+          git,
+          worktree: createdWorktree,
+          overview,
+          governance: freshGov,
+        }),
+      );
+    }
   };
 
   const loadStorage = useCallback(async (opts?: { projectId?: string | null; scope?: "project" | "all"; force?: boolean }) => {
@@ -687,13 +1039,69 @@ export function ProjectsPage() {
     projectNavigation.setTab("git");
   };
 
+  const seatByWorktreeId = useMemo(() => {
+    const map = new Map<string, DerivedWorktreeSeat>();
+    for (const s of collaboration?.seats ?? []) map.set(s.worktreeId, s);
+    return map;
+  }, [collaboration]);
+
+  const scopeOverlapCount = collaboration?.scopeOverlaps.length ?? 0;
+  const totalConflictAlerts = conflictCount + scopeOverlapCount;
   const gitRailTail = git?.isGit
-    ? conflictCount > 0
-      ? `⚠${conflictCount}`
+    ? totalConflictAlerts > 0
+      ? `${totalConflictAlerts} 冲突`
       : dirtyCount > 0
-        ? `${dirtyCount}改`
+        ? `${dirtyCount} 改`
         : String(git.worktrees.length)
     : undefined;
+  const gitRailTone: GovernanceTone | undefined = totalConflictAlerts > 0 ? "error" : undefined;
+
+  const githubPrAlertCount = useMemo(
+    () =>
+      (collaboration?.seats ?? []).reduce(
+        (sum, s) => sum + (s.ciFailedCount > 0 || s.unresolvedReviewCount > 0 ? 1 : 0),
+        0,
+      ),
+    [collaboration],
+  );
+
+  const openGovernanceView = useCallback(() => {
+    toast.dismiss();
+    projectNavigation.setTab("governance");
+  }, []);
+
+  const openGovernanceDoc = useCallback((relPath: string) => {
+    if (!selectedProjectId) return;
+    void loadOverviewOnly(selectedProjectId, true);
+    projectNavigation.setTab("overview");
+    setFocusDocSignal(prev => ({ projectId: selectedProjectId, path: relPath, seq: (prev?.seq ?? 0) + 1 }));
+  }, [selectedProjectId, loadOverviewOnly]);
+
+  const clearFocusDocSignal = useCallback(() => {
+    setFocusDocSignal(null);
+  }, []);
+
+  const openGovernanceFile = useCallback(async (appId: string, relPath: string, line?: number | null) => {
+    if (!selectedProjectId) return;
+    if (!bridge?.openWith) {
+      if (appId === "explorer") void bridge?.openFolder(selectedProjectId, activeWorktreeIdRef.current);
+      else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
+      return;
+    }
+    const reply = await bridge.openWith(selectedProjectId, appId, {
+      relPath,
+      worktreeId: activeWorktreeIdRef.current,
+      line: line ?? null,
+    });
+    if (!reply.ok) {
+      toast.show(projectErrorMessage(reply.error, "无法使用该方式打开文件"), { tone: "warn" });
+    }
+  }, [bridge, selectedProjectId]);
+
+  const govSummary = useMemo(
+    () => summarizeGovernanceState(governance, governanceRunning),
+    [governance, governanceRunning],
+  );
 
   const navItems: {
     key: string;
@@ -701,6 +1109,7 @@ export function ProjectsPage() {
     selected: boolean;
     icon: typeof IconFileText;
     tail?: string;
+    tailTone?: GovernanceTone;
     onClick: () => void;
   }[] = [
     {
@@ -709,7 +1118,10 @@ export function ProjectsPage() {
       selected: sel.tab === "overview",
       icon: IconFileText,
       tail: overview ? String(overview.docs.length) : undefined,
-      onClick: () => projectNavigation.setTab("overview"),
+      onClick: () => {
+        toast.dismiss();
+        projectNavigation.setTab("overview");
+      },
     },
     {
       key: "git",
@@ -717,8 +1129,25 @@ export function ProjectsPage() {
       selected: sel.tab === "git",
       icon: IconGitFork,
       tail: gitRailTail,
-      onClick: () => projectNavigation.setTab("git"),
+      tailTone: gitRailTone,
+      onClick: () => {
+        toast.dismiss();
+        projectNavigation.setTab("git");
+      },
     },
+    ...(bridge?.governanceState
+      ? [
+          {
+            key: "governance",
+            label: "质量门禁",
+            selected: sel.tab === "governance",
+            icon: IconShieldCheck,
+            tail: govSummary.railTail || undefined,
+            tailTone: govSummary.railTone,
+            onClick: openGovernanceView,
+          },
+        ]
+      : []),
     {
       key: "storage",
       label: "空间与产物",
@@ -726,6 +1155,7 @@ export function ProjectsPage() {
       icon: IconDatabase,
       tail: currentProjectStorageBytes !== null ? formatBytes(currentProjectStorageBytes) : undefined,
       onClick: () => {
+        toast.dismiss();
         setStorageFocusWorktreeId(null);
         projectNavigation.setTab("storage");
       },
@@ -735,15 +1165,26 @@ export function ProjectsPage() {
       label: "GitHub",
       selected: sel.tab === "github",
       icon: IconGitMerge,
-      tail: ghAccount.connection.status === "connected" && ghAccount.repoCatalog ? String(ghAccount.repoCatalog.length) : undefined,
-      onClick: () => projectNavigation.setTab("github"),
+      tail: githubPrAlertCount > 0
+        ? `${githubPrAlertCount} 待办`
+        : ghAccount.connection.status === "connected" && ghAccount.repoCatalog
+          ? String(ghAccount.repoCatalog.length)
+          : undefined,
+      tailTone: githubPrAlertCount > 0 ? "error" : undefined,
+      onClick: () => {
+        toast.dismiss();
+        projectNavigation.setTab("github");
+      },
     },
     {
       key: "sessions",
       label: "会话与预算",
       selected: sel.tab === "sessions",
       icon: IconChartBar,
-      onClick: () => projectNavigation.setTab("sessions"),
+      onClick: () => {
+        toast.dismiss();
+        projectNavigation.setTab("sessions");
+      },
     },
   ];
 
@@ -752,11 +1193,249 @@ export function ProjectsPage() {
     await loadGitOnly(selectedProject.id, opts, !opts);
   };
 
+  useEffect(() => {
+    if (!active) {
+      closeAgentHandoff();
+      setTimelineTarget(null);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    closeAgentHandoff();
+    setTimelineTarget(null);
+  }, [selectedProjectId, activeWorktreeId, viewMode]);
+
+  useEffect(() => () => closeAgentHandoff(), []);
+
+  const topbarHandoffCtx: ProjectHandoffContext | null = useMemo(
+    () =>
+      selectedProject
+        ? {
+            project: selectedProject,
+            git,
+            worktree: activeWorktree,
+            overview,
+            governance,
+          }
+        : null,
+    [selectedProject, git, activeWorktree, overview, governance],
+  );
+
+  const topbarHandoffItems = useMemo(() => {
+    if (!topbarHandoffCtx) return [];
+    const items: { label: string; onSelect: () => void }[] = [
+      {
+        label: "复制项目全貌快照（精简）",
+        onSelect: () => {
+          void copyAgentHandoffPack(buildProjectSnapshotHandoff(topbarHandoffCtx), { detail: "compact" });
+        },
+      },
+      {
+        label: "预览项目快照（精简 / 完整）",
+        onSelect: () => {
+          openAgentHandoff(buildProjectSnapshotHandoff(topbarHandoffCtx));
+        },
+      },
+    ];
+    if (governance) {
+      items.push({
+        label: "预览质量门禁检测报告",
+        onSelect: () => {
+          openAgentHandoff(buildGovernanceRunHandoff(topbarHandoffCtx));
+        },
+      });
+      if (governance.liveViolations.length > 0) {
+        items.push({
+          label: `复制实时越界报告（${governance.liveViolations.length} 处）`,
+          onSelect: () => {
+            void copyAgentHandoffPack(buildGovernanceViolationHandoff(topbarHandoffCtx));
+          },
+        });
+      }
+      const ignoredSet = new Set(governance.ignoredTools ?? []);
+      const missingTools = governance.doctor.tools.filter(
+        t => t.applicable && t.id !== "lefthook" && !t.installed && !ignoredSet.has(t.id),
+      );
+      if (missingTools.length > 0) {
+        items.push({
+          label: `复制缺失工具报告（${missingTools.length} 项）`,
+          onSelect: () => {
+            void copyAgentHandoffPack(buildGovernanceToolGapHandoff(topbarHandoffCtx, missingTools));
+          },
+        });
+      }
+    }
+    if (git?.conflicts.length) {
+      items.push({
+        label: `复制 Worktree 冲突报告（${git.conflicts.length} 项）`,
+        onSelect: () => {
+          const aggregated = aggregateWorktreeConflicts(git);
+          void copyAgentHandoffPack(
+            buildGitConflictsHandoff(topbarHandoffCtx, {
+              rows: aggregated.rows,
+              anomalies: aggregated.anomalies,
+            }),
+          );
+        },
+      });
+    }
+    if (collaboration?.scopeOverlaps.length) {
+      items.push({
+        label: `复制目录重叠预警（${collaboration.scopeOverlaps.length} 组）`,
+        onSelect: () => {
+          void copyAgentHandoffPack(
+            buildScopeOverlapHandoff(topbarHandoffCtx, collaboration.scopeOverlaps),
+          );
+        },
+      });
+    }
+    if (git?.changes.length) {
+      items.push({
+        label: `复制工作区改动核查单（${git.changes.length} 文件）`,
+        onSelect: () => {
+          void copyAgentHandoffPack(buildGitWorkingChangesHandoff(topbarHandoffCtx, git.changes));
+        },
+      });
+    }
+    return items;
+  }, [topbarHandoffCtx, governance, git, collaboration?.scopeOverlaps]);
+
+  const handleOpenBoardSeat = useCallback((seat: DerivedWorktreeSeat) => {
+    setTimelineTarget(null);
+    setViewMode("workbench");
+    if (seat.targetTab === "git") setGitSubView("worktrees");
+    projectNavigation.focusProject({
+      projectId: seat.projectId,
+      tab: seat.targetTab,
+      worktreeId: seat.worktreeId,
+    });
+  }, []);
+
+  const handleCopySeatHandoff = useCallback(async (seat: DerivedWorktreeSeat) => {
+    const summaryLines = sanitizePromptText([
+      `[Helm 工作树状态交接 | ${seat.projectName}]`,
+      `工作树与分支：${seat.worktreeName} · \`${seat.branch ?? "detached"}\` (\`${seat.worktreePath}\`)`,
+      `当前状态：${seat.statusLabel} — ${seat.statusDetail}`,
+      ...(seat.taskTitle ? [`任务范围：${seat.taskTitle}`] : []),
+      ...(seat.allowedPaths.length ? [`允许路径：${seat.allowedPaths.join(", ")}`] : []),
+      ...(seat.prNumber ? [`关联 PR：#${seat.prNumber}${seat.prUrl ? ` (${seat.prUrl})` : ""}`] : []),
+      "说明：以下内容由 Helm 本地状态观测生成，仅陈述观测到的事实与边界，不包含预设解决方案。",
+    ].join("\n")).text;
+    try {
+      if (window.usageBridge?.copyText) {
+        await window.usageBridge.copyText(summaryLines);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(summaryLines);
+      } else {
+        toast.show("当前环境不支持剪贴板写入", { tone: "warn" });
+        return;
+      }
+      toast.show(`已复制「${seat.branch || seat.worktreeName}」事实交接单`);
+    } catch {
+      toast.show("复制到剪贴板失败，请重试", { tone: "warn" });
+    }
+  }, []);
+
+  const moreMenuItems = useMemo(() => {
+    const items: { label: string; onSelect: () => void }[] = [];
+    if (selectedProject?.isGit) {
+      items.push({
+        label: fetching ? "正在 Fetch 远端…" : "Fetch 远端分支与状态",
+        onSelect: () => void handleFetch(),
+      });
+    }
+    if (selectedProject && bridge?.openWith) {
+      items.push({
+        label: "在 VS Code 中打开",
+        onSelect: () => {
+          void bridge.openWith!(selectedProject.id, "vscode", { worktreeId: activeWorktree?.id ?? null }).then(reply => {
+            if (!reply.ok) toast.show(projectErrorMessage(reply.error, "未能打开 VS Code"), { tone: "warn" });
+          });
+        },
+      });
+    }
+    if (selectedProject) {
+      items.push({
+        label: "打开本地目录",
+        onSelect: () => void bridge?.openFolder(selectedProject.id, activeWorktree?.id),
+      });
+      items.push({
+        label: "查看时间线与成本归因",
+        onSelect: () =>
+          setTimelineTarget({
+            projectId: selectedProject.id,
+            projectName: selectedProject.name,
+            title: activeWorktree?.branch || selectedProject.name,
+            worktreeId: activeWorktree?.id ?? null,
+            branch: activeWorktree?.branch ?? null,
+          }),
+      });
+    }
+    if (bridge) {
+      items.push({
+        label: "添加本地项目…",
+        onSelect: () => void projectNavigation.addProject(),
+      });
+    }
+    return items;
+  }, [selectedProject, activeWorktree, fetching, bridge]);
+
+  const hasPagePrimary = viewMode === "workbench" && (sel.tab === "governance" || sel.tab === "storage");
+  const boardScopeLabel = boardScopeProjectId
+    ? (sel.projects.find(p => p.id === boardScopeProjectId)?.name ?? "当前项目")
+    : `全部项目 (${sel.projects.length})`;
+
   return (
-    <ReactActivity mode={active ? "visible" : "hidden"}>
-      <div className="pj-workbench" data-projects-page>
-        <header className="pj-topbar" aria-label="项目工作台工具栏">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="pj-workbench" data-projects-page data-view-mode={viewMode}>
+        <header className="pj-topbar" aria-label="项目工作台工具栏" data-unified-topbar>
+          <div className="pj-topbar-l">
+            <div
+              className="pj-mode-seg"
+              data-mode={viewMode}
+              role="tablist"
+              aria-label="视图切换"
+              data-view-mode-switch
+              onKeyDown={e => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                  e.preventDefault();
+                  setSwitcherOpen(false);
+                  if (e.key === "Home") setViewMode("workbench");
+                  else if (e.key === "End") setViewMode("board");
+                  else setViewMode(prev => (prev === "workbench" ? "board" : "workbench"));
+                }
+              }}
+            >
+              <span className="pj-mode-seg-thumb" aria-hidden="true" />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "workbench"}
+                data-active={viewMode === "workbench" ? "true" : "false"}
+                className="pj-mode-seg-btn"
+                data-mode-btn="workbench"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setViewMode("workbench");
+                }}
+              >
+                {"工作台"}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "board"}
+                data-active={viewMode === "board" ? "true" : "false"}
+                className="pj-mode-seg-btn"
+                data-mode-btn="board"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setViewMode("board");
+                }}
+              >
+                {"看板"}
+              </button>
+            </div>
+
             <div ref={switcherRef} className="relative min-w-0 shrink-0">
               <button
                 type="button"
@@ -765,19 +1444,22 @@ export function ProjectsPage() {
                 aria-haspopup="listbox"
                 data-project-switcher
                 onClick={() => setSwitcherOpen(open => !open)}
-                title={selectedProject?.root ?? "选择或添加本地项目"}
+                title={viewMode === "board" ? "切换行动看板项目范围" : (selectedProject?.root ?? "选择或添加本地项目")}
               >
-                {conflictCount > 0 ? (
+                {viewMode === "workbench" && conflictCount > 0 ? (
                   <IconAlertTriangle size={14} className="shrink-0 text-destructive" aria-hidden="true" />
                 ) : (
                   <IconGitFork size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
                 <span className="min-w-0 truncate font-semibold text-foreground">
-                  {selectedProject ? selectedProject.name : sel.loading ? "发现项目中…" : "选择项目"}
+                  {viewMode === "board"
+                    ? boardScopeLabel
+                    : selectedProject
+                      ? selectedProject.name
+                      : sel.loading
+                        ? "发现项目中…"
+                        : "选择项目"}
                 </span>
-                {selectedProject && selectedProject.worktreeCount > 1 ? (
-                  <span className="pj-pill pj-pill-neutral shrink-0">{"WT " + selectedProject.worktreeCount}</span>
-                ) : null}
                 <IconChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
@@ -794,15 +1476,34 @@ export function ProjectsPage() {
                       />
                     </div>
                     <div className="pj-switcher-list" data-project-sidebar-list role="listbox" aria-label="项目列表">
+                      {viewMode === "board" ? (
+                        <SideRow
+                          selected={boardScopeProjectId === null}
+                          onClick={() => {
+                            setBoardScopeProjectId(null);
+                            setSwitcherOpen(false);
+                          }}
+                          lead={<IconGitFork size={14} className="text-muted-foreground" aria-hidden="true" />}
+                          tail={String(sel.projects.length)}
+                        >
+                          <span className="block truncate font-medium">{"全部项目"}</span>
+                        </SideRow>
+                      ) : null}
                       {filteredProjects.map(project => {
-                        const isSelected = selectedProject?.id === project.id;
+                        const isSelected = viewMode === "board"
+                          ? boardScopeProjectId === project.id
+                          : selectedProject?.id === project.id;
                         const agents = agentsForProject([project.root, ...project.worktreePaths, ...(project.aliasPaths ?? [])]);
                         return (
                           <SideRow
                             key={project.id}
                             selected={isSelected}
                             onClick={() => {
-                              projectNavigation.selectProject(project.id);
+                              if (viewMode === "board") {
+                                setBoardScopeProjectId(project.id);
+                              } else {
+                                projectNavigation.selectProject(project.id);
+                              }
                               setSwitcherOpen(false);
                             }}
                             attributes={{ "data-project-nav": project.id }}
@@ -877,7 +1578,7 @@ export function ProjectsPage() {
             </div>
 
             {selectedProject?.isGit && git?.worktrees?.length ? (
-              <div className="pj-wt-select min-w-0">
+              <div className="pj-wt-select min-w-0" data-topbar-wt-picker>
                 <Select
                   size="compact"
                   aria-label="选择活动 Worktree"
@@ -888,61 +1589,79 @@ export function ProjectsPage() {
                   }}
                   options={git.worktrees.map(wt => ({
                     value: wt.id,
-                    label: `${wt.name}${wt.branch ? ` (${wt.branch})` : " (detached)"}${wt.dirtyFiles.length ? ` · ${wt.dirtyFiles.length}改` : ""}`,
+                    label: `${wt.branch || wt.name}${wt.dirtyFiles.length ? ` · ${wt.dirtyFiles.length}改` : ""}`,
                   }))}
                 />
               </div>
             ) : null}
-
-            {selectedProject?.isGit && activeWorktree && (activeWorktree.ahead > 0 || activeWorktree.behind > 0) ? (
-              <span className="pj-pill pj-pill-neutral pj-top-extra shrink-0 tabular-nums">
-                {"↑" + activeWorktree.ahead + " ↓" + activeWorktree.behind}
-              </span>
-            ) : null}
-
-            {selectedProject?.isGit && conflictCount > 0 ? (
-              <button
-                type="button"
-                data-project-conflict-pill
-                className="pj-pill pj-pill-error shrink-0 cursor-pointer"
-                onClick={() => openGitView("worktrees")}
-                title="查看多 Agent Worktree 冲突检测矩阵"
-              >
-                <IconAlertTriangle size={12} aria-hidden="true" />
-                <span>{conflictCount + " 冲突"}</span>
-              </button>
-            ) : null}
-
-            <GovernanceTopbarPill
-              state={governance}
-              running={governanceRunning}
-              onClick={() => {
-                projectNavigation.setTab("overview");
-                setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
-              }}
-            />
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="pj-topbar-r">
+            {viewMode === "board" ? (
+              <div className="pj-topbar-search" data-board-search>
+                <SearchField
+                  value={boardQuery}
+                  onChange={setBoardQuery}
+                  placeholder="搜索任务、分支或 PR…"
+                  variant="filled"
+                  aria-label="搜索行动看板"
+                />
+              </div>
+            ) : selectedProject && topbarHandoffItems.length ? (
+              <>
+                <span className="pj-handoff-btn-full shrink-0" data-topbar-agent-handoff>
+                  <Menu
+                    align="end"
+                    trigger={
+                      <Button variant="secondary" size="compact" leadingIcon={IconRobot} onClick={() => {}}>
+                        {"交给 Agent"}
+                      </Button>
+                    }
+                    items={topbarHandoffItems}
+                  />
+                </span>
+                <span className="pj-handoff-btn-compact shrink-0" data-topbar-agent-handoff-compact>
+                  <Menu
+                    align="end"
+                    trigger={
+                      <button
+                        type="button"
+                        className="pj-handoff-icon-secondary"
+                        aria-label="交给 Agent（复制项目事实交接单）"
+                        title="交给 Agent（复制项目事实交接单）"
+                      >
+                        <IconRobot size={14} aria-hidden="true" />
+                      </button>
+                    }
+                    items={topbarHandoffItems}
+                  />
+                </span>
+              </>
+            ) : null}
+
             {selectedProject?.isGit ? (
               <>
-                <Button
-                  variant="secondary"
-                  size="compact"
-                  leadingIcon={IconRefresh}
-                  loading={fetching}
-                  onClick={() => void handleFetch()}
-                >
-                  {"Fetch"}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="compact"
-                  leadingIcon={IconPlus}
-                  onClick={() => setCreateWtOpen(true)}
-                >
-                  <span className="pj-wt-btn-label">{"新建 Worktree"}</span>
-                </Button>
+                <span className="pj-wt-btn-full shrink-0" data-topbar-new-wt>
+                  <Button
+                    variant={hasPagePrimary ? "secondary" : "primary"}
+                    size="compact"
+                    leadingIcon={IconPlus}
+                    onClick={() => setCreateWtOpen(true)}
+                  >
+                    {"分配新工作树"}
+                  </Button>
+                </span>
+                <span className="pj-wt-btn-compact shrink-0">
+                  <button
+                    type="button"
+                    className={hasPagePrimary ? "pj-handoff-icon-secondary" : "pj-wt-icon-primary"}
+                    aria-label="分配新工作树"
+                    title="分配并行 Git Worktree 与任务边界"
+                    onClick={() => setCreateWtOpen(true)}
+                  >
+                    <IconPlus size={14} aria-hidden="true" />
+                  </button>
+                </span>
               </>
             ) : (
               <Button
@@ -955,56 +1674,78 @@ export function ProjectsPage() {
                 {"添加项目"}
               </Button>
             )}
-            {selectedProject ? (
-              <OpenWithMenu
-                targetKind="dir"
-                onOpen={async appId => {
-                  if (!bridge?.openWith) {
-                    if (appId === "explorer") void bridge?.openFolder(selectedProject.id, activeWorktree?.id);
-                    else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
-                    return;
-                  }
-                  const reply = await bridge.openWith(selectedProject.id, appId, { worktreeId: activeWorktree?.id ?? null });
-                  if (!reply.ok) toast.show(projectErrorMessage(reply.error, "打开项目失败"), { tone: "warn" });
-                }}
-              />
-            ) : null}
-            {selectedProject ? (
-              <IconButton
-                icon={IconFolder}
-                label={"打开 " + selectedProject.name + " 目录"}
-                size="compact"
-                onClick={() => void bridge?.openFolder(selectedProject.id, activeWorktree?.id)}
-              />
-            ) : null}
-            <span className="shrink-0">
+
+            <span className="shrink-0" data-topbar-refresh>
               <IconButton
                 icon={IconRefresh}
-                label="刷新项目列表"
+                label={viewMode === "board" ? "刷新行动看板" : "刷新当前项目"}
                 size="compact"
-                loading={sel.loading}
-                onClick={() => void projectNavigation.refreshList()}
+                loading={viewMode === "board" ? boardLoading : sel.loading}
+                onClick={() => {
+                  if (viewMode === "board") {
+                    void loadBoard(boardScopeProjectId);
+                  } else {
+                    void projectNavigation.refreshList();
+                    if (selectedProject) {
+                      void loadGitOnly(selectedProject.id, undefined, true);
+                      void loadCollaboration(selectedProject.id);
+                    }
+                  }
+                }}
               />
             </span>
+
+            {moreMenuItems.length > 0 ? (
+              <span className="shrink-0" data-topbar-more>
+                <Menu
+                  align="end"
+                  trigger={
+                    <IconButton
+                      icon={IconDots}
+                      label="更多项目操作"
+                      size="compact"
+                      onClick={() => {}}
+                    />
+                  }
+                  items={moreMenuItems}
+                />
+              </span>
+            ) : null}
           </div>
         </header>
 
         {sel.error ? (
           <div className="px-3 pt-2">
-            <Banner tone="error">{sel.error}</Banner>
+            <Banner tone="error" animate={false}>{sel.error}</Banner>
           </div>
         ) : null}
 
         <div className="pj-workbench-body">
-          <SplitPane
-            direction="horizontal"
-            initialSize={244}
-            minFirst={204}
-            minSecond={440}
-            storageKey="qd.projects.rail.v1"
-            ariaLabel="调整左侧项目导航与工作区宽度"
-            first={
-              <aside className="pj-rail overflow-hidden" aria-label="项目功能与分支导航" data-projects-rail>
+          {visitedBoard ? (
+            <div className="pj-stage-layer" hidden={viewMode !== "board"} data-board-stage>
+              <FrozenTabPane active={active && viewMode === "board"}>
+                <MemoActionBoard
+                  snapshot={boardSnapshot}
+                  loading={boardLoading}
+                  query={boardQuery}
+                  onOpenSeat={handleOpenBoardSeat}
+                  onOpenTimeline={setTimelineTarget}
+                  onCopySeatHandoff={handleCopySeatHandoff}
+                />
+              </FrozenTabPane>
+            </div>
+          ) : null}
+
+          <div className="pj-tab-pane" hidden={viewMode !== "workbench"} data-workbench-stage>
+            <SplitPane
+              direction="horizontal"
+              initialSize={244}
+              minFirst={204}
+              minSecond={440}
+              storageKey="qd.projects.rail.v1"
+              ariaLabel="调整左侧项目导航与工作区宽度"
+              first={
+                <aside className="pj-rail overflow-hidden" aria-label="项目功能与分支导航" data-projects-rail>
                 <div className="pj-nav-list shrink-0" role="tablist" aria-label="项目工作台视图">
                   {navItems.map(item => {
                     const Icon = item.icon;
@@ -1021,7 +1762,12 @@ export function ProjectsPage() {
                         <Icon size={15} className="shrink-0" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
                         {item.tail ? (
-                          <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">{item.tail}</span>
+                          <span
+                            className="pj-nav-tail shrink-0 font-mono text-micro text-muted-foreground tabular-nums"
+                            data-tone={item.tailTone && item.tailTone !== "neutral" ? item.tailTone : undefined}
+                          >
+                            {item.tail}
+                          </span>
                         ) : null}
                       </button>
                     );
@@ -1054,35 +1800,57 @@ export function ProjectsPage() {
                     >
                       <div className="flex flex-col gap-0.5">
                         {visibleWorktrees.map(wt => {
-                          const uniqueAgents = worktreeAgentsById.get(wt.id) ?? [];
+                          const seat = seatByWorktreeId.get(wt.id) ?? null;
+                          const uniqueAgents = seat?.activeAgents.length
+                            ? seat.activeAgents.slice(0, 3)
+                            : (worktreeAgentsById.get(wt.id) ?? []);
                           const wtConflict = git.conflicts.some(c => c.worktreeIds.includes(wt.id));
+                          const dotTone = seat
+                            ? seat.status === "needs_you"
+                              ? "err"
+                              : seat.status === "in_review"
+                                ? "warn"
+                                : seat.status === "ready" || seat.status === "merged_cleanup"
+                                  ? "ok"
+                                  : "work"
+                            : wtConflict
+                              ? "err"
+                              : wt.dirtyFiles.length
+                                ? "work"
+                                : "ok";
+                          const seatStatusText = seat?.statusLabel || (wt.dirtyFiles.length ? `${wt.dirtyFiles.length} 处改动` : (wt.branch || "(detached)"));
+                          const seatCostText = seat && seat.estimatedCostUsd > 0 ? `$${seat.estimatedCostUsd.toFixed(2)}` : undefined;
                           return (
                             <SideRow
                               key={wt.id}
                               selected={activeWorktree?.id === wt.id}
                               onClick={() => {
                                 setWorktreeId(wt.id);
-                                if (sel.tab !== "git") projectNavigation.setTab("git");
+                                if (sel.tab !== "git" && sel.tab !== "governance" && sel.tab !== "sessions" && sel.tab !== "github") {
+                                  projectNavigation.setTab("git");
+                                }
                                 void loadGitOnly(selectedProject.id, { wtId: wt.id });
                               }}
-                              lead={<IconGitFork size={13} className={wtConflict ? "text-destructive" : "text-muted-foreground"} aria-hidden="true" />}
-                              tail={wt.dirtyFiles.length ? String(wt.dirtyFiles.length) : undefined}
-                                below={
-                                  <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
-                                    <span className="min-w-0 flex-1 truncate" title={wt.branch || "(detached)"}>{wt.branch || "(detached)"}</span>
-                                    {uniqueAgents.length ? (
-                                      <span className="flex shrink-0 items-center gap-0.5">
-                                        {uniqueAgents.map(ag => (
-                                          <AgentMark key={ag} agent={ag} variant="icon" size={16} />
-                                        ))}
-                                      </span>
-                                    ) : null}
+                              lead={<span className="pj-seat-dot" data-tone={dotTone} aria-hidden="true" />}
+                              tail={seatCostText ?? (wt.dirtyFiles.length ? String(wt.dirtyFiles.length) : undefined)}
+                              below={
+                                <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
+                                  <span className="min-w-0 flex-1 truncate" title={seatStatusText}>
+                                    {seatStatusText}
                                   </span>
-                                }
-                                title={wt.path}
-                              >
-                                <span className="block truncate">{wt.isMain ? `${wt.name} (主)` : wt.name}</span>
-                              </SideRow>
+                                  {uniqueAgents.length ? (
+                                    <span className="flex shrink-0 items-center gap-0.5">
+                                      {uniqueAgents.map(ag => (
+                                        <AgentMark key={ag} agent={ag} variant="icon" size={14} />
+                                      ))}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              }
+                              title={wt.path}
+                            >
+                              <span className="block truncate">{wt.branch || (wt.isMain ? `${wt.name} (主)` : wt.name)}</span>
+                            </SideRow>
                           );
                         })}
                       </div>
@@ -1178,60 +1946,94 @@ export function ProjectsPage() {
             }
             second={
               <div className="pj-workspace">
-                {sel.tab === "storage" ? (
-                  <StorageTab
-                    project={selectedProject}
-                    projectCount={sel.projects.length}
-                    storage={storageResult}
-                    loading={storageLoading}
-                    error={storageError}
-                    scope={storageScope}
-                    focusWorktreeId={storageFocusWorktreeId}
-                    onScopeChange={next => {
-                      storageSeqRef.current += 1;
-                      setStorageLoading(false);
-                      setStorageScope(next);
-                      const key = next === "all" ? "__all__" : selectedProjectId;
-                      setStorageResult(key ? (storageCacheRef.current.get(key) ?? null) : null);
-                      setStorageError("");
-                    }}
-                    onClearFocusWorktree={() => setStorageFocusWorktreeId(null)}
-                    onRefresh={() => void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true })}
-                    onCleaned={() => {
-                      storageCacheRef.current.clear();
-                      void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true });
-                    }}
-                    onOpenFolder={(pid, wtId) => void bridge?.openFolder(pid, wtId)}
-                  />
-                ) : sel.tab === "sessions" ? (
-                  <SessionsBudgetTab
-                    project={selectedProject}
-                    git={git}
-                    governance={governance}
-                    worktreeId={activeWorktreeId}
-                    onGovernanceStateChange={applyGovernanceState}
-                    onOpenGovernance={() => {
-                      projectNavigation.setTab("overview");
-                      setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
-                    }}
-                    active={active && sel.tab === "sessions"}
-                  />
-                ) : sel.tab === "github" ? (
-                  <GithubTab
-                    project={selectedProject}
-                    git={git}
-                    governance={governance}
-                    onJumpCommit={sha => {
-                      if (!selectedProject) return;
-                      setGitSubView("graph");
-                      projectNavigation.focusProject({
-                        projectId: selectedProject.id,
-                        tab: "git",
-                        commitHash: sha,
-                      });
-                    }}
-                  />
-                ) : sel.loading && !selectedProject ? (
+                {visitedTabs.storage ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "storage"} data-project-tab-pane="storage">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "storage"}>
+                    <MemoStorageTab
+                      project={selectedProject}
+                      git={git}
+                      governance={governance}
+                      collaboration={collaboration}
+                      projectCount={sel.projects.length}
+                      storage={storageResult}
+                      loading={storageLoading}
+                      error={storageError}
+                      scope={storageScope}
+                      focusWorktreeId={storageFocusWorktreeId}
+                      onScopeChange={next => {
+                        storageSeqRef.current += 1;
+                        setStorageLoading(false);
+                        setStorageScope(next);
+                        const key = next === "all" ? "__all__" : selectedProjectId;
+                        setStorageResult(key ? (storageCacheRef.current.get(key) ?? null) : null);
+                        setStorageError("");
+                      }}
+                      onClearFocusWorktree={() => setStorageFocusWorktreeId(null)}
+                      onRefresh={() => void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true })}
+                      onCleaned={() => {
+                        storageCacheRef.current.clear();
+                        void loadStorage({ projectId: selectedProjectId, scope: storageScope, force: true });
+                      }}
+                      onOpenFolder={(pid, wtId) => void bridge?.openFolder(pid, wtId)}
+                      onOpenWorktreeCleanup={wtId => {
+                        setWorktreeId(wtId);
+                        openGitView("worktrees");
+                        if (selectedProject) void loadGitOnly(selectedProject.id, { wtId });
+                      }}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
+
+                {visitedTabs.sessions ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "sessions"} data-project-tab-pane="sessions">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "sessions"}>
+                    <MemoSessionsBudgetTab
+                      project={selectedProject}
+                      git={git}
+                      overview={overview}
+                      governance={governance}
+                      worktreeId={activeWorktreeId}
+                      onGovernanceStateChange={applyGovernanceState}
+                      onOpenGovernance={openGovernanceView}
+                      active={active && viewMode === "workbench" && sel.tab === "sessions"}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
+
+                {visitedTabs.github ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "github"} data-project-tab-pane="github">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "github"}>
+                    <MemoGithubTab
+                      project={selectedProject}
+                      git={git}
+                      governance={governance}
+                      collaboration={collaboration}
+                      onOpenGovernance={openGovernanceView}
+                      onOpenTimeline={setTimelineTarget}
+                      onFocusWorktree={wtId => {
+                        setWorktreeId(wtId);
+                        openGitView("worktrees");
+                        if (selectedProject) void loadGitOnly(selectedProject.id, { wtId });
+                      }}
+                      onCollaborationSync={handleGithubCollaborationSync}
+                      onJumpCommit={sha => {
+                        if (!selectedProject) return;
+                        setGitSubView("graph");
+                        projectNavigation.focusProject({
+                          projectId: selectedProject.id,
+                          tab: "git",
+                          commitHash: sha,
+                        });
+                      }}
+                      active={active && viewMode === "workbench" && sel.tab === "github"}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
+
+                {(sel.tab === "overview" || sel.tab === "governance" || sel.tab === "git") && sel.loading && !selectedProject ? (
                   <div className="pj-skeleton" data-projects-loading aria-busy="true" aria-label="正在加载本地项目与 Git 工作树">
                     <div className="pj-skeleton-bar" />
                     <div className="pj-skeleton-grid">
@@ -1240,7 +2042,9 @@ export function ProjectsPage() {
                     </div>
                     <span className="text-caption text-muted-foreground">{"正在发现本地项目、文档、Git 提交图谱与并行工作树…"}</span>
                   </div>
-                ) : !selectedProject ? (
+                ) : null}
+
+                {(sel.tab === "overview" || sel.tab === "governance" || sel.tab === "git") && !sel.loading && !selectedProject ? (
                   <div className="flex flex-1 items-center justify-center p-6">
                     <EmptyState
                       message="还没有发现本地项目，点击「添加本地项目」选择本地代码仓库根目录。"
@@ -1251,83 +2055,121 @@ export function ProjectsPage() {
                       }
                     />
                   </div>
-                ) : (
-                  <>
-                    {sel.tab === "overview" ? (
-                      <OverviewTab
-                        project={selectedProject}
-                        overview={overview}
-                        loading={overviewLoading}
-                        error={overviewError}
-                        worktreeId={activeWorktreeId}
-                        governance={governance}
-                        governanceLoading={governanceLoading}
-                        governanceRunning={governanceRunning}
-                        focusSubTabSignal={overviewSubTabSignal}
-                        onRunGovernance={tier => void handleRunGovernance(tier)}
-                        onCancelGovernance={() => void handleCancelGovernance()}
-                        onRefreshGovernance={() => void loadGovernance(selectedProject.id, activeWorktreeId)}
-                        onGovernanceStateChange={applyGovernanceState}
-                        onRefresh={() => void loadOverviewOnly(selectedProject.id, true)}
-                        onOpenGit={() => openGitView("graph")}
-                      />
-                    ) : null}
-                    {sel.tab === "git" ? (
-                      <GitTab
-                        active={active && sel.tab === "git"}
-                        project={selectedProject}
-                        git={git}
-                        governance={governance}
-                        onOpenGovernance={() => {
-                          projectNavigation.setTab("overview");
-                          setOverviewSubTabSignal(prev => ({ tab: "plans", seq: (prev?.seq ?? 0) + 1 }));
-                        }}
-                        loading={gitLoading}
-                        error={gitError}
-                        subView={gitSubView}
-                        onSubViewChange={setGitSubView}
-                        worktreeId={worktreeId}
-                        onWorktreeChange={setWorktreeId}
-                        branchFilter={branchFilter}
-                        onBranchFilterChange={setBranchFilter}
-                        query={gitQuery}
-                        onQueryChange={setGitQuery}
-                        focusCommitHash={sel.focusCommitHash}
-                        onReloadGit={reloadSelectedGit}
-                        onOpenFolder={wtId => void bridge?.openFolder(selectedProject.id, wtId)}
-                        storageByWorktreeId={storageByWorktreeId}
-                        storageScanning={storageLoading}
-                        onScanStorage={bridge?.storageInspect ? () => {
-                          if (selectedProject) {
-                            void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
-                          }
-                        } : undefined}
-                        onOpenStorage={wtId => {
-                          setStorageScope("project");
-                          setStorageFocusWorktreeId(wtId);
-                          projectNavigation.setTab("storage");
-                          if (wtId === null && selectedProject) {
-                            void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
-                          }
-                        }}
-                        onWorktreeRemoved={() => {
-                          invalidateStorageCache(selectedProject.id);
-                          setStorageResult(null);
-                        }}
-                      />
-                    ) : null}
-                  </>
-                )}
+                ) : null}
+
+                {selectedProject && visitedTabs.overview ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "overview"} data-project-tab-pane="overview">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "overview"}>
+                    <MemoOverviewTab
+                      project={selectedProject}
+                      git={git}
+                      overview={overview}
+                      loading={overviewLoading}
+                      error={overviewError}
+                      worktreeId={activeWorktreeId}
+                      governance={governance}
+                      collaboration={collaboration}
+                      governanceRunning={governanceRunning}
+                      focusDocSignal={focusDocSignal}
+                      onConsumeFocusDoc={clearFocusDocSignal}
+                      onOpenGovernance={openGovernanceView}
+                      onOpenGithub={() => projectNavigation.setTab("github")}
+                      onOpenStorage={() => projectNavigation.setTab("storage")}
+                      onRefresh={() => void loadOverviewOnly(selectedProject.id, true)}
+                      onOpenGit={() => openGitView("graph")}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
+
+                {selectedProject && visitedTabs.governance ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "governance"} data-project-tab-pane="governance">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "governance"}>
+                    <MemoGovernanceTab
+                      active={active && viewMode === "workbench" && sel.tab === "governance"}
+                      project={selectedProject}
+                      git={git}
+                      overview={overview}
+                      collaboration={collaboration}
+                      worktreeId={activeWorktreeId}
+                      state={governance}
+                      loading={governanceLoading}
+                      error={governanceError}
+                      running={governanceRunning}
+                      onRun={tier => void handleRunGovernance(tier)}
+                      onCancel={() => void handleCancelGovernance()}
+                      onRefresh={() => void loadGovernance(selectedProject.id, activeWorktreeId, { forceSpinner: true })}
+                      onStateChange={applyGovernanceState}
+                      onGitChanged={() => {
+                        void loadGitOnly(selectedProject.id, { wtId: activeWorktreeIdRef.current }, true);
+                      }}
+                      onOpenDoc={openGovernanceDoc}
+                      onOpenFile={(appId, relPath, line) => void openGovernanceFile(appId, relPath, line)}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
+
+                {selectedProject && visitedTabs.git ? (
+                  <div className="pj-tab-pane" hidden={viewMode !== "workbench" || sel.tab !== "git"} data-project-tab-pane="git">
+                    <FrozenTabPane active={active && viewMode === "workbench" && sel.tab === "git"}>
+                    <MemoGitTab
+                      active={active && viewMode === "workbench" && sel.tab === "git"}
+                      project={selectedProject}
+                      git={git}
+                      overview={overview}
+                      governance={governance}
+                      collaboration={collaboration}
+                      onOpenGovernance={openGovernanceView}
+                      onOpenTimeline={setTimelineTarget}
+                      loading={gitLoading}
+                      error={gitError}
+                      subView={gitSubView}
+                      onSubViewChange={setGitSubView}
+                      worktreeId={worktreeId}
+                      onWorktreeChange={setWorktreeId}
+                      branchFilter={branchFilter}
+                      onBranchFilterChange={setBranchFilter}
+                      query={gitQuery}
+                      onQueryChange={setGitQuery}
+                      focusCommitHash={sel.focusCommitHash}
+                      onReloadGit={reloadSelectedGit}
+                      onOpenFolder={wtId => void bridge?.openFolder(selectedProject.id, wtId)}
+                      storageByWorktreeId={storageByWorktreeId}
+                      storageScanning={storageLoading}
+                      onScanStorage={bridge?.storageInspect ? () => {
+                        if (selectedProject) {
+                          void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
+                        }
+                      } : undefined}
+                      onOpenStorage={wtId => {
+                        setStorageScope("project");
+                        setStorageFocusWorktreeId(wtId);
+                        projectNavigation.setTab("storage");
+                        if (wtId === null && selectedProject) {
+                          void loadStorage({ projectId: selectedProject.id, scope: "project", force: true });
+                        }
+                      }}
+                      onWorktreeRemoved={() => {
+                        invalidateStorageCache(selectedProject.id);
+                        setStorageResult(null);
+                        void loadCollaboration(selectedProject.id);
+                      }}
+                    />
+                    </FrozenTabPane>
+                  </div>
+                ) : null}
               </div>
             }
           />
+          </div>
         </div>
 
         <Sheet
           open={createWtOpen}
           onOpenChange={setCreateWtOpen}
-          title="新建并行 Git Worktree"
-          description="为多个 Agent 分配相互独立的分支和工作目录，避免在同一目录互相覆盖文件。"
+          title="分配新并行工作树"
+          description="为并行 Agent 分配独立分支与工作目录，可选同时冻结允许/禁止目录边界以避免代码冲突。"
         >
           {createWtOpen ? (
             <Form onSubmit={() => void handleCreateWorktree()} aria-label="创建工作树">
@@ -1335,7 +2177,7 @@ export function ProjectsPage() {
                 label="分支名称"
                 value={newBranch}
                 onChange={setNewBranch}
-                placeholder="例如 codex/feature-git-ui"
+                placeholder="例如 feat/agent-handoff"
                 required
               />
               {localBranches.length ? (
@@ -1352,14 +2194,70 @@ export function ProjectsPage() {
                 onChange={setNewDirSuffix}
                 placeholder="留空则按分支名生成相邻目录"
               />
+              <div className="flex flex-col gap-2.5 rounded-xl bg-surface-1 p-3">
+                <span className="text-caption font-semibold text-foreground">{"分配任务边界（可选）"}</span>
+                <TextField
+                  label="任务标题"
+                  value={newTaskTitle}
+                  onChange={setNewTaskTitle}
+                  placeholder="填写后自动冻结任务合同，例如：修复 PR 审查线程交接"
+                />
+                <TextArea
+                  label="允许修改路径（每行或逗号分隔）"
+                  value={newAllowedPaths}
+                  onChange={setNewAllowedPaths}
+                  rows={3}
+                  placeholder="例如 ui/src/pages/projects/**"
+                />
+                <TextArea
+                  label="禁止修改路径（可选）"
+                  value={newForbiddenPaths}
+                  onChange={setNewForbiddenPaths}
+                  rows={3}
+                  placeholder="例如 crates/usage-engine/**"
+                />
+                {(() => {
+                  const existing = (collaboration?.contracts ?? []).filter(c => c.contract.allowedPaths.length > 0);
+                  if (!existing.length) return null;
+                  const typed = newAllowedPaths
+                    .split(/[\n,]+/)
+                    .map(s => s.trim().toLowerCase())
+                    .filter(Boolean);
+                  const overlapHits = typed.length
+                    ? existing.filter(c =>
+                        c.contract.allowedPaths.some(p => {
+                          const lp = p.toLowerCase();
+                          return typed.some(t => t === lp || t.startsWith(lp.replace(/\*+$/, "")) || lp.startsWith(t.replace(/\*+$/, "")));
+                        }),
+                      )
+                    : [];
+                  return (
+                    <div className="flex flex-col gap-1 text-micro text-muted-foreground">
+                      <span>{`当前并行工作树已占目录：${existing.map(c => `${c.branch || c.worktreeId} (${c.contract.allowedPaths.slice(0, 2).join(", ")})`).join("；")}`}</span>
+                      {overlapHits.length > 0 ? (
+                        <span className="pj-st-warn">
+                          {`注意：与 ${overlapHits.map(c => c.branch || c.worktreeId).join("、")} 的允许目录可能存在交集`}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })()}
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="ghost" onClick={() => setCreateWtOpen(false)}>{"取消"}</Button>
-                <Button variant="primary" type="submit" loading={creatingWt}>{"创建 Worktree"}</Button>
+                <Button variant="primary" type="submit" loading={creatingWt}>{"创建并分配"}</Button>
               </div>
             </Form>
           ) : null}
         </Sheet>
+
+        <TimelineSheet
+          target={timelineTarget}
+          project={selectedProject}
+          onClose={() => setTimelineTarget(null)}
+        />
+
+        <AgentHandoffSheet />
       </div>
-    </ReactActivity>
   );
 }

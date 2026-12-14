@@ -5,7 +5,7 @@
  const {COUNTS,NULLABLE}=contract,fields=[...COUNTS,...NULLABLE];
  const invalid=()=>{throw Error('INVALID_SESSION_LIST');};
  function pack(source,catalog){
-  if(source?.schemaVersion!=='SessionListV1'||!Array.isArray(source.sessions)||source.sessions.length>50000)invalid();
+  if(source?.schemaVersion!=='SessionListV1'||!Array.isArray(source.sessions)||source.sessions.length>250000)invalid();
   return packIterable(source,catalog);
  }
  // The owner may generate one saved session at a time. Apply the same whitelist
@@ -16,7 +16,7 @@
   const string=value=>{if(value===null)return -1;if(!seen.has(value)){seen.set(value,strings.length);strings.push(value);}return seen.get(value);};
   const array=value=>{const signature=JSON.stringify(value);if(!arrayIds.has(signature)){arrayIds.set(signature,arrays.length);arrays.push(value.map(string));}return arrayIds.get(signature);};
   const dayPerf=[],rowPerf=[],rowModelStats=[],rowSubagents=[];
-  for(const raw of source.sessions){if(rows.length>=50000)invalid();const rowIndex=rows.length,s=one(raw);agents.add(s.agent);const begin=days.length;
+  for(const raw of source.sessions){if(rows.length>=250000)invalid();const rowIndex=rows.length,s=one(raw);agents.add(s.agent);const begin=days.length;
    for(const d of s.days){const signature=JSON.stringify(d.knownUsage);if(!usageIds.has(signature)){usageIds.set(signature,usage.length);usage.push(d.knownUsage);}if(d.perf&&Object.keys(d.perf).length>0)dayPerf.push([days.length,d.perf]);days.push([string(d.date),...fields.map(key=>d[key]),usageIds.get(signature)]);}
    if(s.perf&&Object.keys(s.perf).length>0)rowPerf.push([rowIndex,s.perf]);
    if(s.modelStats&&s.modelStats.length>0)rowModelStats.push([rowIndex,s.modelStats]);
@@ -33,7 +33,7 @@
  function* decode(wire){
   if(wire?.schemaVersion!=='SessionListBytesV1'||Object.prototype.toString.call(wire.sessionBytes)!=='[object ArrayBuffer]')invalid();
   let frame;try{frame=JSON.parse(new TextDecoder().decode(wire.sessionBytes));}catch{invalid();}
-  if(frame?.schemaVersion!=='SessionListWireV1'||!Array.isArray(frame.rows)||frame.rows.length>50000||!Array.isArray(frame.days)||!Array.isArray(frame.strings)||!Array.isArray(frame.arrays)||!Array.isArray(frame.usage)||!Array.isArray(frame.agents))invalid();
+  if(frame?.schemaVersion!=='SessionListWireV1'||!Array.isArray(frame.rows)||frame.rows.length>250000||!Array.isArray(frame.days)||!Array.isArray(frame.strings)||!Array.isArray(frame.arrays)||!Array.isArray(frame.usage)||!Array.isArray(frame.agents))invalid();
   if(frame.agents.some(agent=>typeof agent!=='string'||!agent.length||agent.length>200||/[\0-\x1f\x7f]/.test(agent)))invalid();
   const decodePairs=(raw,limit,expectArray)=>{
    const out=new Map();if(raw===undefined)return out;

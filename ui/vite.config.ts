@@ -1,6 +1,7 @@
-// Builds the React layer into design/desktop-reference/ui as one classic script and one stylesheet:
-// the renderer loads them with <script src> / <link> under CSP script-src 'self' (no modules, no
-// eval, no network). Output is committed and checked byte for byte by tests/m1/ui-bundle.test.js.
+// Builds the React layer into design/desktop-reference/ui as route-split ESM (`agent-ui.js` +
+// `chunks/*.js`) and one scoped stylesheet (`agent-ui.css`), loaded via `<script type="module">`
+// under `script-src 'self'` (no eval, no remote network). Output is committed and checked by
+// `tests/m1/ui-bundle.test.js`.
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -26,14 +27,16 @@ const scopeLayer = (): Plugin => ({
 });
 
 export default defineConfig(({ mode }) => ({
+  base: "./",
   root: __dirname,
   plugins: [react(), tailwindcss(), scopeLayer()],
   // Vendored fluid-functionalism files keep their upstream "@/..." imports.
   resolve: {
     alias: [
-      ...(process.env.VITE_QUOTADOCK_TAURI_READER === "1"
-        ? [{ find: /^\.\/dev\/fixtures$/, replacement: path.resolve(__dirname, "src/dev/fixtures-tauri.ts") }]
-        : []),
+      ...(process.env.AGENT_UI_INCLUDE_DEV === "1"
+        ? []
+        : [{ find: /^\.\/dev\/fixtures$/, replacement: path.resolve(__dirname, "src/dev/fixtures-tauri.ts") }]),
+      { find: /^@\/lib\/icons-tabler$/, replacement: path.resolve(__dirname, "src/app-icons-tabler.tsx") },
       { find: /^@\/components\/ui\//, replacement: vendor + "/components/" },
       { find: /^@\/lib\//, replacement: vendor + "/lib/" },
       { find: /^@\/hooks\//, replacement: vendor + "/hooks/" },
@@ -48,16 +51,18 @@ export default defineConfig(({ mode }) => ({
     outDir: process.env.AGENT_UI_OUT || path.resolve(__dirname, "../design/desktop-reference/ui"),
     emptyOutDir: true,
     target: "chrome130",
+    modulePreload: false,
     cssCodeSplit: false,
     sourcemap: false,
     reportCompressedSize: false,
-    lib: {
-      entry: path.resolve(__dirname, "src/main.tsx"),
-      formats: ["iife"],
-      name: "AgentUiBundle",
-      fileName: () => "agent-ui.js",
-      cssFileName: "agent-ui",
+    rollupOptions: {
+      input: path.resolve(__dirname, "src/main.tsx"),
+      output: {
+        format: "es",
+        entryFileNames: "agent-ui.js",
+        chunkFileNames: "chunks/[name]-[hash:8].js",
+        assetFileNames: asset => (asset.names?.some(n => n.endsWith(".css")) ? "agent-ui.css" : "assets/[name]-[hash:8][extname]"),
+      },
     },
-    rollupOptions: { output: { inlineDynamicImports: true } },
   },
 }));

@@ -47,6 +47,17 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// Opt-in software rendering fallback (`--software-rendering` CLI flag or `HELM_DISABLE_GPU=1`)
+/// for broken VM/RDP/outdated GPU drivers where WebView2 hardware compositing fails.
+/// Appended directly inside `reader::browser_arguments()` so WebView2's env var never overrides
+/// privacy/memory flags set via `.additional_browser_args(...)`.
+pub(crate) fn software_rendering_requested() -> bool {
+    std::env::args_os().any(|arg| arg == "--software-rendering")
+        || std::env::var("HELM_DISABLE_GPU")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 #[cfg(windows)]
 fn statusline() -> Option<std::process::ExitCode> {
     let mut args = std::env::args_os().skip(1);

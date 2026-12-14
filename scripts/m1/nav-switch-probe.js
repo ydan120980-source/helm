@@ -60,7 +60,7 @@ async function run() {
     const windowAt = Date.now();
     const page = await app.firstWindow();
     const windowMs = Date.now() - windowAt;
-    await page.waitForURL(/^file:/); await page.waitForLoadState('load');
+    await page.waitForURL(/^(?:file|helm):/); await page.waitForLoadState('load');
     const loadMs = Date.now() - launchAt;
     page.on('pageerror', error => report.errors.push(error.message));
     await until(page, () => window.usageData.ready());

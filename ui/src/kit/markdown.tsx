@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { IconPhoto, IconX } from "@tabler/icons-react";
 import { instant, reducedFade, spring } from "@ui/design/motion";
+import { portalRoot } from "@/lib/portal-root";
 import { CopyButton } from "./extended-controls";
 import { codeTokens } from "./code-tokens";
 import { useKitMotion } from "./motion-mode";
@@ -648,12 +649,28 @@ function inline(text: string, query: string, current: boolean | undefined, key =
 // memory (docs/m2/UI-READER-PARSING-20261102.md). The text is the same either way, so nothing moves.
 const COLOUR_LIMIT = 64 * 1024;
 const TOKEN_CLASS = { keyword: "ff-code-keyword", string: "ff-code-string", comment: "ff-code-comment", number: "ff-code-number" } as const;
+const codeVisCallbacks = new Map<Element, (near: boolean) => void>();
+let sharedCodeObserver: IntersectionObserver | undefined;
+function observeCodeVisible(element: Element, onChange: (near: boolean) => void) {
+  sharedCodeObserver ??= new IntersectionObserver(entries => {
+    for (const entry of entries) codeVisCallbacks.get(entry.target)?.(entry.isIntersecting);
+  }, { rootMargin: "400px 0px" });
+  codeVisCallbacks.set(element, onChange);
+  sharedCodeObserver.observe(element);
+  return () => {
+    sharedCodeObserver?.unobserve(element);
+    codeVisCallbacks.delete(element);
+    if (!codeVisCallbacks.size) {
+      sharedCodeObserver?.disconnect();
+      sharedCodeObserver = undefined;
+    }
+  };
+}
 function CodeText({ text, lang, query, current }: { text: string; lang: string; query: string; current?: boolean }) {
   const box = useRef<HTMLSpanElement>(null), [near, setNear] = useState(false);
   useEffect(() => {
     const element = box.current; if (!element || query || !lang || text.length > COLOUR_LIMIT) return;
-    const observer = new IntersectionObserver(entries => setNear(entries.some(entry => entry.isIntersecting)), { rootMargin: "400px 0px" });
-    observer.observe(element); return () => observer.disconnect();
+    return observeCodeVisible(element, setNear);
   }, [text, lang, query]);
   const tokens = useMemo(() => near && !query ? codeTokens(text, lang) : null, [near, text, lang, query]);
   return <span ref={box}>{tokens ? tokens.map((token, index) => token.kind ? <span key={index} className={TOKEN_CLASS[token.kind]} data-code-token={token.kind}>{token.text}</span> : <Fragment key={index}>{token.text}</Fragment>) : <Highlight text={text} query={query} current={current} />}</span>;
@@ -716,10 +733,12 @@ export const Markdown = memo(function Markdown({
 }) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightboxMounted, setLightboxMounted] = useState(false);
   const { full, fade } = useKitMotion();
 
   useEffect(() => {
     if (!lightbox) return;
+    setLightboxMounted(true);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -731,7 +750,10 @@ export const Markdown = memo(function Markdown({
   }, [lightbox]);
 
   const onPreview = useMemo(
-    () => (src: string, alt: string) => setLightbox({ src, alt }),
+    () => (src: string, alt: string) => {
+      setLightboxMounted(true);
+      setLightbox({ src, alt });
+    },
     [],
   );
 
@@ -749,8 +771,8 @@ export const Markdown = memo(function Markdown({
           return <BlockView key={index} block={block} query={query} current={current} opts={opts} onCopyCode={onCopyCode} headingId={hid} />;
         })}
       </div>
-      {typeof document !== "undefined" ? createPortal(
-        <AnimatePresence>
+      {lightboxMounted && typeof document !== "undefined" ? createPortal(
+        <AnimatePresence onExitComplete={() => setLightboxMounted(false)}>
           {lightbox ? (
             <motion.div
               key="md-lightbox"
@@ -787,7 +809,7 @@ export const Markdown = memo(function Markdown({
             </motion.div>
           ) : null}
         </AnimatePresence>,
-        document.body,
+        portalRoot(),
       ) : null}
     </>
   );

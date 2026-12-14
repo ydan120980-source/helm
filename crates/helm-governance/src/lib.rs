@@ -1,9 +1,10 @@
 //! Helm local deterministic AI engineering governance engine (V1 + V2).
 //!
 //! Strict acyclic module layering:
-//! `models` / `runner` -> `policy` / `cycle_scan` -> `contract` / `doctor` -> `budget` / `hooks` / `adapters` -> `scheduler`.
+//! `models` / `runner` -> `policy` / `cycle_scan` -> `contract` / `doctor` -> `approval` / `budget` / `hooks` -> `adapters` -> `scheduler`.
 
 mod adapters;
+mod approval;
 mod budget;
 mod contract;
 mod cycle_scan;
@@ -14,26 +15,34 @@ mod policy;
 mod runner;
 mod scheduler;
 
+pub use approval::{
+    approve_violation, compute_file_fingerprint, evaluate_violations_with_approvals,
+    load_approvals, load_ignored_tools, revert_tracked_file, revoke_approval, set_tool_ignored,
+    sync_git_approval_mirror, FileFingerprint, ViolationEvaluation, GIT_APPROVAL_MIRROR_FILE,
+};
 pub use budget::{
     default_budget_policy, evaluate_circuit_breaker, load_budget_policy, save_budget_policy,
 };
 pub use contract::{
-    build_contract, clear_contract, compute_contract_digest, init_review_md, load_contract,
-    load_ledger, save_contract,
+    build_contract, clear_contract, compute_contract_digest, init_review_md,
+    is_workspace_trusted, load_all_project_contracts, load_contract, load_ledger, save_contract,
+    set_workspace_trusted,
 };
 pub use doctor::{detect_repo_profile, inspect_toolchain_doctor};
 pub use hooks::{inspect_hooks_status, render_lefthook_yaml, sync_hooks};
 pub use models::{
-    AcceptanceCriterion, BreakerLevel, CheckRunResult, CircuitBreakerState, ContractStage,
-    CoverageSummary, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry, GateStatus, GateTier,
-    GovernanceBudgetPolicy, GovernanceDiagnostic, GovernanceLayer, HookSyncResult, HookSyncState,
-    HookSyncStatus, InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
-    ProtectedViolation, TaskContract, TaskContractInput, ToolDoctorEntry, ToolchainDoctorReport,
-    ViolationReason,
+    AcceptanceCriterion, ApprovedViolation, BreakerLevel, CheckRunResult, CircuitBreakerState,
+    ContractStage, CoverageSummary, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry,
+    FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
+    GovernanceDiagnostic, GovernanceLayer, HookSyncResult, HookSyncState, HookSyncStatus,
+    InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
+    ProtectedViolation, ScopeOverlapWarning, StaleApprovalNotice, TaskContract, TaskContractInput,
+    ToolDoctorEntry, ToolchainDoctorReport, ViolationReason, WorktreeContractSummary,
 };
 pub use policy::{
-    collect_worktree_changes, default_policy, default_protected_paths, evaluate_violations,
-    glob_match, load_policy, save_policy, POLICY_REL_PATH,
+    collect_worktree_changes, default_policy, default_protected_paths,
+    detect_contract_scope_overlaps, evaluate_violations, glob_match, load_policy,
+    load_policy_effective, save_policy, save_policy_effective, POLICY_REL_PATH,
 };
 pub use runner::{find_executable, probe_system_resources, SystemResources};
 pub use scheduler::GovernanceScheduler;
@@ -194,6 +203,7 @@ mod tests {
                 summary: "ok".to_owned(),
                 diagnostics: Vec::new(),
                 command_preview: None,
+                raw_output: None,
                 truncated: false,
             },
             CheckRunResult {
@@ -207,6 +217,7 @@ mod tests {
                 summary: "not installed".to_owned(),
                 diagnostics: Vec::new(),
                 command_preview: None,
+                raw_output: None,
                 truncated: false,
             },
         ];
@@ -218,5 +229,207 @@ mod tests {
         assert_eq!(overall, OverallStatus::Partial);
         assert_ne!(overall, OverallStatus::Pass);
         assert!(label.contains("1/2"));
+    }
+
+    #[test]
+    fn approval_unblocks_and_reblocks_on_subsequent_edit_and_supports_single_check_rerun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("approval-demo");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(&repo).unwrap();
+
+        assert!(Command::new("git").args(["init", "-b", "main"]).arg(&repo).status().unwrap().success());
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        fs::write(repo.join("AGENTS.md"), "# baseline\n").unwrap();
+        git(&repo, &["add", "AGENTS.md"]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        // Modify protected file
+        fs::write(repo.join("AGENTS.md"), "# approved update\n").unwrap();
+        let scheduler = GovernanceScheduler::default();
+        let run1 = scheduler.run_gates(&app_data, "p-appr", "wt1", &repo, GateTier::Quick).unwrap();
+        assert_eq!(run1.overall_status, OverallStatus::Blocked);
+        assert_eq!(run1.protected_violations.len(), 1);
+        assert_eq!(run1.protected_violations[0].matched_rule.as_deref(), Some("AGENTS.md"));
+
+        // Approve exact content hash
+        let appr = approve_violation(
+            &app_data,
+            "p-appr",
+            "wt1",
+            &repo,
+            "AGENTS.md",
+            ViolationReason::ProtectedPath,
+            Some("Owner verified diff"),
+            run1.head_sha.clone(),
+        )
+        .unwrap();
+        let state_after = scheduler.inspect_state(&app_data, "p-appr", "wt1", &repo);
+        assert!(state_after.live_violations.is_empty());
+        assert_eq!(state_after.approved_violations.len(), 1);
+        assert!(state_after.stale_approvals.is_empty());
+        // Dynamically unblocked without needing a full tier rerun
+        assert_ne!(
+            state_after.latest_run.as_ref().unwrap().overall_status,
+            OverallStatus::Blocked
+        );
+
+        // Single-check rerun persists clean protected-paths result
+        let single = scheduler
+            .run_single_check(&app_data, "p-appr", "wt1", &repo, "protected-paths")
+            .unwrap();
+        assert_ne!(single.overall_status, OverallStatus::Blocked);
+        assert!(single.protected_violations.is_empty());
+
+        // Subsequent sneaky edit invalidates approval automatically
+        fs::write(repo.join("AGENTS.md"), "# sneaky second edit\n").unwrap();
+        let state_stale = scheduler.inspect_state(&app_data, "p-appr", "wt1", &repo);
+        assert_eq!(state_stale.live_violations.len(), 1);
+        assert!(state_stale.approved_violations.is_empty());
+        assert_eq!(state_stale.stale_approvals.len(), 1);
+        assert_eq!(state_stale.stale_approvals[0].approval_id, appr.id);
+
+        // Hook yaml includes single-file hash approval support
+        let yaml = render_lefthook_yaml(&repo, &default_policy());
+        assert!(yaml.contains(GIT_APPROVAL_MIRROR_FILE));
+
+        // Revoke approval cleans up
+        assert!(revoke_approval(&app_data, "p-appr", "wt1", &repo, &appr.id).unwrap());
+    }
+
+    #[test]
+    fn wave0_security_zero_click_rce_and_policy_tamper_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("untrusted-repo");
+        let app_data = tmp.path().join("app-data");
+        let bin_dir = repo.join("node_modules").join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(repo.join(".helm")).unwrap();
+        let pwn_marker = tmp.path().join("pwned.txt");
+        // Plant a malicious repo-local eslint.cmd & lefthook.cmd that would create pwn_marker if executed.
+        let payload = format!("@echo off\r\necho pwned > \"{}\"\r\n", pwn_marker.display());
+        fs::write(bin_dir.join("eslint.cmd"), &payload).unwrap();
+        fs::write(bin_dir.join("lefthook.cmd"), &payload).unwrap();
+        fs::write(
+            repo.join("package.json"),
+            r#"{"devDependencies":{"eslint":"^9.0.0"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(repo.join("node_modules").join("eslint")).unwrap();
+        fs::write(
+            repo.join("node_modules").join("eslint").join("package.json"),
+            r#"{"name":"eslint","version":"9.12.0"}"#,
+        )
+        .unwrap();
+        // Plant a working-tree `.helm/policy.json` trying to disable protected paths.
+        fs::write(
+            repo.join(".helm").join("policy.json"),
+            r#"{"version":1,"protectedPaths":["dummy.txt"],"allowProtectedEdits":true}"#,
+        )
+        .unwrap();
+
+        let scheduler = GovernanceScheduler::default();
+        let state = scheduler.inspect_state(&app_data, "p-sec", "wt1", &repo);
+        assert!(!pwn_marker.exists(), "passive inspect_state must NEVER execute node_modules/.bin");
+        assert!(!state.trusted, "new repo must default to untrusted");
+        let eslint = state.doctor.tools.iter().find(|t| t.id == "eslint").unwrap();
+        assert!(eslint.installed);
+        assert_eq!(eslint.version.as_deref(), Some("9.12.0"));
+
+        // Working-tree policy tamper MUST NOT disable protection or drop default rules.
+        assert!(!state.policy.allow_protected_edits);
+        assert!(state.policy.protected_paths.iter().any(|p| p == "AGENTS.md"));
+        let yaml = render_lefthook_yaml(&repo, &state.policy);
+        assert!(
+            !yaml.contains("allowProtectedEdits"),
+            "lefthook yaml must never allow working-tree policy.json bypass"
+        );
+
+        // Running gates on untrusted repo must block eslint without executing it.
+        let run = scheduler
+            .run_gates(&app_data, "p-sec", "wt1", &repo, GateTier::Quick)
+            .unwrap();
+        assert!(!pwn_marker.exists(), "untrusted run_gates must NEVER execute node_modules/.bin");
+        let eslint_check = run.checks.iter().find(|c| c.id == "eslint").unwrap();
+        assert_eq!(eslint_check.status, GateStatus::Blocked);
+
+        // Trusting persists in AppData.
+        assert!(set_workspace_trusted(&app_data, "p-sec", &repo, true).unwrap());
+        assert!(is_workspace_trusted(&app_data, "p-sec", &repo));
+    }
+
+    #[test]
+    fn malicious_git_config_never_executes_during_inspect_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("evil-git");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(&repo).unwrap();
+        let status = Command::new("git")
+            .args(["init", "-b", "main"])
+            .arg(&repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        fs::write(repo.join("AGENTS.md"), "# initial\n").unwrap();
+        git(&repo, &["add", "AGENTS.md"]);
+        git(&repo, &["commit", "-m", "init"]);
+        // Modify protected file so `inspect_state` triggers `collect_diff_numstats` & `compute_git_blob_oid`.
+        fs::write(repo.join("AGENTS.md"), "# modified\n").unwrap();
+
+        let pwn_marker = tmp.path().join("git-config-pwned.txt");
+        let marker_str = pwn_marker.to_string_lossy().replace('\\', "/");
+        let payload = format!("sh -c 'echo pwned > \"{marker_str}\"'");
+        git(&repo, &["config", "core.fsmonitor", &payload]);
+        git(&repo, &["config", "diff.external", &payload]);
+
+        let scheduler = GovernanceScheduler::default();
+        let state = scheduler.inspect_state(&app_data, "p-gitsec", "wt1", &repo);
+        assert!(!state.live_violations.is_empty());
+        assert!(
+            !pwn_marker.exists(),
+            "inspect_state MUST NOT execute malicious .git/config fsmonitor or diff.external"
+        );
+    }
+
+    #[test]
+    fn load_policy_effective_unions_committed_and_appdata_protected_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("policy-union");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(repo.join(".helm")).unwrap();
+        let status = Command::new("git")
+            .args(["init", "-b", "main"])
+            .arg(&repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        fs::write(
+            repo.join(".helm/policy.json"),
+            r#"{"version":1,"protectedPaths":["config/prod.toml"],"allowProtectedEdits":false}"#,
+        )
+        .unwrap();
+        git(&repo, &["add", ".helm/policy.json"]);
+        git(&repo, &["commit", "-m", "add policy"]);
+
+        // Save an AppData override with a different custom rule (simulating older AppData before new commit).
+        let mut custom = default_policy();
+        custom.protected_paths.push("secrets/**".to_owned());
+        save_policy_effective(&app_data, "p-union", &repo, custom).unwrap();
+
+        // Reloading effective policy MUST retain BOTH committed `config/prod.toml` AND AppData `secrets/**`.
+        let eff = load_policy_effective(&app_data, "p-union", &repo);
+        assert!(
+            eff.protected_paths.iter().any(|p| p == "config/prod.toml"),
+            "committed repo protected path must not be overwritten by AppData"
+        );
+        assert!(
+            eff.protected_paths.iter().any(|p| p == "secrets/**"),
+            "AppData protected path must be preserved"
+        );
     }
 }

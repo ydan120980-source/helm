@@ -50,7 +50,7 @@ function build(home) {
     await isolatePointer(app);
     const page = await app.firstWindow();
     await keepVisible(app);
-    await page.waitForURL(/^file:/);
+    await page.waitForURL(/^(?:file|helm):/);
     await until(page, () => window.usageData.ready(), 60000);
     await showView(page, 'sessions');
     await page.getByRole('tablist', { name: '会话时间范围', exact: true }).getByRole('tab', { name: '全部', exact: true }).click();

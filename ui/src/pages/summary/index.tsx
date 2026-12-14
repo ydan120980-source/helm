@@ -108,20 +108,33 @@ function Days({ rows, today, count, pick, label, selectedDay, active, onActiveCh
   const [localActive, setLocalActive] = useState<string | null>(null);
   const currentActive = active !== undefined ? active : localActive;
   const setActive = onActiveChange ?? setLocalActive;
-  const days = Array.from({ length: count }, (_, index) => shift(today, index - count + 1));
-  const raw = days.map(day => {
-    const own = rows.filter(row => row.date === day);
-    return { day, own, value: own.length ? pick(own) : null };
-  });
-  const peakVal = Math.max(0, ...raw.map(item => (item.value !== null && Number.isFinite(item.value) ? item.value : 0)));
-  const bars = raw.map(({ day, own, value }) => ({
-    key: day,
-    value,
-    state: !own.length ? "unobserved" as const : value === null ? "unpriced" as const : value === 0 ? "zero" as const : "value" as const,
-    tone: (selectedDay === day ? "accent" : "ink:1") as ChartTone,
-    mark: day === today ? "today" as const : (value !== null && value > 0 && value === peakVal ? "peak" as const : undefined),
-    label: md(day) + " " + label(value),
-  }));
+  const bars = useMemo(() => {
+    const days = Array.from({ length: count }, (_, index) => shift(today, index - count + 1));
+    const daySet = new Set(days);
+    const byDay = new Map<string, UsageRow[]>();
+    for (const row of rows) {
+      if (!daySet.has(row.date)) continue;
+      const bucket = byDay.get(row.date);
+      if (bucket) bucket.push(row);
+      else byDay.set(row.date, [row]);
+    }
+    const raw = days.map(day => {
+      const own = byDay.get(day);
+      return { day, count: own?.length ?? 0, value: own?.length ? pick(own) : null };
+    });
+    let peakVal = 0;
+    for (const item of raw) {
+      if (item.value !== null && Number.isFinite(item.value) && item.value > peakVal) peakVal = item.value;
+    }
+    return raw.map(({ day, count: n, value }) => ({
+      key: day,
+      value,
+      state: !n ? "unobserved" as const : value === null ? "unpriced" as const : value === 0 ? "zero" as const : "value" as const,
+      tone: (selectedDay === day ? "accent" : "ink:1") as ChartTone,
+      mark: day === today ? "today" as const : (value !== null && value > 0 && value === peakVal ? "peak" as const : undefined),
+      label: md(day) + " " + label(value),
+    }));
+  }, [rows, today, count, pick, label, selectedDay]);
   return <BarChart
     variant="columns"
     height="days"
@@ -175,8 +188,8 @@ function StatsSummary() {
 
   useEffect(() => {
     const onUpdate = () => setTick(t => t + 1);
-    window.addEventListener("usage-host-change", onUpdate);
-    return () => window.removeEventListener("usage-host-change", onUpdate);
+    window.addEventListener("usage-data-change", onUpdate);
+    return () => window.removeEventListener("usage-data-change", onUpdate);
   }, []);
 
   const effectiveLogPeriod = uState.selectedDay ? undefined : scopeMode === "today" ? "today" : "all";
@@ -412,7 +425,7 @@ function StatsSummary() {
                   key={item.agent}
                   agent={item.agent}
                   name={agentName(item.agent)}
-                  detail={activeTab === "cost" ? short(item.tokens) + " Token" : money(item.cost)}
+                  detailTail={activeTab === "cost" ? short(item.tokens) + " Token" : money(item.cost)}
                   value={activeTab === "cost" ? money(item.cost) : short(item.tokens)}
                   share={share}
                   shareTone={tone(item.agent, index)}

@@ -103,8 +103,18 @@ pub(crate) fn show_main(window: &WebviewWindow) -> tauri::Result<()> {
                 .or_else(|| owned.primary_monitor().ok().flatten());
             if let (Some(monitor), Ok(outer)) = (monitor, owned.outer_size()) {
                 let area = monitor.work_area();
-                let x = area.position.x + (area.size.width.saturating_sub(outer.width) / 2) as i32;
-                let y = area.position.y + (area.size.height.saturating_sub(outer.height) / 2) as i32;
+                // Clamp initial window dimensions to monitor work area so 1080p @ 150%/200% DPI never clips.
+                let max_w = area.size.width.saturating_sub(24).max(640);
+                let max_h = area.size.height.saturating_sub(24).max(480);
+                let mut target_w = outer.width;
+                let mut target_h = outer.height;
+                if target_w > max_w || target_h > max_h {
+                    target_w = target_w.min(max_w);
+                    target_h = target_h.min(max_h);
+                    let _ = owned.set_size(tauri::PhysicalSize::new(target_w, target_h));
+                }
+                let x = area.position.x + (area.size.width.saturating_sub(target_w) / 2) as i32;
+                let y = area.position.y + (area.size.height.saturating_sub(target_h) / 2) as i32;
                 if owned.set_position(tauri::PhysicalPosition::new(x, y)).is_err() {
                     eprintln!("WINDOW_POSITION_FAILED");
                 }
@@ -175,21 +185,29 @@ pub async fn desktop_caption(window: WebviewWindow, action: CaptionAction) -> Re
 #[tauri::command]
 pub fn desktop_theme(window: WebviewWindow, value: String) -> Result<bool, String> {
     let theme = match value.as_str() {
-        "light" => Theme::Light,
-        "dark" => Theme::Dark,
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        "system" => None,
         _ => return Err("WINDOW_ACTION_REJECTED".to_owned()),
     };
-    window.set_theme(Some(theme)).map_err(rejected)?;
+    window.set_theme(theme).map_err(rejected)?;
     #[cfg(windows)]
     {
-        let _ = window.set_background_color(Some(crate::tray_card::theme_background(value == "dark")));
+        let dark_now = match value.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => crate::tray_card::current_dark_theme(window.app_handle()),
+        };
+        let _ = window.set_background_color(Some(crate::tray_card::theme_background(dark_now)));
     }
     #[cfg(windows)]
-    if let Err(code) = window
-        .state::<crate::desktop_shell::DesktopShell>()
-        .remember_theme(&value)
-    {
-        eprintln!("{code}");
+    if matches!(value.as_str(), "light" | "dark" | "system") {
+        if let Err(code) = window
+            .state::<crate::desktop_shell::DesktopShell>()
+            .remember_theme(&value)
+        {
+            eprintln!("{code}");
+        }
     }
     #[cfg(windows)]
     {

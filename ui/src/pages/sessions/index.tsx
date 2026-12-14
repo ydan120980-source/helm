@@ -23,6 +23,13 @@ const subagentModes: { value: SubagentDisplayMode; label: string }[] = [
   { value: "parents", label: "仅主会话" },
 ];
 const SUBAGENT_MODE_KEY = "helm.sessions.subagentMode.v1";
+const savedSessionFilters: { agent: string; sort: SessionSort; query: string; scope: SearchScope; grouping: SessionGrouping } = {
+  agent: "all",
+  sort: "recent",
+  query: "",
+  scope: "sessions",
+  grouping: "project",
+};
 function readSubagentMode(): SubagentDisplayMode {
   try {
     const raw = localStorage.getItem(SUBAGENT_MODE_KEY);
@@ -37,8 +44,17 @@ function readSubagentMode(): SubagentDisplayMode {
 export function SessionsPage() {
   const active = useViewActive("sessions");
   const host = useSessionsHost(active), data = host.get(), insights = useInsightsHost(), catalog = getGlobals().agentCatalog.agents;
-  const [agent, setAgent] = useState("all"), [range, setRange] = useState<SessionRange>("today");
-  const [sort, setSort] = useState<SessionSort>("recent"), [query, setQuery] = useState(""), [scope, setScope] = useState<SearchScope>("sessions"), [grouping, setGrouping] = useState<SessionGrouping>("project");
+  const [agent, setAgent] = useState(savedSessionFilters.agent);
+  const [range, setRange] = useState<SessionRange>(() => data.range ?? "today");
+  const [sort, setSort] = useState<SessionSort>(savedSessionFilters.sort);
+  const [query, setQuery] = useState(savedSessionFilters.query);
+  const [scope, setScope] = useState<SearchScope>(savedSessionFilters.scope);
+  const [grouping, setGrouping] = useState<SessionGrouping>(savedSessionFilters.grouping);
+  savedSessionFilters.agent = agent;
+  savedSessionFilters.sort = sort;
+  savedSessionFilters.query = query;
+  savedSessionFilters.scope = scope;
+  savedSessionFilters.grouping = grouping;
   const [subagentMode, setSubagentMode] = useState<SubagentDisplayMode>(readSubagentMode);
   const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set());
   const [opened, setOpened] = useState(new Set<string>()), [drawers, setDrawers] = useState(new Set<string>()), [touched, setTouched] = useState(false);
@@ -79,7 +95,16 @@ export function SessionsPage() {
   useEffect(() => { if(active) void host.ensure(range); }, [host, range, active]);
   const listQuery = scope === "sessions" ? query : "";
   const model = useMemo(() => createSessionsModel({ list: data.list, agent, range, sort, query: listQuery, group: grouping, labels: data.labels }), [data.list, agent, range, sort, listQuery, grouping, data.labels]);
-  const summary = useMemo(() => active ? model.pageSummary() : null, [model, active]), list = summary?.list ?? [];
+  const [everActive, setEverActive] = useState(active);
+  if (active && !everActive) setEverActive(true);
+  const lastSummaryRef = useRef<ReturnType<typeof model.pageSummary> | null>(null);
+  const summary = useMemo(() => {
+    if (!everActive) return null;
+    if (!active && lastSummaryRef.current) return lastSummaryRef.current;
+    const next = model.pageSummary();
+    lastSummaryRef.current = next;
+    return next;
+  }, [model, active, everActive]), list = summary?.list ?? [];
   const hasAnySubagents = useMemo(() => list.some(g => g.sessions.some(s => s.isSubagent || s.parentKey || s.parentId)), [list]);
   const effectiveSubagentMode: SubagentDisplayMode = listQuery.trim() && subagentMode === "nested" ? "flat" : subagentMode;
   const changeSubagentMode = (next: SubagentDisplayMode) => {
@@ -111,8 +136,9 @@ export function SessionsPage() {
     if (typeof request.query === "string") { setQuery(request.query); setScope("sessions"); setContent(null); }
     reset();
   }, [data.drill, catalog]);
-  // Hidden: nothing is derived or drawn; the same ViewContent keeps the first-visit state across visits.
-  if (!active || !summary) return <ViewContent active={false}>{null}</ViewContent>;
+  // Before first visit nothing is derived or drawn; once visited keep the list warm inside its hidden <section>
+  // so menu switches back to Sessions render immediately with zero flash or remount cost.
+  if (!everActive || !summary) return <ViewContent active={false}>{null}</ViewContent>;
   const toggle = (id: string, open: boolean) => {
     setOpened(previous => {
       const next = new Set(previous);
@@ -126,7 +152,7 @@ export function SessionsPage() {
   const notice = insights.notices("sessions"), status = insights.get();
   const chooseScope = (next: SearchScope) => { setScope(next); setContent(next === "content" && query.trim() ? query.trim() : null); reset(); };
   const searchKey = (event: KeyboardEvent<HTMLDivElement>) => { if (scope === "content" && event.key === "Enter" && !event.nativeEvent.isComposing && query.trim()) { event.preventDefault(); setContent(query.trim()); } };
-  if (data.reading) return <ViewContent active><SlideIn key="reader" from="right"><SessionReader siblings={readableSiblings} /></SlideIn></ViewContent>;
+  if (data.reading) return <ViewContent active={active}><SlideIn key="reader" from="right"><SessionReader siblings={readableSiblings} /></SlideIn></ViewContent>;
   const stopPicking = () => { setPicking(false); setPicked(new Map()); };
   const chosen = [...picked.values()], readable = chosen.filter(session => host.readable(session.agent));
   const each = async (patch: Parameters<typeof host.label>[1], keys = chosen.map(session => session.key)) => { for (const key of keys) await host.label(key, patch); };
@@ -148,7 +174,7 @@ export function SessionsPage() {
     setNaming(null); setGroupName("");
   };
 
-  return <ViewContent active><SlideIn key="list" from="left" skip={!wasReading.current}><div className="flex flex-col gap-4" data-sessions-page data-ready={Boolean(data.list) || host.snapshotOnly || data.error}>
+  return <ViewContent active={active}><SlideIn key="list" from="left" skip={!wasReading.current}><div className="flex flex-col gap-4" data-sessions-page data-ready={Boolean(data.list) || host.snapshotOnly || data.error}>
     <PageHeader title="会话" actions={
       <div className="flex flex-wrap items-center justify-end gap-3">
         <Segmented value={range} onChange={value => { setRange(value); reset(); }} items={ranges} aria-label="会话时间范围" />

@@ -236,7 +236,17 @@ function installTauriReader(api: TauriApi) {
     performanceState: () => invoke<Awaited<ReturnType<UsageBridge["performanceState"]>>>("usage_performance_state"),
     statisticsDiagnostics: () => invoke<Awaited<ReturnType<UsageBridge["statisticsDiagnostics"]>>>("usage_statistics_diagnostics"),
     setRefreshInterval: (value: number) => invoke<T.UsageState>("usage_set_refresh_interval", { value }),
-    sessions: (selection?: Parameters<UsageBridge["sessions"]>[0]) => invoke<T.SessionList>("usage_sessions", { selection }),
+    sessions: (selection?: Parameters<UsageBridge["sessions"]>[0]) =>
+      invoke<ArrayBuffer | ArrayBufferView | T.SessionList>("usage_sessions", { selection }).then(value => {
+        if (value instanceof ArrayBuffer) {
+          return { schemaVersion: "SessionListBytesV1", sessionBytes: value } as unknown as T.SessionList;
+        }
+        if (ArrayBuffer.isView(value)) {
+          const slice = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+          return { schemaVersion: "SessionListBytesV1", sessionBytes: slice } as unknown as T.SessionList;
+        }
+        return value;
+      }),
     sessionSummary: (selection: T.SessionSelection) => invoke<T.SessionSummary>("usage_session_summary", { selection }),
     dataInfo: () => invoke<{ version: string; path: string; bytes: number }>("usage_data_info"),
     openData: () => invoke<void>("usage_open_data"),
@@ -447,8 +457,28 @@ function installTauriReader(api: TauriApi) {
     gitDiff: (projectId, filePath, options) => invoke("project_git_diff", { projectId, filePath, options: options ?? null }),
     gitFetch: projectId => invoke("project_git_fetch", { projectId }),
     worktreeCreate: (projectId, request) => invoke("project_worktree_create", { projectId, request }),
+    worktreeCreateWithTask: (projectId, request, contract) => invoke("project_worktree_create_with_task", {
+      projectId,
+      request,
+      contract: contract ?? null,
+    }),
     worktreeRemove: (projectId, worktreeId, force) => invoke("project_worktree_remove", { projectId, worktreeId, force: force ?? false }),
     githubState: (projectId, options) => invoke("project_github_state", { projectId, options: options ?? null }),
+    prDetail: (projectId, prNumber, force) => invoke("project_pr_detail", {
+      projectId,
+      prNumber,
+      force: force ?? false,
+    }),
+    collaborationState: projectId => invoke("project_collaboration_state", { projectId }),
+    timeline: (projectId, options) => invoke("project_timeline", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      branch: options?.branch ?? null,
+      prNumber: options?.prNumber ?? null,
+    }),
+    boardSnapshot: scopeProjectId => invoke("project_board_snapshot", {
+      scopeProjectId: scopeProjectId ?? null,
+    }),
     githubCreatePr: (projectId, request) => invoke("project_github_create_pr", { projectId, request }),
     storageInspect: options => invoke("project_storage_inspect", {
       projectId: options?.projectId ?? null,
@@ -482,6 +512,11 @@ function installTauriReader(api: TauriApi) {
       worktreeId: worktreeId ?? null,
       policy,
     }),
+    governanceSetTrust: (projectId, trusted, worktreeId) => invoke("governance_set_trust", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      trusted,
+    }),
     governanceInitReview: (projectId, options) => invoke("governance_init_review", {
       projectId,
       worktreeId: options?.worktreeId ?? null,
@@ -497,6 +532,39 @@ function installTauriReader(api: TauriApi) {
       projectId,
       worktreeId: worktreeId ?? null,
       budget,
+    }),
+    governanceApproveViolation: (projectId, path, reason, options) => invoke("governance_approve_violation", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      path,
+      reason,
+      note: options?.note ?? null,
+    }),
+    governanceRevokeApproval: (projectId, approvalId, worktreeId) => invoke("governance_revoke_approval", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      approvalId,
+    }),
+    governanceRevertFile: (projectId, path, worktreeId) => invoke("governance_revert_file", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      path,
+    }),
+    governanceRunCheck: (projectId, checkId, worktreeId) => invoke("governance_run_check", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      checkId,
+    }),
+    governanceSetToolIgnored: (projectId, toolId, ignored, worktreeId) => invoke("governance_set_tool_ignored", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      toolId,
+      ignored,
+    }),
+    governanceTraceFiles: (projectId, paths, worktreeId) => invoke("governance_trace_files", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      paths,
     }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),

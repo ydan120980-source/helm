@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, session, shell, dialog, powerMonitor, clipboard, nativeTheme, safeStorage, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, session, shell, dialog, powerMonitor, clipboard, nativeTheme, safeStorage, nativeImage } = require('electron');
 const { RefreshScheduler } = require('./refresh-scheduler');
 const { QuotaService } = require('./service');
 const { projectConnections } = require('./connection-state');
@@ -40,6 +40,7 @@ function runtimeDiscoveryEnvironment() {
   if (fixture) return { platform: process.platform, home: fixture, appData: path.join(fixture, 'AppData/Roaming'), localAppData: path.join(fixture, 'AppData/Local'), path: '' };
   return { platform: process.platform, home: app.getPath('home'), appData: app.getPath('appData'), localAppData: process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData/Local'), programFiles: process.env.ProgramFiles, programFilesX86: process.env['ProgramFiles(x86)'], path: [process.env.Path || process.env.PATH || '', ...(installers?.searchDirectories() || [])].join(';') };
 }
+protocol.registerSchemesAsPrivileged([{ scheme: 'helm', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const dataDir = path.resolve(argument('--quota-data-dir') || path.join(app.getPath('appData'), 'AgentUsage-M1-Quota'));
 app.setName('Helm'); app.setPath('userData', dataDir); app.setAppUserModelId('local.agentusage.quota');
 app.commandLine.appendSwitch('disable-background-networking'); app.commandLine.appendSwitch('disable-component-update');
@@ -85,7 +86,48 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (desktopShell) desktopShell.showWindow(null); else { window?.show(); window?.focus(); } });
   app.whenReady().then(async () => {
-    session.defaultSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') && !details.url.startsWith('devtools:') }));
+    const repoRoot = path.resolve(__dirname, '../..');
+    const allowedRoots = [
+      path.join(repoRoot, 'design', 'desktop-reference') + path.sep,
+      path.join(repoRoot, 'src', 'm1') + path.sep,
+      path.join(repoRoot, 'src', 'quota') + path.sep,
+    ];
+    const MIME = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.ico': 'image/x-icon',
+      '.woff2': 'font/woff2',
+      '.json': 'application/json; charset=utf-8',
+    };
+    protocol.handle('helm', req => {
+      let parsed;
+      try { parsed = new URL(req.url); } catch { return new Response('Bad Request', { status: 400 }); }
+      if (parsed.hostname !== 'app') return new Response('Forbidden', { status: 403 });
+      let rel;
+      try { rel = decodeURIComponent(parsed.pathname).replace(/^\/+/, ''); }
+      catch { return new Response('Bad Request', { status: 400 }); }
+      const full = path.resolve(repoRoot, rel);
+      const allowed = allowedRoots.some(prefix => full.startsWith(prefix));
+      if (!allowed || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const ext = path.extname(full).toLowerCase();
+      return new Response(fs.readFileSync(full), {
+        status: 200,
+        headers: { 'Content-Type': MIME[ext] || 'application/octet-stream' },
+      });
+    });
+    session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      const u = details.url;
+      // Block UNC SMB paths (`file://attacker/share`) to prevent Windows NTLM hash leakage; allow local helm://app/, drive/POSIX file URLs & devtools only.
+      const allowedFile = /^file:\/\/\/([A-Za-z]:\/|[^/])/.test(u);
+      const allowedHelm = u.startsWith('helm://app/');
+      callback({ cancel: !allowedHelm && !allowedFile && !u.startsWith('devtools:') });
+    });
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     // The window opens in the system appearance; the page then applies the remembered choice.
     const dark = nativeTheme.shouldUseDarkColors;
@@ -466,7 +508,7 @@ else {
     handle('quota:setAutoRefresh', value => service.setAutoRefresh(value));
     handle('quota:remove', async id => { const account = service.account(connectionId(id)); const result = await dialog.showMessageBox(window, { type: 'question', buttons: ['取消', '退出此账号并移除'], defaultId: 0, cancelId: 0, message: '移除 ' + account.alias + '？', detail: '仅退出本应用的独立连接并移除额度缓存。其他客户端是否保持登录需在验收时确认。' }); if (result.response === 1) await service.remove(id); return service.state(); });
     handle('quota:chooseExecutable', async () => { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); const result = await dialog.showOpenDialog(window, { title: '选择官方 Codex CLI 的 codex.exe', properties: ['openFile'], filters: [{ name: 'Codex', extensions: ['exe'] }] }); if (!result.canceled && path.basename(result.filePaths[0]).toLowerCase() === 'codex.exe') { if (service.runtimeBusy()) throw new Error('RUNTIME_BUSY'); service.executable = result.filePaths[0]; require('../m1/fs-atomic').writeJsonAtomic(path.join(dataDir, 'runtime.json'), { executable: service.executable }); } return service.state(); });
-    await window.loadFile(path.join(__dirname, '../../design/desktop-reference/index.html'));
+    await window.loadURL('helm://app/design/desktop-reference/index.html');
     // Started by Windows at login: stays in the tray, with the window a click away.
     if (!quitting && !window.isDestroyed() && !(process.argv.includes('--hidden') && desktopShell.tray)) {
       if (!appIcon.isEmpty()) window.setIcon(appIcon);

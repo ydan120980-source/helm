@@ -3473,11 +3473,13 @@ name = "project-workspace"
 version = "0.1.8"
 dependencies = [
  "chrono",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

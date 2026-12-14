@@ -33,6 +33,7 @@ fn resolve_sources(
     agent: &str,
     id: &str,
     roots: &[String],
+    expected_stamp: Option<&str>,
     control: &TranscriptControl<'_>,
 ) -> Result<Sources, ReaderError> {
     let format = Format::parse(agent)?;
@@ -42,7 +43,7 @@ fn resolve_sources(
     if format.database() && format != Format::Kilo {
         return crate::transcript_database::resolve(format, id, roots, control);
     }
-    match Sources::resolve_file(format, id, roots, control) {
+    match Sources::resolve_file_with_stamp(format, id, roots, expected_stamp, control) {
         Err(ReaderError::NotFound) if format == Format::Kilo => {
             crate::transcript_database::resolve(format, id, roots, control)
         }
@@ -51,7 +52,11 @@ fn resolve_sources(
 }
 
 fn units(text: &str) -> usize {
-    text.encode_utf16().count()
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
 }
 
 fn utf16_slice(text: &str, start: usize, end: usize) -> &str {
@@ -96,15 +101,28 @@ struct IndexedText {
     extra: Vec<Piece>,
     length: usize,
     clipped: bool,
+    preview: Option<String>,
+    preview_units: usize,
 }
 
 impl IndexedText {
-    fn single(pointer: Pointer, length: usize, clipped: bool) -> Self {
+    fn single_with_preview(
+        pointer: Pointer,
+        length: usize,
+        clipped: bool,
+        preview: Option<(String, usize)>,
+    ) -> Self {
+        let (preview, preview_units) = match preview {
+            Some((s, u)) => (Some(s), u),
+            None => (None, 0),
+        };
         Self {
             first: Some(Piece { pointer, length }),
             extra: Vec::new(),
             length,
             clipped,
+            preview,
+            preview_units,
         }
     }
 
@@ -213,9 +231,18 @@ struct Builder {
     seen_rows: HashSet<String>,
     side: Option<String>,
     truncated: bool,
+    capture_preview: bool,
+    preview_budget: usize,
 }
 
 impl Builder {
+    fn with_preview(capture_preview: bool) -> Self {
+        Self {
+            capture_preview,
+            ..Self::default()
+        }
+    }
+
     fn full(&self) -> bool {
         self.items.len() >= MAX_ITEMS
     }
@@ -273,19 +300,89 @@ impl Builder {
                     && body.length + length <= MAX_ITEM
                     && (same_fold || same_speaker)
                 {
+                    let prev_len = body.length;
                     body.join(pointer, length);
                     if same_speaker && !same_fold {
                         body.clipped = clipped;
+                    }
+                    if self.capture_preview {
+                        let inline_cap = if self.preview_budget > MAX_PAYLOAD {
+                            TIGHT
+                        } else if matches!(previous.kind, "user" | "assistant") {
+                            SPOKEN
+                        } else {
+                            INLINE
+                        };
+                        let keep_cap = if self.preview_budget > MAX_PAYLOAD {
+                            TIGHT
+                        } else {
+                            PREVIEW
+                        };
+                        let target_cap = if body.length <= inline_cap {
+                            body.length
+                        } else {
+                            keep_cap
+                        };
+                        if let Some(ref mut buf) = body.preview {
+                            if body.preview_units == prev_len && target_cap > body.preview_units {
+                                let sep_take = (target_cap - body.preview_units).min(2);
+                                buf.push_str(prefix("\n\n", sep_take));
+                                body.preview_units += sep_take;
+                                self.preview_budget += sep_take;
+                                let remain = target_cap.saturating_sub(body.preview_units);
+                                if remain > 0 {
+                                    let add = prefix(&text.value, remain.min(length));
+                                    let add_units = units(add);
+                                    buf.push_str(add);
+                                    body.preview_units += add_units;
+                                    self.preview_budget += add_units;
+                                }
+                            } else if body.preview_units > target_cap && body.length > inline_cap {
+                                let trimmed = prefix(buf, target_cap).to_owned();
+                                let trimmed_units = units(&trimmed);
+                                self.preview_budget = self
+                                    .preview_budget
+                                    .saturating_sub(body.preview_units - trimmed_units);
+                                *buf = trimmed;
+                                body.preview_units = trimmed_units;
+                            } else if body.preview_units < target_cap {
+                                body.preview = None;
+                                body.preview_units = 0;
+                            }
+                        }
                     }
                     return;
                 }
             }
         }
+        let captured = if self.capture_preview {
+            let inline_cap = if self.preview_budget > MAX_PAYLOAD {
+                TIGHT
+            } else if matches!(text.kind, "user" | "assistant") {
+                SPOKEN
+            } else {
+                INLINE
+            };
+            let keep_cap = if self.preview_budget > MAX_PAYLOAD {
+                TIGHT
+            } else {
+                PREVIEW
+            };
+            let wanted = if length <= inline_cap { length } else { keep_cap };
+            let slice = prefix(&text.value, wanted);
+            let slice_units = units(slice);
+            self.preview_budget += slice_units + 96;
+            Some((slice.to_owned(), slice_units))
+        } else {
+            None
+        };
         self.push(
             text.kind,
             row,
             text.marks,
-            Body::Text(IndexedText::single(pointer, length, clipped)),
+            Body::Text(IndexedText::single_with_preview(
+                pointer, length, clipped, captured,
+            )),
         );
     }
 
@@ -454,8 +551,26 @@ impl Builder {
                         let size = text.as_deref().map_or(0, units);
                         let clipped = size > MAX_ITEM
                             || tool.output.as_ref().is_some_and(|output| output.clipped);
-                        tool.output =
-                            Some(IndexedText::single(pointer, size.min(MAX_ITEM), clipped));
+                        let captured = if self.capture_preview {
+                            let keep_cap = if self.preview_budget > MAX_PAYLOAD {
+                                TIGHT
+                            } else {
+                                PREVIEW
+                            };
+                            let raw = text.as_deref().unwrap_or_default();
+                            let slice = prefix(raw, keep_cap.min(size.min(MAX_ITEM)));
+                            let slice_units = units(slice);
+                            self.preview_budget += slice_units + 96;
+                            Some((slice.to_owned(), slice_units))
+                        } else {
+                            None
+                        };
+                        tool.output = Some(IndexedText::single_with_preview(
+                            pointer,
+                            size.min(MAX_ITEM),
+                            clipped,
+                            captured,
+                        ));
                         tool.failed = failed;
                     }
                 }
@@ -479,20 +594,51 @@ impl Session {
         expected: Option<&str>,
         control: &TranscriptControl<'_>,
     ) -> Result<Self, ReaderError> {
+        Self::read_with_options(agent, id, roots, expected, false, control)
+    }
+
+    fn read_for_preview(
+        agent: &str,
+        id: &str,
+        roots: &[String],
+        control: &TranscriptControl<'_>,
+    ) -> Result<Self, ReaderError> {
+        Self::read_with_options(agent, id, roots, None, true, control)
+    }
+
+    fn read_with_options(
+        agent: &str,
+        id: &str,
+        roots: &[String],
+        expected: Option<&str>,
+        capture_preview: bool,
+        control: &TranscriptControl<'_>,
+    ) -> Result<Self, ReaderError> {
         if expected.is_some_and(|stamp| units(stamp) > 200) {
             return Err(ReaderError::InvalidPart);
         }
-        let sources = resolve_sources(agent, id, roots, control)?;
+        let sources = resolve_sources(agent, id, roots, expected, control)?;
         if expected.is_some_and(|stamp| sources.stamp() != stamp) {
             return Err(ReaderError::Changed);
         }
-        Self::index(sources, true, None, control)?.ok_or(ReaderError::Unreadable)
+        Self::index_with_preview(sources, true, None, capture_preview, control)?
+            .ok_or(ReaderError::Unreadable)
     }
 
     fn index(
+        sources: Sources,
+        codex_event_fallback: bool,
+        prefilter: Option<&[String]>,
+        control: &TranscriptControl<'_>,
+    ) -> Result<Option<Self>, ReaderError> {
+        Self::index_with_preview(sources, codex_event_fallback, prefilter, false, control)
+    }
+
+    fn index_with_preview(
         mut sources: Sources,
         codex_event_fallback: bool,
         prefilter: Option<&[String]>,
+        capture_preview: bool,
         control: &TranscriptControl<'_>,
     ) -> Result<Option<Self>, ReaderError> {
         let mut matched = prefilter.is_none();
@@ -533,7 +679,7 @@ impl Session {
                     )?);
                 }
                 if let Some(rows) = &source.rows {
-                    let mut builder = Builder::default();
+                    let mut builder = Builder::with_preview(capture_preview);
                     for (offset, row) in rows.iter().enumerate() {
                         control.check()?;
                         if builder.full() {
@@ -563,7 +709,7 @@ impl Session {
                         prefilter,
                         control,
                     )?;
-                    let mut builder = Builder::default();
+                    let mut builder = Builder::with_preview(capture_preview);
                     let mut cached: Option<(LineSpan, Value)> = None;
                     for offset in 0..plan.rows.len() {
                         control.check()?;
@@ -595,7 +741,7 @@ impl Session {
                 if codex_event_fallback && matches!(sources.format, Format::Codex) {
                     sources::prepare_codex(source, &mut reader, control)?;
                 }
-                let mut builder = Builder::default();
+                let mut builder = Builder::with_preview(capture_preview);
                 let mut contains = false;
                 reader.visit(|span, raw, value| {
                     if control.check().is_err() {
@@ -860,15 +1006,17 @@ fn preview_item(
             } else {
                 INLINE
             };
-            let text = body.range(
-                replay,
-                0,
-                if body.length <= inline {
-                    body.length
-                } else {
-                    keep
-                },
-            )?;
+            let wanted = if body.length <= inline {
+                body.length
+            } else {
+                keep
+            };
+            let text = match &body.preview {
+                Some(cached) if body.preview_units >= wanted => {
+                    utf16_slice(cached, 0, wanted).to_owned()
+                }
+                _ => body.range(replay, 0, wanted)?,
+            };
             let length = units(&text);
             light.insert("text".to_owned(), Value::String(text));
             if length < body.length {
@@ -880,7 +1028,15 @@ fn preview_item(
             let output = tool
                 .output
                 .as_ref()
-                .map(|output| output.range(replay, 0, keep))
+                .map(|output| {
+                    let wanted = keep.min(output.length);
+                    match &output.preview {
+                        Some(cached) if output.preview_units >= wanted => {
+                            Ok(utf16_slice(cached, 0, wanted).to_owned())
+                        }
+                        _ => output.range(replay, 0, keep),
+                    }
+                })
                 .transpose()?;
             let output =
                 output.map(|text| text.split('\n').take(12).collect::<Vec<_>>().join("\n"));
@@ -919,7 +1075,7 @@ pub fn preview(
         transcript_continuation::validate(proof)?;
     }
     let run = || {
-        let session = Session::read(agent, id, roots, None, control)?;
+        let session = Session::read_for_preview(agent, id, roots, control)?;
         let mut replay = Replay::new(&session.sources, control);
         let mut items = Vec::with_capacity(session.items.len());
         let mut size = 0;

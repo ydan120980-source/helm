@@ -440,9 +440,9 @@ function startLoopbackUi(snapshot) {
     await web.keyboard.press('Escape');
     await until(web, () => !document.querySelector('[data-request-log-detail]'));
 
-    // B2b. Unified Stats Summary mounts cleanly for Request Logs even in standalone preview
-    const hasSummaryTabs = await web.locator('#summaryPanel [data-stats-summary-tabs]').count();
-    assert.equal(hasSummaryTabs, 1, 'Unified Stats summary renders inside #summaryPanel on Request Logs');
+    // B2b. In standalone preview (non-integrated), #summaryPanel stays closed and evicts inner DOM (integrated Part A2b verifies open drawer)
+    assert.equal(await web.locator('#summaryPanel').getAttribute('data-open'), 'false', 'Summary panel stays closed in standalone preview');
+    assert.equal(await web.locator('#summaryPanel [data-stats-summary-tabs]').count(), 0, 'Closed summary drawer evicts unused DOM in standalone preview');
 
     // B3. Projects page: unified smooth left rail scroll + Stash pill zero overflow + GitHub Explore scrollable README, images, About sidebar & language select
     await web.locator('[data-view="projects"]').click();
@@ -450,30 +450,32 @@ function startLoopbackUi(snapshot) {
     await web.locator('[data-projects-rail]').waitFor();
     await web.waitForTimeout(150);
 
+    await web.locator('[data-projects-rail-git]').waitFor();
     const railScroll = await web.evaluate(() => {
       const el = document.querySelector('[data-projects-rail]');
       const git = document.querySelector('[data-projects-rail-git]');
       const truncated = [...el.querySelectorAll('.pj-nav-item span.truncate')]
         .filter(s => s.scrollWidth > s.clientWidth + 2)
         .map(s => s.textContent);
-      const gitTopBefore = git ? git.getBoundingClientRect().top : 0;
-      el.scrollTop = 260;
-      const gitTopAfter = git ? git.getBoundingClientRect().top : 0;
-      el.scrollTop = 0;
+      const scrollHost = git && git.scrollHeight > git.clientHeight ? git : el;
+      const beforeTop = scrollHost.scrollTop;
+      scrollHost.scrollTop = 260;
+      const afterTop = scrollHost.scrollTop;
+      scrollHost.scrollTop = 0;
       return {
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
+        scrollHeight: scrollHost.scrollHeight,
+        clientHeight: scrollHost.clientHeight,
         truncated,
-        gitTopBefore,
-        gitTopAfter,
+        beforeTop,
+        afterTop,
       };
     });
     assert.deepEqual(railScroll.truncated, [], 'Left rail nav labels must never truncate: ' + JSON.stringify(railScroll));
-    assert(railScroll.gitTopAfter < railScroll.gitTopBefore - 80, 'Scrolling pj-rail must glide Worktrees/Branches upward into full rail height: ' + JSON.stringify(railScroll));
+    assert(railScroll.afterTop > railScroll.beforeTop + 80, 'Scrolling projects git rail must scroll cleanly through Worktrees/Branches: ' + JSON.stringify(railScroll));
 
     // Verify Stash branch pill stays strictly inside card border (zero horizontal overflow)
     await web.locator('[data-projects-rail]').getByRole('tab', { name: /Git 与工作树/ }).click();
-    await web.locator('[data-project-git-nav]').getByRole('tab', { name: /工作区变更/ }).click();
+    await web.locator('[data-project-git-nav]').getByRole('tab', { name: /工作区改动/ }).click();
     await web.getByRole('tab', { name: /Stash/ }).click();
     await web.locator('[data-stash-card]').waitFor();
     const stashGeom = await web.evaluate(() => {

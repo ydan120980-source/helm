@@ -4,9 +4,9 @@
 
 ## 读取范围
 
-应用只读取你本机已经存在的 AI 编码 Agent 记录，内置来源仅限下面十个来源的白名单路径：
+应用只读取你本机已经存在的 AI 编码 Agent 记录，内置来源覆盖十八个内置白名单来源（以及你主动确认目录的自定义 JSONL/NDJSON 来源）：
 
-Codex、Claude Code、OpenCode、WorkBuddy、MiMo Code、Gemini CLI、Cursor、ZCode、DeepSeek Harness、Antigravity。自定义 JSONL/NDJSON 只读取你通过本机目录选择确认的范围，遵循 [自定义来源合同](m2/CUSTOM-JSONL-SOURCES-20261017.md)。
+Codex、Claude Code、OpenCode、WorkBuddy、MiMo Code、Gemini CLI、Cursor、ZCode、DeepSeek Harness、Antigravity、GitHub Copilot CLI、Cline、Pi、Continue、Kilo Code、Qwen Code、Kimi CLI / Code、Qoder。自定义 JSONL/NDJSON 只读取你通过本机目录选择确认的范围，遵循 [自定义来源合同](m2/CUSTOM-JSONL-SOURCES-20261017.md)。
 
 完整路径与各来源允许的文件类型定义在 `src/m1/policy.js:6`（`roots()`）与 `:23`（`allowedFile()`），逐来源字段口径见 [docs/m2/AGENT-INTEGRATION-CONTRACT-20261005.md](m2/AGENT-INTEGRATION-CONTRACT-20261005.md)。
 
@@ -20,7 +20,7 @@ Codex、Claude Code、OpenCode、WorkBuddy、MiMo Code、Gemini CLI、Cursor、Z
 
 **2026-11-02 起还记住读到哪**：只保存第几轮这一个数字，和名称、置顶存在同一个应用文件里，不保存对话内容；回到第一轮时删除。
 
-**2026-11-02 起可以整理和对比多个会话**：你起的分组名和“已归档”标记也存在这个应用文件里，不进统计，也不改 Agent 的文件；归档只影响会话页的列表。可以同时打开几个对话并排阅读，读取方式和阅读单个对话相同。对比时才读取这些会话的记录，只把轮次、工具调用、失败等数字和改过的文件路径交给窗口，不包含对话文字，离开对比后不保留。
+**整理和对比多个会话**：你起的分组名存在这个应用文件里（历史“已归档”标记已移除并在读取时自动清理），不进统计，也不改 Agent 的文件。可以同时打开几个对话并排阅读，读取方式和阅读单个对话相同。对比时才读取这些会话的记录，只把轮次、工具调用、失败等数字和改过的文件路径交给窗口，不包含对话文字，离开对比后不保留。
 
 **2026-11-02 起可以查“还有哪些会话改过这个文件”**：只在你点按钮时扫描其他会话的记录，方式和跨会话搜索相同，不建索引；结果只有哪个会话、路径和增减行数，不保存。快速切换（Ctrl+K）只搜名称、项目等已有信息，不读对话内容，也不记搜索历史。
 
@@ -44,7 +44,7 @@ Codex、Claude Code、OpenCode、WorkBuddy、MiMo Code、Gemini CLI、Cursor、Z
 
 应用不上传本机统计和会话内容。额度连接需要将你在本地明确提供的凭据发送给该服务的固定额度地址；没有第三方中转。启用本地 stdio 查询后，外部调用 Agent 可能把返回的聚合传给其模型服务商，是否启用由你按该客户端的数据处理规则决定。应用的出网点是：
 
-1. 公开价格快照：固定 URL `https://models.dev/api.json`，在独立子进程中 GET（16 MB 上限、15 s 超时），子进程环境被裁剪为 `ELECTRON_RUN_AS_NODE` / `SYSTEMROOT` / `WINDIR` / `TEMP` / `TMP`，不传递 HOME 或代理变量。
+1. 公开价格快照：固定 URL `https://models.dev/api.json`（16 MB 上限、15 s 超时）。Electron 路线在独立裁剪环境子进程中抓取；Tauri Rust 引擎支持显式 HTTPS 系统代理环境变量（遵循 `NO_PROXY`，拒绝不安全协议与明文凭据外泄）。
 2. Codex 官方 CLI：连接／刷新或用户启用的额度自动刷新可启动受控的只读额度查询；登录是独立的显式操作。
 3. 程序安装管理：仅在你主动检查版本、安装或升级时，由独立子进程读取固定官方公开版本接口、npm 公共仓库及下载文件。HTTPS 重定向继续核验域名；不继承认证、代理凭据、npmrc 或 Agent 配置。CLI 安装与版本探测使用应用自己的隔离 HOME，npm 禁用生命周期脚本；不会登录或调用模型。桌面安装器核验发行者签名后交给 Windows 打开，后续官方安装界面由你操作。打开安装器、官方网页或复制命令不等于安装完成或额度就绪。
 4. 额度适配器：明确连接／刷新及用户启用的自动刷新，只向所选提供商固定 HTTPS 额度接口发送必要凭据，拒绝重定向和错误正文回显，不调用模型。WorkBuddy billing summary 与 Gemini retrieveUserQuota/loadCodeAssist 是固定只读 POST。网站登录仅打开日常 Chrome 标签页，随后由用户手动提供必要凭据；不创建内置浏览器，不读取浏览器配置、现有标签页、Cookie 或本地存储，不开启调试端口。Claude/Gemini/Antigravity 可启动应用自有目录的官方 CLI 登录。明确选择复用客户端登录的连接／刷新路线才读取核对过的固定认证字段或有限环境变量/key 文件；启动恢复、状态查询、采集、自动刷新和配置健康不读取这些外部凭据。详见 [逐项合同](m2/CODEXBAR-LOGIN-PARITY-20261020.md)。
@@ -67,7 +67,7 @@ Claude / Antigravity 既有被动状态栏路线仍独立保留，仅投影 rate
 
 产品安装器只写应用自有代次，不检查个人代理或防火墙，不替换外部 Claude。旧治理标记触发本机维护提示，备份保留。机器专用工具已移至源码中的 `scripts/local/claude-governed/`，由原所有者另行手动维护，不被产品加载或打包；见 `m2/PUBLIC-INSTALLER-BOUNDARY-20261020.md`。
 
-渲染层 CSP 为 `connect-src 'none'`，主进程拒绝所有非 `file:` / `devtools:` 的请求。
+渲染层严格限制外部连接（`connect-src 'none'` 或仅允许受控本地 Tauri IPC），Tauri 桌面壳仅放行 `http://tauri.localhost` / `tauri://localhost` 导航并拦截新窗口，Electron 测试壳仅放行只读白名单 `helm://app/`、受限本地盘符 `file:///`（封禁 UNC 路径防 NTLM 泄露）与 `devtools:`。
 
 会话页的"复制恢复命令"只在你点击时，由主进程把一条 PowerShell 命令写入系统剪贴板，应用不会执行它。
 
@@ -113,4 +113,4 @@ CLI 与 stdio MCP 只读取所选应用数据目录中的 statistics.json、bill
 
 - `docs/m1/DESKTOP-UI-BASELINE.md` 记录了界面参考来源；其中引用的公开主页属于设计参考，未复制进 fixtures 或可分发源码。
 - 界面中的"个人资料"（名称、简介、头像）保存在浏览器 localStorage，仅本机使用，不上传。默认值不含任何个人信息，请在首次使用时自行填写。
-- 应用无自动更新、无遥测、无崩溃上报。
+- 应用无遥测、无行为统计、无崩溃上报。打包版桌面端仅向固定的 `ydan120980-source/helm` GitHub Releases 检查版本更新（支持手动检查与取消，未通过签名/SHA-256 校验的安装包拒绝自动静默安装）。

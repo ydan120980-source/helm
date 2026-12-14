@@ -163,6 +163,70 @@ pub struct ProtectedViolation {
     pub path: String,
     pub reason: ViolationReason,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileApproval {
+    pub id: String,
+    pub worktree_id: String,
+    pub path: String,
+    pub reason: ViolationReason,
+    pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_blob_oid: Option<String>,
+    pub note: String,
+    pub approved_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedViolation {
+    pub path: String,
+    pub reason: ViolationReason,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    pub approval: FileApproval,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleApprovalNotice {
+    pub approval_id: String,
+    pub path: String,
+    pub reason: ViolationReason,
+    pub approved_at: String,
+    pub approved_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_sha256: Option<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRevertResult {
+    pub path: String,
+    pub reverted: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -202,6 +266,27 @@ pub struct TaskContract {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeContractSummary {
+    pub worktree_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub contract: TaskContract,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeOverlapWarning {
+    pub worktree_ids: Vec<String>,
+    pub branches: Vec<String>,
+    pub task_titles: Vec<String>,
+    pub overlapping_patterns: Vec<String>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskContractInput {
@@ -236,6 +321,8 @@ pub struct CheckRunResult {
     pub diagnostics: Vec<GovernanceDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
     pub truncated: bool,
 }
 
@@ -301,6 +388,8 @@ pub struct HookSyncStatus {
     pub config_path: Option<String>,
     pub git_hook_installed: bool,
     pub managed_by_helm: bool,
+    #[serde(default)]
+    pub supports_hash_approval: bool,
     pub preview_yaml: String,
     pub summary: String,
 }
@@ -359,11 +448,19 @@ pub struct ProjectGovernanceState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract: Option<TaskContract>,
     pub live_violations: Vec<ProtectedViolation>,
+    #[serde(default)]
+    pub approved_violations: Vec<ApprovedViolation>,
+    #[serde(default)]
+    pub stale_approvals: Vec<StaleApprovalNotice>,
+    #[serde(default)]
+    pub ignored_tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_run: Option<EvidenceLedgerEntry>,
     pub recent_runs: Vec<EvidenceLedgerEntry>,
     pub latest_matches_head: bool,
     pub running: bool,
+    #[serde(default)]
+    pub trusted: bool,
     pub hooks: HookSyncStatus,
     pub budget_policy: GovernanceBudgetPolicy,
     pub circuit_breaker: CircuitBreakerState,

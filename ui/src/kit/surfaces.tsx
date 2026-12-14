@@ -6,7 +6,7 @@ import { Banner as FluidBanner, bannerMotion } from "@/components/ui/banner";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { fontWeights } from "@/lib/font-weight";
 import { ScrollArea as FluidScrollArea } from "@/components/ui/scroll-area";
-import { spring } from "@ui/design/motion";
+import { instant, spring } from "@ui/design/motion";
 import { isComposing } from "./ime";
 import { subscribeBodyClass } from "./body-class";
 import { useKitMotion } from "./motion-mode";
@@ -21,44 +21,61 @@ interface SheetProps {
   floating?: boolean;
   /** Shown before the title in a tile, and a line under it (a floating detail card). */
   icon?: ReactNode; subtitle?: ReactNode;
+  /** Fallback element to restore keyboard focus to when the opening trigger (e.g. a dropdown menu item) has unmounted. */
+  returnFocusTo?: HTMLElement | null | (() => HTMLElement | null);
 }
 // The widget column (window-shell.js) docks or floats on the right: body.summary-docked / summary-floating.
 const widgetsOpen = () => !document.body.classList.contains("session-reading") && (document.body.classList.contains("summary-docked") || document.body.classList.contains("summary-floating"));
 // Every sheet stays inside the window and scrolls its body (owner 2026-11-01: the price editor's 43 candidates
 // pushed its tabs and save button off-screen); scrollable={false} is the opt-out for a sheet known to be short.
 export function Sheet({ open, onOpenChange, title, description, size = "sm", footer, scrollable = true,
-  placement = "center", dismissDrag = false, floating = false, icon, subtitle, children }: SheetProps) {
+  placement = "center", dismissDrag = false, floating = false, icon, subtitle, returnFocusTo, children }: SheetProps) {
   const lastOpen = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const presentation = useRef({ placement, size });
+  const retained = useRef({ title, description, icon, subtitle, footer, children });
   // A floating detail card on the right moves to the left while the widget column is open, so it never
   // covers the widgets; opening the column with the card shown moves it over (owner 2026-10-29).
   const widgets = useSyncExternalStore(subscribeBodyClass, widgetsOpen);
-  if (open) presentation.current = { placement: placement === "right" && floating && widgets ? "left" : placement, size };
+  if (open) {
+    presentation.current = { placement: placement === "right" && floating && widgets ? "left" : placement, size };
+    retained.current = { title, description, icon, subtitle, footer, children };
+  }
   const shownPlacement = presentation.current.placement, shownSize = presentation.current.size;
+  const shown = open ? { title, description, icon, subtitle, footer, children } : retained.current;
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);
-  const side = shownPlacement !== "center", bounded = scrollable || side, width = Math.min(viewport, floating && side ? (shownSize === "sm" ? 360 : 440) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
+  const side = shownPlacement !== "center", bounded = scrollable || side, width = Math.min(viewport, floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" ? Math.min(680, Math.max(460, viewport - 48)) : 440) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
   useEffect(() => { const resize = () => setViewport(innerWidth); window.addEventListener("resize", resize); return () => window.removeEventListener("resize", resize); }, []);
   useLayoutEffect(() => { const write = (value: number) => { if (panel.current) panel.current.style.translate = value + "px 0"; }; write(shift.get()); return shift.on("change", write); }, [shift, open]);
   useEffect(() => { if (!open || !full) { snap.current?.stop(); shift.set(0); dragging.current = null; } }, [open, full, shift]);
   useEffect(() => () => { snap.current?.stop(); const element = panel.current, id = dragging.current?.id; if (element && id !== undefined && element.hasPointerCapture(id)) element.releasePointerCapture(id); }, []);
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; dragging.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); if (event.type === "pointerup" && (Math.abs(shift.get()) > width / 3 || held.velocity * direction > 500)) { onOpenChange(false); return; } snap.current?.stop(); if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); };
-  if (open && !lastOpen.current) trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (open && !lastOpen.current) {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    trigger.current = activeEl && !activeEl.closest('[role="menu"]') ? activeEl : null;
+  }
   lastOpen.current = open;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent key={shownPlacement + shownSize} ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl" : "flex h-dvh flex-col" : "ff-sheet-scrollable flex flex-col") : undefined} style={side ? floating ? { width, maxWidth: width, height: "calc(100dvh - 60px)", top: "calc(50% + 22px)", left: shownPlacement === "left" ? 16 + width / 2 : "auto", right: shownPlacement === "right" ? 16 - width / 2 : undefined } : { width, maxWidth: width, left: shownPlacement === "left" ? width / 2 : "auto", right: shownPlacement === "right" ? -width / 2 : undefined } : undefined} closeLabel="关闭" {...(description ? {} : { "aria-describedby": undefined })}
+    <DialogContent key={shownPlacement + shownSize} ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl" : "flex h-dvh flex-col" : "ff-sheet-scrollable flex flex-col") : undefined} style={side ? floating ? { width, maxWidth: width, height: "calc(100dvh - 60px)", top: "calc(50% + 22px)", left: shownPlacement === "left" ? 16 + width / 2 : "auto", right: shownPlacement === "right" ? 16 - width / 2 : undefined } : { width, maxWidth: width, left: shownPlacement === "left" ? width / 2 : "auto", right: shownPlacement === "right" ? -width / 2 : undefined } : undefined} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
       onPointerDown={event => { if (!side || !dismissDrag || event.button !== 0 || !(event.target as Element).closest("[data-sheet-drag]")) return; snap.current?.stop(); dragging.current = { id: event.pointerId, start: event.clientX, previous: event.clientX, time: performance.now(), velocity: 0 }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; const now = performance.now(); held.velocity = (event.clientX - held.previous) / Math.max(1, now - held.time) * 1000; held.previous = event.clientX; held.time = now; shift.set(direction * Math.max(0, (event.clientX - held.start) * direction)); }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { if (dragging.current) { dragging.current = null; if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); } }}
       // Escape that confirms or cancels an input-method candidate is not a request to close.
       onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) event.preventDefault(); }}
       // Focus moves to the first control without scrolling: the browser's own scroll-into-view on that
       // focus also scrolls the window behind the fixed sheet when the page is long.
       onOpenAutoFocus={(event: Event) => { const first = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(FOCUSABLE); if (first) { event.preventDefault(); first.focus({ preventScroll: true }); } }}
-      onCloseAutoFocus={event => { if (trigger.current?.isConnected) { event.preventDefault(); trigger.current.focus({ preventScroll: true }); } }}>
-      <DialogHeader data-sheet-drag={side && dismissDrag ? "" : undefined} className={bounded ? "shrink-0" : undefined}>{icon || subtitle ? <div className="flex min-w-0 items-center gap-3 pr-10">
-        {icon ? <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">{icon}</span> : null}
-        <div className="flex min-w-0 flex-col gap-0.5"><DialogTitle title={title} className="truncate">{title}</DialogTitle>{subtitle ? <span className="truncate text-caption text-muted-foreground">{subtitle}</span> : null}</div>
-      </div> : <DialogTitle title={title}>{title}</DialogTitle>}{description ? <DialogDescription>{description}</DialogDescription> : null}</DialogHeader>
-      <div data-sheet-body className={"flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2" : "") + (side ? " flex-1" : "")}>{children}</div>
-      {footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{footer}</DialogFooter> : null}
+      onCloseAutoFocus={event => {
+        const fallback = typeof returnFocusTo === "function" ? returnFocusTo() : returnFocusTo;
+        const target = trigger.current?.isConnected ? trigger.current : fallback;
+        if (target?.isConnected) {
+          event.preventDefault();
+          target.focus({ preventScroll: true });
+        }
+      }}>
+      <DialogHeader data-sheet-drag={side && dismissDrag ? "" : undefined} className={bounded ? "shrink-0" : undefined}>{shown.icon || shown.subtitle ? <div className="flex min-w-0 items-center gap-3 pr-10">
+        {shown.icon ? <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">{shown.icon}</span> : null}
+        <div className="flex min-w-0 flex-col gap-0.5"><DialogTitle title={shown.title} className="truncate">{shown.title}</DialogTitle>{shown.subtitle ? <span className="truncate text-caption text-muted-foreground">{shown.subtitle}</span> : null}</div>
+      </div> : <DialogTitle title={shown.title} className="truncate pr-8">{shown.title}</DialogTitle>}{shown.description ? <DialogDescription>{shown.description}</DialogDescription> : null}</DialogHeader>
+      <div data-sheet-body className={"flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
+      {shown.footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{shown.footer}</DialogFooter> : null}
     </DialogContent>
   </Dialog>;
 }
@@ -70,9 +87,13 @@ const bannerTransitions = {
   appear: { ...bannerMotion.appear, row: spring.moderate, banner: spring.moderate },
   dismiss: { ...bannerMotion.dismiss, row: spring.moderate.exit },
 };
-export function Banner({ tone, title, children, action }: { tone: "info" | "warn" | "error"; title?: string; children: ReactNode; action?: ReactNode }) {
-  return <FluidBanner status={tone === "warn" ? "warning" : tone} motion={bannerTransitions}>
-    <div className="flex items-center gap-3"><div className="flex flex-col gap-2">{title ? <span className="font-semibold text-body">{title}</span> : null}<div className="text-body">{children}</div></div>{action}</div>
+const bannerStaticTransitions = {
+  appear: { ...bannerMotion.appear, row: instant, banner: instant, fromScale: 1 },
+  dismiss: { ...bannerMotion.dismiss, row: instant, shrinkTo: 1 },
+};
+export function Banner({ tone, title, children, action, animate = true }: { tone: "info" | "warn" | "error"; title?: string; children: ReactNode; action?: ReactNode; animate?: boolean }) {
+  return <FluidBanner status={tone === "warn" ? "warning" : tone} motion={animate ? bannerTransitions : bannerStaticTransitions}>
+    <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3"><div className="flex min-w-0 flex-1 flex-col gap-1.5">{title ? <span className="font-semibold text-body">{title}</span> : null}<div className="text-body">{children}</div></div>{action ? <div className="shrink-0">{action}</div> : null}</div>
   </FluidBanner>;
 }
 

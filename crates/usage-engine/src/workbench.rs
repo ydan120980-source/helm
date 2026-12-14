@@ -109,6 +109,49 @@ pub fn summary(row: Option<&Value>) -> Value {
     })
 }
 
+fn summary_acc(row: Option<&BucketAcc>) -> Value {
+    let Some(r) = row else {
+        let mut fields = Map::with_capacity(FIELDS.len());
+        for field in FIELDS {
+            fields.insert(field.into(), Value::Null);
+        }
+        return json!({
+            "records": 0.0, "totalTokens": 0.0, "pricedRecords": 0.0,
+            "pricedTokens": 0.0, "boundedTokens": 0.0, "partialRecords": 0.0,
+            "lower": Value::Null, "upper": Value::Null,
+            "unpricedTokens": 0.0, "unpricedRecords": 0.0,
+            "fields": fields,
+            "knownRecords": {},
+            "pricingReasons": {}
+        });
+    };
+    let has_records = r.priced_records > 0.0;
+    let mut fields = Map::with_capacity(FIELDS.len());
+    for (i, field) in FIELDS.iter().enumerate() {
+        fields.insert((*field).into(), r.tokens[i].map(|v| json!(v)).unwrap_or(Value::Null));
+    }
+    let mut known_records = Map::with_capacity(r.known_order.len());
+    for &idx in &r.known_order {
+        let i = idx as usize;
+        known_records.insert(KNOWN_FIELDS[i].into(), json!(r.known_records[i]));
+    }
+    let mut pricing_reasons = Map::with_capacity(r.pricing_reasons.len());
+    for (k, &v) in &r.pricing_reasons {
+        pricing_reasons.insert(k.clone(), json!(v));
+    }
+    json!({
+        "records": r.records, "totalTokens": r.total_tokens, "pricedRecords": r.priced_records,
+        "pricedTokens": r.priced_tokens, "boundedTokens": r.bounded_tokens, "partialRecords": r.partial_records,
+        "lower": if has_records { json!(r.estimated_cost_usd) } else { Value::Null },
+        "upper": if has_records { json!(r.estimated_cost_upper_usd) } else { Value::Null },
+        "unpricedTokens": r.total_tokens - r.priced_tokens,
+        "unpricedRecords": r.records - r.priced_records,
+        "fields": fields,
+        "knownRecords": known_records,
+        "pricingReasons": pricing_reasons
+    })
+}
+
 pub fn budget(total: &Value, limit: Option<f64>) -> Value {
     let limit = match limit {
         Some(limit) => limit,
@@ -138,14 +181,16 @@ pub fn budget(total: &Value, limit: Option<f64>) -> Value {
     })
 }
 
-use crate::aggregate::add;
+use crate::aggregate::{add, BucketAcc, KNOWN_FIELDS};
 use crate::js_json::stringify;
+use crate::ledger_db::LedgerDb;
 use crate::normalize::digest;
 use crate::pathx as path;
-use crate::sessions::{directory, project_name};
+use crate::sessions::{directory, directory_str, project_name};
 use crate::usage_math::local_day;
 use crate::usage_projection::Calendar;
 use crate::valuation::{to_full_estimate, Pricing};
+use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -522,6 +567,502 @@ pub fn build(ctx: BuildContext<'_>, value: &Value, snapshot: &Value, calendar: O
     }
     selected_row["total"] = total.clone();
     if let Some(selected_issue) = budget_issue(&salt, config, &selected_row, false) {
+        issues.push(selected_issue);
+    }
+    Ok(json!({
+        "schemaVersion": "WorkbenchV1", "sequence": snapshot["sequence"], "timezone": snapshot["timezone"], "today": snapshot["today"],
+        "selection": selection, "range": span, "projectOptions": project_options, "projects": project_rows, "total": total,
+        "sources": source_rows, "budget": budget_view, "budgetOverview": budget_overview,
+        "issues": issues.iter().take(500).cloned().collect::<Vec<_>>(), "omittedIssues": issues.len().saturating_sub(500),
+        "priceBasis": snapshot["priceCatalog"], "historyStarts": snapshot.get("coverageStart").cloned().unwrap_or(Value::Null),
+        "scope": "observed-api-equivalent", "factRevision": snapshot["sequence"]
+    }))
+}
+
+struct CompactPeriod {
+    span: Value,
+    totals: IndexMap<String, BucketAcc>,
+}
+
+pub struct CompactBuildContext<'a> {
+    pub settings: &'a Value,
+    pub catalog: Value,
+    pub estimator: Pricing,
+    pub db: &'a LedgerDb,
+    pub session_cwds: &'a HashMap<String, (String, Option<String>)>,
+    pub salt: &'a str,
+    pub custom_sources: Option<&'a Value>,
+    pub disabled_sources: &'a [Value],
+}
+
+/// Zero-JSON-deserialization streaming workbench projection directly over `LedgerDb::stream_active_compact`.
+pub fn build_compact(
+    ctx: CompactBuildContext<'_>,
+    value: &Value,
+    snapshot: &Value,
+    calendar: Option<&Calendar>,
+) -> Result<Value, String> {
+    let selection = request(value)?;
+    let config = ctx.settings;
+    let catalog = ctx.catalog;
+    let mut estimator = ctx.estimator;
+    let today = snapshot["today"].as_str().unwrap_or("");
+    let timezone = snapshot["timezone"].as_str().unwrap_or("");
+    let span = range(today, selection["period"].as_str().unwrap_or("monthly"));
+    let selection_project = selection["project"].as_str().unwrap_or("all");
+    let salt = ctx.salt;
+    let session_cwds = ctx.session_cwds;
+
+    let mut cal = calendar
+        .cloned()
+        .unwrap_or_else(|| Calendar::new(timezone));
+
+    let mut options: Map<String, Value> = Map::new();
+    let mut projects: IndexMap<String, BucketAcc> = IndexMap::new();
+    let mut sources: IndexMap<String, BucketAcc> = IndexMap::new();
+    let mut project_sources: HashMap<String, IndexMap<String, BucketAcc>> = HashMap::new();
+    let mut totals: IndexMap<String, BucketAcc> = IndexMap::new();
+    let mut sessions: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut source_sessions: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut pricing_issues: IndexMap<(String, String, String, String, Option<String>), (i64, i64)> =
+        IndexMap::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
+    let mut session_projects: HashMap<String, (String, String)> = HashMap::new();
+    let mut periods: Vec<(String, CompactPeriod)> = Vec::new();
+    if let Some(budgets) = config.get("budgets").and_then(|v| v.as_object()) {
+        for key in budgets.keys() {
+            let period = key.split(':').nth(1).unwrap_or("");
+            if !periods.iter().any(|(p, _)| p == period) {
+                periods.push((
+                    period.to_string(),
+                    CompactPeriod {
+                        span: range(today, period),
+                        totals: IndexMap::new(),
+                    },
+                ));
+            }
+        }
+    }
+
+    let in_span = |date: &str, span: &Value| -> bool {
+        let to = span["to"].as_str().unwrap_or("");
+        let from = span.get("from").and_then(|v| v.as_str());
+        date <= to && from.map(|f| date >= f).unwrap_or(true)
+    };
+    let empty_acc = || BucketAcc::new(Value::Null, Value::Null, Value::Null, Value::Null);
+    let unknown_id = "unknown".to_string();
+    let unknown_name = "未知项目".to_string();
+
+    ctx.db.stream_active_compact(|record| {
+        let (project_id, project_display) = {
+            let sk = record.session_key.as_deref().unwrap_or("");
+            match session_cwds.get(sk) {
+                Some((saved_agent, saved_cwd)) if saved_agent == &record.agent => {
+                    if let Some(cached) = session_projects.get(sk) {
+                        cached.clone()
+                    } else {
+                        let resolved = match saved_cwd.as_deref().and_then(directory_str) {
+                            None => (unknown_id.clone(), unknown_name.clone()),
+                            Some(cwd) => {
+                                let normalized_path = if DRIVE_PREFIX_RE.is_match(&cwd) {
+                                    path::normalize(&cwd)
+                                } else {
+                                    path::normalize_posix(&cwd)
+                                };
+                                let normalized = normalized_path
+                                    .replace('\\', "/")
+                                    .trim_end_matches('/')
+                                    .to_lowercase();
+                                project_cache
+                                    .entry(normalized.clone())
+                                    .or_insert_with(|| {
+                                        (
+                                            digest(salt, &format!("project:{normalized}")),
+                                            project_name(Some(&cwd))
+                                                .unwrap_or_else(|| unknown_name.clone()),
+                                        )
+                                    })
+                                    .clone()
+                            }
+                        };
+                        session_projects.insert(sk.to_string(), resolved.clone());
+                        resolved
+                    }
+                }
+                _ => (unknown_id.clone(), unknown_name.clone()),
+            }
+        };
+
+        if !options.contains_key(&project_id) {
+            options.insert(
+                project_id.clone(),
+                json!({"id": project_id, "name": project_display}),
+            );
+        }
+
+        let ts_ms = if record.ts_ms == 0 && !record.timestamp.is_empty() {
+            parse_iso(&record.timestamp).unwrap_or(0)
+        } else {
+            record.ts_ms
+        };
+        let date = cal.at_ms(ts_ms).0;
+        let selected = in_span(&date, &span);
+        let any_period = periods.iter().any(|(_, p)| in_span(&date, &p.span));
+        if !selected && !any_period {
+            return;
+        }
+
+        let full = estimator.estimate_compact(&record);
+        if any_period {
+            for (_, p) in &mut periods {
+                if in_span(&date, &p.span) {
+                    p.totals
+                        .entry("all".to_string())
+                        .or_insert_with(empty_acc)
+                        .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+                    p.totals
+                        .entry(project_id.clone())
+                        .or_insert_with(empty_acc)
+                        .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+                }
+            }
+        }
+        if !selected {
+            return;
+        }
+        projects
+            .entry(project_id.clone())
+            .or_insert_with(empty_acc)
+            .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+        project_sources
+            .entry(project_id.clone())
+            .or_default()
+            .entry(record.agent.clone())
+            .or_insert_with(empty_acc)
+            .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+        if let Some(sk) = record.session_key.as_deref().filter(|s| !s.is_empty()) {
+            sessions
+                .entry(project_id.clone())
+                .or_default()
+                .insert(sk.to_string());
+        }
+        if selection_project != "all" && selection_project != project_id {
+            return;
+        }
+        totals
+            .entry("all".to_string())
+            .or_insert_with(empty_acc)
+            .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+        sources
+            .entry(record.agent.clone())
+            .or_insert_with(empty_acc)
+            .add_compact(&record, &full.eval, &full.parts, full.savings, full.lower_bound);
+        if let Some(sk) = record.session_key.as_deref().filter(|s| !s.is_empty()) {
+            source_sessions
+                .entry(record.agent.clone())
+                .or_default()
+                .insert(sk.to_string());
+        }
+        if full.eval.lower.is_none() {
+            let key = (
+                record.agent,
+                record.provider,
+                record.model,
+                full.eval.reason,
+                full.eval.cause,
+            );
+            let entry = pricing_issues.entry(key).or_insert((0, 0));
+            entry.0 += 1;
+            if record.total_tokens.is_finite() && record.total_tokens.fract() == 0.0 {
+                entry.1 += record.total_tokens as i64;
+            }
+        }
+    })?;
+
+    if selection_project != "all" && !options.contains_key(selection_project) {
+        return Err("WORKBENCH_SCOPE_INVALID".to_string());
+    }
+    let mut project_options: Vec<Value> = options.values().cloned().collect();
+    project_options.sort_by(|a, b| {
+        crate::collate::compare(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""))
+            .then_with(|| crate::collate::compare(a["id"].as_str().unwrap_or(""), b["id"].as_str().unwrap_or("")))
+    });
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for p in &project_options {
+        *names.entry(p["name"].as_str().unwrap_or("").to_string()).or_default() += 1;
+    }
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for p in project_options.iter_mut() {
+        let name = p["name"].as_str().unwrap_or("").to_string();
+        let n = occurrences.entry(name.clone()).or_default();
+        *n += 1;
+        let label = if names[&name] > 1 { format!("{name}（项目 {n}）") } else { name.clone() };
+        p["label"] = json!(label);
+    }
+    for p in &project_options {
+        options.insert(p["id"].as_str().unwrap_or("").to_string(), p.clone());
+    }
+    let mut budget_keys: Vec<String> = config
+        .get("budgets")
+        .and_then(|v| v.as_object())
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    budget_keys.sort_by(|a, b| crate::collate::compare(a, b));
+    let mut budgets: Vec<Value> = Vec::new();
+    for key in budget_keys {
+        let mut parts = key.split(':');
+        let scope = parts.next().unwrap_or("");
+        let period = parts.next().unwrap_or("");
+        let limit = config["budgets"][&key].as_f64();
+        let p = options.get(scope);
+        let total_row = periods
+            .iter()
+            .find(|(name, _)| name == period)
+            .and_then(|(_, p)| p.totals.get(scope));
+        let total = summary_acc(total_row);
+        let period_span = periods
+            .iter()
+            .find(|(name, _)| name == period)
+            .map(|(_, p)| p.span.clone())
+            .unwrap_or(json!({}));
+        let mut row = json!({
+            "scope": scope, "period": period,
+            "projectName": if scope == "all" { json!("全部项目") } else { p.map(|p| p["name"].clone()).unwrap_or(Value::Null) },
+            "projectLabel": if scope == "all" { json!("全部项目") } else { p.map(|p| p["label"].clone()).unwrap_or(Value::Null) },
+            "range": period_span
+        });
+        for (field, value) in budget(&total, limit).as_object().unwrap() {
+            row[field] = value.clone();
+        }
+        row["total"] = total;
+        if scope != "all" && p.is_none() {
+            row["state"] = json!("scope-missing");
+            row["remainingUsd"] = Value::Null;
+            row["remainingUpperUsd"] = Value::Null;
+        }
+        budgets.push(row);
+    }
+    let budget_issues: Vec<Value> = budgets
+        .iter()
+        .filter_map(|row| budget_issue(salt, config, row, true))
+        .collect();
+    let budget_overview = json!({
+        "budgets": budgets,
+        "issues": budget_issues.iter().take(500).cloned().collect::<Vec<_>>(),
+        "omittedIssues": budget_issues.len().saturating_sub(500)
+    });
+    let mut project_rows: Vec<Value> = projects
+        .iter()
+        .filter(|(id, _)| selection_project == "all" || id.as_str() == selection_project)
+        .map(|(id, row)| {
+            let mut out = json!({"id": id, "name": options[id]["name"]});
+            for (field, value) in summary_acc(Some(row)).as_object().unwrap() {
+                out[field] = value.clone();
+            }
+            out["sessions"] = json!(sessions.get(id).map(|s| s.len()).unwrap_or(0));
+            let agents: Vec<Value> = project_sources
+                .get(id)
+                .map(|m| {
+                    m.iter()
+                        .map(|(agent, r)| {
+                            let mut a = json!({"agent": agent});
+                            for (field, value) in summary_acc(Some(r)).as_object().unwrap() {
+                                a[field] = value.clone();
+                            }
+                            a
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out["agents"] = Value::Array(agents);
+            out
+        })
+        .collect();
+    project_rows.sort_by(|a, b| {
+        let al = a["lower"].as_f64().unwrap_or(-1.0);
+        let bl = b["lower"].as_f64().unwrap_or(-1.0);
+        bl.total_cmp(&al)
+            .then_with(|| {
+                b["totalTokens"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .total_cmp(&a["totalTokens"].as_f64().unwrap_or(0.0))
+            })
+            .then_with(|| {
+                crate::collate::compare(a["id"].as_str().unwrap_or(""), b["id"].as_str().unwrap_or(""))
+            })
+    });
+    let total = summary_acc(totals.get("all"));
+    let limit_key = format!("{}:{}", selection_project, selection["period"].as_str().unwrap_or(""));
+    let limit = config
+        .get("budgets")
+        .and_then(|b| b.get(&limit_key))
+        .filter(|v| !v.is_null())
+        .and_then(|v| v.as_f64());
+    let budget_view = budget(&total, limit);
+    let mut issues: Vec<Value> = Vec::new();
+    let mut issue = |code: &str, agent: Value, evidence: &Value, target: &str, extra: &str| {
+        issues.push(maintenance_issue(salt, config, &selection, code, agent, evidence, target, extra));
+    };
+    let statuses: HashMap<String, Value> = snapshot["sources"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|s| Some((s.get("agent")?.as_str()?.to_string(), s.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let disabled = ctx.disabled_sources;
+    let mut source_rows: Vec<Value> = Vec::new();
+    for (agent, meta) in catalog.as_object().unwrap() {
+        let source = ctx.custom_sources.and_then(|s| s.get(agent));
+        let status = statuses.get(agent).cloned().unwrap_or(json!({}));
+        let row = summary_acc(sources.get(agent));
+        let records_count = row["records"].as_f64().unwrap_or(0.0);
+        let mut known = Map::new();
+        for field in FIELDS {
+            let known_records = row["knownRecords"]
+                .get(field)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            known.insert(
+                field.into(),
+                json!({"records": known_records, "coverage": if records_count > 0.0 { json!(known_records / records_count) } else { Value::Null }}),
+            );
+        }
+        let template = source
+            .and_then(|s| s.get("definition"))
+            .and_then(|d| d.get("template"))
+            .and_then(|v| v.as_str());
+        let input = match template {
+            Some("mapped") => source
+                .and_then(|s| s["definition"].get("inputSemantics"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("inclusive")
+                .to_string(),
+            Some("claude") => "exclusive".to_string(),
+            Some(_) => "inclusive".to_string(),
+            None => {
+                if ["claude", "opencode", "mimo", "cursor", "deepseek", "antigravity"]
+                    .contains(&agent.as_str())
+                {
+                    "exclusive".to_string()
+                } else if agent == "zcode" || agent == "qoder" {
+                    "schema-dependent".to_string()
+                } else {
+                    "inclusive".to_string()
+                }
+            }
+        };
+        let output = match template {
+            Some("mapped")
+                if source
+                    .and_then(|s| s["definition"].get("outputIncludesReasoning"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false) =>
+            {
+                "excludes-reasoning".to_string()
+            }
+            Some(_) => "includes-reasoning".to_string(),
+            None => {
+                if ["opencode", "mimo", "gemini"].contains(&agent.as_str()) {
+                    "excludes-reasoning".to_string()
+                } else if agent == "zcode" {
+                    "schema-dependent".to_string()
+                } else {
+                    "includes-reasoning".to_string()
+                }
+            }
+        };
+        let mut errors: Vec<String> = Vec::new();
+        for code in status
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str())
+        {
+            if UPPER_CODE_RE.is_match(code) && !errors.iter().any(|e| e == code) {
+                errors.push(code.to_string());
+            }
+        }
+        let evidence = json!({"records": status.get("observedRecords").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or_else(|| row["records"].clone()), "codes": errors});
+        for code in &errors {
+            issue(code, json!(agent), &evidence, "sources", "");
+        }
+        if row["partialRecords"].as_f64().unwrap_or(0.0) > 0.0 {
+            issue(
+                "USAGE_QUALITY_PARTIAL",
+                json!(agent),
+                &json!({"records": row["partialRecords"], "totalRecords": row["records"]}),
+                "cost",
+                "",
+            );
+        }
+        let formats: Value = match template {
+            Some("claude") => json!(["Claude JSONL"]),
+            Some("mapped") => json!(["字段映射 JSONL"]),
+            Some(_) => json!(["标准事件 JSONL"]),
+            None => json!(FORMATS
+                .iter()
+                .find(|(a, _)| a == agent)
+                .map(|(_, f)| f.to_vec())
+                .unwrap_or_default()),
+        };
+        let mut out = json!({
+            "agent": agent, "name": meta.get("name"), "custom": meta.get("custom") == Some(&json!(true)), "archived": meta.get("archived") == Some(&json!(true)),
+            "enabled": match source { Some(s) => truthy_opt(s.get("enabled")) && !truthy_opt(s.get("archived")), None => !disabled.iter().any(|d| d.as_str() == Some(agent.as_str())) },
+            "formats": formats, "inputSemantics": input, "outputSemantics": output, "quota": agent == "codex", "readOnly": true,
+            "ruleVersion": source.and_then(|s| s.get("version")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+            "mixedRules": truthy_opt(source.and_then(|s| s.get("diagnostics")).and_then(|d| d.get("mixedRules"))),
+            "parserVersion": status.get("parserVersion").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            "status": status.get("status").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or(json!("unverified")),
+            "realSampleVerified": status.get("realSampleVerified") == Some(&json!(true)),
+            "lastSuccess": status.get("lastSuccess").filter(|v| crate::normalize::truthy(v)).cloned().unwrap_or(Value::Null)
+        });
+        for (field, value) in row.as_object().unwrap() {
+            out[field] = value.clone();
+        }
+        out["known"] = Value::Object(known);
+        out["sessions"] = json!(source_sessions.get(agent).map(|s| s.len()).unwrap_or(0));
+        source_rows.push(out);
+    }
+    for ((agent, provider, model, reason, cause), (records_cnt, tokens_cnt)) in pricing_issues {
+        let p = json!({
+            "agent": agent,
+            "provider": provider,
+            "model": model,
+            "reason": reason,
+            "cause": cause,
+            "records": records_cnt,
+            "tokens": tokens_cnt,
+        });
+        issue(
+            "USAGE_UNPRICED",
+            p["agent"].clone(),
+            &p,
+            "cost",
+            &stringify(&json!([p["model"], p["reason"], p["cause"]])),
+        );
+    }
+    if total["records"].as_f64().unwrap_or(0.0) > 0.0 {
+        if let Some(unknown_row) = project_rows.iter().find(|p| p["id"] == json!("unknown")) {
+            issue(
+                "PROJECT_UNATTRIBUTED",
+                Value::Null,
+                &json!({"records": unknown_row["records"]}),
+                "sessions",
+                "",
+            );
+        }
+    }
+    let mut selected_row = json!({"scope": selection_project, "period": selection["period"]});
+    for (field, value) in budget_view.as_object().unwrap() {
+        selected_row[field] = value.clone();
+    }
+    selected_row["total"] = total.clone();
+    if let Some(selected_issue) = budget_issue(salt, config, &selected_row, false) {
         issues.push(selected_issue);
     }
     Ok(json!({

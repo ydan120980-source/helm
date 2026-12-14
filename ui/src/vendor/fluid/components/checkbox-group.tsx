@@ -319,7 +319,7 @@ const CheckboxItem = forwardRef<HTMLDivElement, CheckboxItemProps>(
               neutral-400 (neutral-500 dark) over 80ms. */}
           <div
             className={cn(
-              "absolute inset-0 border-solid transition-all duration-80",
+              "absolute inset-0 border-solid transition-[background-color,border-color,opacity] duration-80",
               compact ? "rounded-[4px]" : "rounded-[5px]",
               checked
                 ? "border-[1.5px] border-transparent"

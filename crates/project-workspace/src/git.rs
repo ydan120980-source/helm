@@ -1,8 +1,9 @@
+use super::attribution::CommitAttributionInput;
 use super::git_fast::git_common_dir;
 use super::paths::{
     first_remote_url, is_sensitive_path, normalize_path, normalize_raw_path, now_iso,
-    parse_git_remote_repo, run_cli, safe_resolve_inside, valid_git_hash, worktree_id_for_path,
-    MAX_DIFF_BYTES,
+    parse_git_remote_repo, run_git_safe, safe_resolve_inside, valid_git_hash,
+    worktree_id_for_path, MAX_DIFF_BYTES,
 };
 use super::worktree::{
     detect_worktree_conflicts, parse_porcelain_status, parse_track_number, parse_worktree_list,
@@ -303,39 +304,60 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
         };
     }
 
-    let root_s = root.to_string_lossy();
-    let wt_res = run_cli("git", &["-C", &root_s, "worktree", "list", "--porcelain"], Some(root));
-    let br_res = run_cli(
-        "git",
-        &[
-            "-C",
-            &root_s,
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(committerdate:iso-strict)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-        Some(root),
-    );
-    let tag_res = run_cli(
-        "git",
-        &[
-            "-C",
-            &root_s,
-            "for-each-ref",
-            "--sort=-creatordate",
-            "--format=%(refname:short)\x1f%(objectname)\x1f%(creatordate:iso-strict)",
-            "refs/tags",
-        ],
-        Some(root),
-    );
-    let stash_res = run_cli(
-        "git",
-        &["-C", &root_s, "stash", "list", "--format=%gd\x1f%s\x1f%aI"],
-        Some(root),
-    );
-    let remote_url = first_remote_url(root);
+    let root_s = root.to_string_lossy().into_owned();
+    let (wt_res, br_res, tag_res, stash_res, remote_url) = std::thread::scope(|s| {
+        let root_ref = root;
+        let root_s_ref = root_s.as_str();
+        let h_wt = s.spawn(move || {
+            run_git_safe(
+                &["-C", root_s_ref, "worktree", "list", "--porcelain"],
+                Some(root_ref),
+            )
+        });
+        let h_br = s.spawn(move || {
+            run_git_safe(
+                &[
+                    "-C",
+                    root_s_ref,
+                    "for-each-ref",
+                    "--count=400",
+                    "--sort=-committerdate",
+                    "--format=%(refname)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(committerdate:iso-strict)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+                Some(root_ref),
+            )
+        });
+        let h_tag = s.spawn(move || {
+            run_git_safe(
+                &[
+                    "-C",
+                    root_s_ref,
+                    "for-each-ref",
+                    "--count=60",
+                    "--sort=-creatordate",
+                    "--format=%(refname:short)\x1f%(objectname)\x1f%(creatordate:iso-strict)",
+                    "refs/tags",
+                ],
+                Some(root_ref),
+            )
+        });
+        let h_stash = s.spawn(move || {
+            run_git_safe(
+                &["-C", root_s_ref, "stash", "list", "--format=%gd\x1f%s\x1f%aI"],
+                Some(root_ref),
+            )
+        });
+        let remote_url = first_remote_url(root_ref);
+        (
+            h_wt.join().unwrap_or_else(|_| run_git_safe(&["-C", root_s_ref, "worktree", "list", "--porcelain"], Some(root_ref))),
+            h_br.join().unwrap_or_else(|_| run_git_safe(&["-C", root_s_ref, "for-each-ref", "--count=400", "refs/heads", "refs/remotes"], Some(root_ref))),
+            h_tag.join().unwrap_or_else(|_| run_git_safe(&["-C", root_s_ref, "for-each-ref", "--count=60", "refs/tags"], Some(root_ref))),
+            h_stash.join().unwrap_or_else(|_| run_git_safe(&["-C", root_s_ref, "stash", "list", "--format=%gd\x1f%s\x1f%aI"], Some(root_ref))),
+            remote_url,
+        )
+    });
     let remote_repo = remote_url.as_deref().and_then(parse_git_remote_repo);
 
     let mut local_branches = BTreeSet::new();
@@ -399,9 +421,12 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
         }]
     };
 
-    let mut worktrees = Vec::new();
-    let mut items_by_wt: HashMap<String, Vec<GitWorkingFile>> = HashMap::new();
-    for (index, wt) in parsed_wts.into_iter().filter(|w| !w.bare).enumerate() {
+    let active_wts: Vec<(usize, ParsedWorktree)> = parsed_wts
+        .into_iter()
+        .filter(|w| !w.bare)
+        .enumerate()
+        .collect();
+    let inspect_one_wt = |index: usize, wt: &ParsedWorktree| -> (GitWorktreeInfo, Vec<GitWorkingFile>) {
         let id = worktree_id_for_path(project_id, &wt.path);
         let exists = wt.path.exists();
         let wt_s = wt.path.to_string_lossy();
@@ -418,8 +443,7 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
         };
         let mut base_changed_files = Vec::new();
         if exists {
-            let st_res = run_cli(
-                "git",
+            let st_res = run_git_safe(
                 &["-C", &wt_s, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-b", "-uall"],
                 Some(&wt.path),
             );
@@ -434,11 +458,10 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
             }
             let effective_branch = st.branch.clone().or_else(|| wt.branch.clone());
             if let (Some(ref base), Some(ref cur)) = (&base_branch, &effective_branch) {
-                if cur != base {
+                if cur != base && !base.starts_with('-') {
                     let spec = format!("{base}...HEAD");
-                    let diff_res = run_cli(
-                        "git",
-                        &["-C", &wt_s, "-c", "core.quotepath=false", "diff", "--name-only", &spec],
+                    let diff_res = run_git_safe(
+                        &["-C", &wt_s, "-c", "core.quotepath=false", "diff", "--name-only", &spec, "--"],
                         Some(&wt.path),
                     );
                     if diff_res.ok {
@@ -453,8 +476,8 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
                 }
             }
         }
-        items_by_wt.insert(id.clone(), st.items);
-        worktrees.push(GitWorktreeInfo {
+        let items = st.items;
+        let info = GitWorktreeInfo {
             id,
             path: wt.path.to_string_lossy().to_string(),
             name: wt
@@ -463,8 +486,8 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
                 .and_then(|s| s.to_str())
                 .unwrap_or("worktree")
                 .to_owned(),
-            branch: st.branch.or(wt.branch),
-            head: wt.head,
+            branch: st.branch.or_else(|| wt.branch.clone()),
+            head: wt.head.clone(),
             detached: wt.detached,
             is_main: index == 0,
             locked: wt.locked,
@@ -477,7 +500,48 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
             ahead: st.ahead,
             behind: st.behind,
             base_changed_files,
+        };
+        (info, items)
+    };
+    let mut worktrees = Vec::with_capacity(active_wts.len());
+    let mut items_by_wt: HashMap<String, Vec<GitWorkingFile>> = HashMap::with_capacity(active_wts.len());
+    if active_wts.len() >= 2 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cursor = AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<(GitWorktreeInfo, Vec<GitWorkingFile>)>>> =
+            (0..active_wts.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let workers = active_wts.len().min(4);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let cursor = &cursor;
+                let slots = &slots;
+                let active_wts = &active_wts;
+                let inspect_one_wt = &inspect_one_wt;
+                s.spawn(move || loop {
+                    let pos = cursor.fetch_add(1, Ordering::Relaxed);
+                    if pos >= active_wts.len() {
+                        break;
+                    }
+                    let (idx, ref wt) = active_wts[pos];
+                    let res = inspect_one_wt(idx, wt);
+                    if let Ok(mut guard) = slots[pos].lock() {
+                        *guard = Some(res);
+                    }
+                });
+            }
         });
+        for slot in slots {
+            if let Some((info, items)) = slot.into_inner().ok().flatten() {
+                items_by_wt.insert(info.id.clone(), items);
+                worktrees.push(info);
+            }
+        }
+    } else {
+        for (index, wt) in &active_wts {
+            let (info, items) = inspect_one_wt(*index, wt);
+            items_by_wt.insert(info.id.clone(), items);
+            worktrees.push(info);
+        }
     }
 
     let root_norm = normalize_path(root);
@@ -509,17 +573,28 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
         .and_then(|id| items_by_wt.remove(id))
         .unwrap_or_default();
     if !changes.is_empty() && active_wt_path.is_dir() {
-        let wt_s = active_wt_path.to_string_lossy();
-        let u_stat = run_cli(
-            "git",
-            &["-C", &wt_s, "-c", "core.quotepath=false", "diff", "--numstat"],
-            Some(&active_wt_path),
-        );
-        let s_stat = run_cli(
-            "git",
-            &["-C", &wt_s, "-c", "core.quotepath=false", "diff", "--cached", "--numstat"],
-            Some(&active_wt_path),
-        );
+        let wt_s = active_wt_path.to_string_lossy().into_owned();
+        let (u_stat, s_stat) = std::thread::scope(|s| {
+            let wt_ref = active_wt_path.as_path();
+            let wt_s_ref = wt_s.as_str();
+            let h_u = s.spawn(move || {
+                run_git_safe(
+                    &["-C", wt_s_ref, "-c", "core.quotepath=false", "diff", "--numstat"],
+                    Some(wt_ref),
+                )
+            });
+            let s_stat = run_git_safe(
+                &["-C", wt_s_ref, "-c", "core.quotepath=false", "diff", "--cached", "--numstat"],
+                Some(wt_ref),
+            );
+            let u_stat = h_u.join().unwrap_or_else(|_| {
+                run_git_safe(
+                    &["-C", wt_s_ref, "-c", "core.quotepath=false", "diff", "--numstat"],
+                    Some(wt_ref),
+                )
+            });
+            (u_stat, s_stat)
+        });
         let mut stats: HashMap<String, (usize, usize)> = HashMap::new();
         for res in [u_stat, s_stat] {
             if !res.ok {
@@ -636,7 +711,7 @@ pub fn inspect_project_git(root: &Path, project_id: &str, opts: &GitInspectOptio
         log_args.push(gf.as_str());
     }
 
-    let log_res = run_cli("git", &log_args, Some(&active_wt_path));
+    let log_res = run_git_safe(&log_args, Some(&active_wt_path));
     let mut wt_heads: HashMap<&str, Vec<&str>> = HashMap::new();
     for wt in &worktrees {
         if !wt.head.is_empty() {
@@ -745,8 +820,7 @@ pub fn inspect_git_commit(root: &Path, hash: &str) -> Result<GitCommitDetail, St
         return Err("PROJECT_GIT_FAILED".to_owned());
     }
     let root_s = root.to_string_lossy();
-    let meta = run_cli(
-        "git",
+    let meta = run_git_safe(
         &[
             "-C",
             &root_s,
@@ -763,8 +837,7 @@ pub fn inspect_git_commit(root: &Path, hash: &str) -> Result<GitCommitDetail, St
     let parts: Vec<&str> = meta.stdout.splitn(8, '\x1f').collect();
     let full_hash = (*parts.first().unwrap_or(&hash)).to_owned();
     let short_raw = *parts.get(1).unwrap_or(&"");
-    let num = run_cli(
-        "git",
+    let num = run_git_safe(
         &["-C", &root_s, "-c", "core.quotepath=false", "show", "-m", "--first-parent", "--numstat", "--format=", hash],
         Some(root),
     );
@@ -783,8 +856,7 @@ pub fn inspect_git_commit(root: &Path, hash: &str) -> Result<GitCommitDetail, St
             });
         }
     }
-    let show = run_cli(
-        "git",
+    let show = run_git_safe(
         &["-C", &root_s, "-c", "core.quotepath=false", "show", "-m", "--first-parent", "--format=", "--unified=3", hash],
         Some(root),
     );
@@ -855,8 +927,7 @@ pub fn inspect_git_file_diff_at(
         if !valid_git_hash(commit_hash) {
             return Err("PROJECT_GIT_FAILED".to_owned());
         }
-        let show = run_cli(
-            "git",
+        let show = run_git_safe(
             &[
                 "-C",
                 root_s.as_ref(),
@@ -892,7 +963,7 @@ pub fn inspect_git_file_diff_at(
     }
     args.push("--");
     args.push(trimmed);
-    let res = run_cli("git", &args, Some(root));
+    let res = run_git_safe(&args, Some(root));
     let mut raw = if res.ok { res.stdout } else { String::new() };
     let mut untracked_truncated = false;
     if raw.trim().is_empty() && !staged {
@@ -931,9 +1002,102 @@ pub fn inspect_git_file_diff_at(
     })
 }
 
+/// Collects commits per worktree with full commit message bodies (`%B`) so
+/// `Helm-Session:` / `Session-Key:` trailers and feature-branch ownership stay accurate.
+/// Non-main worktrees are inspected first (using `base..HEAD` when distinct from base) so
+/// feature-branch commits are attributed to their own worktree before main claims shared history.
+pub fn collect_worktree_commits_for_attribution(
+    worktrees: &[GitWorktreeInfo],
+    base_branch: Option<&str>,
+    max_per_worktree: usize,
+) -> Vec<CommitAttributionInput> {
+    let limit = max_per_worktree.clamp(10, 120);
+    let max_flag = format!("--max-count={limit}");
+    let mut seen_shas: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+
+    // Non-main worktrees first, then main worktrees.
+    let ordered = worktrees
+        .iter()
+        .filter(|w| !w.is_main)
+        .chain(worktrees.iter().filter(|w| w.is_main));
+
+    for wt in ordered {
+        let wt_path = Path::new(&wt.path);
+        if !wt_path.is_dir() {
+            continue;
+        }
+        let wt_branch = wt.branch.clone().unwrap_or_default();
+        let range_arg = if !wt.is_main {
+            base_branch
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && *b != wt_branch.as_str() && !b.starts_with('-'))
+                .map(|b| format!("{b}..HEAD"))
+        } else {
+            None
+        };
+
+        let run_log = |rev: &str| {
+            run_git_safe(
+                &[
+                    "-C",
+                    &wt.path,
+                    "log",
+                    max_flag.as_str(),
+                    "--format=%H\x1f%at\x1f%B\x1e",
+                    rev,
+                ],
+                Some(wt_path),
+            )
+        };
+
+        let mut res = match range_arg.as_deref() {
+            Some(range) => run_log(range),
+            None => run_log("HEAD"),
+        };
+        // Only fall back to HEAD if the `base..HEAD` command itself failed (e.g., missing base ref);
+        // an empty stdout with exit code 0 means 0 commits ahead of base and must NOT steal base commits.
+        if !res.ok && range_arg.is_some() {
+            res = run_log("HEAD");
+        }
+        if !res.ok {
+            continue;
+        }
+
+        for chunk in res.stdout.split('\x1e') {
+            let cleaned = chunk.trim_start();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let mut parts = cleaned.splitn(3, '\x1f');
+            let sha = parts.next().unwrap_or("").trim();
+            if sha.is_empty() || !seen_shas.insert(sha.to_owned()) {
+                continue;
+            }
+            let ts_secs = parts
+                .next()
+                .unwrap_or("0")
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0);
+            let body = parts.next().unwrap_or("").trim().to_owned();
+            out.push(CommitAttributionInput {
+                sha: sha.to_owned(),
+                branch: wt_branch.clone(),
+                worktree_id: wt.id.clone(),
+                worktree_path: wt.path.clone(),
+                timestamp_ms: ts_secs.saturating_mul(1000),
+                body,
+            });
+        }
+    }
+
+    out
+}
+
 pub fn git_fetch(root: &Path) -> Result<String, String> {
     let root_s = root.to_string_lossy();
-    let res = run_cli("git", &["-C", &root_s, "fetch", "--all", "--prune"], Some(root));
+    let res = run_git_safe(&["-C", &root_s, "fetch", "--all", "--prune"], Some(root));
     if !res.ok {
         return Err("PROJECT_GIT_FAILED".to_owned());
     }

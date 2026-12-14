@@ -50,9 +50,27 @@ while (sheets.length) {
   const sheet = sheets.pop(); if (checked.has(sheet)) continue; checked.add(sheet);
   for (const match of fs.readFileSync(sheet, 'utf8').matchAll(/url\(['"]?([^'"()]+)['"]?\)/g)) if (!/^(?:data:|#)/.test(match[1])) { const asset = path.resolve(path.dirname(sheet), match[1]); assert.ok(fs.existsSync(asset), 'Missing CSS asset: ' + match[1]); if (asset.endsWith('.css')) sheets.push(asset); }
 }
-// The React layer bundle is one classic script: no module loading, eval or runtime code generation (CSP script-src 'self').
-const bundle = fs.readFileSync(path.join(renderer, 'ui/agent-ui.js'), 'utf8');
-assert.ok(!/\beval\(|new Function\(|\bimport\(|\brequire\(/.test(bundle), 'React layer bundle must not load or generate code at runtime');
+// The React layer bundle uses ESM route chunks under CSP script-src 'self': no eval, new Function, require,
+// or dynamic import() outside static relative ./ / ../ chunk paths.
+const uiRoot = path.join(renderer, 'ui');
+const uiJsFiles = [];
+const walkUiJs = dir => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkUiJs(full);
+    else if (entry.name.endsWith('.js')) uiJsFiles.push(full);
+  }
+};
+walkUiJs(uiRoot);
+assert.ok(uiJsFiles.some(f => path.basename(f) === 'agent-ui.js'), 'Missing ui/agent-ui.js entry');
+for (const file of uiJsFiles) {
+  const bundle = fs.readFileSync(file, 'utf8');
+  const rel = path.relative(root, file).replaceAll('\\', '/');
+  assert.ok(!/\beval\(|new Function\(|\brequire\(/.test(bundle), rel + ' must not call eval/new Function/require');
+  for (const match of bundle.matchAll(/\bimport\(([^)]*)\)/g)) {
+    assert.match(match[1].trim(), /^["']\.\.?\//, rel + ' dynamic import must stay a static relative chunk path: ' + match[0]);
+  }
+}
 fs.mkdirSync(path.join(root, 'artifacts/maintenance'), { recursive: true });
 const result = { entry: pkg.main, modules: [...seen].map(file => path.relative(root, file).replaceAll('\\', '/')).sort(), external: [...external].sort(), checkedAdapters, retiredPathsAbsent: true, noDevelopmentScriptInProduct: true, uiAssetsExist: true };
 fs.writeFileSync(path.join(root, 'artifacts/maintenance/runtime-audit.json'), JSON.stringify(result, null, 2));

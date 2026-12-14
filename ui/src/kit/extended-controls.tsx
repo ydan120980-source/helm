@@ -1,27 +1,26 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IconCheck, IconChevronLeft, IconCopy, IconDots } from "@tabler/icons-react";
-import { Field } from "@base-ui/react/field";
+import { Field } from "./field";
 import { motion } from "motion/react";
-import { flushSync } from "react-dom";
 import { spring } from "@ui/design/motion";
 import { AgentMark } from "./data-display";
 import { IconButton } from "./controls";
 import { isComposing } from "./ime";
 import { useKitMotion } from "./motion-mode";
 
-export function TextArea({ label, value, onChange, rows, maxLength, placeholder, disabled, error, mono = false, spellCheck }: {
-  label: string; value: string; onChange: (value: string) => void; rows: 3 | 6 | 16; maxLength?: number; placeholder?: string;
-  disabled?: boolean; error?: string; mono?: boolean; spellCheck?: boolean;
+export function TextArea({ label, value, onChange, rows, maxLength, placeholder, disabled, error, mono = false, spellCheck, fullWidth = false }: {
+  label: string; value: string; onChange: (value: string) => void; rows: 3 | 4 | 6 | 16; maxLength?: number; placeholder?: string;
+  disabled?: boolean; error?: string; mono?: boolean; spellCheck?: boolean; fullWidth?: boolean;
 }) {
   const id = useId(), [focused, setFocused] = useState(false), [pointed, setPointed] = useState(false);
-  // Same Field accessibility and foreground/ring states as fluid InputField, with a multiline control.
-  const background = disabled ? "bg-transparent" : focused ? "bg-card" : pointed ? (error ? "bg-destructive-light" : "bg-muted") : "bg-transparent";
-  const ring = error && (focused || pointed) ? "ring-destructive" : focused || pointed ? "ring-border" : "ring-transparent";
-  return <Field.Root invalid={Boolean(error)} disabled={disabled} className="flex w-72 max-w-full flex-col gap-1">
+  // Same Field accessibility and foreground/ring states as fluid InputField, with a visible Apple-style tactile surface.
+  const background = disabled ? "bg-muted/60" : focused ? "bg-card" : error ? "bg-destructive-light" : pointed ? "bg-hover" : "bg-surface-1";
+  const ring = disabled ? "ring-border/60" : error ? "ring-destructive" : focused ? "ring-ring" : "ring-border";
+  return <Field.Root invalid={Boolean(error)} disabled={disabled} className={"flex flex-col gap-1 " + (fullWidth ? "w-full" : "w-72 max-w-full")}>
     <Field.Label htmlFor={id} className={"pl-2.5 text-body " + (error ? "text-destructive" : "text-muted-foreground")}>{label}</Field.Label>
     <textarea id={id} value={value} rows={rows} maxLength={maxLength} placeholder={placeholder} disabled={disabled} spellCheck={spellCheck}
       aria-invalid={Boolean(error)} aria-describedby={error ? id + "-error" : undefined}
-      className={"w-full resize-y rounded-lg px-2.5 py-2 text-body text-foreground placeholder:text-muted-foreground outline-none ring-1 focus-visible:ring-ring " + background + " " + ring + (mono ? " font-mono" : " font-sans")}
+      className={"w-full resize-y rounded-lg px-2.5 py-2 text-body leading-relaxed text-foreground placeholder:text-muted-foreground outline-none ring-1 ring-inset transition-colors focus-visible:ring-ring " + background + " " + ring + (mono ? " font-mono" : " font-sans")}
       onChange={event => onChange(event.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       onPointerEnter={() => setPointed(true)} onPointerLeave={() => setPointed(false)}
       onKeyDown={event => { if (event.key === "Enter") event.stopPropagation(); }} />
@@ -52,11 +51,18 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "å…¨é
     const host = root.current; if (!host) return;
     const measure = () => {
       const chosen = [...host.querySelectorAll<HTMLElement>("[role=radio]")].find(button => button.dataset.agent === value);
-      const next = chosen ? { x: chosen.offsetLeft, y: chosen.offsetTop, width: chosen.offsetWidth, height: chosen.offsetHeight } : null;
+      if (!chosen) {
+        if (measured.current !== null) { measured.current = null; setRect(null); }
+        return;
+      }
+      // Preserve last measured rect while parent <section hidden> collapses boxes to 0x0
+      // so revisiting the page never springs the pill from a 0x0 dot or triggers 70+ layouts.
+      if (chosen.offsetWidth === 0 && chosen.offsetHeight === 0) return;
+      const next = { x: chosen.offsetLeft, y: chosen.offsetTop, width: chosen.offsetWidth, height: chosen.offsetHeight };
       const previous = measured.current;
-      if (previous === next || previous && next && previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height) return;
+      if (previous && previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height) return;
       measured.current = next;
-      flushSync(() => setRect(next));
+      setRect(next);
     };
     // Read after native layout, then commit the indicator before this paint.
     // An eager layout-effect read forces the whole newly mounted page to lay out.
@@ -145,7 +151,7 @@ export function CheckMark({ checked, onChange, label }: { checked: boolean; onCh
   const { full } = useKitMotion();
   return <button type="button" role="checkbox" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} data-check-mark
     className="grid size-5 shrink-0 place-items-center rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-ring">
-    <span className={"ff-widget-cell grid size-4 place-items-center " + (checked ? "bg-foreground text-background" : "bg-muted ring-1 ring-inset ring-border")}>
+    <span className={"ff-widget-cell grid size-4 place-items-center " + (checked ? "bg-foreground text-background" : "bg-card ring-1 ring-inset ring-foreground/25")}>
       {checked ? <motion.span className="grid place-items-center" initial={full ? { scale: 0.5, opacity: 0 } : false} animate={{ scale: 1, opacity: 1 }} transition={spring.fast}><IconCheck size={12} aria-hidden /></motion.span> : null}
     </span>
   </button>;

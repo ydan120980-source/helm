@@ -59,7 +59,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["code.cmd", "code.exe", "code"],
+        path_bins: &["code.exe", "code.cmd", "code"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe",
             "%ProgramFiles%\\Microsoft VS Code\\Code.exe",
@@ -74,7 +74,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["cursor.cmd", "cursor.exe", "cursor"],
+        path_bins: &["cursor.exe", "cursor.cmd", "cursor"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe",
             "%LOCALAPPDATA%\\Programs\\Cursor\\Cursor.exe",
@@ -89,7 +89,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["antigravity.cmd", "antigravity.exe", "agy.cmd", "agy.exe"],
+        path_bins: &["antigravity.exe", "agy.exe", "antigravity.cmd", "agy.cmd"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe",
             "%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe",
@@ -104,7 +104,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["windsurf.cmd", "windsurf.exe", "windsurf"],
+        path_bins: &["windsurf.exe", "windsurf.cmd", "windsurf"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe",
             "%ProgramFiles%\\Windsurf\\Windsurf.exe",
@@ -118,7 +118,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["trae.cmd", "trae.exe", "trae"],
+        path_bins: &["trae.exe", "trae.cmd", "trae"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\Trae\\Trae.exe",
             "%LOCALAPPDATA%\\Programs\\Trae CN\\Trae CN.exe",
@@ -133,7 +133,7 @@ const APP_SPECS: &[AppSpec] = &[
         supports_dir: true,
         supports_line: true,
         kind: AppLaunchKind::VsCodeLike,
-        path_bins: &["code-insiders.cmd", "code-insiders.exe"],
+        path_bins: &["code-insiders.exe", "code-insiders.cmd"],
         win_candidates: &[
             "%LOCALAPPDATA%\\Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe",
             "%ProgramFiles%\\Microsoft VS Code Insiders\\Code - Insiders.exe",
@@ -387,11 +387,62 @@ pub fn detect_open_with_apps() -> Vec<OpenWithApp> {
 
 fn strip_verbatim(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
         PathBuf::from(rest)
     } else {
         path.to_path_buf()
     }
+}
+
+/// Returns true when `target` is a non-directory file with an executable, script, or shortcut
+/// extension that must NEVER be launched via `ShellExecuteW` / system default handler (P0-3).
+pub fn is_blocked_system_open_target(target: &Path) -> bool {
+    if target.is_dir() {
+        return false;
+    }
+    let Some(ext) = target.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "com"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "psm1"
+            | "psd1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "msi"
+            | "msp"
+            | "mst"
+            | "scr"
+            | "pif"
+            | "lnk"
+            | "url"
+            | "reg"
+            | "cpl"
+            | "jar"
+            | "msc"
+            | "inf"
+            | "appref-ms"
+    )
+}
+
+fn contains_cmd_metachars(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '%' | '!' | '"' | '\r' | '\n' | '\0' | '&' | '|' | '<' | '>' | '^'))
 }
 
 pub fn launch_open_with(app_id: &str, target: &Path, line: Option<u32>) -> Result<bool, String> {
@@ -413,7 +464,7 @@ pub fn launch_open_with(app_id: &str, target: &Path, line: Option<u32>) -> Resul
     }
 
     if matches!(resolved.kind, AppLaunchKind::SystemDefault) {
-        return Ok(false); // Caller delegates to tauri_plugin_opener::open_path
+        return Ok(false); // Caller delegates to safe system opener (or explorer reveal if blocked)
     }
 
     let exe = resolved
@@ -426,6 +477,12 @@ pub fn launch_open_with(app_id: &str, target: &Path, line: Option<u32>) -> Resul
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if is_cmd_script
+        && (contains_cmd_metachars(&target_str)
+            || contains_cmd_metachars(&exe.to_string_lossy()))
+    {
+        return Err("PROJECT_PATH_REJECTED".to_owned());
+    }
 
     match resolved.kind {
         AppLaunchKind::VsCodeLike => {
@@ -503,4 +560,33 @@ pub fn launch_open_with(app_id: &str, target: &Path, line: Option<u32>) -> Resul
 
     cmd.spawn().map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_verbatim_preserves_unc_and_strips_drive_prefix() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\dir\file.txt")),
+            PathBuf::from(r"\\server\share\dir\file.txt")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\repo\README.md")),
+            PathBuf::from(r"C:\repo\README.md")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"C:\repo\README.md")),
+            PathBuf::from(r"C:\repo\README.md")
+        );
+    }
+
+    #[test]
+    fn contains_cmd_metachars_blocks_delayed_expansion_and_quotes() {
+        assert!(contains_cmd_metachars("foo!bar!.txt"));
+        assert!(contains_cmd_metachars("foo\"bar.txt"));
+        assert!(contains_cmd_metachars("a&calc.exe"));
+        assert!(!contains_cmd_metachars(r"C:\Users\demo\my project\file-1.ts"));
+    }
 }

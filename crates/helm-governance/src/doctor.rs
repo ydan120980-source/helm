@@ -302,6 +302,38 @@ fn probe_version(exe: &Path, args: &[&str], cwd: &Path) -> Option<String> {
         .map(|l| l.chars().take(64).collect())
 }
 
+fn find_local_binary(names: &[&str], extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in extra_dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn read_static_npm_version(worktree: &Path, pkg_names: &[&str]) -> Option<String> {
+    for pkg in pkg_names {
+        for base in ["node_modules", "ui/node_modules"] {
+            let pkg_json = worktree.join(base).join(pkg).join("package.json");
+            if let Ok(raw) = fs::read_to_string(&pkg_json) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(ver) = parsed.get("version").and_then(Value::as_str) {
+                        let clean = ver.trim();
+                        if !clean.is_empty() {
+                            return Some(clean.chars().take(48).collect());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn probe_tool(
     id: &str,
     name: &str,
@@ -311,6 +343,7 @@ fn probe_tool(
     names: &[&str],
     version_args: &[&str],
     extra_dirs: &[PathBuf],
+    npm_pkgs: &[&str],
     cwd: &Path,
     install_hint: &str,
     reason: &str,
@@ -329,10 +362,32 @@ fn probe_tool(
             reason: reason.to_owned(),
         };
     }
-    let resolved = find_executable(names, extra_dirs);
+    // Security (P0-1): NEVER execute binaries from untrusted repo-local `node_modules/.bin`
+    // during passive doctor inspection. Detect local binaries statically from disk + package.json.
+    if !extra_dirs.is_empty() {
+        if let Some(local_exe) = find_local_binary(names, extra_dirs) {
+            let ver = read_static_npm_version(cwd, npm_pkgs).or_else(|| Some("local".to_owned()));
+            return ToolDoctorEntry {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                layer,
+                tier,
+                applicable: true,
+                installed: true,
+                version: ver,
+                resolved_path: Some(project_workspace::display_path(&local_exe)),
+                install_hint: install_hint.to_owned(),
+                reason: reason.to_owned(),
+            };
+        }
+    }
+    // Global PATH-only executable probe using a neutral cwd so untrusted repo config files
+    // (`rust-toolchain.toml`, `.cargo/config.toml`, `.npmrc`) are never parsed passively.
+    let neutral_cwd = std::env::temp_dir();
+    let resolved = find_executable(names, &[]);
     let (installed, version, resolved_path) = match resolved {
         Some(exe) => {
-            let ver = probe_version(&exe, version_args, cwd);
+            let ver = probe_version(&exe, version_args, &neutral_cwd);
             (
                 ver.is_some(),
                 ver,
@@ -369,8 +424,13 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
         &["gitleaks.exe", "gitleaks"],
         &["version"],
         &[],
+        &[],
         worktree,
-        "winget install Gitleaks.Gitleaks",
+        if cfg!(windows) {
+            "winget install Gitleaks.Gitleaks"
+        } else {
+            "brew install gitleaks"
+        },
         "拦截硬编码密钥、API Token 与敏感凭据进入代码库",
     ));
 
@@ -383,6 +443,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
         profile.has_rust || profile.has_ts_js || profile.has_python,
         &["deslop-please.exe", "deslop-please"],
         &["--version"],
+        &[],
         &[],
         worktree,
         "cargo install deslop-please",
@@ -400,6 +461,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["biome.cmd", "biome.exe", "biome"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["@biomejs/biome"],
             worktree,
             "npm install -D @biomejs/biome",
             "检测到 Biome 配置或依赖，用于秒级代码规范检查",
@@ -415,6 +477,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["eslint.cmd", "eslint.exe", "eslint"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["eslint"],
             worktree,
             "npm ci",
             "检测到 ESLint 配置或依赖，复用项目既有 Lint 规则",
@@ -430,6 +493,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["tsc.cmd", "tsc.exe", "tsc"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["typescript"],
             worktree,
             "npm ci",
             "检测到 tsconfig.json，提交前执行严格类型检查",
@@ -446,6 +510,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             true,
             &["cargo.exe", "cargo"],
             &["clippy", "--version"],
+            &[],
             &[],
             worktree,
             "rustup component add clippy",
@@ -464,8 +529,13 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["ruff.exe", "ruff"],
             &["--version"],
             &[],
+            &[],
             worktree,
-            "winget install astral-sh.ruff",
+            if cfg!(windows) {
+                "winget install astral-sh.ruff"
+            } else {
+                "pip install ruff"
+            },
             "检测到 Python 项目清单，用于毫秒级静态检查",
         ));
     }
@@ -481,6 +551,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["vitest.cmd", "vitest.exe", "vitest"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["vitest"],
             worktree,
             "npm ci",
             "检测到 Vitest 配置，提交前自动运行 --changed 增量行为测试",
@@ -494,6 +565,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             true,
             &["npm.cmd", "npm.exe", "npm"],
             &["--version"],
+            &[],
             &[],
             worktree,
             "安装 Node.js >= 22",
@@ -512,6 +584,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
                 &["cargo-nextest.exe", "cargo-nextest"],
                 &["--version"],
                 &[],
+                &[],
                 worktree,
                 "cargo install cargo-nextest --locked",
                 "检测到 cargo-nextest，提交前执行快速隔离 Rust 测试",
@@ -525,6 +598,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
                 true,
                 &["cargo.exe", "cargo"],
                 &["--version"],
+                &[],
                 &[],
                 worktree,
                 "安装 Rustup 工具链（可选安装 cargo-nextest 加速）",
@@ -541,6 +615,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             true,
             &["pytest.exe", "pytest", "py.exe", "python.exe", "python3"],
             &["--version"],
+            &[],
             &[],
             worktree,
             "pip install pytest",
@@ -559,8 +634,13 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["lefthook.exe", "lefthook"],
             &["version"],
             &profile.local_bin_dirs,
+            &["lefthook"],
             worktree,
-            "winget install EvilMartians.Lefthook",
+            if cfg!(windows) {
+                "winget install EvilMartians.Lefthook"
+            } else {
+                "brew install lefthook"
+            },
             "将受保护路径与快速门禁同步到 Git pre-commit，防止终端/外部 Agent 直接绕过 Helm 提交",
         ));
     }
@@ -576,6 +656,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["knip.cmd", "knip.exe", "knip"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["knip"],
             worktree,
             "npm install -D knip",
             "检测到 knip 配置/依赖，合并前扫描未使用的文件、导出符号与冗余依赖（Tier 3）",
@@ -593,6 +674,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["cargo-machete.exe", "cargo-machete"],
             &["--version"],
             &[],
+            &[],
             worktree,
             "cargo install cargo-machete",
             "不触发编译快速定位 Cargo.toml 中未被引用的冗余依赖（Tier 3）",
@@ -607,6 +689,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             true,
             &["cargo-deny.exe", "cargo-deny"],
             &["--version"],
+            &[],
             &[],
             worktree,
             "cargo install --locked cargo-deny",
@@ -624,8 +707,13 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
         &["trivy.exe", "trivy"],
         &["--version"],
         &[],
+        &[],
         worktree,
-        "winget install AquaSecurity.Trivy",
+        if cfg!(windows) {
+            "winget install AquaSecurity.Trivy"
+        } else {
+            "brew install trivy"
+        },
         "合并前扫描高危/严重依赖漏洞（CVE）与配置安全风险（Tier 3）",
     ));
 
@@ -640,6 +728,7 @@ pub fn inspect_toolchain_doctor(project_id: &str, worktree: &Path) -> ToolchainD
             &["playwright.cmd", "playwright.exe", "playwright"],
             &["--version"],
             &profile.local_bin_dirs,
+            &["@playwright/test", "playwright"],
             worktree,
             "npx playwright install",
             "检测到 Playwright 配置或 E2E 脚本，在合并前全量门禁执行真实界面回归（Tier 3）",

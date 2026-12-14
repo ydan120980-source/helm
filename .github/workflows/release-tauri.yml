@@ -34,17 +34,17 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.13.1'
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install JS dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -133,7 +133,7 @@ jobs:
       - name: Upload unsigned installer artifact for SignPath
         id: upload-unsigned
         if: ${{ inputs.signing_provider == 'signpath' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: helm-unsigned-installer
           path: ${{ steps.build.outputs.installer_path }}
@@ -141,7 +141,7 @@ jobs:
 
       - name: Sign installer via SignPath Foundation
         if: ${{ inputs.signing_provider == 'signpath' }}
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -203,9 +203,15 @@ jobs:
           $receipt = Get-Content (Join-Path $outDir 'nsis-receipt.json') -Raw | ConvertFrom-Json
           $installerPath = Join-Path $outDir $receipt.installer
           $sigPath = "$installerPath.sig"
-          # After SignPath modifies the .exe bytes, re-sign the finalized binary with Tauri Ed25519 + --app-version.
+          # After SignPath modifies the .exe bytes, re-sign the finalized binary with the locked local Tauri CLI
+          # (never invoke `npx --yes` in a step carrying `TAURI_SIGNING_PRIVATE_KEY`).
+          $tauriBin = Join-Path (Get-Location).Path 'node_modules\.bin\tauri.cmd'
+          if (-not (Test-Path -LiteralPath $tauriBin)) {
+            Write-Error "Locked local Tauri CLI missing: $tauriBin (run npm ci first)"
+            exit 1
+          }
           if ($env:SIGNING_PROVIDER -eq 'signpath' -or -not (Test-Path -LiteralPath $sigPath)) {
-            npx.cmd --yes @tauri-apps/cli@2.12.6 signer sign --app-version $receipt.version $installerPath
+            & $tauriBin signer sign --app-version $receipt.version $installerPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if (-not (Test-Path -LiteralPath $sigPath) -or (Get-Item -LiteralPath $sigPath).Length -eq 0) {

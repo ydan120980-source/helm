@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { portalRoot } from "@/lib/portal-root";
 import { data, dataSettle, reducedFade, spring, staggerDelay } from "@ui/design/motion";
@@ -51,7 +51,7 @@ function observePlotWidth(root: Element, publish: (width: number) => void, initi
         resized.push(commit);
       }
     }
-    if (initial.length) flushSync(() => { for (const commit of initial) commit(); });
+    if (initial.length) { for (const commit of initial) commit(); }
     if (resized.length) startTransition(() => { for (const commit of resized) commit(); });
   });
   plotWidths.set(root, subscription); plotWidthObserver.observe(root);
@@ -88,11 +88,6 @@ export function usePlot(dataKey?: string, measureWidth = true, deferOffscreen = 
         return { ...previous, entered: true };
       });
     };
-    const box = root.getBoundingClientRect();
-    if (box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight) {
-      markEntered();
-      return;
-    }
     const intersection = new IntersectionObserver(values => {
       if (values.some(value => value.isIntersecting && value.intersectionRatio >= .05)) {
         markEntered();

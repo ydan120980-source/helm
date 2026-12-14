@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 pub const DB_FILE: &str = "statistics.db";
 pub const LEGACY_JSON_FILE: &str = "statistics.json";
 const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION_NUM: i64 = 1;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -124,6 +125,12 @@ CREATE INDEX IF NOT EXISTS idx_records_agent_kind
     ON records(agent, accounting_kind);
 CREATE INDEX IF NOT EXISTS idx_records_provider_model
     ON records(is_duplicate, provider, model);
+CREATE INDEX IF NOT EXISTS idx_records_active_tsms_facets
+    ON records(is_duplicate, ts_ms, agent, provider, model);
+CREATE INDEX IF NOT EXISTS idx_records_active_tsms_ts_id
+    ON records(is_duplicate, ts_ms DESC, timestamp DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_at
+    ON sessions(at DESC) WHERE at IS NOT NULL AND at != '';
 CREATE INDEX IF NOT EXISTS idx_records_seq_order
     ON records(seq_order);
 "#;
@@ -224,18 +231,25 @@ pub struct LedgerDb {
     path: PathBuf,
 }
 
-fn configure_wal_pragmas(conn: &Connection) -> rusqlite::Result<()> {
+fn configure_wal_pragmas(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+    let desired = crate::fs_safe::sqlite_journal_mode_for_path(path);
     let current_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if !current_mode.eq_ignore_ascii_case("wal") {
-        let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    if !current_mode.eq_ignore_ascii_case(desired) {
+        let pragma = if desired == "DELETE" {
+            "PRAGMA journal_mode = DELETE"
+        } else {
+            "PRAGMA journal_mode = WAL"
+        };
+        let _ = conn.query_row(pragma, [], |r| r.get::<_, String>(0));
     }
     conn.execute_batch(
         "PRAGMA synchronous = NORMAL;
          PRAGMA cache_size = -4000;
          PRAGMA temp_store = MEMORY;
          PRAGMA mmap_size = 0;
-         PRAGMA wal_autocheckpoint = 1000;",
+         PRAGMA wal_autocheckpoint = 1000;
+         PRAGMA journal_size_limit = 33554432;",
     )
 }
 
@@ -260,6 +274,21 @@ fn corrupt_err(message: impl Into<String>) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
         Some(message.into()),
+    )
+}
+
+fn schema_newer_err() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
+        Some("LEDGER_SCHEMA_NEWER".to_owned()),
+    )
+}
+
+fn is_schema_newer_err(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, Some(msg))
+            if e.code == ErrorCode::TypeMismatch && msg == "LEDGER_SCHEMA_NEWER"
     )
 }
 
@@ -393,6 +422,18 @@ pub fn upsert_record_tx(
     record: &Value,
     is_duplicate: bool,
 ) -> Result<(), String> {
+    let raw_json = stringify(record);
+    upsert_record_tx_with_raw(tx, id, seq_order, record, &raw_json, is_duplicate)
+}
+
+pub fn upsert_record_tx_with_raw(
+    tx: &Transaction<'_>,
+    id: &str,
+    seq_order: i64,
+    record: &Value,
+    raw_json: &str,
+    is_duplicate: bool,
+) -> Result<(), String> {
     let timestamp = record.get("timestamp").and_then(Value::as_str).unwrap_or("");
     let ts_ms: Option<i64> = parse_ts_ms(record.get("timestamp"));
     let agent = record.get("agent").and_then(Value::as_str).unwrap_or("");
@@ -417,7 +458,6 @@ pub fn upsert_record_tx(
     let request_input_tokens = opt_f64(record, "requestInputTokens");
     let cache_write_1h = opt_i64(record, "cacheWrite1h");
     let service_tier = opt_str(record, "serviceTier");
-    let raw_json = stringify(record);
 
     let mut stmt = tx
         .prepare_cached(
@@ -665,10 +705,19 @@ fn read_meta_from_conn(conn: &Connection) -> Result<LedgerMeta, rusqlite::Error>
         }
     }
 
-    let schema_ok = meta_map
-        .get("schemaVersion")
-        .and_then(Value::as_str)
-        == Some(SCHEMA_VERSION);
+    let schema_raw = meta_map.get("schemaVersion").and_then(Value::as_str);
+    let schema_num = schema_raw
+        .and_then(|raw_ver| raw_ver.parse::<i64>().ok())
+        .or_else(|| meta_map.get("schemaVersion").and_then(Value::as_i64));
+    if schema_num.is_some_and(|ver| ver > SCHEMA_VERSION_NUM)
+        || meta_map
+            .get("version")
+            .and_then(Value::as_i64)
+            .is_some_and(|ver| ver > SCHEMA_VERSION_NUM)
+    {
+        return Err(schema_newer_err());
+    }
+    let schema_ok = schema_raw == Some(SCHEMA_VERSION);
     let version_ok = meta_map.get("version").and_then(Value::as_i64) == Some(1);
     let device_ok = meta_map
         .get("deviceId")
@@ -1204,6 +1253,13 @@ impl LedgerDb {
                     present.insert(row?);
                 }
             }
+            // Check schemaVersion BEFORE probing v1-specific tables/columns so a newer schema
+            // (which may have renamed or replaced v1 tables) is refused read-only without quarantine.
+            let verified_meta = if present.contains("meta") {
+                Some(read_meta_from_conn(&verify_conn)?)
+            } else {
+                None
+            };
             if !REQUIRED_TABLES.iter().all(|t| present.contains(*t)) {
                 return Err(corrupt_err("missing required ledger table"));
             }
@@ -1261,11 +1317,17 @@ impl LedgerDb {
                     )
                     .optional()?;
             }
-            read_meta_from_conn(&verify_conn)
+            match verified_meta {
+                Some(meta) => Ok(meta),
+                None => read_meta_from_conn(&verify_conn),
+            }
         })();
 
         let meta = match verify_res {
             Ok(meta) => meta,
+            Err(err) if is_schema_newer_err(&err) => {
+                return Err("LEDGER_SCHEMA_NEWER".to_owned());
+            }
             Err(err) if is_sqlite_corruption(&err) => {
                 return quarantine_or_fail(recovered);
             }
@@ -1277,7 +1339,15 @@ impl LedgerDb {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .and_then(|c| {
-            configure_wal_pragmas(&c)?;
+            configure_wal_pragmas(&c, &db_path)?;
+            let _ = c.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_records_active_tsms_facets
+                    ON records(is_duplicate, ts_ms, agent, provider, model);
+                 CREATE INDEX IF NOT EXISTS idx_records_active_tsms_ts_id
+                    ON records(is_duplicate, ts_ms DESC, timestamp DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_at
+                    ON sessions(at DESC) WHERE at IS NOT NULL AND at != '';",
+            );
             Ok(c)
         })
         .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
@@ -1410,7 +1480,7 @@ impl LedgerDb {
                 }
                 archive_legacy_json(dir, &json_path, seq);
                 let conn = Connection::open(&db_path).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-                configure_wal_pragmas(&conn).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+                configure_wal_pragmas(&conn, &db_path).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
                 let meta = read_meta_from_conn(&conn).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
                 Ok(Some((Self { conn, path: db_path }, meta)))
             }
@@ -1473,7 +1543,7 @@ impl LedgerDb {
             return Err("LOCAL_STORAGE_INVALID".to_owned());
         }
         let conn = Connection::open(&db_path).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
-        configure_wal_pragmas(&conn).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        configure_wal_pragmas(&conn, &db_path).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         let meta = read_meta_from_conn(&conn).map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         Ok((Self { conn, path: db_path }, meta))
     }
@@ -1485,6 +1555,8 @@ impl LedgerDb {
     // -------------------------------------------------------------------------
     // Snapshot Cache (persisted across restarts & cold-tray drops)
     // -------------------------------------------------------------------------
+
+    const MAX_CACHED_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
     pub fn get_cached_snapshot(
         &self,
@@ -1503,10 +1575,17 @@ impl LedgerDb {
             .ok()??;
         match raw_val {
             rusqlite::types::Value::Blob(bytes) => {
-                let decoded = zstd::bulk::decompress(&bytes, 64 * 1024 * 1024).ok()?;
+                let decoded =
+                    crate::zstd_frame::decompress_bounded(&bytes, Self::MAX_CACHED_SNAPSHOT_BYTES)
+                        .ok()?;
                 serde_json::from_slice(&decoded).ok()
             }
-            rusqlite::types::Value::Text(text) => serde_json::from_str(&text).ok(),
+            rusqlite::types::Value::Text(text) => {
+                if text.len() > Self::MAX_CACHED_SNAPSHOT_BYTES {
+                    return None;
+                }
+                serde_json::from_str(&text).ok()
+            }
             _ => None,
         }
     }
@@ -1519,10 +1598,39 @@ impl LedgerDb {
         price_hash: &str,
         snapshot: &Value,
     ) {
+        self.put_cached_snapshot_with_limit(
+            sequence,
+            timezone,
+            today,
+            price_hash,
+            snapshot,
+            Self::MAX_CACHED_SNAPSHOT_BYTES,
+        );
+    }
+
+    fn put_cached_snapshot_with_limit(
+        &self,
+        sequence: i64,
+        timezone: &str,
+        today: &str,
+        price_hash: &str,
+        snapshot: &Value,
+        max_bytes: usize,
+    ) {
         let key = format!("{sequence}\0{timezone}\0{today}\0{price_hash}");
         let Ok(encoded) = serde_json::to_vec(snapshot) else {
             return;
         };
+        if encoded.len() > max_bytes {
+            if self.conn.execute_batch("BEGIN IMMEDIATE;").is_ok() {
+                if self.conn.execute("DELETE FROM snapshot_cache", []).is_ok() {
+                    let _ = self.conn.execute_batch("COMMIT;");
+                } else {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                }
+            }
+            return;
+        }
         let compressed = zstd::bulk::compress(&encoded, 1).ok();
         if self.conn.execute_batch("BEGIN IMMEDIATE;").is_err() {
             return;
@@ -1697,6 +1805,127 @@ impl LedgerDb {
             out.insert(key, val);
         }
         Ok(out)
+    }
+
+    /// Lightweight `(agent, cwd)` map directly from indexed columns without JSON parsing `raw_json`.
+    pub fn session_cwd_map(&self) -> Result<HashMap<String, (String, Option<String>)>, String> {
+        let mut out = HashMap::new();
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT session_key, agent, cwd FROM sessions")
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        for row in rows {
+            let (key, agent, cwd) = row.map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+            out.insert(key, (agent, cwd));
+        }
+        Ok(out)
+    }
+
+    /// Fetch only the requested session keys (plus their `parentKey` ancestors up to depth 8)
+    /// so `recent` and `mini` session lists never deserialize the entire `sessions` table.
+    pub fn get_sessions_by_keys(&self, keys: &[String]) -> Result<Map<String, Value>, String> {
+        let mut out = Map::new();
+        if keys.is_empty() {
+            return Ok(out);
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT raw_json FROM sessions WHERE session_key = ?1")
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let mut pending: Vec<String> = keys.to_vec();
+        let mut seen: HashSet<String> = HashSet::with_capacity(keys.len() * 2);
+        for _depth in 0..9 {
+            if pending.is_empty() {
+                break;
+            }
+            let batch = std::mem::take(&mut pending);
+            for key in batch {
+                if key.is_empty() || !seen.insert(key.clone()) {
+                    continue;
+                }
+                let raw: Option<String> = stmt
+                    .query_row([key.as_str()], |r| r.get(0))
+                    .optional()
+                    .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+                if let Some(raw) = raw {
+                    let val: Value = serde_json::from_str(&raw)
+                        .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+                    if let Some(pk) = val
+                        .get("parentKey")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !seen.contains(*s))
+                    {
+                        pending.push(pk.to_owned());
+                    }
+                    out.insert(key, val);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Top-N metadata-only session candidates sorted by `at DESC` using `idx_sessions_at`.
+    pub fn query_recent_meta_sessions(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String)>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT session_key, agent, at FROM sessions
+                 WHERE at IS NOT NULL AND at != ''
+                 ORDER BY at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let rows = stmt
+            .query_map([limit as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())
+    }
+
+    /// Lightweight SQL aggregation of distinct session working directories with latest activity timestamp.
+    pub fn query_project_session_cwds(&self) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT s.cwd, MAX(COALESCE(r.timestamp, s.at, '')) AS latest_ts
+                 FROM sessions s
+                 LEFT JOIN records r ON r.session_key = s.session_key AND r.is_duplicate = 0
+                 WHERE s.cwd IS NOT NULL AND s.cwd != ''
+                 GROUP BY s.cwd
+                 ORDER BY latest_ts DESC",
+            )
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())
     }
 
     pub fn get_record_payload(&self, id: &str) -> Option<Value> {
@@ -2206,7 +2435,7 @@ impl LedgerDb {
             );
             let mut stmt = self
                 .conn
-                .prepare(&sql)
+                .prepare_cached(&sql)
                 .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(date_params.iter()), |r| {
@@ -2255,7 +2484,7 @@ impl LedgerDb {
                  WHERE {full_where}"
             );
             self.conn
-                .prepare(&sql)
+                .prepare_cached(&sql)
                 .and_then(|mut s| {
                     s.query_row(rusqlite::params_from_iter(full_params.iter()), |r| {
                         Ok((
@@ -2286,7 +2515,7 @@ impl LedgerDb {
         );
         let mut stmt = self
             .conn
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())?;
         let mut rows = Vec::with_capacity(page_size);
         let mapped = stmt
@@ -2960,6 +3189,96 @@ mod uri_tests {
         );
         assert_eq!(
             sqlite_immutable_uri(Path::new(r"C:rel\statistics.db")),
+            None
+        );
+    }
+
+    #[test]
+    fn refuses_newer_schema_version_without_quarantining_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("statistics.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO meta(key, value) VALUES('schemaVersion', '\"99\"');",
+            )
+            .unwrap();
+        }
+        let mut recovered = Vec::new();
+        let err = super::LedgerDb::open_existing(dir.path(), &mut recovered)
+            .err()
+            .expect("v99 ledger must fail read-only");
+        assert_eq!(err, "LEDGER_SCHEMA_NEWER");
+        assert!(recovered.is_empty(), "must not emit quarantine recovery on schema downgrade");
+        assert!(db_path.exists(), "newer schema DB must not be quarantined");
+        assert!(
+            !dir.path().join("quarantine").exists(),
+            "quarantine directory must not be created on schema downgrade"
+        );
+    }
+
+    #[test]
+    fn cached_snapshot_roundtrips_zstd_blob_and_rejects_corrupt_or_oversized_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = serde_json::json!({
+            "version": 1,
+            "deviceId": "dev-snap-test",
+            "salt": "salt-snap-test",
+            "sequence": 0,
+            "updatedAt": null,
+            "records": {},
+            "duplicateIds": {},
+            "sessions": {},
+            "statuses": {},
+        });
+        let (db, _meta) = super::LedgerDb::create_fresh(dir.path(), &initial).unwrap();
+        let snap = serde_json::json!({ "ok": true, "tokens": 123456, "rows": ["a", "b"] });
+
+        db.put_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1", &snap);
+        let got = db.get_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1");
+        assert_eq!(got, Some(snap.clone()));
+
+        // Write-side symmetry: oversized payload must clear stale snapshot_cache and skip write.
+        db.put_cached_snapshot_with_limit(7, "Asia/Shanghai", "2026-12-13", "ph-1", &snap, 8);
+        assert_eq!(
+            db.get_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1"),
+            None,
+            "oversized snapshot write must purge stale cached row and skip writing"
+        );
+
+        // Re-populate so subsequent read-side corruption/bomb checks update an existing row.
+        db.put_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1", &snap);
+
+        // Corrupt zstd blob must return None cleanly.
+        let key = "7\0Asia/Shanghai\02026-12-13\0ph-1";
+        db.conn
+            .execute(
+                "UPDATE snapshot_cache SET snapshot_json = ?1 WHERE cache_key = ?2",
+                rusqlite::params![b"not-valid-zstd".as_slice(), key],
+            )
+            .unwrap();
+        assert_eq!(
+            db.get_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1"),
+            None
+        );
+
+        // Oversized (>64 MiB) compressed zero-bomb blob must be rejected cleanly without OOM.
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        let zeros = vec![0u8; 1024 * 1024];
+        for _ in 0..65 {
+            std::io::Write::write_all(&mut encoder, &zeros).unwrap();
+        }
+        let bomb = encoder.finish().unwrap();
+        assert!(bomb.len() < 128 * 1024, "zero bomb must compress tightly");
+        db.conn
+            .execute(
+                "UPDATE snapshot_cache SET snapshot_json = ?1 WHERE cache_key = ?2",
+                rusqlite::params![bomb.as_slice(), key],
+            )
+            .unwrap();
+        assert_eq!(
+            db.get_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1"),
             None
         );
     }

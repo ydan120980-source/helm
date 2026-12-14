@@ -59,10 +59,23 @@ pub(crate) fn atomic_write_json<T: serde::Serialize>(target: &Path, value: &T) -
         seq
     ));
     fs::write(&tmp, format!("{body}\n")).map_err(|_| "GOVERNANCE_WRITE_FAILED".to_owned())?;
-    fs::rename(&tmp, target).map_err(|_| {
+    let mut renamed = false;
+    for attempt in 0..6u32 {
+        match fs::rename(&tmp, target) {
+            Ok(()) => {
+                renamed = true;
+                break;
+            }
+            Err(err) if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) && attempt < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(20u64 << attempt.min(3)));
+            }
+            Err(_) => break,
+        }
+    }
+    if !renamed {
         let _ = fs::remove_file(&tmp);
-        "GOVERNANCE_WRITE_FAILED".to_owned()
-    })?;
+        return Err("GOVERNANCE_WRITE_FAILED".to_owned());
+    }
     Ok(())
 }
 
@@ -172,7 +185,101 @@ pub fn build_contract(
 pub fn load_contract(data_root: &Path, project_id: &str, worktree_id: &str) -> Option<TaskContract> {
     let path = contract_path(data_root, project_id, worktree_id).ok()?;
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<TaskContract>(&raw).ok()
+    let contract = serde_json::from_str::<TaskContract>(&raw).ok()?;
+    // Security (P1-4): Reject contracts whose persisted digest was tampered with on disk.
+    if contract.contract_digest.is_empty()
+        || contract.contract_digest != compute_contract_digest(&contract)
+    {
+        return None;
+    }
+    Some(contract)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceTrustRecord {
+    version: u32,
+    trusted_roots: Vec<String>,
+    updated_at: String,
+}
+
+fn trust_file_path(data_root: &Path, project_id: &str) -> Result<PathBuf, String> {
+    Ok(safe_project_dir(data_root, project_id)?.join("trust.json"))
+}
+
+pub fn is_workspace_trusted(data_root: &Path, project_id: &str, worktree: &Path) -> bool {
+    let Ok(path) = trust_file_path(data_root, project_id) else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(rec) = serde_json::from_str::<WorkspaceTrustRecord>(&raw) else {
+        return false;
+    };
+    let norm = project_workspace::normalize_path(worktree);
+    rec.trusted_roots.iter().any(|r| r == &norm)
+}
+
+pub fn set_workspace_trusted(
+    data_root: &Path,
+    project_id: &str,
+    worktree: &Path,
+    trusted: bool,
+) -> Result<bool, String> {
+    let dir = safe_project_dir(data_root, project_id)?;
+    fs::create_dir_all(&dir).map_err(|_| "GOVERNANCE_WRITE_FAILED".to_owned())?;
+    let path = dir.join("trust.json");
+    let mut rec = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<WorkspaceTrustRecord>(&raw).ok())
+        .unwrap_or(WorkspaceTrustRecord {
+            version: 1,
+            trusted_roots: Vec::new(),
+            updated_at: now_iso(),
+        });
+    let norm = project_workspace::normalize_path(worktree);
+    rec.trusted_roots.retain(|r| r != &norm);
+    if trusted {
+        rec.trusted_roots.push(norm);
+    }
+    rec.updated_at = now_iso();
+    atomic_write_json(&path, &rec)?;
+    Ok(trusted)
+}
+
+/// Loads all persisted task contracts across every worktree for `project_id`.
+/// Returns sorted `(worktree_id, TaskContract)` pairs.
+pub fn load_all_project_contracts(data_root: &Path, project_id: &str) -> Vec<(String, TaskContract)> {
+    let Ok(dir) = safe_project_dir(data_root, project_id) else {
+        return Vec::new();
+    };
+    let contracts_dir = dir.join("contracts");
+    let Ok(entries) = fs::read_dir(&contracts_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(contract) = serde_json::from_str::<TaskContract>(&raw) {
+            if !contract.contract_digest.is_empty()
+                && contract.contract_digest == compute_contract_digest(&contract)
+            {
+                out.push((stem.to_owned(), contract));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 pub fn save_contract(

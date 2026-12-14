@@ -1,12 +1,15 @@
 //! Protected governance paths policy (`.helm/policy.json`) and deterministic
 //! Git working-tree / branch-diff verification (separation of review vs. edit).
 
-use crate::models::{ProtectedPathsPolicy, ProtectedViolation, TaskContract, ViolationReason};
-use crate::runner::{find_executable, run_command, RunSpec};
+use crate::models::{
+    ProtectedPathsPolicy, ProtectedViolation, ScopeOverlapWarning, TaskContract, ViolationReason,
+    WorktreeContractSummary,
+};
+use crate::runner::{find_executable, run_command, safe_git_args, RunSpec};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 pub const POLICY_REL_PATH: &str = ".helm/policy.json";
@@ -70,29 +73,136 @@ pub fn sanitize_pattern_list(raw: &[String]) -> Vec<String> {
     out
 }
 
+fn union_with_defaults(custom: &[String]) -> Vec<String> {
+    let mut combined = default_protected_paths();
+    combined.extend(custom.iter().cloned());
+    sanitize_pattern_list(&combined)
+}
+
+fn load_committed_policy(repo_root: &Path) -> Option<ProtectedPathsPolicy> {
+    let git_exe = find_executable(&["git.exe", "git"], &[])?;
+    let ref_spec = format!("HEAD:{POLICY_REL_PATH}");
+    let mut spec = RunSpec::new(
+        git_exe,
+        safe_git_args(&["show", &ref_spec]),
+        repo_root.to_path_buf(),
+    );
+    spec.timeout = Duration::from_secs(4);
+    spec.max_output_bytes = 256 * 1024;
+    let out = run_command(&spec, &|| false).ok()?;
+    if !out.success() {
+        return None;
+    }
+    serde_json::from_str::<ProtectedPathsPolicy>(&out.stdout).ok()
+}
+
 pub fn load_policy(repo_root: &Path) -> ProtectedPathsPolicy {
-    let path = repo_root.join(".helm").join("policy.json");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return default_policy();
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
-        return default_policy();
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return default_policy();
-    };
-    let Ok(mut parsed) = serde_json::from_str::<ProtectedPathsPolicy>(&raw) else {
-        return default_policy();
-    };
-    if parsed.protected_paths.is_empty() {
-        parsed.protected_paths = default_protected_paths();
-    } else {
-        parsed.protected_paths = sanitize_pattern_list(&parsed.protected_paths);
-    }
+    // Security (P1-4): Never allow an uncommitted working-tree `.helm/policy.json` edit to
+    // disable protected-path enforcement (`allowProtectedEdits: true`) or drop default rules.
+    let mut parsed = load_committed_policy(repo_root).unwrap_or_else(|| {
+        let path = repo_root.join(".helm").join("policy.json");
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return default_policy();
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
+            return default_policy();
+        }
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ProtectedPathsPolicy>(&raw).ok())
+            .unwrap_or_else(default_policy)
+    });
+    parsed.protected_paths = union_with_defaults(&parsed.protected_paths);
+    parsed.allow_protected_edits = false;
     if parsed.max_diagnostics_in_prompt == 0 || parsed.max_diagnostics_in_prompt > 80 {
         parsed.max_diagnostics_in_prompt = 25;
     }
     parsed
+}
+
+fn appdata_policy_path(data_root: &Path, project_id: &str) -> Option<PathBuf> {
+    if project_id.is_empty()
+        || !project_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(data_root.join("governance").join(project_id).join("policy.json"))
+}
+
+/// Loads the authoritative effective policy by combining committed repo rules + built-in defaults
+/// with Helm's AppData-persisted override (the ONLY trusted source of `allowProtectedEdits`).
+pub fn load_policy_effective(
+    data_root: &Path,
+    project_id: &str,
+    repo_root: &Path,
+) -> ProtectedPathsPolicy {
+    let mut base = load_policy(repo_root);
+    let Some(override_path) = appdata_policy_path(data_root, project_id) else {
+        return base;
+    };
+    let Ok(raw) = fs::read_to_string(&override_path) else {
+        return base;
+    };
+    let Ok(saved) = serde_json::from_str::<ProtectedPathsPolicy>(&raw) else {
+        return base;
+    };
+    // Union committed repo rules (`base.protected_paths`) with AppData saved rules + defaults,
+    // so new protected paths added in repo commits are never silently dropped by an older AppData copy.
+    let mut merged = base.protected_paths;
+    merged.extend(saved.protected_paths);
+    base.protected_paths = union_with_defaults(&merged);
+    base.allow_protected_edits = saved.allow_protected_edits;
+    if saved.max_diagnostics_in_prompt >= 5 && saved.max_diagnostics_in_prompt <= 80 {
+        base.max_diagnostics_in_prompt = saved.max_diagnostics_in_prompt;
+    }
+    base
+}
+
+/// Persists authoritative policy settings in Helm AppData and mirrors sanitized non-relaxed
+/// protected paths into `.helm/policy.json` (`allowProtectedEdits` is always false in-repo).
+pub fn save_policy_effective(
+    data_root: &Path,
+    project_id: &str,
+    repo_root: &Path,
+    mut policy: ProtectedPathsPolicy,
+) -> Result<ProtectedPathsPolicy, String> {
+    policy.version = 1;
+    policy.protected_paths = union_with_defaults(&policy.protected_paths);
+    policy.max_diagnostics_in_prompt = policy.max_diagnostics_in_prompt.clamp(5, 80);
+
+    let Some(override_path) = appdata_policy_path(data_root, project_id) else {
+        return Err("GOVERNANCE_PATH_REJECTED".to_owned());
+    };
+    if let Some(parent) = override_path.parent() {
+        fs::create_dir_all(parent).map_err(|_| "GOVERNANCE_WRITE_FAILED".to_owned())?;
+    }
+    let tmp = override_path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let body = serde_json::to_string_pretty(&policy).map_err(|_| "GOVERNANCE_WRITE_FAILED".to_owned())?;
+    fs::write(&tmp, format!("{body}\n")).map_err(|_| "GOVERNANCE_WRITE_FAILED".to_owned())?;
+    let mut renamed = false;
+    for attempt in 0..6u32 {
+        match fs::rename(&tmp, &override_path) {
+            Ok(()) => {
+                renamed = true;
+                break;
+            }
+            Err(err) if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) && attempt < 5 => {
+                std::thread::sleep(Duration::from_millis(20u64 << attempt.min(3)));
+            }
+            Err(_) => break,
+        }
+    }
+    if !renamed {
+        let _ = fs::remove_file(&tmp);
+        return Err("GOVERNANCE_WRITE_FAILED".to_owned());
+    }
+
+    let mut repo_mirror = policy.clone();
+    repo_mirror.allow_protected_edits = false;
+    let _ = save_policy(repo_root, repo_mirror);
+    Ok(policy)
 }
 
 pub fn save_policy(repo_root: &Path, mut policy: ProtectedPathsPolicy) -> Result<ProtectedPathsPolicy, String> {
@@ -100,10 +210,8 @@ pub fn save_policy(repo_root: &Path, mut policy: ProtectedPathsPolicy) -> Result
         return Err("PROJECT_NOT_FOUND".to_owned());
     }
     policy.version = 1;
-    policy.protected_paths = sanitize_pattern_list(&policy.protected_paths);
-    if policy.protected_paths.is_empty() {
-        policy.protected_paths = default_protected_paths();
-    }
+    policy.protected_paths = union_with_defaults(&policy.protected_paths);
+    policy.allow_protected_edits = false;
     policy.max_diagnostics_in_prompt = policy.max_diagnostics_in_prompt.clamp(5, 80);
 
     let helm_dir = repo_root.join(".helm");
@@ -193,6 +301,154 @@ fn match_wildcard(pat: &[u8], text: &[u8]) -> bool {
     pi == pat.len()
 }
 
+fn segment_may_overlap(a: &[char], b: &[char]) -> bool {
+    let mut memo = vec![vec![None; b.len() + 1]; a.len() + 1];
+    fn dp(i: usize, j: usize, a: &[char], b: &[char], memo: &mut [Vec<Option<bool>>]) -> bool {
+        if let Some(cached) = memo[i][j] {
+            return cached;
+        }
+        let ans = match (a.get(i), b.get(j)) {
+            (None, None) => true,
+            (Some('*'), None) => dp(i + 1, j, a, b, memo),
+            (None, Some('*')) => dp(i, j + 1, a, b, memo),
+            (None, _) | (_, None) => false,
+            (Some('*'), Some('*')) => {
+                dp(i + 1, j, a, b, memo) || dp(i, j + 1, a, b, memo)
+            }
+            (Some('*'), Some(_)) => {
+                dp(i + 1, j, a, b, memo) || dp(i, j + 1, a, b, memo)
+            }
+            (Some(_), Some('*')) => {
+                dp(i, j + 1, a, b, memo) || dp(i + 1, j, a, b, memo)
+            }
+            (Some('?'), Some(_)) | (Some(_), Some('?')) => dp(i + 1, j + 1, a, b, memo),
+            (Some(ca), Some(cb)) => ca == cb && dp(i + 1, j + 1, a, b, memo),
+        };
+        memo[i][j] = Some(ans);
+        ans
+    }
+    dp(0, 0, a, b, &mut memo)
+}
+
+fn normalized_glob_segments(pattern: &str) -> Vec<String> {
+    let norm = pattern.trim().trim_matches('/').replace('\\', "/");
+    let cased = if cfg!(windows) {
+        norm.to_ascii_lowercase()
+    } else {
+        norm
+    };
+    let mut segs: Vec<String> = Vec::new();
+    for seg in cased.split('/').filter(|s| !s.is_empty()) {
+        if seg == "**" && segs.last().map(String::as_str) == Some("**") {
+            continue;
+        }
+        segs.push(seg.to_owned());
+    }
+    segs
+}
+
+fn patterns_may_overlap(a: &str, b: &str) -> bool {
+    let sa = normalized_glob_segments(a);
+    let sb = normalized_glob_segments(b);
+    if sa.is_empty() || sb.is_empty() {
+        return false;
+    }
+    let a_chars: Vec<Vec<char>> = sa.iter().map(|s| s.chars().collect()).collect();
+    let b_chars: Vec<Vec<char>> = sb.iter().map(|s| s.chars().collect()).collect();
+    let mut memo = vec![vec![None; sb.len() + 1]; sa.len() + 1];
+
+    fn dp(
+        i: usize,
+        j: usize,
+        sa: &[String],
+        sb: &[String],
+        ac: &[Vec<char>],
+        bc: &[Vec<char>],
+        memo: &mut [Vec<Option<bool>>],
+    ) -> bool {
+        if let Some(cached) = memo[i][j] {
+            return cached;
+        }
+        let ans = match (sa.get(i).map(String::as_str), sb.get(j).map(String::as_str)) {
+            (None, None) => true,
+            (Some("**"), None) => dp(i + 1, j, sa, sb, ac, bc, memo),
+            (None, Some("**")) => dp(i, j + 1, sa, sb, ac, bc, memo),
+            (None, _) | (_, None) => false,
+            (Some("**"), Some("**")) => {
+                dp(i + 1, j, sa, sb, ac, bc, memo) || dp(i, j + 1, sa, sb, ac, bc, memo)
+            }
+            (Some("**"), Some(_)) => {
+                dp(i + 1, j, sa, sb, ac, bc, memo) || dp(i, j + 1, sa, sb, ac, bc, memo)
+            }
+            (Some(_), Some("**")) => {
+                dp(i, j + 1, sa, sb, ac, bc, memo) || dp(i + 1, j, sa, sb, ac, bc, memo)
+            }
+            (Some(_), Some(_)) => {
+                segment_may_overlap(&ac[i], &bc[j]) && dp(i + 1, j + 1, sa, sb, ac, bc, memo)
+            }
+        };
+        memo[i][j] = Some(ans);
+        ans
+    }
+
+    dp(0, 0, &sa, &sb, &a_chars, &b_chars, &mut memo)
+}
+
+/// Detects pre-emptive directory/glob overlaps across parallel worktree task contracts
+/// before agents even touch overlapping files.
+pub fn detect_contract_scope_overlaps(
+    contracts: &[WorktreeContractSummary],
+) -> Vec<ScopeOverlapWarning> {
+    let mut warnings = Vec::new();
+    for i in 0..contracts.len() {
+        let a = &contracts[i];
+        if a.contract.allowed_paths.is_empty() {
+            continue;
+        }
+        for b in &contracts[i + 1..] {
+            if b.contract.allowed_paths.is_empty() || a.worktree_id == b.worktree_id {
+                continue;
+            }
+            let mut overlapping = BTreeSet::new();
+            for pa in &a.contract.allowed_paths {
+                for pb in &b.contract.allowed_paths {
+                    if patterns_may_overlap(pa, pb) {
+                        if pa.eq_ignore_ascii_case(pb) {
+                            overlapping.insert(pa.clone());
+                        } else {
+                            overlapping.insert(format!("{pa} ∩ {pb}"));
+                        }
+                    }
+                }
+            }
+            if !overlapping.is_empty() {
+                let br_a = a
+                    .branch
+                    .clone()
+                    .or_else(|| a.worktree_name.clone())
+                    .unwrap_or_else(|| a.worktree_id.clone());
+                let br_b = b
+                    .branch
+                    .clone()
+                    .or_else(|| b.worktree_name.clone())
+                    .unwrap_or_else(|| b.worktree_id.clone());
+                let pats: Vec<String> = overlapping.into_iter().take(12).collect();
+                warnings.push(ScopeOverlapWarning {
+                    worktree_ids: vec![a.worktree_id.clone(), b.worktree_id.clone()],
+                    branches: vec![br_a.clone(), br_b.clone()],
+                    task_titles: vec![a.contract.title.clone(), b.contract.title.clone()],
+                    summary: format!(
+                        "{br_a} 与 {br_b} 的任务允许目录存在 {} 处交集",
+                        pats.len()
+                    ),
+                    overlapping_patterns: pats,
+                });
+            }
+        }
+    }
+    warnings
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GitChangeSnapshot {
     pub is_git: bool,
@@ -213,7 +469,7 @@ pub fn collect_worktree_changes(worktree: &Path, base_sha: Option<&str>) -> GitC
 
     let mut head_spec = RunSpec::new(
         git_exe.clone(),
-        vec!["rev-parse".to_owned(), "HEAD".to_owned()],
+        safe_git_args(&["rev-parse", "HEAD"]),
         worktree.to_path_buf(),
     );
     head_spec.timeout = Duration::from_secs(5);
@@ -226,7 +482,7 @@ pub fn collect_worktree_changes(worktree: &Path, base_sha: Option<&str>) -> GitC
 
     let mut branch_spec = RunSpec::new(
         git_exe.clone(),
-        vec!["symbolic-ref".to_owned(), "--short".to_owned(), "HEAD".to_owned()],
+        safe_git_args(&["symbolic-ref", "--short", "HEAD"]),
         worktree.to_path_buf(),
     );
     branch_spec.timeout = Duration::from_secs(5);
@@ -238,14 +494,14 @@ pub fn collect_worktree_changes(worktree: &Path, base_sha: Option<&str>) -> GitC
 
     let mut status_spec = RunSpec::new(
         git_exe.clone(),
-        vec![
-            "-c".to_owned(),
-            "core.quotepath=false".to_owned(),
-            "status".to_owned(),
-            "--porcelain=v1".to_owned(),
-            "-uall".to_owned(),
-            "-z".to_owned(),
-        ],
+        safe_git_args(&[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v1",
+            "-uall",
+            "-z",
+        ]),
         worktree.to_path_buf(),
     );
     status_spec.timeout = Duration::from_secs(8);
@@ -308,17 +564,19 @@ pub fn collect_worktree_changes(worktree: &Path, base_sha: Option<&str>) -> GitC
 
     if let (Some(base), Some(head)) = (base_sha, head_sha.as_deref()) {
         if !base.is_empty() && base != head && base.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let range = format!("{base}..{head}");
             let mut diff_spec = RunSpec::new(
                 git_exe,
-                vec![
-                    "-c".to_owned(),
-                    "core.quotepath=false".to_owned(),
-                    "diff".to_owned(),
-                    "--no-renames".to_owned(),
-                    "--name-only".to_owned(),
-                    "-z".to_owned(),
-                    format!("{base}..{head}"),
-                ],
+                safe_git_args(&[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    &range,
+                    "--",
+                ]),
                 worktree.to_path_buf(),
             );
             diff_spec.timeout = Duration::from_secs(8);
@@ -409,27 +667,37 @@ pub fn evaluate_violations(
     let mut seen = BTreeSet::new();
 
     for (path, source) in changed_files {
-        if !policy.allow_protected_edits
-            && policy.protected_paths.iter().any(|pat| glob_match(pat, path))
-        {
-            let key = format!("protected:{}", path.to_ascii_lowercase());
-            if seen.insert(key) {
-                out.push(ProtectedViolation {
-                    path: path.clone(),
-                    reason: ViolationReason::ProtectedPath,
-                    source: source.clone(),
-                });
+        if !policy.allow_protected_edits {
+            if let Some(matched_pat) = policy.protected_paths.iter().find(|pat| glob_match(pat, path)) {
+                let key = format!("protected:{}", path.to_ascii_lowercase());
+                if seen.insert(key) {
+                    out.push(ProtectedViolation {
+                        path: path.clone(),
+                        reason: ViolationReason::ProtectedPath,
+                        source: source.clone(),
+                        matched_rule: Some(matched_pat.clone()),
+                        content_sha256: None,
+                        modified_at: None,
+                        added: None,
+                        removed: None,
+                    });
+                }
             }
         }
 
         if let Some(c) = contract {
-            if c.forbidden_paths.iter().any(|pat| glob_match(pat, path)) {
+            if let Some(matched_forbid) = c.forbidden_paths.iter().find(|pat| glob_match(pat, path)) {
                 let key = format!("forbidden:{}", path.to_ascii_lowercase());
                 if seen.insert(key) {
                     out.push(ProtectedViolation {
                         path: path.clone(),
                         reason: ViolationReason::ForbiddenPath,
                         source: source.clone(),
+                        matched_rule: Some(format!("禁止: {matched_forbid}")),
+                        content_sha256: None,
+                        modified_at: None,
+                        added: None,
+                        removed: None,
                     });
                 }
             } else if !c.allowed_paths.is_empty()
@@ -437,10 +705,16 @@ pub fn evaluate_violations(
             {
                 let key = format!("outside:{}", path.to_ascii_lowercase());
                 if seen.insert(key) {
+                    let allowed_preview: Vec<&str> = c.allowed_paths.iter().take(3).map(String::as_str).collect();
                     out.push(ProtectedViolation {
                         path: path.clone(),
                         reason: ViolationReason::OutsideAllowedPaths,
                         source: source.clone(),
+                        matched_rule: Some(format!("仅允许: {}", allowed_preview.join(", "))),
+                        content_sha256: None,
+                        modified_at: None,
+                        added: None,
+                        removed: None,
                     });
                 }
             }
@@ -555,5 +829,46 @@ mod tests {
         fs::write(repo.join("docs/中文规范.md"), "v3-modified-again\n").unwrap();
         let snap2 = collect_worktree_changes(&repo, None);
         assert_ne!(snap1.dirty_fingerprint, snap2.dirty_fingerprint);
+    }
+
+    #[test]
+    fn detects_preemptive_contract_scope_overlaps_across_parallel_worktrees() {
+        let mk = |wt_id: &str, branch: &str, title: &str, allowed: &[&str]| WorktreeContractSummary {
+            worktree_id: wt_id.to_owned(),
+            worktree_name: Some(wt_id.to_owned()),
+            branch: Some(branch.to_owned()),
+            contract: TaskContract {
+                schema_version: "helm.contract/v1".to_owned(),
+                task_id: format!("t-{wt_id}"),
+                title: title.to_owned(),
+                goal: "goal".to_owned(),
+                stage: crate::models::ContractStage::Implement,
+                base_sha: None,
+                allowed_paths: allowed.iter().map(|s| (*s).to_owned()).collect(),
+                forbidden_paths: Vec::new(),
+                acceptance: Vec::new(),
+                contract_digest: "d".to_owned(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+        };
+
+        let contracts = vec![
+            mk("wt-1", "feat/ui-topbar", "Topbar", &["ui/src/pages/projects/**"]),
+            mk("wt-2", "feat/ui-git", "Git tab", &["UI/src/pages/projects/git-tab.tsx"]),
+            mk("wt-3", "feat/rust-db", "Rust DB", &["crates/project-workspace/**"]),
+        ];
+
+        let warnings = detect_contract_scope_overlaps(&contracts);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].worktree_ids, vec!["wt-1", "wt-2"]);
+        assert!(warnings[0].summary.contains("feat/ui-topbar"));
+        assert!(warnings[0].summary.contains("feat/ui-git"));
+
+        // Exact segment-level glob intersection edge cases:
+        assert!(!patterns_may_overlap("src/foo/*.ts", "src/foo/bar/*.ts"));
+        assert!(patterns_may_overlap("src/*/sub/*.ts", "src/a/sub/*.ts"));
+        assert!(!patterns_may_overlap("src/foo/*.ts", "src/foo/*.rs"));
+        assert!(patterns_may_overlap("ui/src/**", "ui/src/pages/projects/*.tsx"));
     }
 }

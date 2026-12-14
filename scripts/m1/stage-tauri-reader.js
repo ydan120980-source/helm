@@ -22,12 +22,27 @@ function copy(file) {
 }
 
 try {
-  const git = spawnSync('git', ['ls-files', '-z', '--', renderer], { cwd: root, encoding: 'utf8' });
-  if (git.status !== 0) throw Error('TAURI_RENDERER_INVENTORY_FAILED');
-  for (const file of git.stdout.split('\0')) {
-    const name = file.slice(renderer.length + 1);
-    if (/^[^/]+\.(?:js|css)$/.test(name) || /^(assets|fonts|tray)\//.test(name)) copy(file);
+  function collectRendererFiles(absDir, relPrefix) {
+    const out = [];
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const full = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        if (rel === 'ui') continue; // Freshly built into stage by Vite below.
+        if (rel === 'assets' || rel === 'fonts' || rel === 'tray' || /^(?:assets|fonts|tray)\//.test(rel)) {
+          out.push(...collectRendererFiles(full, rel));
+        }
+      } else if (entry.isFile()) {
+        if (rel === 'serve.js' || rel.endsWith('.map')) continue;
+        if (/^[^/]+\.(?:js|css)$/.test(rel) || /^(?:assets|fonts|tray)\//.test(rel)) {
+          out.push(`${renderer}/${rel}`);
+        }
+      }
+    }
+    return out;
   }
+  for (const file of collectRendererFiles(path.join(root, renderer), '')) copy(file);
   const html = fs.readFileSync(path.join(root, renderer, 'index.html'), 'utf8');
   for (const match of html.matchAll(/src="\.\.\/\.\.\/(src\/(?:m1|quota)\/[\w-]+\.js)"/g)) copy(match[1]);
   const stagedHtml = html

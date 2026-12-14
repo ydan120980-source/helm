@@ -12,6 +12,53 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Polling gap above this threshold between two consecutive ~15 ms wait ticks indicates
+/// the OS suspended/hibernated the machine; we extend the timeout deadline by the sleep
+/// gap so waking a laptop never causes a spurious governance timeout.
+const SUSPEND_GAP_THRESHOLD: Duration = Duration::from_secs(5);
+const NORMAL_TICK_BUDGET: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone)]
+struct SuspendAwareClock {
+    started: Instant,
+    deadline: Instant,
+    last_mono: Instant,
+    suspended: Duration,
+}
+
+impl SuspendAwareClock {
+    fn from_parts(now_mono: Instant, timeout: Duration) -> Self {
+        Self {
+            started: now_mono,
+            deadline: now_mono + timeout,
+            last_mono: now_mono,
+            suspended: Duration::ZERO,
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        self.tick_at(Instant::now())
+    }
+
+    fn tick_at(&mut self, now_mono: Instant) -> bool {
+        let mono_step = now_mono.saturating_duration_since(self.last_mono);
+        // Only deduct when monotonic clock itself jumps across an OS sleep/hibernate gap,
+        // avoiding double-deduction or NTP wall-clock jump pollution.
+        if mono_step >= SUSPEND_GAP_THRESHOLD {
+            let sleep_gap = mono_step.saturating_sub(NORMAL_TICK_BUDGET);
+            self.deadline += sleep_gap;
+            self.suspended += sleep_gap;
+        }
+        self.last_mono = now_mono;
+        now_mono >= self.deadline
+    }
+
+    fn active_elapsed_ms(&self, now_mono: Instant) -> u64 {
+        let total = now_mono.saturating_duration_since(self.started);
+        total.saturating_sub(self.suspended).as_millis() as u64
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RunSpec {
     pub executable: PathBuf,
@@ -58,16 +105,30 @@ pub struct SystemResources {
     pub free_disk_mb: Option<u64>,
 }
 
-/// Resolves an executable from `extra_dirs` first, then `PATH`, then common Windows tool dirs.
+/// Builds a git argument list prefixed with `project_workspace::SAFE_GIT_PREFIX`
+/// so repository-local `.git/config` hooks (`core.fsmonitor`, `diff.external`, `core.textconv`)
+/// can never execute during passive or interactive inspection.
+pub(crate) fn safe_git_args(args: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(project_workspace::SAFE_GIT_PREFIX.len() + args.len());
+    for flag in project_workspace::SAFE_GIT_PREFIX {
+        out.push((*flag).to_owned());
+    }
+    for arg in args {
+        out.push((*arg).to_owned());
+    }
+    out
+}
+
+/// Resolves an executable from `extra_dirs` first, then absolute `PATH` entries, then common user tool dirs.
 pub fn find_executable(names: &[&str], extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     for dir in extra_dirs {
-        if dir.is_dir() {
+        if dir.is_absolute() && dir.is_dir() {
             search_dirs.push(dir.clone());
         }
     }
     if let Some(path_var) = env::var_os("PATH") {
-        search_dirs.extend(env::split_paths(&path_var));
+        search_dirs.extend(env::split_paths(&path_var).filter(|d| d.is_absolute()));
     }
     if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
         let h = PathBuf::from(home);
@@ -420,6 +481,7 @@ mod win_impl {
             let system_root = env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
             let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
             let mut inner = Vec::new();
+            validate_batch_arg(&spec.executable.to_string_lossy())?;
             quote_arg(spec.executable.as_os_str(), &mut inner)?;
             for arg in &spec.args {
                 validate_batch_arg(arg)?;
@@ -527,7 +589,7 @@ mod win_impl {
         }
         drop(thread);
 
-        let deadline = started + spec.timeout;
+        let mut clock = SuspendAwareClock::from_parts(started, spec.timeout);
         let mut stdout_bytes = Vec::new();
         let mut stderr_bytes = Vec::new();
         let mut truncated = false;
@@ -559,7 +621,7 @@ mod win_impl {
                 }
                 break;
             }
-            if Instant::now() >= deadline {
+            if clock.tick() {
                 timed_out = true;
                 // SAFETY: Reap entire child process tree on timeout.
                 unsafe {
@@ -600,7 +662,7 @@ mod win_impl {
             timed_out,
             canceled,
             truncated,
-            duration_ms: started.elapsed().as_millis() as u64,
+            duration_ms: clock.active_elapsed_ms(Instant::now()),
         })
     }
 }
@@ -664,7 +726,7 @@ mod unix_impl {
         let out_handle = child.stdout.take().map(|r| read_capped(r, spec.max_output_bytes));
         let err_handle = child.stderr.take().map(|r| read_capped(r, spec.max_output_bytes));
 
-        let deadline = started + spec.timeout;
+        let mut clock = SuspendAwareClock::from_parts(started, spec.timeout);
         let mut timed_out = false;
         let mut canceled = false;
         let mut exit_code = None;
@@ -676,7 +738,7 @@ mod unix_impl {
                 let _ = child.wait();
                 break;
             }
-            if Instant::now() >= deadline {
+            if clock.tick() {
                 timed_out = true;
                 let _ = child.kill();
                 let _ = child.wait();
@@ -696,12 +758,22 @@ mod unix_impl {
             }
         }
 
-        let (stdout_bytes, out_trunc) = out_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        let (stderr_bytes, err_trunc) = err_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
+        // On timeout/cancel, do not block forever joining pipe readers if a detached grandchild
+        // kept stdout/stderr inherited on Unix.
+        let (stdout_bytes, out_trunc) = if timed_out || canceled {
+            (Vec::new(), false)
+        } else {
+            out_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default()
+        };
+        let (stderr_bytes, err_trunc) = if timed_out || canceled {
+            (Vec::new(), false)
+        } else {
+            err_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default()
+        };
 
         Ok(RunOutcome {
             exit_code,
@@ -710,7 +782,7 @@ mod unix_impl {
             timed_out,
             canceled,
             truncated: out_trunc || err_trunc,
-            duration_ms: started.elapsed().as_millis() as u64,
+            duration_ms: clock.active_elapsed_ms(Instant::now()),
         })
     }
 }
@@ -722,6 +794,27 @@ mod tests {
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+
+    #[test]
+    fn suspend_aware_clock_deducts_os_sleep_gap_from_timeout() {
+        let base_mono = Instant::now();
+        let mut clock = SuspendAwareClock::from_parts(base_mono, Duration::from_secs(10));
+
+        // 1s of active work -> not timed out
+        assert!(!clock.tick_at(base_mono + Duration::from_secs(1)));
+        // Laptop sleeps for 120s between two polling ticks -> deadline extends, NOT timed out
+        assert!(!clock.tick_at(base_mono + Duration::from_secs(121)));
+        assert!(clock.active_elapsed_ms(base_mono + Duration::from_secs(121)) < 2000);
+        // Normal active polling ticks (1s each, below SUSPEND_GAP_THRESHOLD) -> times out after ~9s more active work
+        let mut expired = false;
+        for sec in 122..=132 {
+            if clock.tick_at(base_mono + Duration::from_secs(sec)) {
+                expired = true;
+                break;
+            }
+        }
+        assert!(expired, "active ticking after wake must still enforce the original timeout");
+    }
 
     #[cfg(windows)]
     #[test]

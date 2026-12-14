@@ -3,7 +3,6 @@ import { IconPlus, IconRefresh } from "@tabler/icons-react";
 import { Badge, Banner, Button, Card, Disclosure, EmptyState, IconButton, PageHeader, SectionHeader, Segmented, Switch, compactTokens } from "@ui/kit";
 import { showView, sourcesModel, useSourcesHost, useViewActive, type SourceReadStatus } from "@ui/data";
 import { useInsightsHost, type AttentionItem } from "@ui/data/insights-host";
-import { subscribeAgeTick } from "@ui/data/age-tick";
 import { useUsage } from "@ui/data/widget-data";
 import { SourceSheets } from "./sheets";
 import { ADMIN_SECTIONS, AgentsTab, useAgentAdmin, type AdminSection } from "./agents-tab";
@@ -36,12 +35,33 @@ function AttentionRow({ item, status, insights }: { item: AttentionItem; status:
 // for each Agent's configuration. A problem sits on the card of the Agent it belongs to and says whether it can be
 // solved; only what belongs to no Agent stays in the list above them. sources-host.js owns every read and action;
 // insights-ui.js the attention items.
+// Persist lightweight UI state across view eviction so leaving and returning to Sources
+// keeps open path drawers, active tab and attention filter intact while freeing DOM nodes.
+let savedSourcesUi: {
+  paths: string[];
+  caps: string[];
+  kind: string;
+  showAcknowledged: boolean;
+  expanded: boolean;
+  allOpen: boolean;
+  tab: "sources" | AdminSection;
+} = { paths: [], caps: [], kind: "all", showAcknowledged: false, expanded: false, allOpen: false, tab: "sources" };
+
 export function SourcesPage() {
   const active = useViewActive("sources");
   const host = useSourcesHost(active), state = host.get(), model = sourcesModel(), insights = useInsightsHost(active);
-  const [paths, setPaths] = useState<string[]>([]), [caps, setCaps] = useState<string[]>([]), [focus, setFocus] = useState<string | null>(null);
-  const [kind, setKind] = useState<string>("all"), [showAcknowledged, setShowAcknowledged] = useState(false), [expanded, setExpanded] = useState(false), [allOpen, setAllOpen] = useState(false);
-  const [tab, setTab] = useState<"sources" | AdminSection>("sources"), usage = useUsage(active), admin = useAgentAdmin();
+  const [paths, setPaths] = useState<string[]>(() => savedSourcesUi.paths);
+  const [caps, setCaps] = useState<string[]>(() => savedSourcesUi.caps);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [kind, setKind] = useState<string>(() => savedSourcesUi.kind);
+  const [showAcknowledged, setShowAcknowledged] = useState(() => savedSourcesUi.showAcknowledged);
+  const [expanded, setExpanded] = useState(() => savedSourcesUi.expanded);
+  const [allOpen, setAllOpen] = useState(() => savedSourcesUi.allOpen);
+  const [tab, setTab] = useState<"sources" | AdminSection>(() => savedSourcesUi.tab);
+  const usage = useUsage(active), admin = useAgentAdmin();
+  useEffect(() => {
+    savedSourcesUi = { paths, caps, kind, showAcknowledged, expanded, allOpen, tab };
+  }, [paths, caps, kind, showAcknowledged, expanded, allOpen, tab]);
   useEffect(() => { void admin.load(); }, []);
   const [sheet, setSheet] = useState<"install" | "custom" | "demo" | null>(null), [demoAgent, setDemoAgent] = useState(""), [setupActive, setSetupActive] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -77,14 +97,54 @@ export function SourcesPage() {
       window.removeEventListener("sources-custom-open", customOpen); window.removeEventListener("sources-custom-close", customClose);
     };
   }, [host, insights]);
-  // Entering the page reads the saved state, installers, connections and the configuration selections.
+  // Entering the page reads the saved state, installers, connections and the configuration selections once,
+  // then tracks background invalidations while hidden so revisits refresh only dirty slices with zero redundant IPC.
+  const initialLoadedRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const dirtyRef = useRef({ connections: false, sources: false });
+  useEffect(() => {
+    const onConnections = () => {
+      if (activeRef.current) void host.loadConnections();
+      else dirtyRef.current.connections = true;
+    };
+    const onCatalog = () => {
+      if (activeRef.current) void host.loadConnections();
+      else {
+        dirtyRef.current.connections = true;
+        dirtyRef.current.sources = true;
+      }
+    };
+    const onCollection = () => {
+      if (host.get().collection?.collecting) return;
+      if (!activeRef.current) dirtyRef.current.sources = true;
+    };
+    window.addEventListener("source-connections-invalidated", onConnections);
+    window.addEventListener("source-catalog", onCatalog);
+    window.addEventListener("usage-collection", onCollection);
+    return () => {
+      window.removeEventListener("source-connections-invalidated", onConnections);
+      window.removeEventListener("source-catalog", onCatalog);
+      window.removeEventListener("usage-collection", onCollection);
+    };
+  }, [host]);
   useEffect(() => {
     if (!active) return;
-    void host.load(); void host.loadInstallers(); void host.loadConnections(); void host.loadConfig().catch(() => {});
-    const changed = () => { void host.loadConnections(); };
-    const stopAge = subscribeAgeTick(changed);
-    window.addEventListener("source-connections-invalidated", changed); window.addEventListener("source-catalog", changed);
-    return () => { stopAge(); window.removeEventListener("source-connections-invalidated", changed); window.removeEventListener("source-catalog", changed); };
+    if (!initialLoadedRef.current) {
+      initialLoadedRef.current = true;
+      dirtyRef.current.connections = false;
+      dirtyRef.current.sources = false;
+      void host.load(); void host.loadInstallers(); void host.loadConnections(); void host.loadConfig().catch(() => {});
+      return;
+    }
+    if (dirtyRef.current.connections) {
+      dirtyRef.current.connections = false;
+      void host.loadConnections();
+    }
+    if (dirtyRef.current.sources) {
+      dirtyRef.current.sources = false;
+      void host.load();
+    }
   }, [active, host]);
   // A focus request (from attention, the usage page or settings) scrolls to that Agent once it is drawn.
   useEffect(() => {

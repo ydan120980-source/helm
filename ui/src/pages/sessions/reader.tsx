@@ -616,20 +616,29 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   // Reopening returns to the turn last read, unless a search result named a place. Only the turn number is remembered;
   // the wait lets a jump settle, and the turn in view when the page closes is saved at once.
   const restored = useRef<string | null>(null), lastPlace = useRef<{ key: string; turn: number } | null>(null);
+  const jumpToken = reading ? `${reading.key}:${reading.itemIndex ?? ""}:${reading.turn ?? ""}:${reading.file ?? ""}` : null;
   useEffect(() => {
-    if (!transcript || !reading || restored.current === reading.key) return;
-    restored.current = reading.key;
+    if (!transcript || !reading || !jumpToken || restored.current === jumpToken) return;
+    restored.current = jumpToken;
+    if (typeof reading.itemIndex === "number" && reading.itemIndex >= 0 && reading.itemIndex < items.length) {
+      reveal(reading.itemIndex);
+      return;
+    }
+    if (typeof reading.turn === "number" && reading.turn > 0) {
+      const targetTurn = turns.find(t => t.number === reading.turn) ?? turns[reading.turn - 1];
+      if (targetTurn) { toTurn(targetTurn.index); return; }
+    }
     if (reading.file && files.some(entry => entry.path === reading.file)) { chooseFile(reading.file); return; }
     const turn = reading.find ? 0 : host.labels()[reading.key]?.turn ?? 0;
     if (turn > 0 && turns[turn]) toTurn(turn);
-  }, [transcript, reading?.key]);
+  }, [transcript, jumpToken]);
   const remember = (where: { key: string; turn: number } | null) => { if (where && (host.labels()[where.key]?.turn ?? 0) !== where.turn) void host.position(where.key, where.turn); };
   useEffect(() => {
-    if (!reading || active === null || restored.current !== reading.key) return;
+    if (!reading || active === null || restored.current !== jumpToken) return;
     const where = { key: reading.key, turn: active }; lastPlace.current = where;
     const timer = setTimeout(() => remember(where), POSITION_MS);
     return () => clearTimeout(timer);
-  }, [active, reading?.key]);
+  }, [active, jumpToken]);
   useEffect(() => { const key = reading?.key; return () => { if (lastPlace.current?.key === key && !landing.current) remember(lastPlace.current); }; }, [reading?.key]);
   // Opened from a search result: the find bar starts with that phrase and lands on its first place.
   useEffect(() => { if (jump && found?.hits.length) { setJump(false); go(0); } }, [found]);
@@ -673,24 +682,27 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     requestAnimationFrame(() => { const root = scroller.current; if (root) root.scrollTop = root.scrollHeight; });
   }, [transcript]);
   // Keys while reading: J / K a turn, [ / ] a session, / finds; Escape closes the find, then returns to the list.
+  const keyboardRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
+  keyboardRef.current = (event: globalThis.KeyboardEvent) => {
+    if (!focused || event.defaultPrevented || event.isComposing || document.querySelector('[data-ui-portal] [role="dialog"], [data-ui-portal] [role="menu"], [data-ui-portal] [role="listbox"]')) return;
+    const typing = (event.target as Element | null)?.closest?.("input, textarea, [contenteditable=true]");
+    if (event.key === "Escape") { event.preventDefault(); if (picking) setPicking(null); else if (typing?.closest("[data-reader-nav]")) (typing as HTMLElement).blur(); else if (finding) closeFind(); else leave(); return; }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); openFind(); return; }
+    if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "/") { event.preventDefault(); openFind(); return; }
+    if (event.key === "o") { event.preventDefault(); openNav("sessions"); nav.ask(); return; }
+    if (event.key === "[" && previous) go2(previous, "up");
+    if (event.key === "]" && next) go2(next, "down");
+    if (event.key === "j" || event.key === "k") {
+      const at = shownTurns.findIndex(turn => turn.index === active), target = shownTurns[Math.max(0, Math.min(shownTurns.length - 1, (at < 0 ? 0 : at) + (event.key === "j" ? 1 : -1)))];
+      if (target) toTurn(target.index);
+    }
+  };
   useEffect(() => {
-    const keyboard = (event: globalThis.KeyboardEvent) => {
-      if (!focused || event.defaultPrevented || event.isComposing || document.querySelector('[data-ui-portal] [role="dialog"], [data-ui-portal] [role="menu"], [data-ui-portal] [role="listbox"]')) return;
-      const typing = (event.target as Element | null)?.closest?.("input, textarea, [contenteditable=true]");
-      if (event.key === "Escape") { event.preventDefault(); if (picking) setPicking(null); else if (typing?.closest("[data-reader-nav]")) (typing as HTMLElement).blur(); else if (finding) closeFind(); else leave(); return; }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); openFind(); return; }
-      if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key === "/") { event.preventDefault(); openFind(); return; }
-      if (event.key === "o") { event.preventDefault(); openNav("sessions"); nav.ask(); return; }
-      if (event.key === "[" && previous) go2(previous, "up");
-      if (event.key === "]" && next) go2(next, "down");
-      if (event.key === "j" || event.key === "k") {
-        const at = shownTurns.findIndex(turn => turn.index === active), target = shownTurns[Math.max(0, Math.min(shownTurns.length - 1, (at < 0 ? 0 : at) + (event.key === "j" ? 1 : -1)))];
-        if (target) toTurn(target.index);
-      }
-    };
-    window.addEventListener("keydown", keyboard); return () => window.removeEventListener("keydown", keyboard);
-  });
+    const listener = (event: globalThis.KeyboardEvent) => keyboardRef.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
   const agentName = reading ? catalog[reading.agent]?.name ?? reading.agent : "";
   const allPool = data.all?.sessions ?? data.list?.sessions ?? [];
   const session = allPool.find(item => item.key === reading?.key) ?? null;
@@ -799,7 +811,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
                   {facts ? <span className="min-w-0 truncate">{facts}</span> : null}
                   {isSubagentSession && parentLabel ? (
                     parentSession && host.readable(parentSession.agent) ? (
-                      <span className="inline-flex min-w-0 max-w-64 shrink items-center gap-1 text-caption text-foreground/85" data-reader-parent-jump>
+                      <span className="inline-flex min-w-0 max-w-64 shrink items-center gap-1 text-caption text-foreground" data-reader-parent-jump>
                         {facts ? <span aria-hidden="true" className="shrink-0 text-muted-foreground">{"·"}</span> : null}
                         <IconArrowLeft size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="min-w-0 truncate">

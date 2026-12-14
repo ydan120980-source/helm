@@ -170,12 +170,12 @@ test('every script and stylesheet the page loads is served by the design server'
     assert.equal(fs.existsSync(path.join(DESIGN, file)), false, file + ' was retired');
     assert.equal(listed.includes(file) || html.includes('src="' + file + '"'), false, file + ' is no longer served');
   }
-  const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1]);
+  const scripts = [...html.matchAll(/<script(?:\s+(?:type="module"|defer))*\s+src="([^"]+)"><\/script>/g)].map(match => match[1]);
   assert.ok(scripts.indexOf('pricing-data.js') < scripts.indexOf('pricing-view.js'), 'formatting loads before the view module');
   assert.ok(scripts.indexOf('pricing-view.js') < scripts.indexOf('pricing-editor-model.js'), 'the view loads before the editor model that uses it');
   assert.ok(scripts.indexOf('profile-model.js') < scripts.indexOf('preview.js'), 'the profile rules load before the shell that stores the profile');
-  for (const file of models.slice(0, 5)) assert.ok(scripts.includes(file), file + ' loads in the parser before DOMContentLoaded');
-  assert.doesNotMatch(html, /<script[^>]+\b(?:async|defer)\b/);
+  for (const file of models.slice(0, 5)) assert.ok(scripts.includes(file), file + ' loads in strict document order before DOMContentLoaded');
+  assert.doesNotMatch(html, /<script[^>]+\basync\b/, 'scripts must remain ordered (module/defer), never async');
   const entry = fs.readFileSync(path.resolve(DESIGN, '../../ui/src/main.tsx'), 'utf8');
   assert.match(entry, /addEventListener\("DOMContentLoaded", appShell\.start, \{ once: true \}\)/, 'App activates direct page children only after the data hosts load');
 });

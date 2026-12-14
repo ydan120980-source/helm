@@ -132,6 +132,16 @@ export const sidebarDisclosure = {
   exit: { duration: 0.14 },
 } as const;
 
+// Expanded sidebar workspace reveal: delayed 50ms so the column clears 110px before
+// fading in, and finishes by 230ms (inside the 240ms shell-glide clock).
+export const sidebarWorkspaceReveal = {
+  type: "spring" as const,
+  duration: 0.18,
+  bounce: 0,
+  delay: 0.05,
+  exit: { duration: 0.14 },
+} as const;
+
 // Pure compositor-layer shell glide (sidebar collapse/expand & docked summary toggle):
 // single layout commit + GPU transform/clip-path glide on the Apple ease-out curve.
 export const shellGlide = {

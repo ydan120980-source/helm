@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 const HANDLE_SIZE = 5;
 
@@ -58,7 +58,7 @@ export function SplitPane({
   const effMinFirst = collapsed ? Math.min(minFirst, 180) : minFirst;
   const effMinSecond = collapsed ? Math.min(minSecond, 200) : minSecond;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (direction !== "horizontal" || !collapseAt) {
       setCollapsed(false);
       return;

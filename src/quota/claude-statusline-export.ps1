@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try {
     if ($Connection -notmatch '^[a-f0-9-]{36}$') { exit 1 }
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $taskInput = [Text.StringBuilder]::new()
     $taskBuffer = [char[]]::new(4096)
     while (($taskCount = [Console]::In.Read($taskBuffer, 0, $taskBuffer.Length)) -gt 0) {

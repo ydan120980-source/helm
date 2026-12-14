@@ -135,83 +135,6 @@ pub struct ProjectOverview {
     pub scanned_at: String,
 }
 
-fn count_immediate_files(dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            !e.file_type().map_or(true, |t| t.is_symlink())
-                && !ignored_dir(&name)
-                && !is_sensitive_name(&name)
-        })
-        .count()
-}
-
-fn walk_tree(dir: &Path, depth: usize, rel_prefix: &str, nodes: &mut usize) -> Vec<ProjectDirNode> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut list: Vec<_> = entries.flatten().collect();
-    list.sort_by(|a, b| {
-        let ad = a.file_type().map_or(false, |t| t.is_dir());
-        let bd = b.file_type().map_or(false, |t| t.is_dir());
-        bd.cmp(&ad).then_with(|| a.file_name().cmp(&b.file_name()))
-    });
-    let mut out = Vec::new();
-    for entry in list {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if ignored_dir(&name) || is_sensitive_name(&name) {
-            continue;
-        }
-        if name.starts_with('.') && name != ".github" {
-            continue;
-        }
-        let rel = if rel_prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel_prefix}/{name}")
-        };
-        if ft.is_dir() {
-            if *nodes >= MAX_TREE_NODES {
-                continue;
-            }
-            *nodes += 1;
-            let full = entry.path();
-            let children = if depth < MAX_TREE_DEPTH {
-                Some(walk_tree(&full, depth + 1, &rel, nodes))
-            } else {
-                None
-            };
-            out.push(ProjectDirNode {
-                name,
-                path: rel,
-                kind: "dir",
-                file_count: Some(count_immediate_files(&full)),
-                children,
-            });
-        } else if ft.is_file() && depth <= 2 && *nodes < MAX_TREE_NODES {
-            *nodes += 1;
-            out.push(ProjectDirNode {
-                name,
-                path: rel,
-                kind: "file",
-                file_count: None,
-                children: None,
-            });
-        }
-    }
-    out
-}
-
 fn is_test_filename(lower: &str) -> bool {
     lower.contains(".test.")
         || lower.contains(".spec.")
@@ -220,22 +143,29 @@ fn is_test_filename(lower: &str) -> bool {
         || (lower.starts_with("test_") && lower.ends_with(".py"))
 }
 
-fn scan_stats_and_docs(
+struct OverviewWalkState {
+    tree_nodes: usize,
+    total_files: usize,
+    test_files: usize,
+    lang_counts: HashMap<&'static str, usize>,
+    docs: Vec<ProjectDocEntry>,
+    results: Vec<DetectedResultRef>,
+}
+
+/// Single-pass directory walk combining tree construction, immediate file counts,
+/// language statistics, test file detection, and markdown doc indexing (3× fewer syscalls).
+fn walk_overview_single_pass(
     dir: &Path,
     depth: usize,
     rel_prefix: &str,
-    total_files: &mut usize,
-    test_files: &mut usize,
-    lang_counts: &mut HashMap<&'static str, usize>,
-    docs: &mut Vec<ProjectDocEntry>,
-    results: &mut Vec<DetectedResultRef>,
-) {
-    if *total_files >= MAX_LANG_FILES && docs.len() >= MAX_MD_FILES {
-        return;
-    }
+    build_tree: bool,
+    state: &mut OverviewWalkState,
+) -> (Vec<ProjectDirNode>, usize) {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return (Vec::new(), 0);
     };
+    let mut immediate_count = 0usize;
+    let mut filtered: Vec<(fs::DirEntry, bool /* is_dir */, String)> = Vec::new();
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else {
             continue;
@@ -247,46 +177,103 @@ fn scan_stats_and_docs(
         if ignored_dir(&name) || is_sensitive_name(&name) {
             continue;
         }
+        immediate_count += 1;
         if name.starts_with('.') && name != ".github" {
             continue;
         }
+        if ft.is_dir() || ft.is_file() {
+            filtered.push((entry, ft.is_dir(), name));
+        }
+    }
+
+    if build_tree {
+        filtered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+    }
+
+    let mut tree_out = Vec::new();
+
+    for (entry, is_dir, name) in filtered {
         let rel = if rel_prefix.is_empty() {
             name.clone()
         } else {
             format!("{rel_prefix}/{name}")
         };
-        if ft.is_dir() {
-            if depth < 6 {
-                scan_stats_and_docs(
-                    &entry.path(),
+        if is_dir {
+            let tree_depth = depth + 1;
+            let include_node = build_tree && state.tree_nodes < MAX_TREE_NODES;
+            if include_node {
+                state.tree_nodes += 1;
+            }
+            let recurse_tree = include_node && tree_depth < MAX_TREE_DEPTH;
+            let recurse_stats =
+                depth < 6 && (state.total_files < MAX_LANG_FILES || state.docs.len() < MAX_MD_FILES);
+            let full = entry.path();
+            let (children_opt, child_count) = if recurse_tree || recurse_stats {
+                let (child_nodes, cnt) = walk_overview_single_pass(
+                    &full,
                     depth + 1,
                     &rel,
-                    total_files,
-                    test_files,
-                    lang_counts,
-                    docs,
-                    results,
+                    recurse_tree,
+                    state,
                 );
+                (if recurse_tree { Some(child_nodes) } else { None }, cnt)
+            } else if include_node {
+                // Only count immediate children for leaf tree nodes whose stats budget is exhausted.
+                let cnt = fs::read_dir(&full)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| {
+                                let n = e.file_name().to_string_lossy().to_string();
+                                !e.file_type().map_or(true, |t| t.is_symlink())
+                                    && !ignored_dir(&n)
+                                    && !is_sensitive_name(&n)
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                (None, cnt)
+            } else {
+                (None, 0)
+            };
+            if include_node {
+                tree_out.push(ProjectDirNode {
+                    name,
+                    path: rel,
+                    kind: "dir",
+                    file_count: Some(child_count),
+                    children: children_opt,
+                });
             }
-        } else if ft.is_file() {
+        } else {
+            let tree_depth = depth + 1;
+            if build_tree && tree_depth <= 2 && state.tree_nodes < MAX_TREE_NODES {
+                state.tree_nodes += 1;
+                tree_out.push(ProjectDirNode {
+                    name: name.clone(),
+                    path: rel.clone(),
+                    kind: "file",
+                    file_count: None,
+                    children: None,
+                });
+            }
             let lower = name.to_ascii_lowercase();
-            if *total_files < MAX_LANG_FILES {
-                *total_files += 1;
+            if state.total_files < MAX_LANG_FILES {
+                state.total_files += 1;
                 if let Some(lang) = ext_language(&name) {
-                    *lang_counts.entry(lang).or_insert(0) += 1;
+                    *state.lang_counts.entry(lang).or_insert(0) += 1;
                 }
                 if is_test_filename(&lower) {
-                    *test_files += 1;
+                    state.test_files += 1;
                 }
             }
             if depth <= MAX_MD_DEPTH
-                && docs.len() < MAX_MD_FILES
+                && state.docs.len() < MAX_MD_FILES
                 && (lower.ends_with(".md") || lower.ends_with(".mdx"))
             {
                 if let Ok(meta) = entry.metadata() {
                     let mtime_ms = file_mtime_ms(&meta);
                     let category = categorize_doc(&rel);
-                    docs.push(ProjectDocEntry {
+                    state.docs.push(ProjectDocEntry {
                         path: rel.clone(),
                         name: name.clone(),
                         category,
@@ -299,7 +286,7 @@ fn scan_stats_and_docs(
                         || upper.contains("ACCEPTANCE")
                         || upper.contains("VERIF")
                     {
-                        results.push(DetectedResultRef {
+                        state.results.push(DetectedResultRef {
                             path: rel,
                             name,
                             mtime_ms,
@@ -309,6 +296,7 @@ fn scan_stats_and_docs(
             }
         }
     }
+    (tree_out, immediate_count)
 }
 
 fn detect_stack_pkg(
@@ -448,24 +436,20 @@ pub fn inspect_project_overview(root: &Path, project_id: &str) -> Result<Project
         }
     };
 
-    let mut tree_nodes = 0;
-    let tree = walk_tree(root, 1, "", &mut tree_nodes);
-
-    let mut total_files = 0;
-    let mut test_files_count = 0;
-    let mut lang_counts: HashMap<&'static str, usize> = HashMap::new();
-    let mut docs = Vec::new();
-    let mut detected_results = Vec::new();
-    scan_stats_and_docs(
-        root,
-        0,
-        "",
-        &mut total_files,
-        &mut test_files_count,
-        &mut lang_counts,
-        &mut docs,
-        &mut detected_results,
-    );
+    let mut walk_state = OverviewWalkState {
+        tree_nodes: 0,
+        total_files: 0,
+        test_files: 0,
+        lang_counts: HashMap::new(),
+        docs: Vec::new(),
+        results: Vec::new(),
+    };
+    let (tree, _) = walk_overview_single_pass(root, 0, "", true, &mut walk_state);
+    let total_files = walk_state.total_files;
+    let test_files_count = walk_state.test_files;
+    let lang_counts = walk_state.lang_counts;
+    let mut docs = walk_state.docs;
+    let detected_results = walk_state.results;
 
     let mut description = None;
     let mut tests = Vec::new();

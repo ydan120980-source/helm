@@ -87,11 +87,21 @@ export function Combobox<T extends string>({ value, onChange, options, placehold
   </DropdownMenu>;
 }
 
-export function Menu({ trigger, items }: { trigger: ReactElement; items: { label: string; onSelect: () => void; tone?: "danger"; disabled?: boolean }[] }) {
+export function Menu({
+  trigger,
+  items,
+  align,
+  alignOffset,
+}: {
+  trigger: ReactElement;
+  items: { label: string; onSelect: () => void; tone?: "danger"; disabled?: boolean }[];
+  align?: "start" | "center" | "end";
+  alignOffset?: number;
+}) {
   const nativeTrigger = trigger.type === Button ? buttonElement(trigger.props as ButtonProps)
     : trigger.type === IconButton ? iconButtonElement(trigger.props as IconButtonProps) : trigger;
   return <DropdownMenu><DropdownTrigger render={nativeTrigger} />
-    <DropdownContent>{items.map((item, index) => <MenuItem key={item.label} index={index} label={item.label}
+    <DropdownContent align={align} alignOffset={alignOffset}>{items.map((item, index) => <MenuItem key={item.label} index={index} label={item.label}
       onSelect={item.onSelect} disabled={item.disabled} className={item.tone === "danger" ? "text-destructive **:text-destructive" : undefined} />)}</DropdownContent>
   </DropdownMenu>;
 }

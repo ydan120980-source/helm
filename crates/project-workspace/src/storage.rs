@@ -1,4 +1,4 @@
-use super::paths::{file_mtime_ms, is_sensitive_path, normalize_path, now_iso, run_cli};
+use super::paths::{file_mtime_ms, is_sensitive_path, normalize_path, now_iso, run_git_safe};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
@@ -382,8 +382,7 @@ fn has_tracked_git_files(worktree_root: &Path, rel_path: &str) -> bool {
     } else {
         format!(":(literal){clean}")
     };
-    let out = run_cli(
-        "git",
+    let out = run_git_safe(
         &["-C", &root_s, "ls-files", "--", &pathspec],
         Some(worktree_root),
     );
@@ -558,6 +557,13 @@ fn scan_worktree_artifacts(
             children.sort_by_key(|e| e.file_name());
 
             for entry in children {
+                // Fast check via DirEntry::file_type() avoids an extra stat syscall on every regular file.
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() || !ft.is_dir() {
+                    continue;
+                }
                 let path = entry.path();
                 let Ok(meta) = fs::symlink_metadata(&path) else {
                     continue;
@@ -931,9 +937,9 @@ pub fn inspect_projects_storage_with_caches(
     let current_ms = now_ms();
     let mut groups = Vec::new();
     let mut seen_worktree_paths = HashSet::new();
-    let mut scanned_worktrees = 0usize;
     let mut any_truncated = false;
 
+    let mut work_items: Vec<(&StorageProjectInput, &StorageWorktreeInput)> = Vec::new();
     for project in projects {
         for wt in &project.worktrees {
             if !wt.path.is_dir() {
@@ -943,7 +949,42 @@ pub fn inspect_projects_storage_with_caches(
             if !seen_worktree_paths.insert(norm) {
                 continue;
             }
-            scanned_worktrees += 1;
+            work_items.push((project, wt));
+        }
+    }
+    let scanned_worktrees = work_items.len();
+    if work_items.len() >= 2 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cursor = AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<(StorageWorktreeGroup, bool)>>> =
+            (0..work_items.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let workers = work_items.len().min(4);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let cursor = &cursor;
+                let slots = &slots;
+                let work_items = &work_items;
+                s.spawn(move || loop {
+                    let pos = cursor.fetch_add(1, Ordering::Relaxed);
+                    if pos >= work_items.len() {
+                        break;
+                    }
+                    let (project, wt) = work_items[pos];
+                    let res = scan_worktree_artifacts(project, wt, current_ms);
+                    if let Ok(mut guard) = slots[pos].lock() {
+                        *guard = Some(res);
+                    }
+                });
+            }
+        });
+        for slot in slots {
+            if let Some((group, truncated)) = slot.into_inner().ok().flatten() {
+                any_truncated |= truncated;
+                groups.push(group);
+            }
+        }
+    } else {
+        for (project, wt) in work_items {
             let (group, truncated) = scan_worktree_artifacts(project, wt, current_ms);
             any_truncated |= truncated;
             groups.push(group);

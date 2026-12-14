@@ -168,21 +168,20 @@ fn overlay_wal_bounded(main: &[u8], wal: Option<&[u8]>, max_bytes: u64) -> Resul
 pub fn open_image(image: &[u8]) -> Result<Connection, String> {
     let mut db =
         Connection::open_in_memory().map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_string())?;
-    // A committed WAL snapshot still carries WAL-mode header bytes (18/19 = 2);
-    // SQLite would then look for a WAL file beside the in-memory image. The
-    // image is a consistent read-only snapshot, so present it as rollback mode.
-    let mut image = image.to_vec();
-    if image.len() >= 20 {
-        image[18] = 1;
-        image[19] = 1;
-    }
     // SAFETY: The allocation and copy use the same checked byte length.
-    // OwnedData takes ownership of the SQLite allocation before deserializing.
+    // Patch WAL header bytes (18/19 = 1) directly in SQLite's owned buffer so we avoid
+    // cloning the entire multi-megabyte database image twice.
     unsafe {
         let ptr = rusqlite::ffi::sqlite3_malloc64(image.len() as u64) as *mut u8;
         let ptr =
             std::ptr::NonNull::new(ptr).ok_or_else(|| "DATABASE_FORMAT_UNSUPPORTED".to_string())?;
-        std::ptr::copy_nonoverlapping(image.as_ptr(), ptr.as_ptr(), image.len());
+        if !image.is_empty() {
+            std::ptr::copy_nonoverlapping(image.as_ptr(), ptr.as_ptr(), image.len());
+        }
+        if image.len() >= 20 {
+            *ptr.as_ptr().add(18) = 1;
+            *ptr.as_ptr().add(19) = 1;
+        }
         let data = rusqlite::serialize::OwnedData::from_raw_nonnull(ptr, image.len());
         db.deserialize(rusqlite::DatabaseName::Main, data, true)
             .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_string())?;
@@ -555,14 +554,21 @@ fn read_database_in_memory<T>(
     {
         return Err("SOURCE_BUSY".to_string());
     }
-    let image = if wal_bytes.is_some() {
-        overlay_wal_bounded(&main_bytes, wal_bytes.as_deref(), IN_MEMORY_DB_MAX_BYTES)?
+    let image = if let Some(wal) = wal_bytes {
+        let overlaid = overlay_wal_bounded(&main_bytes, Some(&wal), IN_MEMORY_DB_MAX_BYTES)?;
+        drop(main_bytes);
+        drop(wal);
+        overlaid
     } else {
         main_bytes
     };
     let db = open_image(&image)?;
-    db.execute_batch("PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA query_only=ON;")
-        .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
+    drop(image);
+    let _ = db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    db.execute_batch(
+        "PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;",
+    )
+    .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
     visit(&db)
 }
 
@@ -654,8 +660,11 @@ pub fn read_database_in<T>(
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
-    db.execute_batch("PRAGMA mmap_size=0; PRAGMA cache_size=-2048; PRAGMA query_only=ON;")
-        .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
+    let _ = db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    db.execute_batch(
+        "PRAGMA mmap_size=0; PRAGMA cache_size=-2048; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;",
+    )
+    .map_err(|_| "DATABASE_FORMAT_UNSUPPORTED".to_owned())?;
     visit(&db, &snapshot.root)
 }
 

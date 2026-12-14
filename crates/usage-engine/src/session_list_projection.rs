@@ -117,9 +117,7 @@ fn project(
     let mut calendar = Calendar::new(&timezone);
     let mut groups = IndexMap::<String, Group>::new();
     let mut unattributed = IndexMap::<String, IndexMap<String, u64>>::new();
-    let saved = store.db().all_sessions()?;
-
-    if selection.recent || selection.global_recent_limit.is_some() {
+    let saved = if selection.recent || selection.global_recent_limit.is_some() {
         if selection.global_recent_limit.is_none() {
             store.db().stream_unattributed_timestamps(|ag, ts_ms| {
                 let date = calendar.at_ms(ts_ms).0;
@@ -140,15 +138,12 @@ fn project(
                 },
             );
         }
-        if selection.global_recent_limit.is_some() {
-            for (key, meta) in &saved {
-                let Some(stamp) = meta["at"].as_str().filter(|stamp| !stamp.is_empty()) else {
-                    continue;
-                };
-                groups.entry(key.clone()).or_insert_with(|| Group {
-                    agent: meta["agent"].as_str().unwrap_or_default().to_owned(),
-                    start: stamp.to_owned(),
-                    end: stamp.to_owned(),
+        if let Some(limit) = selection.global_recent_limit {
+            for (key, agent, stamp) in store.db().query_recent_meta_sessions(limit)? {
+                groups.entry(key).or_insert_with(|| Group {
+                    agent,
+                    start: stamp.clone(),
+                    end: stamp,
                     records: Vec::new(),
                     meta_only: true,
                 });
@@ -169,19 +164,22 @@ fn project(
                 })
                 .collect();
         }
-        let keys: Vec<String> = groups
+        let all_selected_keys: Vec<String> = groups.keys().cloned().collect();
+        let record_keys: Vec<String> = groups
             .iter()
             .filter(|(_, g)| !g.meta_only)
             .map(|(k, _)| k.clone())
             .collect();
-        store.db().stream_active_compact_for_sessions(&keys, |rec| {
+        store.db().stream_active_compact_for_sessions(&record_keys, |rec| {
             if let Some(sk) = rec.session_key.as_deref() {
                 if let Some(group) = groups.get_mut(sk) {
                     group.records.push(rec);
                 }
             }
         })?;
+        store.db().get_sessions_by_keys(&all_selected_keys)?
     } else {
+        let saved = store.db().all_sessions()?;
         store.db().stream_active_compact(|rec| {
             if let Some(key) = rec.session_key.as_deref().filter(|k| !k.is_empty()) {
                 let group = groups.entry(key.to_owned()).or_insert_with(|| Group {
@@ -221,7 +219,8 @@ fn project(
                 meta_only: true,
             });
         }
-    }
+        saved
+    };
 
     let unattributed: Map<_, _> = unattributed
         .into_iter()
@@ -527,4 +526,88 @@ impl Store {
         session_list_codec::pack_iterable(&header, rows, Some(&catalog))
             .map_err(|error| error.to_string())
     }
+
+    /// Lightweight single-pass aggregation of sessions that carry a `cwd` for project
+    /// commit/worktree attribution without constructing full day-by-day `SessionList` rows.
+    pub fn session_attribution_summaries(&mut self) -> Result<Vec<SessionAttributionSummary>, String> {
+        let cwd_map = self.db().session_cwd_map()?;
+        if cwd_map.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut pricing = self.current_pricing();
+        struct Acc {
+            agent: String,
+            cwd: String,
+            first_model: Option<String>,
+            start_ms: i64,
+            end_ms: i64,
+            tokens: f64,
+            cost_usd: f64,
+        }
+        let mut by_key: HashMap<String, Acc> = HashMap::new();
+        self.db().stream_active_compact(|record| {
+            let Some(ref key) = record.session_key else {
+                return;
+            };
+            let Some((meta_agent, Some(cwd))) = cwd_map.get(key) else {
+                return;
+            };
+            if cwd.is_empty() || meta_agent != &record.agent {
+                return;
+            }
+            let est = pricing.estimate_compact(&record);
+            let cost = est.eval.lower.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+            let entry = by_key.entry(key.clone()).or_insert_with(|| Acc {
+                agent: record.agent.clone(),
+                cwd: cwd.clone(),
+                first_model: None,
+                start_ms: record.ts_ms,
+                end_ms: record.ts_ms,
+                tokens: 0.0,
+                cost_usd: 0.0,
+            });
+            if record.ts_ms < entry.start_ms {
+                entry.start_ms = record.ts_ms;
+            }
+            if record.ts_ms > entry.end_ms {
+                entry.end_ms = record.ts_ms;
+            }
+            entry.tokens += record.total_tokens;
+            entry.cost_usd += cost;
+            if !record.model.is_empty() {
+                match &mut entry.first_model {
+                    None => entry.first_model = Some(record.model.clone()),
+                    Some(cur) if lexical(&record.model, cur) == std::cmp::Ordering::Less => {
+                        *cur = record.model.clone();
+                    }
+                    _ => {}
+                }
+            }
+        })?;
+        Ok(by_key
+            .into_iter()
+            .map(|(session_key, acc)| SessionAttributionSummary {
+                session_key,
+                agent: acc.agent,
+                model: acc.first_model.unwrap_or_default(),
+                cwd: acc.cwd,
+                start_ms: acc.start_ms,
+                end_ms: acc.end_ms,
+                tokens: acc.tokens.round().max(0.0) as u64,
+                cost_usd: acc.cost_usd,
+            })
+            .collect())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionAttributionSummary {
+    pub session_key: String,
+    pub agent: String,
+    pub model: String,
+    pub cwd: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub tokens: u64,
+    pub cost_usd: f64,
 }

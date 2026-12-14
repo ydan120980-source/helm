@@ -93,7 +93,7 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
     const app = await electron.launch({ executablePath: process.env.QUOTA_PACKAGED_EXE || require('electron'), args: [...(process.env.QUOTA_PACKAGED_EXE ? [] : ['src/quota/main.js']), '--usage-data-dir', usageDir, '--quota-data-dir', quotaDir, '--m1-fixture-root', home], timeout: 60000 });
     const page = await app.firstWindow(), errors = []; page.on('pageerror', error => errors.push(error.message));
     // The window opens at the size the page is laid out for, inside the screen.
-    await page.waitForURL(/^file:/, { timeout: 30000 });
+    await page.waitForURL(/^(?:file|helm):/, { timeout: 30000 });
     await app.evaluate(({ipcMain})=>{
       const channel='usage:copyText',original=ipcMain._invokeHandlers.get(channel);
       globalThis.readerCopyDiagnostics=[];
@@ -216,9 +216,9 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       assert(await page.locator('[data-reader-turn="1"] [data-tool-error]').first().isVisible(), 'the failed step is in view');
       await page.locator('[data-reader-side-toggle] button').click();
 
-      // Export a range: first and last turn in the outline, through the save dialog.
+      // Export a range: first and last turn in the outline, through the save dialog (under consolidated 更多操作 menu).
       await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, saved);
-      await page.getByRole('button', { name: '导出 Markdown', exact: true }).click(); await page.getByRole('menuitem', { name: '选择几轮导出' }).click(); await settle(page);
+      await page.locator('[data-reader-more] button').click(); await page.getByRole('menuitem', { name: '选择几轮导出' }).click(); await settle(page);
       assert.match(await page.locator('[data-reader-pick-status]').innerText(), /第一轮和最后一轮/);
       await page.locator('[data-outline-item="1"]').click(); await page.locator('[data-outline-item="2"]').click();
       assert.match(await page.locator('[data-reader-pick-status]').innerText(), /已选 2 轮/);
@@ -249,7 +249,9 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       const toolRow = page.locator('[data-tool-change]').first();
       if (!await toolRow.isVisible()) await page.locator('[data-reader-turn="0"] [data-reader-process] button').first().click();
       assert.match(await toolRow.innerText(), /src\/chart\.js、src\/new\.js/); assert.match(await page.locator('[data-tool-change-count]').first().textContent(), /\+3 −1/);
-      await toolRow.getByRole('button').first().click(); await page.locator('[data-diff]').first().waitFor();
+      await toolRow.getByRole('button').first().click(); await page.locator('[data-split-diff]').first().waitFor();
+      await page.locator('[data-split-diff]').first().getByRole('tab', { name: '行内', exact: true }).click();
+      await page.locator('[data-diff]').first().waitFor();
       assert.equal(await page.locator('[data-diff-file]').count(), 2); assert.equal(await page.locator('[data-diff-line="add"]').count(), 3); assert.equal(await page.locator('[data-diff-line="del"]').count(), 1);
       await toolRow.getByRole('button').first().click(); await settle(page);
       // Colours in code, off while a find marks it.
@@ -260,7 +262,7 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       // One file's turns, its change open.
       if (!await page.locator('[data-reader-side]').isVisible()) await page.locator('[data-reader-side-toggle] button').click();
       await page.locator('[data-reader-side-tabs]').getByRole('tab', { name: /^文件/ }).click();
-      await page.locator('[data-reader-side-list="files"] [data-outline-item]').first().click(); await page.locator('[data-reader-file]').waitFor(); await page.locator('[data-diff]').first().waitFor();
+      await page.locator('[data-reader-side-list="files"] [data-outline-item]').first().click(); await page.locator('[data-reader-file]').waitFor(); await page.locator('[data-split-diff], [data-diff]').first().waitFor();
       assert.equal(await page.locator('[data-reader-turn]').count(), 1, 'only the turn that touched the file');
       // Which other sessions changed this file: asked for, not scanned on its own; the exact one first.
       assert.equal(await page.locator('[data-file-history]').getAttribute('data-state'), 'idle');
@@ -278,7 +280,9 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       await page.getByRole('button', { name: '显示全部', exact: true }).click(); await settle(page); assert.equal(await page.locator('[data-reader-turn]').count(), 2);
       await page.screenshot({ path: path.join(output, 'reader-changes.png') });
       // Following a conversation that is still being written: a new turn arrives without leaving the page, at the end.
-      await page.locator('[data-reader-follow] button').click();
+      await page.locator('[data-reader-more] button').click();
+      await page.getByRole('menuitem', { name: '自动跟随更新' }).click();
+      await page.locator('[data-reader-follow] button').waitFor();
       fs.appendFileSync(changesFile, rowsOf(say('user', '新来的问题', 1), say('assistant', '新来的回复', .9)));
       await until(page, () => document.querySelectorAll('[data-reader-turn]').length === 3);
       assert.match(await page.locator('[data-reader-turn="2"]').innerText(), /新来的问题/);
@@ -339,7 +343,7 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       assert.match(await page.locator('[data-reader-cited]').innerText(), /引用了 1 条记忆/);
       assert.match(await page.locator('[data-turn="compact"]').first().innerText(), /上下文在这里压缩了/);
       assert.match(await page.locator('[data-reader-turn="0"]').innerText(), /打开了一个应用页面/);
-      assert.match(await page.locator('[data-reader-title]').locator('..').innerText(), /3 轮/);
+      assert.match(await page.locator('[data-reader-header]').innerText(), /3 轮/);
       await page.locator('[data-reader-side-toggle] button').click(); await page.locator('[data-reader-side]').waitFor(); await settle(page);
       // Many compactions fold (owner 2026-11-05): the first few, the rest behind one click, and the whole list from its head.
       const compacts = page.locator('[data-reader-side-list="compacts"]'), compactRows = () => compacts.getByRole('navigation').getByRole('button').count();
@@ -377,7 +381,7 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       await page.keyboard.press('Control+k'); await page.locator('[data-quick-switch]').waitFor();
       assert(await page.evaluate(() => document.activeElement?.matches('[data-quick-switch] input')), 'rapid reopen focuses the new search body before typing');
       await page.keyboard.type('费用'); await until(page, () => document.querySelector('[data-quick-switch] [data-outline-item]')?.textContent.includes('费用'));
-      await page.keyboard.press('Enter'); await until(page, () => document.getElementById('main')?.dataset.currentView === 'cost');
+      await page.keyboard.press('Enter'); await until(page, () => document.getElementById('main')?.dataset.currentView === 'stats' && document.querySelector('[data-stats-page]')?.dataset.statsTab === 'cost');
       await showView(page, 'sessions'); await settle(page); await page.locator('[data-reader-back] button').click(); await settle(page);
       await page.locator('#windowQuick').click(); await page.locator('[data-quick-switch]').waitFor(); await page.keyboard.type('marks'); await until(page, () => /项目/.test(document.querySelector('[data-quick-switch]')?.textContent ?? ''));
       await page.locator('[data-quick-switch] [data-outline-item]').filter({ hasText: '个会话' }).first().click(); await settle(page);
@@ -426,10 +430,10 @@ function codexSession(selected, id, name, cwd, turns, startMinutes) {
       assert.equal(new Set(papers.map(String)).size, 1, 'same height in every pane ' + JSON.stringify(papers));
       for (const row of await page.locator('[data-reader-header-row]').evaluateAll(rows => rows.map(item => [item.scrollWidth, item.clientWidth]))) assert(row[0] <= row[1] + 1, 'a header row fits ' + row);
       // A find bar in one pane leaves the others level too.
-      await page.locator('[data-reader-page]').nth(1).locator('[data-reader-tools] button').first().click(); await page.locator('[data-reader-page]').nth(1).locator('[data-reader-find]').waitFor(); await settle(page);
+      await page.locator('[data-reader-page]').nth(1).locator('[data-reader-tools]').getByRole('button', { name: '查找', exact: true }).click(); await page.locator('[data-reader-page]').nth(1).locator('[data-reader-find]').waitFor(); await settle(page);
       const withFind = await page.locator('[data-reader-paper]').evaluateAll(all => all.map(paper => Math.round(paper.getBoundingClientRect().top)));
       assert.equal(new Set(withFind).size, 1, 'a find bar moves no paper ' + JSON.stringify(withFind));
-      await page.locator('[data-reader-page]').nth(1).locator('[data-reader-tools] button').first().click(); await settle(page);
+      await page.locator('[data-reader-page]').nth(1).locator('[data-reader-tools]').getByRole('button', { name: '查找', exact: true }).click(); await settle(page);
       // At three panes the column still opens another conversation, in this pane's place; beside it no longer fits.
       await page.locator('[data-reader-page]').nth(2).locator('[data-reader-scroll]').click({ position: { x: 4, y: 4 } }); const navOpen = async () => { if (!await page.locator('[data-reader-nav]').count()) await page.locator('[data-reader-nav-toggle] button').click(); await page.locator('[data-reader-nav]').waitFor(); }; await navOpen();
       await page.locator('[data-reader-nav-tabs]').getByRole('tab', { name: '会话' }).click(); await page.locator('[data-reader-sessions]').waitFor(); await settle(page);

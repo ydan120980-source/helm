@@ -74,7 +74,7 @@ async function run({selected=roots(),directory=path.resolve('artifacts/local-per
   report.desktopAdmission=require('./desktop-readiness').desktopReadiness();save();if(!report.desktopAdmission.eligible)throw Error('DESKTOP_UNAVAILABLE');
   report.load=await collect({selected,usage,home,cpuProfile});save();
   app=await electron.launch({executablePath:require('electron'),cwd:source,args:['src/quota/main.js','--usage-data-dir',usage,'--quota-data-dir',path.join(root,'quota'),'--m1-fixture-root',home]});
-  const page=await app.firstWindow();await page.waitForURL(/^file:/);await page.waitForFunction(()=>window.usageData?.ready(),null,{timeout:60000});await isolatePointer(app);
+  const page=await app.firstWindow();await page.waitForURL(/^(?:file|helm):/);await page.waitForFunction(()=>window.usageData?.ready(),null,{timeout:60000});await isolatePointer(app);
   report.windowAdmission=await app.evaluate(({BrowserWindow})=>{
    const win=BrowserWindow.getAllWindows()[0];win.show();win.focus();let lost=0;
    const changes=[],note=focused=>changes.push({at:performance.timeOrigin+performance.now(),focused});

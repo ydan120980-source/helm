@@ -96,7 +96,7 @@ async function electronReading() {
   ], timeout: 60000 });
   try {
     const page = await app.firstWindow();
-    await page.waitForURL(/^file:/);
+    await page.waitForURL(/^(?:file|helm):/);
     await until(page, () => window.usageData?.ready());
     await page.evaluate(() => window.usageBridge.refresh());
     await showView(page, 'sessions');

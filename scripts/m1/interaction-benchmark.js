@@ -19,7 +19,7 @@ async function run(){
   if(!report.desktopAdmission.eligible)throw Error('DESKTOP_UNAVAILABLE');
   const {home,usage,longIds}=await seedMemory(root),ledger=fs.readFileSync(path.join(usage,'statistics.json'));
   app=await electron.launch({executablePath:require('electron'),args:[path.join(source,'src/quota/main.js'),'--usage-data-dir',usage,'--quota-data-dir',path.join(root,'quota'),'--m1-fixture-root',home],timeout:60000});await isolatePointer(app);
-  const page=await app.firstWindow();await page.waitForURL(/^file:/);await until(page,()=>window.usageData?.ready());
+  const page=await app.firstWindow();await page.waitForURL(/^(?:file|helm):/);await until(page,()=>window.usageData?.ready());
   if(diagnostic==='trace')layout=await require('./local-layout-profile').start(await page.context().newCDPSession(page));
   else if(diagnostic){
    let css;

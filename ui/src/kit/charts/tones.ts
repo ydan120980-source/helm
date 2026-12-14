@@ -1,4 +1,4 @@
-export type ChartTone = DiscreteChartTone | `agent:${string}` | `series:${string}` | "category:input" | "category:output" | "category:cacheRead" | "category:cacheWrite" | "category:reasoning" | "heat:0" | "heat:1" | "heat:2" | "heat:3" | "heat:4" | "neutral" | "muted" | "accent" | "warn" | "cost:input" | "cost:output" | "cost:read" | "cost:write" | "cost:line" | "cost:track" | "cost:hit" | "cost:track-strong" | "cost:grid" | "cost:caption" | "cost:hairline" | "cost:muted" | "cost:warn" | "cost:text" | "ramp:1" | "ramp:2" | "ramp:3" | "ramp:4" | "ramp:5" | "ink:1" | "ink:2" | "ink:3" | "ink:4" | "vivid:input" | "vivid:output" | "vivid:read" | "vivid:write";
+export type ChartTone = DiscreteChartTone | `agent:${string}` | `series:${string}` | "category:input" | "category:output" | "category:cacheRead" | "category:cacheWrite" | "category:reasoning" | "heat:0" | "heat:1" | "heat:2" | "heat:3" | "heat:4" | "neutral" | "muted" | "accent" | "warn" | "destructive" | "cost:input" | "cost:output" | "cost:read" | "cost:write" | "cost:line" | "cost:track" | "cost:hit" | "cost:track-strong" | "cost:grid" | "cost:caption" | "cost:hairline" | "cost:muted" | "cost:warn" | "cost:text" | "ramp:1" | "ramp:2" | "ramp:3" | "ramp:4" | "ramp:5" | "ink:1" | "ink:2" | "ink:3" | "ink:4" | "vivid:input" | "vivid:output" | "vivid:read" | "vivid:write";
 
 export type DiscreteChartTone = "palette:orange" | "palette:blue" | "palette:green" | "palette:mono" |
   "measure:input" | "measure:output" | "measure:cacheRead" | "measure:cacheWrite" |
@@ -102,6 +102,7 @@ const tones: Record<string, { fill: string; stroke: string; background: string }
   "muted": { fill: "fill-muted-foreground", stroke: "stroke-muted-foreground", background: "bg-muted-foreground" },
   "accent": { fill: "fill-accent-text", stroke: "stroke-accent-text", background: "bg-accent-text" },
   "warn": { fill: "fill-warn", stroke: "stroke-warn", background: "bg-warn" },
+  "destructive": { fill: "fill-destructive", stroke: "stroke-destructive", background: "bg-destructive" },
 };
 export function hasAgentTone(agent: string): boolean {
   return Object.hasOwn(tones, "agent:" + agent);

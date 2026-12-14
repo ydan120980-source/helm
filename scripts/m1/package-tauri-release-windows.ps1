@@ -77,12 +77,36 @@ if (Get-CimInstance Win32_Process -Filter "Name='cargo.exe' OR Name='rustc.exe' 
     throw 'RELEASE_BUILD_ALREADY_RUNNING'
 }
 
+function ConvertTo-NestedHashtable($InputObject) {
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $ht = [ordered]@{}
+        foreach ($k in $InputObject.Keys) { $ht[$k] = ConvertTo-NestedHashtable $InputObject[$k] }
+        return $ht
+    }
+    if ($InputObject -is [pscustomobject]) {
+        $ht = [ordered]@{}
+        foreach ($prop in $InputObject.PSObject.Properties) { $ht[$prop.Name] = ConvertTo-NestedHashtable $prop.Value }
+        return $ht
+    }
+    if ($InputObject -is [System.Collections.IEnumerable] -and -not ($InputObject -is [string])) {
+        $arr = @()
+        foreach ($item in $InputObject) { $arr += ,(ConvertTo-NestedHashtable $item) }
+        return ,$arr
+    }
+    return $InputObject
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
+}
+
 Push-Location -LiteralPath $repository
 $overlayPath = $null
 $originalPublicKey = $env:QUOTADOCK_UPDATER_PUBLIC_KEY
 try {
     $base = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
-    $overlay = Get-Content -LiteralPath 'src-tauri/tauri.release.conf.json' -Raw | ConvertFrom-Json -AsHashtable
+    $overlay = ConvertTo-NestedHashtable (Get-Content -LiteralPath 'src-tauri/tauri.release.conf.json' -Raw | ConvertFrom-Json)
     if ($ManualPreview) {
         $overlay.bundle.createUpdaterArtifacts = $false
         if ($PreviewVersion) {
@@ -112,14 +136,18 @@ try {
         }
     }
     $overlayPath = Join-Path $output ('overlay-' + [Guid]::NewGuid().ToString('N') + '.json')
-    $overlay | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $overlayPath -Encoding utf8NoBOM
+    Write-Utf8NoBom $overlayPath ($overlay | ConvertTo-Json -Depth 10)
     $env:CARGO_TARGET_DIR = $targetRoot
     $env:CARGO_BUILD_JOBS = [string]$BuildJobs
 
     & node scripts/m1/stage-tauri-reader.js
     if ($LASTEXITCODE) { throw 'RELEASE_RENDERER_FAILED' }
+    $tauriBin = Join-Path $repository 'node_modules\.bin\tauri.cmd'
+    if (-not (Test-Path -LiteralPath $tauriBin)) {
+        throw "RELEASE_TAURI_CLI_MISSING:$tauriBin"
+    }
     $started = [DateTime]::UtcNow
-    & npx.cmd --yes --package $cli -- tauri build --ci --bundles nsis --target $target --config $overlayPath -- @CargoArguments
+    & $tauriBin build --ci --bundles nsis --target $target --config $overlayPath -- @CargoArguments
     if ($LASTEXITCODE) { throw 'RELEASE_NSIS_BUILD_FAILED' }
     $bundle = Join-Path $targetRoot "$target/release/bundle/nsis"
     $packages = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File |
@@ -153,11 +181,16 @@ try {
         electronSha256 = '372751706f89d6b275629241003c8d9ad93147bc01e95a009165923e4ea11a86'
         sizeGate = $installer.Length -le 15MB
     }
-    $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'nsis-receipt.json') -Encoding utf8NoBOM
+    Write-Utf8NoBom (Join-Path $output 'nsis-receipt.json') ($receipt | ConvertTo-Json)
     if (!$receipt.sizeGate) { throw 'RELEASE_NSIS_SIZE_GATE_FAILED' }
     $delivery = Join-Path $output $installer.Name
     if ((Test-Path -LiteralPath $delivery) -or (Test-Path -LiteralPath ($delivery + '.sig'))) { throw 'RELEASE_DESTINATION_EXISTS' }
     Move-Item -LiteralPath $installer.FullName -Destination $delivery
+    $aclLines = (& icacls $delivery 2>$null) -join "`n"
+    if ($aclLines -match 'Low Mandatory Level') {
+        Remove-Item -LiteralPath $delivery -Force -ErrorAction SilentlyContinue
+        throw 'RELEASE_DELIVERY_LOW_INTEGRITY: delivered installer inherited Low Mandatory Level; pass a -TargetDir on the same drive as -OutputDirectory so Move-Item preserves Medium integrity'
+    }
     if (!$ManualPreview) {
         Move-Item -LiteralPath $signature.FullName -Destination ($delivery + '.sig')
     }

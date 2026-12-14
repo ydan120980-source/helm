@@ -8,7 +8,7 @@ const READY = "图片仅在本机处理和保存。";
 
 // Edit the local profile; nothing is stored until 保存资料. The image is read and decoded here
 // (FileReader, Image) and kept only as a data URL in the draft.
-export function ProfileSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ProfileSheet({ open, onOpenChange, returnFocusTo }: { open: boolean; onOpenChange: (open: boolean) => void; returnFocusTo?: HTMLElement | null | (() => HTMLElement | null) }) {
   const model = getGlobals().profileModel;
   const github = useGithub().state.connection;
   const ghBound = github.status === "connected" || github.status === "expired";
@@ -45,7 +45,7 @@ export function ProfileSheet({ open, onOpenChange }: { open: boolean; onOpenChan
     onOpenChange(false);
   };
   const shown = model.previewName(name);
-  return <Sheet open={open} onOpenChange={onOpenChange} title="编辑个人资料" size="sm">
+  return <Sheet open={open} onOpenChange={onOpenChange} title="编辑个人资料" size="sm" returnFocusTo={returnFocusTo}>
     <Form onSubmit={save} aria-label="个人资料">
       <TextField value={name} onChange={setName} label="显示名称" required maxLength={model.NAME_MAX} />
       <TextField value={bio} onChange={setBio} label="简介" maxLength={model.BIO_MAX} />

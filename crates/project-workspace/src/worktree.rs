@@ -1,4 +1,4 @@
-use super::paths::{normalize_path, run_cli};
+use super::paths::{normalize_path, run_git_safe, worktree_id_for_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -374,12 +374,34 @@ pub struct WorktreeCreateRequest {
     pub dir_name: Option<String>,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCreateResult {
+    pub worktree_id: String,
+    pub path: String,
+    pub branch: String,
+}
+
+pub fn create_worktree_detailed(
+    root: &Path,
+    project_id: &str,
+    req: &WorktreeCreateRequest,
+) -> Result<WorktreeCreateResult, String> {
+    let path = create_worktree(root, req)?;
+    let worktree_id = worktree_id_for_path(project_id, Path::new(&path));
+    Ok(WorktreeCreateResult {
+        worktree_id,
+        path,
+        branch: req.branch.trim().to_owned(),
+    })
+}
+
 pub fn create_worktree(root: &Path, req: &WorktreeCreateRequest) -> Result<String, String> {
     let branch = req.branch.trim();
     if branch.is_empty() || branch.starts_with('-') {
         return Err("PROJECT_BRANCH_INVALID".to_owned());
     }
-    let check = run_cli("git", &["check-ref-format", "--branch", branch], Some(root));
+    let check = run_git_safe(&["check-ref-format", "--branch", branch], Some(root));
     if !check.ok {
         return Err("PROJECT_BRANCH_INVALID".to_owned());
     }
@@ -399,7 +421,7 @@ pub fn create_worktree(root: &Path, req: &WorktreeCreateRequest) -> Result<Strin
             }
         })
         .collect::<String>()
-        .trim_matches('-')
+        .trim_matches(|c| c == '-' || c == '.')
         .chars()
         .take(48)
         .collect();
@@ -414,11 +436,17 @@ pub fn create_worktree(root: &Path, req: &WorktreeCreateRequest) -> Result<Strin
     if target.exists() {
         return Err("PROJECT_PATH_REJECTED".to_owned());
     }
-    let target_s = target.to_string_lossy().to_string();
+    let target_raw = target.to_string_lossy();
+    let target_s = if let Some(unc) = target_raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = target_raw.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        target_raw.into_owned()
+    };
     let root_s = root.to_string_lossy().to_string();
     let branch_ref = format!("refs/heads/{branch}");
-    let exists = run_cli(
-        "git",
+    let exists = run_git_safe(
         &["-C", &root_s, "show-ref", "--verify", "--quiet", &branch_ref],
         Some(root),
     );
@@ -439,7 +467,7 @@ pub fn create_worktree(root: &Path, req: &WorktreeCreateRequest) -> Result<Strin
             args.push(b);
         }
     }
-    let res = run_cli("git", &args, Some(root));
+    let res = run_git_safe(&args, Some(root));
     if !res.ok {
         return Err("PROJECT_GIT_FAILED".to_owned());
     }
@@ -461,8 +489,9 @@ pub fn remove_worktree(
     if force {
         args.push("--force");
     }
+    args.push("--");
     args.push(wt_s.as_str());
-    let res = run_cli("git", &args, Some(root));
+    let res = run_git_safe(&args, Some(root));
     if !res.ok {
         return Err("PROJECT_GIT_FAILED".to_owned());
     }

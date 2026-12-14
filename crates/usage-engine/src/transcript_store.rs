@@ -51,6 +51,11 @@ pub struct FileHistoryRequest {
 enum ScanKind {
     Search(String),
     FileHistory(transcript::sweep::FileTarget),
+    FileProvenance {
+        worktree_cwd: String,
+        rel_paths: Vec<String>,
+        titles: IndexMap<String, (Option<String>, String)>,
+    },
     AgentUse,
 }
 
@@ -158,6 +163,95 @@ impl Store {
 
     pub fn transcript_agent_use(&self, offset: usize) -> TranscriptScan {
         self.transcript_scan(ScanKind::AgentUse, "all", None, offset)
+    }
+
+    /// Builds a bounded, worktree-scoped provenance scan over the newest 25 sessions whose cwd
+    /// matches `worktree_cwd` (exact or subdirectory).
+    pub fn transcript_file_provenance(
+        &self,
+        worktree_cwd: &str,
+        rel_paths: Vec<String>,
+    ) -> TranscriptScan {
+        let mut references = IndexMap::<String, (String, String)>::new();
+        for (key, agent, end) in self.db().active_session_latest_timestamps().unwrap_or_default() {
+            if !valid_key(&key) || agent.is_empty() || end.is_empty() {
+                continue;
+            }
+            let current = references.entry(key).or_insert((agent, end.clone()));
+            if end > current.1 {
+                current.1 = end;
+            }
+        }
+        let saved = self.db().all_sessions().unwrap_or_default();
+        for (key, value) in &saved {
+            if valid_key(key) {
+                if let Some((agent, end)) = reference(value, "at") {
+                    references
+                        .entry(key.clone())
+                        .or_insert_with(|| (agent.to_owned(), end.to_owned()));
+                }
+            }
+        }
+
+        let norm_root = worktree_cwd
+            .trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
+        let mut titles = IndexMap::<String, (Option<String>, String)>::new();
+        let mut entries: Vec<Candidate> = references
+            .into_iter()
+            .filter_map(|(key, (agent, end))| {
+                if Format::parse(&agent).is_err() {
+                    return None;
+                }
+                let meta = saved.get(&key)?;
+                let id = meta["id"].as_str().filter(|id| !id.is_empty())?;
+                let cwd = meta["cwd"]
+                    .as_str()
+                    .filter(|cwd| !cwd.is_empty())
+                    .map(str::to_owned);
+                let cwd_matches = cwd.as_deref().is_some_and(|c| {
+                    let nc = c.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+                    !norm_root.is_empty()
+                        && (nc == norm_root
+                            || nc.starts_with(&format!("{norm_root}/"))
+                            || norm_root.starts_with(&format!("{nc}/")))
+                });
+                if !cwd_matches {
+                    return None;
+                }
+                let title = meta
+                    .get("title")
+                    .or_else(|| meta.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                titles.insert(key.clone(), (title, end.clone()));
+                Some(Candidate {
+                    entry: transcript::sweep::Entry {
+                        key,
+                        agent,
+                        id: id.to_owned(),
+                        cwd,
+                    },
+                    end,
+                })
+            })
+            .collect();
+        entries.sort_by(|left, right| collate::compare(&right.end, &left.end));
+        entries.truncate(25);
+        TranscriptScan {
+            kind: ScanKind::FileProvenance {
+                worktree_cwd: worktree_cwd.to_owned(),
+                rel_paths,
+                titles,
+            },
+            entries,
+            roots: self.source_roots(),
+            offset: 0,
+        }
     }
 
     fn transcript_scan(
@@ -271,6 +365,50 @@ impl TranscriptScan {
                     json!(batch.results),
                     batch.scanned,
                 ))
+            }
+            ScanKind::FileProvenance {
+                worktree_cwd,
+                rel_paths,
+                titles,
+            } => {
+                let batch = sweep::file_provenance(
+                    &entries,
+                    &self.roots,
+                    worktree_cwd,
+                    rel_paths,
+                    std::time::Duration::from_millis(2500),
+                    control,
+                )?;
+                let mut rows = Vec::with_capacity(batch.results.len());
+                for hit in batch.results {
+                    let (session_title, session_end) = titles
+                        .get(&hit.session_key)
+                        .cloned()
+                        .unwrap_or((None, String::new()));
+                    rows.push(json!({
+                        "path": hit.path,
+                        "sessionKey": hit.session_key,
+                        "agent": hit.agent,
+                        "sessionId": hit.session_id,
+                        "sessionTitle": session_title,
+                        "sessionEnd": if session_end.is_empty() { Value::Null } else { Value::String(session_end) },
+                        "turnNumber": hit.turn_number,
+                        "itemIndex": hit.item_index,
+                        "at": hit.at,
+                        "toolName": hit.tool_name,
+                        "added": hit.added,
+                        "removed": hit.removed,
+                        "calls": hit.calls,
+                        "promptSnippet": hit.prompt_snippet,
+                        "matchedPath": hit.matched_path,
+                    }));
+                }
+                Ok(json!({
+                    "schemaVersion": "TranscriptFileProvenanceV1",
+                    "hits": rows,
+                    "scanned": batch.scanned,
+                    "total": total,
+                }))
             }
             ScanKind::AgentUse => {
                 let batch = sweep::tool_use(&entries, &self.roots, DEFAULT_BUDGET, control)?;

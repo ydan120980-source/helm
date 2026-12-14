@@ -30,11 +30,16 @@ import {
   projectErrorMessage,
   type ArtifactCategory,
   type ArtifactEntry,
+  type GitState,
+  type ProjectCollaborationState,
   type ProjectEntry,
+  type ProjectGovernanceState,
   type SharedCacheStatus,
   type StorageCleanResult,
   type StorageScanResult,
 } from "@ui/data";
+import { buildStorageIssueHandoff, type ProjectHandoffContext } from "./agent-handoff";
+import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
 
 type CategoryFilter = "all" | ArtifactCategory;
 type ScopeMode = "project" | "all";
@@ -92,6 +97,9 @@ function splitNumberParts(num: string): { whole: string; frac: string } {
 
 export function StorageTab({
   project,
+  git = null,
+  governance = null,
+  collaboration = null,
   projectCount,
   storage,
   loading,
@@ -103,8 +111,12 @@ export function StorageTab({
   onRefresh,
   onCleaned,
   onOpenFolder,
+  onOpenWorktreeCleanup,
 }: {
   project: ProjectEntry | null;
+  git?: GitState | null;
+  governance?: ProjectGovernanceState | null;
+  collaboration?: ProjectCollaborationState | null;
   projectCount: number;
   storage: StorageScanResult | null;
   loading: boolean;
@@ -116,6 +128,7 @@ export function StorageTab({
   onRefresh: () => void;
   onCleaned: (result: StorageCleanResult) => void;
   onOpenFolder: (projectId: string, worktreeId: string) => void;
+  onOpenWorktreeCleanup?: (worktreeId: string) => void;
 }) {
   const bridge = getProjectBridge();
   const storageSupported = Boolean(bridge?.storageInspect && bridge?.storageClean);
@@ -138,6 +151,11 @@ export function StorageTab({
   const [cacheGuideOpen, setCacheGuideOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [lastClean, setLastClean] = useState<StorageCleanResult | null>(null);
+
+  const handoffCtx: ProjectHandoffContext | null = useMemo(
+    () => (project ? { project, git, governance } : null),
+    [project, git, governance],
+  );
 
   useEffect(() => {
     setLastClean(null);
@@ -724,6 +742,22 @@ export function StorageTab({
                         aria-label="搜索产物目录或工作副本"
                       />
                     </div>
+                    {handoffCtx && (scopedStats.inUseCount > 0 || (lastClean && lastClean.failedCount > 0)) ? (
+                      <AgentHandoffButton
+                        variant="secondary"
+                        label="复制占用/失败报告"
+                        copiedLabel="已复制"
+                        withPreview
+                        previewIconOnly
+                        handoffTag="storage-issues"
+                        getPack={() =>
+                          buildStorageIssueHandoff(handoffCtx, {
+                            lockedArtifacts: scopedArtifacts.filter(a => a.inUse),
+                            failedCleanItems: (lastClean?.items ?? []).filter(i => i.status === "failed" || i.status === "skipped_in_use"),
+                          })
+                        }
+                      />
+                    ) : null}
                     {hasSelection ? (
                       <Button variant="ghost" size="compact" onClick={() => setSelectedIds(new Set())}>
                         {`清空已选 (${selectedEntries.length})`}
@@ -749,6 +783,8 @@ export function StorageTab({
                       const selectableBuilds = group.artifacts.filter(a => !a.inUse && a.category !== "deps");
                       const allGroupBuildsSelected =
                         selectableBuilds.length > 0 && selectableBuilds.every(a => selectedIds.has(a.id));
+                      const seat = collaboration?.seats.find(s => s.worktreeId === group.worktreeId) ?? null;
+                      const mergedCleanup = Boolean(seat?.cleanupReady && !group.isMain);
                       return (
                         <div
                           key={`${group.projectId}:${group.worktreeId}`}
@@ -762,6 +798,22 @@ export function StorageTab({
                               </span>
                               {group.isMain ? (
                                 <span className="pj-pill pj-pill-head">{"主目录"}</span>
+                              ) : null}
+                              {mergedCleanup ? (
+                                <>
+                                  <span className="pj-pill pj-pill-ok" data-storage-merged-cleanup={group.worktreeId}>
+                                    {seat?.prNumber ? `PR #${seat.prNumber} 已合并 · 可安全清理` : "PR 已合并 · 可安全清理"}
+                                  </span>
+                                  {onOpenWorktreeCleanup ? (
+                                    <button
+                                      type="button"
+                                      className="pj-inline-link pj-st-ok"
+                                      onClick={() => onOpenWorktreeCleanup(group.worktreeId)}
+                                    >
+                                      {"回收工作树 →"}
+                                    </button>
+                                  ) : null}
+                                </>
                               ) : null}
                               {group.branch ? (
                                 <span className="pj-pill pj-pill-branch">
@@ -859,9 +911,23 @@ export function StorageTab({
                                       </div>
                                     </div>
 
-                                    <span className="shrink-0 font-mono text-caption font-semibold text-foreground tabular-nums">
-                                      {formatBytes(art.sizeBytes) + (art.truncated ? "+" : "")}
-                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {art.inUse && handoffCtx ? (
+                                        <AgentHandoffIconButton
+                                          label={`复制「${art.relPath}」占用锁定报告给 Agent`}
+                                          handoffTag="storage-locked-row"
+                                          getPack={() =>
+                                            buildStorageIssueHandoff(handoffCtx, {
+                                              lockedArtifacts: [art],
+                                              focusLabel: art.relPath,
+                                            })
+                                          }
+                                        />
+                                      ) : null}
+                                      <span className="shrink-0 font-mono text-caption font-semibold text-foreground tabular-nums">
+                                        {formatBytes(art.sizeBytes) + (art.truncated ? "+" : "")}
+                                      </span>
+                                    </div>
                                   </div>
                                 );
                               })}
@@ -895,9 +961,27 @@ export function StorageTab({
                     <span className="text-micro font-semibold text-muted-foreground">
                       {"本机公共缓存 · 只读"}
                     </span>
-                    <Button variant="ghost" size="compact" onClick={() => setCacheGuideOpen(true)}>
-                      {"多 Worktree 共享编译缓存指引 (sccache)"}
-                    </Button>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {handoffCtx && activeStorage.sharedCaches.some(c => c.status !== "active") ? (
+                        <AgentHandoffButton
+                          variant="ghost"
+                          label="复制缓存缺口报告"
+                          copiedLabel="已复制"
+                          withPreview
+                          previewIconOnly
+                          handoffTag="storage-cache-gap"
+                          getPack={() =>
+                            buildStorageIssueHandoff(handoffCtx, {
+                              missingCaches: activeStorage.sharedCaches.filter(c => c.status !== "active"),
+                              focusLabel: "本机共享编译缓存未启用",
+                            })
+                          }
+                        />
+                      ) : null}
+                      <Button variant="ghost" size="compact" onClick={() => setCacheGuideOpen(true)}>
+                        {"多 Worktree 共享编译缓存指引 (sccache)"}
+                      </Button>
+                    </div>
                   </div>
                   <div className="pj-storage-cache-strip">
                     {activeStorage.sharedCaches.map(cache => (

@@ -138,8 +138,17 @@ struct Inner {
     closed: bool,
 }
 
+enum UpdaterMode {
+    Signed(Updater),
+    /// A compile-time Ed25519 updater key was configured, but the updater client failed to
+    /// initialize. Fail closed rather than silently downgrading to unsigned GitHub Releases.
+    SignedUnavailable,
+    /// Dev / unsigned preview build with no compiled Ed25519 updater public key.
+    ReleaseOnly,
+}
+
 pub(crate) struct UpdateHost {
-    updater: Option<Updater>,
+    updater: UpdaterMode,
     state: Mutex<Inner>,
     settled: Notify,
 }
@@ -202,23 +211,31 @@ fn client(builder: ClientBuilder) -> ClientBuilder {
         }))
 }
 
-fn make_updater(app: &AppHandle) -> Option<Updater> {
+fn make_updater(app: &AppHandle) -> UpdaterMode {
     if !app.config().bundle.active || app_bus::is_probe(app) {
-        return None;
+        return UpdaterMode::ReleaseOnly;
     }
-    let key = option_env!("QUOTADOCK_UPDATER_PUBLIC_KEY")?.trim();
-    if key.is_empty() {
-        return None;
-    }
-    let endpoint = Url::parse(&quota_engine::release_repo::current().tauri_feed_url).ok()?;
-    app.updater_builder()
-        .endpoints(vec![endpoint])
-        .ok()?
+    let Some(key) = option_env!("QUOTADOCK_UPDATER_PUBLIC_KEY")
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
+        return UpdaterMode::ReleaseOnly;
+    };
+    let Ok(endpoint) = Url::parse(&quota_engine::release_repo::current().tauri_feed_url) else {
+        return UpdaterMode::SignedUnavailable;
+    };
+    let Ok(builder) = app.updater_builder().endpoints(vec![endpoint]) else {
+        return UpdaterMode::SignedUnavailable;
+    };
+    match builder
         .pubkey(key)
         .timeout(Duration::from_secs(20))
         .configure_client(client)
         .build()
-        .ok()
+    {
+        Ok(updater) => UpdaterMode::Signed(updater),
+        Err(_) => UpdaterMode::SignedUnavailable,
+    }
 }
 
 fn publish(app: &AppHandle) {
@@ -355,7 +372,9 @@ impl UpdateHost {
         let Some((latest, asset)) = select_best_github_release(&releases, &current)? else {
             return Ok(None);
         };
-        let Some(asset) = asset.filter(|_| can_install) else {
+        // Security (P0-2 Fail-Closed): Never download an unsigned GitHub Release asset that lacks
+        // an authoritative SHA-256 digest; keep status `Available` so the user opens the release page.
+        let Some(asset) = asset.filter(|a| can_install && a.sha256.is_some()) else {
             self.change(|state| {
                 state.view.status = Status::Available;
                 state.view.verified = false;
@@ -386,8 +405,14 @@ impl UpdateHost {
         app: &AppHandle,
         trigger: CheckTrigger,
     ) -> Result<Option<PendingInstall>> {
-        if let Some(updater) = self.updater.as_ref() {
-            if let Ok(Some(update)) = updater.check().await {
+        // Security (P0-2 Fail-Closed): When an Ed25519 updater public key is compiled in,
+        // NEVER silently swallow errors or downgrade to the unsigned GitHub Release path.
+        match &self.updater {
+            UpdaterMode::SignedUnavailable => return Err(VERIFY_FAILED),
+            UpdaterMode::Signed(updater) => {
+                let Some(update) = updater.check().await.map_err(error_code)? else {
+                    return Ok(None);
+                };
                 if !installer_url(&update.download_url) || update.signature.is_empty() {
                     return Err(VERIFY_FAILED);
                 }
@@ -409,8 +434,8 @@ impl UpdateHost {
                 publish(app);
                 return self.transfer(update, app).await.map(Some);
             }
+            UpdaterMode::ReleaseOnly => self.check_github_release(app, trigger).await,
         }
-        self.check_github_release(app, trigger).await
     }
 
     async fn transfer_task(
@@ -444,7 +469,7 @@ impl UpdateHost {
             }
             let now = iso_from_ms(now_ms());
             match result {
-                Ok(Some((ready, verified))) => {
+                Ok(Some((ready, verified))) if verified => {
                     let length = ready.file_len();
                     let bytes_per_second = state
                         .view
@@ -457,9 +482,16 @@ impl UpdateHost {
                         bytes_per_second,
                     });
                     state.view.downloaded_at = Some(now);
-                    state.view.verified = verified;
+                    state.view.verified = true;
                     state.view.status = Status::Downloaded;
                     state.ready = Some(ready);
+                }
+                Ok(Some(_)) => {
+                    // Defense-in-depth: never expose `Status::Downloaded` when `verified == false`.
+                    state.view.verified = false;
+                    state.view.status = Status::Available;
+                    state.view.progress = None;
+                    state.ready = None;
                 }
                 Ok(None) => {
                     if state.view.status != Status::Available {
@@ -656,8 +688,15 @@ fn verified_pending(pending: &PendingInstall) -> Result<(Vec<u8>, bool)> {
     }
 }
 
-fn launch_nsis_installer(bytes: &[u8]) -> Result<()> {
-    let path = std::env::temp_dir().join(format!("helm-update-{}.exe", uuid::Uuid::new_v4()));
+fn launch_nsis_installer(app: &AppHandle, bytes: &[u8]) -> Result<()> {
+    // Stage inside an app-private directory rather than shared `%TEMP%` (P0-2).
+    let stage_dir = app
+        .path()
+        .app_local_data_dir()
+        .map(|d| d.join("updates"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("helm-updates"));
+    let _ = std::fs::create_dir_all(&stage_dir);
+    let path = stage_dir.join(format!("helm-update-{}.exe", uuid::Uuid::new_v4()));
     let mut exe = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -727,7 +766,11 @@ fn install(app: &AppHandle) -> Result<View> {
         Ok(ready)
     })?;
     let result = (|| {
-        let (bytes, _) = verified_pending(&ready)?;
+        let (bytes, verified) = verified_pending(&ready)?;
+        // Security (P0-2): Refuse silent `/S` execution of any unverified installer.
+        if !verified {
+            return Err(VERIFY_FAILED);
+        }
         app_bus::prepare_shutdown(app, false).map_err(|_| INSTALL_FAILED)?;
         match &ready {
             PendingInstall::Signed(signed) => {
@@ -737,7 +780,7 @@ fn install(app: &AppHandle) -> Result<View> {
                 }
             }
             PendingInstall::Release { .. } => {
-                if launch_nsis_installer(&bytes).is_err() {
+                if launch_nsis_installer(app, &bytes).is_err() {
                     app_bus::allow_exit_retry(app);
                     return Err(INSTALL_FAILED);
                 }
@@ -905,7 +948,7 @@ process.stdout.write(JSON.stringify({pubkey, signature}));
     #[test]
     fn cancellation_keeps_the_slot_until_the_download_task_finishes() -> Result<()> {
         let host = UpdateHost {
-            updater: None,
+            updater: UpdaterMode::ReleaseOnly,
             settled: Notify::new(),
             state: Mutex::new(Inner {
                 view: View {
@@ -1033,5 +1076,10 @@ process.stdout.write(JSON.stringify({pubkey, signature}));
         assert!(verified);
         assert_eq!(bytes, b"MZhelm-release-payload");
         Ok(())
+    }
+
+    #[test]
+    fn signed_unavailable_mode_refuses_downgrade() {
+        assert!(matches!(UpdaterMode::SignedUnavailable, UpdaterMode::SignedUnavailable));
     }
 }

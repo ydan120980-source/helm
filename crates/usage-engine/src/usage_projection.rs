@@ -5,7 +5,7 @@ use crate::time::{iso_from_ms, parse_iso};
 use crate::usage_math::{local_day, local_day_and_hour_tz, parse_tz};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub struct FullEstimate {
     pub eval: Eval,
@@ -25,6 +25,8 @@ pub struct Calendar {
     cache: HashMap<String, (String, u32)>,
     // Fast-path cache for the most recent exact 24h local day window (only when offset is constant).
     last_day: Option<(i64, i64, String)>,
+    // Sorted exact 24h day windows keyed by start_ms -> (end_ms, date) for out-of-order lookups.
+    day_windows: BTreeMap<i64, (i64, String)>,
 }
 
 impl Calendar {
@@ -34,6 +36,7 @@ impl Calendar {
             zone: parse_tz(timezone),
             cache: HashMap::new(),
             last_day: None,
+            day_windows: BTreeMap::new(),
         }
     }
 
@@ -45,10 +48,21 @@ impl Calendar {
                 return (date.clone(), hour);
             }
         }
+        if let Some((&start, &(end, ref date))) = self.day_windows.range(..=ms).next_back() {
+            if ms < end {
+                let hour = ((ms - start) / 3_600_000) as u32;
+                let res = (date.clone(), hour);
+                self.last_day = Some((start, end, res.0.clone()));
+                return res;
+            }
+        }
         let stamp = local_day_and_hour_tz(self.zone, ms);
         if let Some((start, end, true)) = crate::usage_math::local_day_range_ms(&self.timezone, &stamp.0, &stamp.0) {
             if end - start == 86_400_000 && ms >= start && ms < end {
                 self.last_day = Some((start, end, stamp.0.clone()));
+                if self.day_windows.len() < 4096 {
+                    self.day_windows.insert(start, (end, stamp.0.clone()));
+                }
             }
         }
         stamp

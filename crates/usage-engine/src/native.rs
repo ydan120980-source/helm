@@ -93,41 +93,30 @@ fn verify_in(records: &[Value], directory: &str) -> Result<Value, String> {
     let (text, eligible, expected) = canonical_transcript(records);
     fs::write(&file, text).map_err(|_| "NATIVE_UNAVAILABLE".to_string())?;
 
-    // The pinned CLI child ran with a hermetic environment (no USERPROFILE/HOME,
-    // so the engine's real-home lookups resolved to nothing). In-process the
-    // engine reads the same switches from the process environment: the
-    // config/cache root moves into this run directory, pricing stays cache-only
-    // (the product owns its pricing catalog; tokscale never fetches), and HOME
-    // points at the synthetic home because paths::home_dir() prefers it — the
-    // claude parser's cc-mirror metadata lookup then stays inside the fixture
-    // instead of reading the machine profile. Verification is serialized by the
-    // collection queue, so the temporary overrides are saved and restored.
+    // Hermetic thread-local override (zero process-global `std::env::set_var` mutation / UB).
     let config = path::join(&[directory, "tokscale"]);
     fs::create_dir_all(&config).map_err(|_| "NATIVE_UNAVAILABLE".to_string())?;
-    let previous_config = std::env::var_os("TOKSCALE_CONFIG_DIR");
-    let previous_cache_only = std::env::var_os("TOKSCALE_PRICING_CACHE_ONLY");
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("TOKSCALE_CONFIG_DIR", &config);
-    std::env::set_var("TOKSCALE_PRICING_CACHE_ONLY", "1");
-    std::env::set_var("HOME", &home);
     let options = ReportOptions { home_dir: Some(home.clone()), clients: Some(vec!["claude".to_string()]), ..Default::default() };
-    let outcome = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|_| "NATIVE_FAILED".to_string()).and_then(|runtime| {
-        runtime.block_on(async { tokio::time::timeout(Duration::from_secs(60), get_model_report(options)).await })
-            .map_err(|_| "NATIVE_TIMEOUT".to_string())
-            .and_then(|result| result.map_err(|_| "NATIVE_FAILED".to_string()))
-    });
-    match previous_config {
-        Some(value) => std::env::set_var("TOKSCALE_CONFIG_DIR", value),
-        None => std::env::remove_var("TOKSCALE_CONFIG_DIR"),
-    }
-    match previous_cache_only {
-        Some(value) => std::env::set_var("TOKSCALE_PRICING_CACHE_ONLY", value),
-        None => std::env::remove_var("TOKSCALE_PRICING_CACHE_ONLY"),
-    }
-    match previous_home {
-        Some(value) => std::env::set_var("HOME", value),
-        None => std::env::remove_var("HOME"),
-    }
+    let outcome = tokscale_core::paths::with_scoped_overrides(
+        Some(std::path::PathBuf::from(&home)),
+        Some(std::path::PathBuf::from(&config)),
+        Some(true),
+        || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .map_err(|_| "NATIVE_FAILED".to_string())
+                .and_then(|runtime| {
+                    runtime
+                        .block_on(async {
+                            tokio::time::timeout(Duration::from_secs(60), get_model_report(options))
+                                .await
+                        })
+                        .map_err(|_| "NATIVE_TIMEOUT".to_string())
+                        .and_then(|result| result.map_err(|_| "NATIVE_FAILED".to_string()))
+                })
+        },
+    );
     let report = outcome?;
 
     let totals = [report.total_input, report.total_output, report.total_cache_read, report.total_cache_write];

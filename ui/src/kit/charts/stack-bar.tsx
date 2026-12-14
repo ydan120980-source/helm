@@ -13,7 +13,63 @@ interface StackProps {
   variant?: "continuous" | "cost-hero"; segments: Segment[]; height: 4 | 6 | 8 | 12 | 18; width?: "full" | "inline"; steps?: 16 | 30; markers?: Marker[];
   tooltip?: (key: string | null) => ReactNode; unknown?: boolean; active?: string | null; onActiveChange?: (key: string | null) => void; onSelect?: (key: string) => void; "aria-label": string;
 }
-export function StackBar({ segments, height, variant = "continuous", width = "full", steps, markers = [], unknown = false,
+export function StackBar(props: StackProps) {
+  const {
+    segments, height, variant = "continuous", width = "full", steps, markers = [], unknown = false,
+    onActiveChange, onSelect, tooltip, "aria-label": label,
+  } = props;
+  const visible = segments.filter(segment => Number.isFinite(segment.value) && segment.value > 0);
+  const useCssFastPath =
+    variant === "continuous" &&
+    !steps &&
+    markers.length === 0 &&
+    !tooltip &&
+    !onSelect &&
+    !onActiveChange &&
+    !visible.some(segment => segment.pattern === "hatched");
+
+  if (useCssFastPath) {
+    const clamp = (value: number) => Math.max(0, Math.min(1, value));
+    let consumed = 0;
+    return (
+      <div
+        role="group"
+        aria-label={label}
+        aria-valuetext={unknown ? "未知" : undefined}
+        data-stack-bar
+        data-stack-variant={variant}
+        data-unknown={unknown || undefined}
+        data-ready="true"
+        className="relative flex overflow-hidden bg-muted outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        style={{ width: width === "inline" ? 44 : "100%", height, borderRadius: height / 2 }}
+      >
+        {!unknown ? visible.map(segment => {
+          const fraction = clamp(Math.min(segment.value, 1 - consumed));
+          consumed += segment.value;
+          return (
+            <div
+              key={segment.key}
+              role="img"
+              aria-label={segment.label}
+              title={segment.label}
+              data-stack-key={segment.key}
+              data-fraction={segment.value}
+              className={chartTone(segment.tone).background}
+              style={{
+                width: `${fraction * 100}%`,
+                height: "100%",
+                opacity: segment.pattern === "light" ? 0.35 : undefined,
+              }}
+            />
+          );
+        }) : null}
+      </div>
+    );
+  }
+  return <SvgStackBar {...props} />;
+}
+
+function SvgStackBar({ segments, height, variant = "continuous", width = "full", steps, markers = [], unknown = false,
   active, onActiveChange, onSelect, tooltip, "aria-label": label }: StackProps) {
   const tip = useSharedChartTooltip(Boolean(tooltip));
   const root = useRef<SVGSVGElement>(null), id = useId(), { full, mode } = useKitMotion();
@@ -21,11 +77,6 @@ export function StackBar({ segments, height, variant = "continuous", width = "fu
   const hasWidth = width === "inline" || measuredWidth > 0;
   const actualWidth = width === "inline" ? 44 : Math.max(1, measuredWidth);
   const [ready, setReady] = useState(false), previous = useRef(false);
-  useLayoutEffect(() => {
-    if (width !== "full" || !root.current) return;
-    const next = Math.round(root.current.getBoundingClientRect().width);
-    if (next > 0) setWidth(next);
-  }, [width]);
   useEffect(() => {
     const svg = root.current; if (!svg) return;
     const resize = width === "full" ? new ResizeObserver(([entry]) => {

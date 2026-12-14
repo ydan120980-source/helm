@@ -37,10 +37,9 @@ async function showView(page, name) {
   if (name === 'usage' || name === 'cost') {
     const label = name === 'cost' ? '费用' : '用量';
     const tab = page.locator('[data-stats-page] [role="tab"]', { hasText: label });
-    if (await tab.count()) {
-      await tab.first().click();
-      await page.waitForFunction(t => document.querySelector('[data-stats-page]')?.dataset.statsTab === t, name, { timeout: 5000 });
-    }
+    await tab.first().waitFor({ state: 'visible', timeout: 10000 });
+    await tab.first().click();
+    await page.waitForFunction(t => document.querySelector('[data-stats-page]')?.dataset.statsTab === t, name, { timeout: 5000 });
   }
   await settle(page);
 }
@@ -58,7 +57,7 @@ async function keepVisible(app) {
   // firstWindow can arrive while the main process is still loading the saved
   // ledger. Wait for the real document, not the initial about:blank context,
   // before the first Node inspector call (Electron 43 / Playwright 1.63).
-  const page=await app.firstWindow();await page.waitForURL(/^file:/,{timeout:30000});await page.waitForLoadState('load');
+  const page=await app.firstWindow();await page.waitForURL(/^(?:file|helm):/,{timeout:30000});await page.waitForLoadState('load');
   // Suites are written for this size; the product's default window is larger (session-reader-ui-test checks it).
   await app.evaluate(({ BrowserWindow }) => { for (const win of BrowserWindow.getAllWindows()) win.setSize(1180, 850); });
   await app.evaluate(({ BrowserWindow }) => { for (const win of BrowserWindow.getAllWindows()) win.on('minimize', () => setTimeout(() => { if (!win.isDestroyed()) { win.showInactive(); win.webContents.invalidate(); } }, 300));return true; });

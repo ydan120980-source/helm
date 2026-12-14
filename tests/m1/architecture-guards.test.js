@@ -554,22 +554,34 @@ test('Electron preload IPC channels match src/quota handlers and Tauri-only brid
       'githubBridge.remoteFile',
       'githubBridge.repoOverview',
       'githubBridge.searchRepos',
+      'projectBridge.boardSnapshot',
       'projectBridge.cloneGithub',
+      'projectBridge.collaborationState',
+      'projectBridge.governanceApproveViolation',
       'projectBridge.governanceCancel',
       'projectBridge.governanceClearContract',
       'projectBridge.governanceInitReview',
+      'projectBridge.governanceRevertFile',
+      'projectBridge.governanceRevokeApproval',
       'projectBridge.governanceRun',
+      'projectBridge.governanceRunCheck',
       'projectBridge.governanceSaveBudget',
       'projectBridge.governanceSaveContract',
       'projectBridge.governanceSavePolicy',
+      'projectBridge.governanceSetToolIgnored',
+      'projectBridge.governanceSetTrust',
       'projectBridge.governanceState',
       'projectBridge.governanceSyncHooks',
+      'projectBridge.governanceTraceFiles',
       'projectBridge.openWith',
       'projectBridge.openWithApps',
+      'projectBridge.prDetail',
       'projectBridge.readFile',
       'projectBridge.readImage',
       'projectBridge.storageClean',
       'projectBridge.storageInspect',
+      'projectBridge.timeline',
+      'projectBridge.worktreeCreateWithTask',
       'usageTransport.openWith',
       'usageTransport.requestLogs',
       'windowBridge.toggleMini',
@@ -698,5 +710,349 @@ test('speed metric PERF_FIELDS and 1000ms decode/e2e thresholds stay single-sour
     directTsImports,
     [],
     'tests/m1/*.test.js must load .ts modules via ts.transpileModule + vm.runInNewContext for Node 22.15 CI compatibility'
+  );
+});
+
+test('projects.css display:none targets never pair with Tailwind display utilities in TSX', () => {
+  // ui/src/theme/projects.css lives in @layer components, so any Tailwind display utility
+  // (flex/inline-flex/grid/block...) in @layer utilities silently overrides @container or state
+  // display:none rules regardless of selector specificity.
+  const css = fs.readFileSync(path.join(ROOT, 'ui/src/theme/projects.css'), 'utf8');
+  const hiddenTargets = new Set();
+  for (const m of css.matchAll(/([^{}]+)\{[^{}]*\bdisplay\s*:\s*none\b[^{}]*\}/g)) {
+    for (const sel of m[1].split(',')) {
+      if (sel.includes(':has(')) continue;
+      const classes = [...sel.matchAll(/\.((?:pj|ff)-[a-z0-9-]+)/g)].map(x => x[1]);
+      const leaf = classes[classes.length - 1];
+      if (leaf) hiddenTargets.add(leaf);
+    }
+  }
+  const twDisplayRe = /\b(?:flex|inline-flex|grid|inline-grid|block|inline-block|table|contents)\b/;
+  const violations = [];
+  for (const file of walkFiles(path.join(ROOT, 'ui/src'), f => f.endsWith('.tsx'))) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    const text = stripJsComments(fs.readFileSync(file, 'utf8'));
+    for (const m of text.matchAll(/className\s*=\s*(?:"([^"]+)"|\{\s*["'`]([^"'`]+)["'`])/g)) {
+      const cls = m[1] || m[2] || '';
+      const tokens = cls.split(/\s+/);
+      const hit = tokens.find(t => hiddenTargets.has(t));
+      if (hit && twDisplayRe.test(cls)) {
+        violations.push(`${rel}: "${hit}" toggled by projects.css display:none must not pair with Tailwind display utility in "${cls}" — move display into projects.css`);
+      }
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    'Move display styling into @layer components (projects.css) instead of Tailwind display utilities on elements hidden via projects.css display:none'
+  );
+});
+
+function stripRustCommentsAndStrings(src) {
+  let out = '';
+  let i = 0;
+  let blockDepth = 0;
+  const n = src.length;
+  while (i < n) {
+    if (blockDepth > 0) {
+      if (src[i] === '/' && src[i + 1] === '*') {
+        blockDepth += 1;
+        i += 2;
+      } else if (src[i] === '*' && src[i + 1] === '/') {
+        blockDepth -= 1;
+        i += 2;
+      } else {
+        if (src[i] === '\n') out += '\n';
+        i += 1;
+      }
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') {
+      blockDepth = 1;
+      i += 2;
+      continue;
+    }
+    const prevIsIdent = i > 0 && /[A-Za-z0-9_]/.test(src[i - 1]);
+    // Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if (
+      !prevIsIdent &&
+      (src[i] === 'r' || ((src[i] === 'b' || src[i] === 'c') && src[i + 1] === 'r'))
+    ) {
+      let j = src[i] === 'r' ? i + 1 : i + 2;
+      let hashes = 0;
+      while (j < n && src[j] === '#') {
+        hashes += 1;
+        j += 1;
+      }
+      if (src[j] === '"') {
+        j += 1;
+        const close = '"' + '#'.repeat(hashes);
+        const end = src.indexOf(close, j);
+        if (end === -1) break;
+        i = end + close.length;
+        out += '""';
+        continue;
+      }
+    }
+    // Char / byte literals: '"', b'"', '\'', '\x22', '\u{22}', astral chars — without touching lifetimes ('a, 'static)
+    if (src[i] === "'" || (!prevIsIdent && src[i] === 'b' && src[i + 1] === "'")) {
+      const q = src[i] === "'" ? i : i + 1;
+      let endQuote = -1;
+      if (q + 1 < n && src[q + 1] === '\\') {
+        if (src[q + 2] === 'u' && src[q + 3] === '{') {
+          let k = q + 4;
+          while (k < n && /[0-9A-Fa-f_]/.test(src[k])) k += 1;
+          if (src[k] === '}' && src[k + 1] === "'") endQuote = k + 1;
+        } else if (
+          src[q + 2] === 'x' &&
+          q + 5 < n &&
+          /[0-9A-Fa-f]/.test(src[q + 3]) &&
+          /[0-9A-Fa-f]/.test(src[q + 4]) &&
+          src[q + 5] === "'"
+        ) {
+          endQuote = q + 5;
+        } else if (q + 3 < n && src[q + 3] === "'") {
+          endQuote = q + 3;
+        }
+      } else if (q + 1 < n && src[q + 1] !== "'" && src[q + 1] !== '\n' && src[q + 1] !== '\r') {
+        const cp = src.codePointAt(q + 1);
+        const charLen = cp !== undefined && cp > 0xffff ? 2 : 1;
+        if (q + 1 + charLen < n && src[q + 1 + charLen] === "'") {
+          endQuote = q + 1 + charLen;
+        }
+      }
+      if (endQuote !== -1) {
+        i = endQuote + 1;
+        out += "''";
+        continue;
+      }
+    }
+    // Normal / byte / C double-quoted strings: "...", b"...", c"..."
+    if (src[i] === '"' || (!prevIsIdent && (src[i] === 'b' || src[i] === 'c') && src[i + 1] === '"')) {
+      i = src[i] === '"' ? i + 1 : i + 2;
+      while (i < n) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += '""';
+      continue;
+    }
+    out += src[i];
+    i += 1;
+  }
+  return out;
+}
+
+function splitTopLevelRustUseList(inner) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === '{') depth += 1;
+    else if (inner[i] === '}') depth = Math.max(0, depth - 1);
+    else if (inner[i] === ',' && depth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  return parts;
+}
+
+function expandRustUseTree(prefix, tree, out) {
+  const trimmed = tree.trim();
+  if (!trimmed) return;
+  const open = trimmed.indexOf('{');
+  if (open !== -1) {
+    const close = trimmed.lastIndexOf('}');
+    if (close > open) {
+      const head = trimmed.slice(0, open).trim().replace(/^::+/, '').replace(/::+$/, '');
+      const nextPrefix = head ? (prefix ? `${prefix}::${head}` : head) : prefix;
+      for (const item of splitTopLevelRustUseList(trimmed.slice(open + 1, close))) {
+        expandRustUseTree(nextPrefix, item, out);
+      }
+      return;
+    }
+  }
+  const base = trimmed
+    .replace(/\s+as\s+[A-Za-z_][A-Za-z0-9_]*$/, '')
+    .trim()
+    .replace(/^::+/, '')
+    .replace(/::+$/, '');
+  if (!base) return;
+  out.push(prefix ? `${prefix}::${base}` : base);
+}
+
+function extractZstdUsePaths(clean) {
+  const paths = [];
+  const re = /\buse\s+(?:::)?zstd\b/g;
+  let match;
+  while ((match = re.exec(clean)) !== null) {
+    let i = match.index + match[0].indexOf('zstd');
+    let depth = 0;
+    let end = -1;
+    while (i < clean.length) {
+      const ch = clean[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth = Math.max(0, depth - 1);
+      else if (ch === ';' && depth === 0) {
+        end = i;
+        break;
+      }
+      i += 1;
+    }
+    if (end === -1) continue;
+    const rawTree = clean
+      .slice(match.index + match[0].indexOf('zstd'), end)
+      .replace(/\s*::\s*/g, '::');
+    expandRustUseTree('', rawTree, paths);
+  }
+  return paths;
+}
+
+function findDisallowedZstdDecompress(source) {
+  const clean = stripRustCommentsAndStrings(source);
+  const normalized = clean.replace(/\s*::\s*/g, '::');
+  const reasons = [];
+  // 1. Direct path references to zstd::bulk::decompress / decompress_to_buffer / Decompressor
+  if (/(?:::)?\bzstd::bulk::(?:decompress(?:_to_buffer)?|Decompressor)\b/.test(normalized)) {
+    reasons.push('zstd::bulk::decompress/Decompressor');
+  }
+  // 2. Direct unbounded streaming decode helpers (no max_bytes, no window_log_max)
+  if (/(?:::)?\bzstd::(?:stream::)?(?:decode_all|copy_decode)\b/.test(normalized)) {
+    reasons.push('unbounded zstd::decode_all/copy_decode');
+  }
+  // 3. Crate alias that could hide zstd paths (`extern crate zstd as ...`)
+  if (/\bextern\s+crate\s+zstd\s+as\b/.test(clean)) {
+    reasons.push('extern crate zstd alias');
+  }
+  // 4. Exhaustive Rust `use` tree expansion (handles arbitrary nested `{...}`, `as`, `self`, `*`)
+  for (const imported of extractZstdUsePaths(clean)) {
+    if (
+      imported === 'zstd' ||
+      imported === 'zstd::self' ||
+      imported === 'zstd::*' ||
+      imported === 'zstd::bulk' ||
+      imported === 'zstd::bulk::self' ||
+      imported === 'zstd::bulk::*' ||
+      /^zstd::bulk::(?:decompress(?:_to_buffer)?|Decompressor)$/.test(imported) ||
+      imported === 'zstd::stream' ||
+      imported === 'zstd::stream::self' ||
+      imported === 'zstd::stream::*' ||
+      imported === 'zstd::decode_all' ||
+      imported === 'zstd::stream::decode_all' ||
+      imported === 'zstd::stream::copy_decode'
+    ) {
+      reasons.push(`disallowed use ${imported}`);
+    }
+  }
+  return reasons;
+}
+
+test('Rust workspace never calls zstd::bulk::decompress or unbounded zstd::decode_all (prevents OOM)', () => {
+  // Self-test all bypass forms, lexer edge cases, and allowed patterns so the guard itself cannot regress.
+  const mustFlag = [
+    'let _ = zstd::bulk::decompress(&b, 64);',
+    'let q = \'"\'; let _ = zstd::bulk::decompress(&b, 64);',
+    'let q = b\'"\'; let _ = zstd::bulk::decompress(&b, 64);',
+    'fn f<\'a>(x: &\'a [u8]) { let _ = zstd::bulk::decompress(x, 64); }',
+    'use zstd::bulk::decompress;',
+    'use zstd::bulk::{compress, decompress};',
+    'use zstd::bulk::{self, Decompressor};',
+    'use zstd::bulk as zb;',
+    'use zstd::bulk::*;',
+    'use zstd::bulk;',
+    'use zstd::{bulk};',
+    'use zstd::{bulk as zb};',
+    'use zstd::{bulk::decompress};',
+    'use zstd::{bulk::{compress, decompress}};',
+    'use zstd::stream as zs;',
+    'use zstd::stream;',
+    'use zstd::stream::{self, read::Decoder};',
+    'use zstd as z;',
+    'use zstd::*;',
+    'let _ = zstd::decode_all(&b[..]);',
+    'let _ = zstd::stream::decode_all(&b[..]);',
+    'use zstd::stream::decode_all;',
+    'let _ = zstd::stream::copy_decode(r, w);',
+    'use zstd::stream::{encode_all, decode_all};',
+  ];
+  for (const snippet of mustFlag) {
+    assert.ok(
+      findDisallowedZstdDecompress(snippet).length > 0,
+      `guard must flag disallowed zstd usage: ${snippet}`
+    );
+  }
+  const mustAllow = [
+    'let _ = zstd::bulk::compress(&b, 1);',
+    'let mut c = zstd::bulk::Compressor::new(1)?;',
+    'use zstd::bulk::{compress, Compressor};',
+    'use zstd::{bulk::{compress, Compressor}};',
+    'use zstd::stream::{read::Decoder, write::Encoder};',
+    'use zstd::zstd_safe::DCtx;',
+    'let d = zstd::stream::read::Decoder::with_context(bytes, &mut dctx);',
+    'let _ = zstd::stream::encode_all(raw, 1);',
+    'fn f<\'a>(x: &\'a [u8]) { let _ = \'\\\'\'; let _ = \'"\'; let _ = zstd::bulk::compress(x, 1); }',
+    '// zstd::bulk::decompress in a comment is ignored\nlet s = "zstd::bulk::decompress";',
+  ];
+  for (const snippet of mustAllow) {
+    assert.deepEqual(
+      findDisallowedZstdDecompress(snippet),
+      [],
+      `guard must allow safe zstd usage: ${snippet}`
+    );
+  }
+
+  const walkRust = dir => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkRust(full));
+      else if (entry.name.endsWith('.rs')) out.push(full);
+    }
+    return out;
+  };
+
+  const hits = [];
+  const blinded = [];
+  for (const dir of ['crates', 'src-tauri']) {
+    for (const file of walkRust(path.join(ROOT, dir))) {
+      const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+      const source = fs.readFileSync(file, 'utf8');
+      const reasons = findDisallowedZstdDecompress(source);
+      if (reasons.length > 0) {
+        hits.push(`${rel}: ${reasons.join(', ')}`);
+      }
+      // Anti-blindness invariant: lexer must never lose quote/comment parity across any real workspace .rs file.
+      if (
+        findDisallowedZstdDecompress(
+          `${source}\nfn __guard_probe() { let _ = zstd::bulk::decompress(&[], 64); }\n`
+        ).length === 0
+      ) {
+        blinded.push(rel);
+      }
+    }
+  }
+  assert.deepEqual(
+    blinded,
+    [],
+    'Rust guard lexer lost quote/comment parity and blinded workspace files'
+  );
+  assert.deepEqual(
+    hits,
+    [],
+    'Replace disallowed zstd::bulk::decompress / unbounded decode_all with usage_engine::zstd_frame::decompress_bounded(_with_dctx)'
   );
 });

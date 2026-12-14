@@ -394,7 +394,7 @@ const RadioItem = forwardRef<HTMLDivElement, RadioItemProps>(
               neutral-400 (neutral-500 dark) over 80ms. */}
           <div
             className={cn(
-              "absolute inset-0 rounded-full border-solid transition-all duration-80",
+              "absolute inset-0 rounded-full border-solid transition-[background-color,border-color,opacity] duration-80",
               isSelected
                 ? "border-[1.5px] border-transparent"
                 : isActive

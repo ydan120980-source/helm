@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCheck, IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
 import { Banner, Button, CodeBlock, Collapse, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SidePanel, SideRow, SplitPane, StackBar, SubTabs, TabPanel, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
-import { getProjectBridge, projectErrorMessage, useViewActive, type GateTier, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectGovernanceState, type ProjectOverview, type ProjectStackItem } from "@ui/data";
-import { GovernanceContractCard, GovernanceDoctorSection, GovernanceGatePanel } from "./governance-panels";
+import { getProjectBridge, projectErrorMessage, useViewActive, type GitState, type ProjectCollaborationState, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectGovernanceState, type ProjectOverview, type ProjectStackItem } from "@ui/data";
+import { GovernanceOverviewHint } from "./governance-panels";
+import {
+  buildOverviewDocHandoff,
+  buildOverviewTestSuiteHandoff,
+  type ProjectHandoffContext,
+} from "./agent-handoff";
+import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
 
 const DOC_CACHE_TTL_MS = 15_000;
 
@@ -109,43 +115,50 @@ function TreeItem({
 
 export function OverviewTab({
   project,
+  git = null,
   overview,
   loading,
   error,
   worktreeId = null,
   governance = null,
-  governanceLoading = false,
+  collaboration = null,
   governanceRunning = false,
-  focusSubTabSignal = null,
-  onRunGovernance,
-  onCancelGovernance,
-  onRefreshGovernance,
-  onGovernanceStateChange,
+  focusDocSignal = null,
+  onConsumeFocusDoc,
+  onOpenGovernance,
+  onOpenGithub,
+  onOpenStorage,
   onRefresh,
   onOpenGit,
 }: {
   project: ProjectEntry;
+  git?: GitState | null;
   overview: ProjectOverview | null;
   loading: boolean;
   error: string;
   worktreeId?: string | null;
   governance?: ProjectGovernanceState | null;
-  governanceLoading?: boolean;
+  collaboration?: ProjectCollaborationState | null;
   governanceRunning?: boolean;
-  focusSubTabSignal?: { tab: OverviewSubTab; seq: number } | null;
-  onRunGovernance?: (tier: GateTier) => void;
-  onCancelGovernance?: () => void;
-  onRefreshGovernance?: () => void;
-  onGovernanceStateChange?: (next: ProjectGovernanceState) => void;
+  focusDocSignal?: { projectId: string; path: string; seq: number } | null;
+  onConsumeFocusDoc?: () => void;
+  onOpenGovernance?: () => void;
+  onOpenGithub?: () => void;
+  onOpenStorage?: () => void;
   onRefresh: () => void;
   onOpenGit: () => void;
 }) {
   const active = useViewActive("projects");
   const bridge = getProjectBridge();
+  const handoffCtx: ProjectHandoffContext = useMemo(
+    () => ({ project, git, overview, governance }),
+    [project, git, overview, governance],
+  );
   const [subTab, setSubTab] = useState<OverviewSubTab>("docs");
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(["src", "ui", "crates"]));
+  const initialFocusPath = focusDocSignal?.projectId === project.id ? focusDocSignal.path : null;
   const [docQuery, setDocQuery] = useState("");
-  const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
+  const [selectedDocPath, setSelectedDocPath] = useState<string | null>(() => initialFocusPath);
   const [docContent, setDocContent] = useState<ProjectDocContent | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState("");
@@ -157,6 +170,8 @@ export function OverviewTab({
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const docScrollRef = useRef<HTMLDivElement>(null);
   const docCacheRef = useRef(new Map<string, { doc: ProjectDocContent; at: number }>());
+  const pendingFocusDocRef = useRef<string | null>(initialFocusPath);
+  const prevProjectIdRef = useRef(project.id);
   const [docReloadTick, setDocReloadTick] = useState(0);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<ProjectDocContent | null>(null);
@@ -164,6 +179,9 @@ export function OverviewTab({
   const [previewError, setPreviewError] = useState("");
 
   useEffect(() => {
+    if (prevProjectIdRef.current === project.id) return;
+    prevProjectIdRef.current = project.id;
+    pendingFocusDocRef.current = null;
     setSelectedDocPath(null);
     setDocContent(null);
     setDocError("");
@@ -177,14 +195,24 @@ export function OverviewTab({
   }, [project.id]);
 
   useEffect(() => {
-    if (focusSubTabSignal) {
-      setSubTab(focusSubTabSignal.tab);
-    }
-  }, [focusSubTabSignal]);
+    if (!focusDocSignal || focusDocSignal.projectId !== project.id) return;
+    pendingFocusDocRef.current = focusDocSignal.path;
+    setSelectedDocPath(focusDocSignal.path);
+    setSubTab("docs");
+    onConsumeFocusDoc?.();
+  }, [focusDocSignal, project.id, onConsumeFocusDoc]);
 
   useEffect(() => {
     if (!overview?.docs?.length) return;
-    if (selectedDocPath && overview.docs.some(d => d.path === selectedDocPath)) return;
+    if (pendingFocusDocRef.current) {
+      if (selectedDocPath === pendingFocusDocRef.current && overview.docs.some(d => d.path === selectedDocPath)) {
+        pendingFocusDocRef.current = null;
+      }
+      return;
+    }
+    if (selectedDocPath && overview.docs.some(d => d.path === selectedDocPath)) {
+      return;
+    }
     const preferred =
       overview.docs.find(d => d.category === "readme") ??
       overview.docs.find(d => d.category === "guide") ??
@@ -228,6 +256,9 @@ export function OverviewTab({
           setDocContent(reply.doc);
         }
       } else if (!cached) {
+        if (pendingFocusDocRef.current === selectedDocPath) {
+          pendingFocusDocRef.current = null;
+        }
         setDocContent(null);
         setDocError(projectErrorMessage(reply.error));
       }
@@ -444,12 +475,15 @@ export function OverviewTab({
   const detectedReports = overview.tests[0]?.detectedResults ?? [];
   const subTabIndex = Math.max(0, OVERVIEW_SUBTABS.findIndex(t => t.id === subTab));
   const topLanguages = overview.languages.slice(0, 6);
-  const langSegments = topLanguages.map((lang, idx) => ({
-    key: lang.name,
-    value: Math.max(0.01, lang.share),
-    tone: `model:${(idx % 6) as 0 | 1 | 2 | 3 | 4 | 5}` as ChartTone,
-    label: `${lang.name} ${Math.round(lang.share * 100)}%`,
-  }));
+  const langSegments = topLanguages.map((lang, idx) => {
+    const share = Number.isFinite(lang.share) ? Math.max(0, Math.min(1, lang.share)) : 0;
+    return {
+      key: lang.name,
+      value: Math.max(0.01, share),
+      tone: `model:${(idx % 6) as 0 | 1 | 2 | 3 | 4 | 5}` as ChartTone,
+      label: `${lang.name} ${Math.round(share * 100)}%`,
+    };
+  });
 
   return (
     <div className="pj-subpage" data-project-overview={project.id}>
@@ -461,7 +495,7 @@ export function OverviewTab({
               {overview.totalFiles.toLocaleString() + " 个文件"}
             </span>
             <span aria-hidden="true" className="text-muted-foreground">·</span>
-            <code className="min-w-0 max-w-md truncate rounded-lg bg-surface-1 px-2 py-0.5 font-mono text-micro text-muted-foreground" title={overview.root}>
+            <code className="min-w-0 max-w-xl truncate rounded-lg bg-surface-1 px-2 py-0.5 font-mono text-micro text-muted-foreground" title={overview.root}>
               {overview.root}
             </code>
             <CopyButton
@@ -476,7 +510,7 @@ export function OverviewTab({
               }}
             />
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <SubTabs
               idPrefix="overview-subtabs"
               value={subTabIndex}
@@ -485,7 +519,7 @@ export function OverviewTab({
             />
             {project.isGit ? (
               <Button variant="ghost" size="compact" onClick={onOpenGit}>
-                {project.branch ? `Git · ${project.branch}` : "Git 树"}
+                <span className="max-w-36 truncate">{project.branch ? `Git · ${project.branch}` : "Git 树"}</span>
               </Button>
             ) : null}
             <Button
@@ -517,13 +551,16 @@ export function OverviewTab({
             />
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-micro text-muted-foreground">
               <div className="flex min-w-0 flex-wrap items-center gap-3">
-                {topLanguages.map((lang, idx) => (
-                  <span key={lang.name} className="inline-flex items-center gap-1.5 tabular-nums">
-                    <span className={"pj-lang-dot pj-lang-dot-" + (idx % 6)} aria-hidden="true" />
-                    <span className="font-medium text-foreground">{lang.name}</span>
-                    <span>{Math.round(lang.share * 100) + "%"}</span>
-                  </span>
-                ))}
+                {topLanguages.map((lang, idx) => {
+                  const pct = Number.isFinite(lang.share) ? Math.round(Math.max(0, Math.min(1, lang.share)) * 100) : 0;
+                  return (
+                    <span key={lang.name} className="inline-flex items-center gap-1.5 tabular-nums">
+                      <span className={"pj-lang-dot pj-lang-dot-" + (idx % 6)} aria-hidden="true" />
+                      <span className="font-medium text-foreground">{lang.name}</span>
+                      <span>{pct + "%"}</span>
+                    </span>
+                  );
+                })}
               </div>
               {overview.stack.length ? (
                 <button
@@ -541,6 +578,42 @@ export function OverviewTab({
             </div>
           </div>
         ) : null}
+
+        {(() => {
+          const seats = collaboration?.seats ?? [];
+          const conflictSeats = seats.filter(s => s.conflictCount > 0 || s.scopeOverlapCount > 0).length;
+          const ciOrReviewSeats = seats.filter(s => s.ciFailedCount > 0 || s.unresolvedReviewCount > 0).length;
+          const cleanupSeats = seats.filter(s => s.cleanupReady).length;
+          const govBlockedSeats = seats.filter(s => s.governanceStatus === "blocked" || s.governanceStatus === "fail" || s.governanceTripped).length;
+          if (!conflictSeats && !ciOrReviewSeats && !cleanupSeats && !govBlockedSeats) return null;
+          return (
+            <div className="pj-overview-collab-strip" data-overview-collab-strip>
+              <span className="text-micro font-medium text-muted-foreground">{"当前并行待办"}</span>
+              <div className="flex flex-wrap items-center gap-3">
+                {conflictSeats > 0 ? (
+                  <button type="button" className="pj-inline-link pj-st-err" onClick={onOpenGit}>
+                    {`${conflictSeats} 个工作树有冲突/重叠 →`}
+                  </button>
+                ) : null}
+                {govBlockedSeats > 0 && onOpenGovernance ? (
+                  <button type="button" className="pj-inline-link pj-st-err" onClick={onOpenGovernance}>
+                    {`${govBlockedSeats} 个工作树门禁受阻 →`}
+                  </button>
+                ) : null}
+                {ciOrReviewSeats > 0 && onOpenGithub ? (
+                  <button type="button" className="pj-inline-link pj-st-warn" onClick={onOpenGithub}>
+                    {`${ciOrReviewSeats} 个 PR 待处理 CI / 审查 →`}
+                  </button>
+                ) : null}
+                {cleanupSeats > 0 && onOpenStorage ? (
+                  <button type="button" className="pj-inline-link pj-st-ok" onClick={onOpenStorage}>
+                    {`${cleanupSeats} 个已合并工作树可清理 →`}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <TabPanel panelKey={subTab} className="pj-subpage-body">
@@ -591,11 +664,13 @@ export function OverviewTab({
               second={
                 <div className="pj-pane">
                   <div className="pj-subbar">
-                    <span className="flex min-w-0 flex-1 items-center gap-2 font-mono text-caption text-foreground">
+                    <span className="flex min-w-28 flex-1 items-center gap-2 font-mono text-caption text-foreground">
                       <IconFileText size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <Marquee text={docContent?.path ?? selectedDocPath ?? "Markdown 文档"} className="min-w-0 flex-1" />
+                      <span className="min-w-0 flex-1 truncate" title={docContent?.path ?? selectedDocPath ?? "Markdown 文档"}>
+                        {docContent?.path ?? selectedDocPath ?? "Markdown 文档"}
+                      </span>
                     </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       {docContent ? (
                         <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
                           {Math.max(1, Math.round(docContent.sizeBytes / 1024)) + " KB"}
@@ -624,10 +699,31 @@ export function OverviewTab({
                         </Button>
                       ) : null}
                       {selectedDocPath ? (
-                        <OpenWithMenu
-                          targetKind="file"
-                          onOpen={appId => openFileWith(appId, selectedDocPath)}
-                        />
+                        <>
+                          <AgentHandoffButton
+                            variant="ghost"
+                            label="交接文档"
+                            copiedLabel="已复制"
+                            withPreview
+                            previewIconOnly
+                            handoffTag="overview-doc"
+                            getPack={() => {
+                              const entry =
+                                overview.docs.find(d => d.path === selectedDocPath) ??
+                                overview.plans.find(d => d.path === selectedDocPath) ?? {
+                                  path: selectedDocPath,
+                                  name: selectedDocPath.split("/").pop() || selectedDocPath,
+                                  category: "doc" as const,
+                                  sizeBytes: docContent?.sizeBytes ?? 0,
+                                };
+                              return buildOverviewDocHandoff(handoffCtx, entry, docContent);
+                            }}
+                          />
+                          <OpenWithMenu
+                            targetKind="file"
+                            onOpen={appId => openFileWith(appId, selectedDocPath)}
+                          />
+                        </>
                       ) : null}
                     </div>
                   </div>
@@ -660,7 +756,6 @@ export function OverviewTab({
                         <Markdown
                           text={docContent.content}
                           query={findNeedle}
-                          allowRemoteImages
                           resolveLocalImage={resolveLocalImage}
                           localImageKey={`${project.id}:${docContent.path}`}
                           headingIds={tocOpen}
@@ -744,21 +839,6 @@ export function OverviewTab({
                   ) : (
                     <EmptyState message="未识别到已知 package.json / Cargo.toml 依赖。" />
                   )}
-                  <GovernanceDoctorSection
-                    project={project}
-                    worktreeId={worktreeId}
-                    state={governance}
-                    loading={governanceLoading}
-                    onStateChange={next => {
-                      onGovernanceStateChange?.(next);
-                      onRefresh();
-                    }}
-                    onOpenDoc={docPath => {
-                      onRefresh();
-                      openMarkdownDoc(docPath);
-                    }}
-                    onRefresh={() => onRefreshGovernance?.()}
-                  />
                 </div>
               </div>
             }
@@ -805,12 +885,6 @@ export function OverviewTab({
                   <span className="text-micro text-muted-foreground tabular-nums">{overview.plans.length + " 篇"}</span>
                 </div>
                 <div className="pj-pane-scroll p-2">
-                  <GovernanceContractCard
-                    project={project}
-                    worktreeId={worktreeId}
-                    state={governance}
-                    onStateChange={next => onGovernanceStateChange?.(next)}
-                  />
                   {overview.plans.length ? (
                     <div className="flex flex-col gap-0.5">
                       {overview.plans.slice(0, 60).map(plan => (
@@ -840,14 +914,13 @@ export function OverviewTab({
                   <span className="text-micro text-muted-foreground tabular-nums">{overview.tests.length + " 个脚本入口"}</span>
                 </div>
                 <div className="pj-pane-scroll flex flex-col gap-3 p-3">
-                  <GovernanceGatePanel
-                    state={governance}
-                    loading={governanceLoading}
-                    running={governanceRunning}
-                    onRun={tier => onRunGovernance?.(tier)}
-                    onCancel={() => onCancelGovernance?.()}
-                    onOpenFile={(appId, relPath, line) => void openFileWith(appId, relPath, line)}
-                  />
+                  {onOpenGovernance ? (
+                    <GovernanceOverviewHint
+                      state={governance}
+                      running={governanceRunning}
+                      onOpenGovernance={onOpenGovernance}
+                    />
+                  ) : null}
                   {overview.tests.length ? (
                     <div className="flex flex-col gap-1.5">
                       {overview.tests.map(suite => (
@@ -857,7 +930,14 @@ export function OverviewTab({
                               <IconCheck size={14} className="shrink-0 text-success" aria-hidden="true" />
                               <strong className="truncate text-caption font-semibold text-foreground">{suite.scriptName}</strong>
                             </span>
-                            <span className="pj-pill pj-pill-neutral shrink-0">{suite.runner}</span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="pj-pill pj-pill-neutral shrink-0">{suite.runner}</span>
+                              <AgentHandoffIconButton
+                                label={`交接测试脚本「${suite.scriptName}」给 Agent 执行核验`}
+                                handoffTag={`overview-test-${suite.scriptName}`}
+                                getPack={() => buildOverviewTestSuiteHandoff(handoffCtx, suite)}
+                              />
+                            </div>
                           </div>
                           <code className="block min-w-0 truncate font-mono text-micro text-muted-foreground" title={suite.command}>
                             {suite.command}

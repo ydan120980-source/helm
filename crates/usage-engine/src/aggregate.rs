@@ -16,7 +16,7 @@ pub const PERF_FIELDS: [&str; 10] = [
     "e2eOutputTokens",
 ];
 
-const KNOWN_FIELDS: [&str; 6] = ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning", "outputPlain"];
+pub const KNOWN_FIELDS: [&str; 6] = ["inputUncached", "output", "cacheRead", "cacheWrite", "reasoning", "outputPlain"];
 
 fn bump_map(map: &mut Map<String, Value>, key: &str, amount: f64) {
     if let Some(entry) = map.get_mut(key) {

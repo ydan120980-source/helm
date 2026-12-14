@@ -219,9 +219,9 @@ fn open_internal(
     .data_directory(directory.to_path_buf())
     .additional_browser_args(arguments)
     .on_navigation(|url| {
-        url.scheme() == "http"
-            && url.host_str() == Some("tauri.localhost")
-            && url.path() == format!("/{PATH}")
+        let allowed_origin = (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
+            || (url.scheme() == "tauri" && url.host_str() == Some("localhost"));
+        allowed_origin && url.path() == format!("/{PATH}")
     })
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build();

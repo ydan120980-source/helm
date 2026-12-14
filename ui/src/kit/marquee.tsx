@@ -1,69 +1,102 @@
-import { startTransition, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue } from "motion/react";
 import { instant, marquee, reducedFade, sidebarPopover, spring } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
-import { cancelShellDeferred, deferUntilShellSettled } from "./shell-transition";
 
-// A list can mount hundreds of names at once. Native sizes arrive together;
-// publish overflow after all reads, rather than forcing layout in each ref.
-type MarqueeMeasure = { box: Element; text: Element; boxWidth: number; textWidth: number; publish: (overflow: boolean, width: number) => void };
-const marqueeMeasures = new Map<Element, MarqueeMeasure>();
-let marqueeObserver: ResizeObserver | undefined;
-function observeMarquee(box: Element, text: Element, publish: MarqueeMeasure["publish"]) {
-  const measure = { box, text, boxWidth: 0, textWidth: 0, publish };
-  marqueeObserver ??= new ResizeObserver(entries => {
-    const changed = new Set<MarqueeMeasure>();
-    for (const entry of entries) {
-      const current = marqueeMeasures.get(entry.target); if (!current) continue;
-      if (entry.target === current.box) current.boxWidth = Math.round(entry.contentRect.width);
-      else current.textWidth = Math.round(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
-      changed.add(current);
-    }
-    if (!changed.size) return;
-    for (const current of changed) {
-      deferUntilShellSettled(current.box, () => startTransition(() => {
-        if (marqueeMeasures.get(current.box) === current) {
-          current.publish(current.textWidth > current.boxWidth + 1, current.textWidth);
-        }
-      }));
-    }
-  });
-  marqueeMeasures.set(box, measure); marqueeMeasures.set(text, measure);
-  marqueeObserver.observe(box); marqueeObserver.observe(text);
-  return () => {
-    cancelShellDeferred(box);
-    marqueeMeasures.delete(box); marqueeMeasures.delete(text); marqueeObserver?.unobserve(box); marqueeObserver?.unobserve(text);
-    if (!marqueeMeasures.size) { marqueeObserver?.disconnect(); marqueeObserver = undefined; }
-  };
-}
-
-/** Text on one line. When it does not fit, its end fades out; pointed at or focused, it slides at a slow steady
- * pace, looping with a second copy, and eases back when the pointer leaves. Reduced motion keeps it still. */
-export function Marquee({ text, children, title, className }: { text: string; children?: ReactNode; title?: string; className?: string }) {
-  const root = useRef<HTMLSpanElement>(null), copy = useRef<HTMLSpanElement>(null), x = useMotionValue(0), { full } = useKitMotion();
-  const measuredWidth = useRef(0);
-  const [overflow, setOverflow] = useState(false), [pointed, setPointed] = useState(false), sliding = overflow && pointed && full;
-  useLayoutEffect(() => {
-    const box = root.current, inner = copy.current; if (!box || !inner) return;
-    return observeMarquee(box, inner, (overflow, width) => { measuredWidth.current = width; setOverflow(overflow); });
-  }, []);
+function MarqueeSlider({
+  text,
+  children,
+  distance,
+  sliding,
+  onDone,
+}: {
+  text: string;
+  children?: ReactNode;
+  distance: number;
+  sliding: boolean;
+  onDone: () => void;
+}) {
+  const x = useMotionValue(0);
   useEffect(() => {
     if (!sliding) {
-      if (x.get() === 0) return;
-      const back = animate(x, 0, spring.moderate);
+      if (x.get() === 0) {
+        onDone();
+        return;
+      }
+      const back = animate(x, 0, { ...spring.moderate, onComplete: onDone });
       return () => back.stop();
     }
-    const distance = measuredWidth.current + marquee.gap;
-    const run = animate(x, [0, -distance], { duration: distance / marquee.pixelsPerSecond, ease: "linear", repeat: Infinity, delay: marquee.pause });
+    const run = animate(x, [0, -distance], {
+      duration: distance / marquee.pixelsPerSecond,
+      ease: "linear",
+      repeat: Infinity,
+      delay: marquee.pause,
+    });
     return () => run.stop();
-  }, [sliding, x, text]);
-  return <span ref={root} className={"ff-marquee" + (className ? " " + className : "")} title={title ?? (overflow ? text : undefined)} data-overflow={overflow || undefined} data-sliding={sliding || undefined}
-    onPointerEnter={() => setPointed(true)} onPointerLeave={() => setPointed(false)} onFocus={() => setPointed(true)} onBlur={() => setPointed(false)}>
+  }, [sliding, distance, x, onDone]);
+  return (
     <motion.span className="ff-marquee-track" style={{ x }}>
-      <span ref={copy} data-marquee-text>{children ?? text}</span>
+      <span data-marquee-text>{children ?? text}</span>
       {sliding ? <span aria-hidden="true" className="pl-8">{text}</span> : null}
     </motion.span>
-  </span>;
+  );
+}
+
+/** Text on one line. Renders zero ResizeObservers or motion nodes at rest; on hover/focus
+ * measures once and slides smoothly only if truncated and full motion is enabled. */
+export function Marquee({ text, children, title, className }: { text: string; children?: ReactNode; title?: string; className?: string }) {
+  const root = useRef<HTMLSpanElement>(null);
+  const { full } = useKitMotion();
+  const [hoverState, setHoverState] = useState<{ pointed: boolean; active: boolean; overflow: boolean; distance: number }>({
+    pointed: false,
+    active: false,
+    overflow: false,
+    distance: 0,
+  });
+  const handleEnter = () => {
+    const box = root.current;
+    if (!box) return;
+    const inner = box.querySelector<HTMLElement>("[data-marquee-text]") ?? box;
+    const textWidth = Math.round(inner.scrollWidth);
+    const boxWidth = Math.round(box.clientWidth);
+    const overflow = textWidth > boxWidth + 1;
+    setHoverState({
+      pointed: true,
+      active: overflow && full,
+      overflow,
+      distance: overflow ? textWidth + marquee.gap : 0,
+    });
+  };
+  const handleLeave = () => {
+    setHoverState(prev => (prev.pointed ? { ...prev, pointed: false } : prev));
+  };
+  const sliding = hoverState.overflow && hoverState.pointed && full;
+  return (
+    <span
+      ref={root}
+      className={"ff-marquee" + (className ? " " + className : "")}
+      title={title ?? (hoverState.overflow ? text : undefined)}
+      data-overflow={hoverState.overflow || undefined}
+      data-sliding={sliding || undefined}
+      onPointerEnter={handleEnter}
+      onPointerLeave={handleLeave}
+      onFocus={handleEnter}
+      onBlur={handleLeave}
+    >
+      {hoverState.active ? (
+        <MarqueeSlider
+          text={text}
+          distance={hoverState.distance}
+          sliding={sliding}
+          onDone={() => setHoverState(prev => (prev.pointed ? prev : { pointed: false, active: false, overflow: false, distance: 0 }))}
+        >
+          {children}
+        </MarqueeSlider>
+      ) : (
+        <span className="block truncate" data-marquee-text>{children ?? text}</span>
+      )}
+    </span>
+  );
 }
 
 const offsets = { up: { y: -12 }, down: { y: 12 }, left: { x: -12 }, right: { x: 12 } };

@@ -32,7 +32,7 @@ async function run() {
     app = await electron.launch({ executablePath: require('electron'), args: [path.join(source, 'src/quota/main.js'), '--usage-data-dir', usage, '--quota-data-dir', path.join(root, 'quota'), '--m1-fixture-root', fixture.home], timeout: 60000 });
     const page = await app.firstWindow();
     page.on('pageerror', () => report.errors.push('RENDERER_ERROR'));
-    await page.waitForURL(/^file:/);
+    await page.waitForURL(/^(?:file|helm):/);
     await until(page, () => window.usageData?.ready());
     await isolatePointer(app);
     report.display = await app.evaluate(({ BrowserWindow, screen }) => {

@@ -1,17 +1,21 @@
 import { useSyncExternalStore } from "react";
 import type {
   EvidenceLedgerEntry,
+  FileApproval,
+  FileRevertResult,
   GateTier,
   GovernanceBudgetPolicy,
+  GovernanceTraceFilesReply,
   HookSyncResult,
   InitReviewResult,
   ProjectGovernanceState,
   ProtectedPathsPolicy,
   TaskContract,
   TaskContractInput,
+  ViolationReason,
 } from "./governance-host";
 
-export type ProjectTab = "overview" | "git" | "storage" | "github" | "sessions";
+export type ProjectTab = "overview" | "git" | "governance" | "storage" | "github" | "sessions";
 
 export interface ProjectEntry {
   id: string;
@@ -245,6 +249,34 @@ export interface GithubCommitItem {
   url: string;
 }
 
+export interface PrCheckItem {
+  repoFullName: string;
+  prNumber: number;
+  name: string;
+  headSha: string;
+  status: string;
+  conclusion: string;
+  detailsUrl: string;
+  summary: string;
+  startedAt: string;
+  completedAt: string;
+}
+
+export interface PrReviewThread {
+  repoFullName: string;
+  prNumber: number;
+  threadId: string;
+  path: string;
+  line: number | null;
+  author: string;
+  body: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface GithubPrItem {
   number: number;
   title: string;
@@ -253,13 +285,23 @@ export interface GithubPrItem {
   author: string;
   headRef: string;
   baseRef: string;
+  headSha?: string;
   createdAt: string;
   updatedAt: string;
+  syncedAt?: string;
   url: string;
   additions: number;
   deletions: number;
   reviewDecision: string | null;
+  mergeable?: string;
+  mergeStateStatus?: string;
   checksSummary: string | null;
+  ciFailedCount?: number;
+  ciPendingCount?: number;
+  ciPassedCount?: number;
+  unresolvedThreadCount?: number;
+  checks?: PrCheckItem[];
+  reviewThreads?: PrReviewThread[];
   body: string;
 }
 
@@ -288,6 +330,14 @@ export interface GithubRepoInfo {
   pushedAt: string | null;
 }
 
+export interface GithubSyncMeta {
+  fromCache: boolean;
+  notModified304: boolean;
+  stale: boolean;
+  lastSyncAt: string | null;
+  syncError: string | null;
+}
+
 export interface GithubProjectState {
   available: boolean;
   authSource: "gh-cli" | "github-app" | "none";
@@ -297,7 +347,202 @@ export interface GithubProjectState {
   myCommits: GithubCommitItem[];
   pullRequests: GithubPrItem[];
   issues: GithubIssueItem[];
+  syncMeta?: GithubSyncMeta;
   error: string | null;
+  fetchedAt: string;
+}
+
+export type WorktreePrimaryStatus =
+  | "working"
+  | "needs_you"
+  | "in_review"
+  | "ready"
+  | "merged_cleanup";
+
+export type BoardLaneKey = "working" | "needs_you" | "in_review" | "ready";
+
+export interface DerivedWorktreeSeat {
+  projectId: string;
+  projectName: string;
+  worktreeId: string;
+  worktreeName: string;
+  worktreePath: string;
+  branch: string | null;
+  isMain: boolean;
+  status: WorktreePrimaryStatus;
+  boardLane: BoardLaneKey;
+  statusLabel: string;
+  statusDetail: string;
+  targetTab: ProjectTab;
+  taskTitle: string | null;
+  allowedPaths: string[];
+  primaryAgent: string | null;
+  activeAgents: string[];
+  prNumber: number | null;
+  prState: string | null;
+  prUrl: string | null;
+  ciFailedCount: number;
+  ciPendingCount: number;
+  ciPassedCount: number;
+  unresolvedReviewCount: number;
+  conflictCount: number;
+  scopeOverlapCount: number;
+  dirtyCount: number;
+  ahead: number;
+  behind: number;
+  governanceStatus: string | null;
+  governanceTripped: boolean;
+  cleanupReady: boolean;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  updatedAt: string;
+}
+
+export interface WorktreeContractSummary {
+  worktreeId: string;
+  worktreeName?: string | null;
+  branch?: string | null;
+  contract: TaskContract;
+}
+
+export interface ScopeOverlapWarning {
+  worktreeIds: string[];
+  branches: string[];
+  taskTitles: string[];
+  overlappingPatterns: string[];
+  summary: string;
+}
+
+export interface CommitAttributionItem {
+  projectId: string;
+  sha: string;
+  branch: string;
+  worktreeId: string;
+  sessionKey: string;
+  agent: string;
+  model: string;
+  tokens: number;
+  costUsd: number;
+  confidence: "exact" | "window" | "unattributed";
+  computedAt: string;
+}
+
+export interface WorktreeCostSummary {
+  worktreeId: string;
+  branch: string;
+  commitCount: number;
+  attributedCommitCount: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  primaryAgent: string | null;
+  activeAgents: string[];
+}
+
+export interface PrCostSummary {
+  prNumber: number;
+  headRef: string;
+  commitCount: number;
+  attributedCommitCount: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  primaryAgent: string | null;
+}
+
+export interface WorkspaceEventItem {
+  seq: number;
+  projectId: string;
+  worktreeId: string;
+  branch: string;
+  prNumber: number | null;
+  kind: string;
+  severity: "neutral" | "warn" | "error" | "good";
+  actor: string;
+  title: string;
+  detail: string;
+  refSha: string;
+  tokens: number;
+  costUsd: number;
+  dedupeKey: string;
+  createdAt: string;
+}
+
+export interface GovernanceRunSummary {
+  runId: string;
+  projectId: string;
+  worktreeId: string;
+  branch: string;
+  headSha: string;
+  tier: string;
+  overallStatus: string;
+  passedCount: number;
+  failedCount: number;
+  missingCount: number;
+  durationMs: number;
+  summaryJson: string;
+  finishedAt: string;
+}
+
+export interface ProjectCollaborationState {
+  ok: true;
+  projectId: string;
+  revision: number;
+  seats: DerivedWorktreeSeat[];
+  contracts: WorktreeContractSummary[];
+  scopeOverlaps: ScopeOverlapWarning[];
+  commitAttributions: CommitAttributionItem[];
+  worktreeCosts: Record<string, WorktreeCostSummary>;
+  prCosts: Record<string, PrCostSummary>;
+  governanceHistory: GovernanceRunSummary[];
+  fetchedAt: string;
+}
+
+export interface ProjectPrDetail {
+  ok: true;
+  pr: GithubPrItem;
+  checks: PrCheckItem[];
+  reviewThreads: PrReviewThread[];
+  prCost: PrCostSummary;
+  matchedWorktreeId: string | null;
+  governanceLatest: EvidenceLedgerEntry | null;
+  fromCache: boolean;
+  syncError: string | null;
+  syncedAt: string;
+}
+
+export interface ProjectTimelineState {
+  ok: true;
+  projectId: string;
+  events: WorkspaceEventItem[];
+  commits: CommitAttributionItem[];
+  summary: {
+    totalTokens: number;
+    estimatedCostUsd: number;
+    commitCount: number;
+    attributedCount: number;
+    primaryAgent: string | null;
+    eventCount: number;
+  };
+  revision: number;
+}
+
+export interface ActionBoardSnapshot {
+  ok: true;
+  scopeProjectId: string | null;
+  lanes: {
+    working: DerivedWorktreeSeat[];
+    needsYou: DerivedWorktreeSeat[];
+    inReview: DerivedWorktreeSeat[];
+    ready: DerivedWorktreeSeat[];
+  };
+  counts: {
+    working: number;
+    needsYou: number;
+    inReview: number;
+    ready: number;
+    total: number;
+  };
+  projects: { id: string; name: string; seatCount: number }[];
+  revision: number;
   fetchedAt: string;
 }
 
@@ -407,8 +652,13 @@ export interface ProjectBridge {
   gitDiff(projectId: string, filePath: string, options?: { worktreeId?: string | null; staged?: boolean; commit?: string | null }): Promise<{ ok: true; diff: GitFileDiff } | { ok: false; error: string }>;
   gitFetch(projectId: string): Promise<{ ok: true; message: string } | { ok: false; error: string }>;
   worktreeCreate(projectId: string, request: { branch: string; baseBranch?: string | null; dirName?: string | null }): Promise<{ ok: true; worktreePath: string } | { ok: false; error: string }>;
+  worktreeCreateWithTask?(projectId: string, request: { branch: string; baseBranch?: string | null; dirName?: string | null }, contract?: TaskContractInput | null): Promise<{ ok: true; worktreeId: string; worktreePath: string; branch: string; contract: TaskContract | null; scopeOverlaps: ScopeOverlapWarning[] } | { ok: false; error: string }>;
   worktreeRemove(projectId: string, worktreeId: string, force?: boolean): Promise<{ ok: true } | { ok: false; error: string }>;
-  githubState(projectId: string, options?: { branch?: string | null; prState?: "open" | "closed" | "all"; issueState?: "open" | "closed" | "all" }): Promise<{ ok: true; github: GithubProjectState } | { ok: false; error: string }>;
+  githubState(projectId: string, options?: { branch?: string | null; prState?: "open" | "closed" | "all"; issueState?: "open" | "closed" | "all"; force?: boolean }): Promise<{ ok: true; github: GithubProjectState } | { ok: false; error: string }>;
+  prDetail?(projectId: string, prNumber: number, force?: boolean): Promise<ProjectPrDetail | { ok: false; error: string }>;
+  collaborationState?(projectId: string): Promise<ProjectCollaborationState | { ok: false; error: string }>;
+  timeline?(projectId: string, options?: { worktreeId?: string | null; branch?: string | null; prNumber?: number | null }): Promise<ProjectTimelineState | { ok: false; error: string }>;
+  boardSnapshot?(scopeProjectId?: string | null): Promise<ActionBoardSnapshot | { ok: false; error: string }>;
   githubCreatePr(projectId: string, request: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<{ ok: true; url: string; number: number | null } | { ok: false; error: string }>;
   storageInspect?(options?: { projectId?: string | null; scope?: "project" | "all" }): Promise<{ ok: true; storage: StorageScanResult } | { ok: false; error: string }>;
   storageClean?(items: CleanArtifactItemRequest[]): Promise<{ ok: true; result: StorageCleanResult } | { ok: false; error: string }>;
@@ -418,9 +668,16 @@ export interface ProjectBridge {
   governanceSaveContract?(projectId: string, input: TaskContractInput, worktreeId?: string | null): Promise<{ ok: true; contract: TaskContract; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceClearContract?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSavePolicy?(projectId: string, policy: ProtectedPathsPolicy, worktreeId?: string | null): Promise<{ ok: true; policy: ProtectedPathsPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceSetTrust?(projectId: string, trusted: boolean, worktreeId?: string | null): Promise<{ ok: true; trusted: boolean; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceInitReview?(projectId: string, options?: { worktreeId?: string | null; overwrite?: boolean }): Promise<{ ok: true; result: InitReviewResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSyncHooks?(projectId: string, options?: { worktreeId?: string | null; overwrite?: boolean; runInstall?: boolean }): Promise<{ ok: true; result: HookSyncResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSaveBudget?(projectId: string, budget: GovernanceBudgetPolicy, worktreeId?: string | null): Promise<{ ok: true; budget: GovernanceBudgetPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceApproveViolation?(projectId: string, path: string, reason: ViolationReason, options?: { worktreeId?: string | null; note?: string | null }): Promise<{ ok: true; approval: FileApproval; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceRevokeApproval?(projectId: string, approvalId: string, worktreeId?: string | null): Promise<{ ok: true; removed: boolean; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceRevertFile?(projectId: string, path: string, worktreeId?: string | null): Promise<{ ok: true; result: FileRevertResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceRunCheck?(projectId: string, checkId: string, worktreeId?: string | null): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceSetToolIgnored?(projectId: string, toolId: string, ignored: boolean, worktreeId?: string | null): Promise<{ ok: true; ignoredTools: string[]; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceTraceFiles?(projectId: string, paths: string[], worktreeId?: string | null): Promise<GovernanceTraceFilesReply | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }
@@ -588,7 +845,6 @@ export const projectNavigation = {
     if (
       !selectionState.focusCwd &&
       !selectionState.focusName &&
-      selectionState.projects.length > 0 &&
       lastListLoadedAt > 0 &&
       Date.now() - lastListLoadedAt < maxAgeMs
     ) {
@@ -604,7 +860,7 @@ export const projectNavigation = {
       return { ok: false, error: "PROJECT_BRIDGE_UNAVAILABLE" };
     }
     if (inFlightListPromise) return inFlightListPromise;
-    const silent = selectionState.projects.length > 0;
+    const silent = lastListLoadedAt > 0 || selectionState.projects.length > 0;
     if (!silent) {
       selectionState = { ...selectionState, loading: true, error: "" };
       notify();
@@ -727,6 +983,10 @@ export function useProjectSelection(): ProjectSelectionState {
   return useSyncExternalStore(subscribe, () => selectionState);
 }
 
+export function useProjectSelector<T>(selector: (state: ProjectSelectionState) => T): T {
+  return useSyncExternalStore(subscribe, () => selector(selectionState));
+}
+
 /** Match sessions whose cwd sits inside (or equals) the given worktree path, newest first. */
 export function matchWorktreeSessions<T extends { cwd: string | null; end?: string }>(
   wtPath: string,
@@ -738,5 +998,9 @@ export function matchWorktreeSessions<T extends { cwd: string | null; end?: stri
     const sk = normalizePathKey(s.cwd);
     return Boolean(sk) && (sk === key || sk.startsWith(key + "/"));
   });
-  return matched.sort((a, b) => (b.end ?? "").localeCompare(a.end ?? ""));
+  return matched.sort((a, b) => {
+    const be = b.end ?? "";
+    const ae = a.end ?? "";
+    return be > ae ? 1 : be < ae ? -1 : 0;
+  });
 }

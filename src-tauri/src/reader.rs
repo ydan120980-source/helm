@@ -30,7 +30,7 @@ use usage_engine::{
     custom_sources::{self, CustomSources},
     cost_export, local_snapshot, policy,
     session_labels::SessionLabels,
-    session_list::{valid_key, SessionList},
+    session_list::valid_key,
     source_watcher::{SourceWatcher, WatchBatch},
     sources::{
         scan_sources_incremental, source_stamp, survey, survey_agents, Scan, ScanCache,
@@ -243,12 +243,13 @@ async fn usage_open_folder(app: AppHandle, key: String) -> Result<Value, String>
 
 #[tauri::command]
 async fn usage_open_with(
-    app: AppHandle,
+    window: WebviewWindow,
     key: String,
     app_id: String,
     file_path: Option<String>,
     line: Option<u32>,
 ) -> Result<Value, String> {
+    let app = main_window_app(&window)?;
     if !valid_key(&key) {
         return Err("SESSION_NOT_FOUND".to_owned());
     }
@@ -266,8 +267,13 @@ async fn usage_open_with(
         )?;
         let launched = project_workspace::launch_open_with(&app_id, &target, line)?;
         if !launched {
-            tauri_plugin_opener::open_path(&target, None::<&str>)
-                .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+            // Security (P0-3): Never launch executables/scripts/shortcuts via ShellExecuteW.
+            if project_workspace::is_blocked_system_open_target(&target) {
+                let _ = project_workspace::launch_open_with("explorer", &target, None);
+            } else {
+                tauri_plugin_opener::open_path(&target, None::<&str>)
+                    .map_err(|_| "OPEN_WITH_LAUNCH_FAILED".to_owned())?;
+            }
         }
         Ok(json!({ "ok": true }))
     })
@@ -585,7 +591,7 @@ impl Reader {
     fn collect_with_preferences(&self, require_enabled: bool) -> Result<Value, String> {
         self.collect_data(require_enabled, None)?;
         self.collection_wake.notify_one();
-        self.with_store(|store| self.usage_state(store))
+        self.with_store(|store| self.usage_state_packed_for(store, None))
     }
 
     fn ensure_watcher_for_roots(&self, roots: &Value) {
@@ -1304,7 +1310,7 @@ async fn usage_set_refresh_interval(window: WebviewWindow, value: Value) -> Resu
                 return Err(error);
             }
             reader.collection_wake.notify_one();
-            reader.usage_state(store)
+            reader.usage_state_packed_for(store, None)
         })
     }).await?;
     let _ = app.emit_to(MAIN, "usage:update", ());
@@ -1330,12 +1336,13 @@ async fn usage_refresh(app: AppHandle, revision: Option<u64>) -> Result<Value, S
 }
 
 #[tauri::command]
-async fn usage_sessions(app: AppHandle, selection: Option<Value>) -> Result<SessionList, String> {
+async fn usage_sessions(app: AppHandle, selection: Option<Value>) -> Result<tauri::ipc::Response, String> {
     app.state::<Reader>().count_probe_read(2);
-    blocking(app, move |reader| {
-        reader.with_store(|store| store.session_list(&selection.unwrap_or_else(|| json!({}))))
+    let bytes = blocking(app, move |reader| {
+        reader.with_store(|store| store.session_list_packed(&selection.unwrap_or_else(|| json!({}))))
     })
-    .await
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes.session_bytes))
 }
 
 #[tauri::command]
@@ -1422,7 +1429,7 @@ async fn usage_set_enabled(app: AppHandle, value: bool) -> Result<Value, String>
         let state = reader.with_store(|store| {
             store.set_enabled(value)?;
             reader.collection_wake.notify_one();
-            reader.usage_state(store)
+            reader.usage_state_packed_for(store, None)
         })?;
         if value {
             reader.collect_with_preferences(true)
@@ -1449,13 +1456,13 @@ async fn usage_choose_source(
     let state = blocking(app.clone(), move |reader| {
         reader.with_store(|store| {
             let Some(chosen) = chosen else {
-                let mut state = reader.usage_state(store)?;
+                let mut state = reader.usage_state_packed_for(store, None)?;
                 state["sourceSaved"] = json!(false);
                 return Ok(state);
             };
             store.choose_source(&agent, chosen.to_str().ok_or("SOURCE_PATH_REJECTED")?)?;
             reader.invalidate_collection_scope();
-            let mut state = reader.usage_state(store)?;
+            let mut state = reader.usage_state_packed_for(store, None)?;
             state["sourceSaved"] = json!(true);
             state["sourceSelection"] = json!(store.source_selection());
             Ok(state)
@@ -1481,7 +1488,7 @@ async fn usage_change_source(
         reader.invalidate_collection_scope();
         let selection = store.source_selection();
         let discovery = store.discover_selected_sources(reader.source_home.as_deref().and_then(|path| path.to_str()));
-        let state = reader.usage_state(store)?;
+        let state = reader.usage_state_packed_for(store, None)?;
         Ok(json!({"saved":true,"selection":selection,"discovery":discovery,"discoveryError":null,"state":state}))
     })).await?;
     let _ = app.emit_to(MAIN, "usage:update", ());
@@ -1567,7 +1574,7 @@ async fn usage_custom_apply(window: WebviewWindow, id: String) -> Result<Value, 
         custom_store(reader, |custom, store| {
             let mut result = custom.apply(store, &id, &reader.custom_protected)?;
             reader.invalidate_collection_scope();
-            result["state"] = reader.usage_state(store)?;
+            result["state"] = reader.usage_state_packed_for(store, None)?;
             Ok(result)
         })
     }).await?;
@@ -1582,7 +1589,7 @@ async fn usage_custom_change(window: WebviewWindow, id: String, action: String, 
         custom_store(reader, |custom, store| {
             let mut result = custom.change(store, &id, &action, value, &reader.custom_protected)?;
             reader.invalidate_collection_scope();
-            result["state"] = reader.usage_state(store)?;
+            result["state"] = reader.usage_state_packed_for(store, None)?;
             Ok(result)
         })
     }).await?;
@@ -1715,7 +1722,7 @@ async fn usage_subscription(window: WebviewWindow, agent: String, fee: Option<Va
     let state = blocking(app.clone(), move |reader| {
         reader.with_store(|store| {
             store.set_subscription(&agent, fee.as_ref().unwrap_or(&Value::Null))?;
-            reader.usage_state(store)
+            reader.usage_state_packed_for(store, None)
         })
     }).await?;
     let _ = app.emit_to(MAIN, "usage:update", ());
@@ -1956,6 +1963,9 @@ fn browser_arguments(probe: bool) -> String {
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions"
     )
     .to_owned();
+    if crate::software_rendering_requested() {
+        arguments.push_str(" --disable-gpu --disable-gpu-compositing");
+    }
     if probe {
         arguments.push_str(" --remote-debugging-port=0 --remote-debugging-address=127.0.0.1");
     }
@@ -1983,14 +1993,14 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
     )
     .title("Helm")
     .inner_size(1480.0, 960.0)
-    .min_inner_size(800.0, 600.0)
+    .min_inner_size(800.0, 480.0)
     .decorations(false)
     .additional_browser_args(&browser_arguments(reader.probe))
     .data_directory(reader.profile_dir.join("WebView2"))
     .on_navigation(|url| {
-        url.scheme() == "http"
-            && url.host_str() == Some("tauri.localhost")
-            && url.path() == "/design/desktop-reference/index.html"
+        let allowed_origin = (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
+            || (url.scheme() == "tauri" && url.host_str() == Some("localhost"));
+        allowed_origin && url.path() == "/design/desktop-reference/index.html"
     })
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_menu_event(window_shell::menu_event);
@@ -2577,12 +2587,27 @@ fn lock_ledger_directory(directory: &Path) -> Result<File, Box<dyn Error>> {
     Ok(lock)
 }
 
+fn is_command_allowed_for_label(label: &str, command: &str) -> bool {
+    if label == MAIN {
+        return true;
+    }
+    #[cfg(windows)]
+    if label == crate::app_bus::TRAY_CARD_WINDOW {
+        // Security (P1-6): Strict least-privilege boundary — tray-card may ONLY invoke `tray_*` commands.
+        return command.starts_with("tray_");
+    }
+    let _ = command;
+    false
+}
+
 fn local_ipc(
     dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
     move |invoke| {
-        if !is_local_window_label(invoke.message.webview_ref().label()) {
-            // Third-party login views are never allowed to dispatch app commands.
+        let label = invoke.message.webview_ref().label();
+        let command = invoke.message.command();
+        if !is_local_window_label(label) || !is_command_allowed_for_label(label, command) {
+            // Third-party login views and unauthorized mini-card commands are rejected centrally.
             invoke.resolver.reject(IPC_SENDER_REJECTED);
             return true;
         }
@@ -2986,8 +3011,13 @@ pub fn run() -> Result<(), String> {
             project_host::project_git_diff,
             project_host::project_git_fetch,
             project_host::project_worktree_create,
+            project_host::project_worktree_create_with_task,
             project_host::project_worktree_remove,
             project_host::project_github_state,
+            project_host::project_pr_detail,
+            project_host::project_collaboration_state,
+            project_host::project_timeline,
+            project_host::project_board_snapshot,
             project_host::project_github_create_pr,
             project_host::project_storage_inspect,
             project_host::project_storage_clean,
@@ -2999,9 +3029,16 @@ pub fn run() -> Result<(), String> {
             governance_host::governance_save_contract,
             governance_host::governance_clear_contract,
             governance_host::governance_save_policy,
+            governance_host::governance_set_trust,
             governance_host::governance_init_review,
             governance_host::governance_sync_hooks,
             governance_host::governance_save_budget,
+            governance_host::governance_approve_violation,
+            governance_host::governance_revoke_approval,
+            governance_host::governance_revert_file,
+            governance_host::governance_run_check,
+            governance_host::governance_set_tool_ignored,
+            governance_host::governance_trace_files,
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {

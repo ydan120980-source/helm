@@ -2095,7 +2095,7 @@ fn parse_codex_file(
         let mut decoder = zstd::stream::read::Decoder::new(handle)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         decoder
-            .window_log_max(29)
+            .window_log_max(crate::zstd_frame::DEFAULT_ZSTD_WINDOW_LOG_MAX)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         Box::new(BufReader::with_capacity(256 * 1024, decoder.take(MAX_RAW_CODEX + 1)))
     } else {
@@ -2384,7 +2384,7 @@ fn parse_claude_file(
         let mut decoder = zstd::stream::read::Decoder::new(handle)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         decoder
-            .window_log_max(29)
+            .window_log_max(crate::zstd_frame::DEFAULT_ZSTD_WINDOW_LOG_MAX)
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         Box::new(BufReader::with_capacity(256 * 1024, decoder.take(MAX_RAW_CLAUDE + 1)))
     } else {
@@ -2768,12 +2768,35 @@ pub struct CachedFile {
     pub summary: Option<FileSummary>,
     #[serde(default)]
     pub tail: Option<TailCheckpoint>,
+    /// True when `outcome.records` was evicted from RAM after persisting to `scan-cache-v2.db`
+    /// (loaded lazily on demand via `ScanCache::load_full_entry`).
+    #[serde(skip)]
+    pub records_evicted: bool,
 }
 
 impl CachedFile {
     fn from_outcome(stamp: String, outcome: Outcome, tail: Option<TailCheckpoint>) -> Self {
         let summary = Some(FileSummary::from_outcome(&outcome));
-        Self { stamp, outcome, summary, tail }
+        Self {
+            stamp,
+            outcome,
+            summary,
+            tail,
+            records_evicted: false,
+        }
+    }
+
+    fn light_clone(&self) -> Self {
+        let summary = Some(self.summary_ref());
+        let mut light_outcome = self.outcome.clone();
+        light_outcome.records = None;
+        Self {
+            stamp: self.stamp.clone(),
+            outcome: light_outcome,
+            summary,
+            tail: self.tail.clone(),
+            records_evicted: true,
+        }
     }
 
     fn summary_ref(&self) -> FileSummary {
@@ -2800,10 +2823,13 @@ pub struct ScanCache {
     pub dirty: bool,
     dirty_keys: HashSet<String>,
     removed_keys: HashSet<String>,
+    unpersisted_keys: HashSet<String>,
     reset_db: bool,
     committed_sequence: Option<i64>,
     agent_index_stamps: HashMap<String, Vec<Option<String>>>,
     db: Option<crate::scan_cache_db::ScanCacheDb>,
+    #[cfg(test)]
+    max_row_bytes_override: Option<usize>,
 }
 
 impl ScanCache {
@@ -2818,10 +2844,13 @@ impl ScanCache {
             dirty: false,
             dirty_keys: HashSet::new(),
             removed_keys: HashSet::new(),
+            unpersisted_keys: HashSet::new(),
             reset_db: false,
             committed_sequence: None,
             agent_index_stamps: HashMap::new(),
             db: None,
+            #[cfg(test)]
+            max_row_bytes_override: None,
         }
     }
 
@@ -2830,46 +2859,102 @@ impl ScanCache {
     }
 
     pub fn mark_committed(&mut self, seq: i64) {
-        self.committed_sequence = Some(seq);
+        if !self.unpersisted_keys.is_empty() {
+            self.committed_sequence = None;
+            return;
+        }
         if let Some(ref db) = self.db {
-            let _ = db.set_committed_seq(seq);
+            if db.set_committed_seq(seq).is_ok() {
+                self.committed_sequence = Some(seq);
+            } else {
+                self.committed_sequence = None;
+            }
+        } else {
+            self.committed_sequence = Some(seq);
         }
     }
 
     /// Atomically persists pending cache mutations together with the committed `Store` sequence.
     pub fn commit_and_save(&mut self, dir: &std::path::Path, seq: i64) {
-        self.committed_sequence = Some(seq);
-        if self.dirty || !self.dirty_keys.is_empty() || !self.removed_keys.is_empty() || self.reset_db {
+        let pending =
+            self.dirty || !self.dirty_keys.is_empty() || !self.removed_keys.is_empty() || self.reset_db;
+        if pending {
+            self.committed_sequence = Some(seq);
             self.save_to_dir(dir);
+        } else if !self.unpersisted_keys.is_empty() {
+            self.committed_sequence = None;
         } else if let Some(ref db) = self.db {
-            let _ = db.set_committed_seq(seq);
+            if db.set_committed_seq(seq).is_ok() {
+                self.committed_sequence = Some(seq);
+            } else {
+                self.committed_sequence = None;
+            }
+        } else {
+            self.committed_sequence = Some(seq);
         }
+    }
+
+    /// Loads the full `CachedFile` (including `outcome.records`) on demand when its in-memory
+    /// records have been evicted to `scan-cache-v2.db`.
+    fn load_full_entry(&self, key: &str) -> Option<CachedFile> {
+        let hit = self.files.get(key)?;
+        if !hit.records_evicted {
+            return Some(hit.clone());
+        }
+        let db = self.db.as_ref()?;
+        let (_stamp, raw) = db.get_payload_row(key).ok()??;
+        let mut full = serde_json::from_slice::<CachedFile>(&raw).ok()?;
+        full.records_evicted = false;
+        Some(full)
     }
 
     pub fn load_from_dir(dir: &std::path::Path, salt: &str) -> Self {
         let mut cache = Self::new(salt, false);
         let db_path = dir.join(crate::scan_cache_db::SCAN_CACHE_DB_FILE);
         if let Ok(db) = crate::scan_cache_db::ScanCacheDb::open(&db_path) {
-            match db.load_all(SCAN_CACHE_VERSION, salt) {
-                Ok((rows, committed_seq, matched)) => {
-                    if matched {
-                        for (key, (_stamp, raw_json)) in rows {
-                            if let Ok(entry) = serde_json::from_slice::<CachedFile>(&raw_json) {
-                                cache.files.insert(key, entry);
-                            }
+            match db.load_each_light(SCAN_CACHE_VERSION, salt, |key, _stamp, raw_json, is_light| {
+                if let Ok(mut entry) = serde_json::from_slice::<CachedFile>(raw_json) {
+                    if entry.summary.is_none() {
+                        entry.summary = Some(FileSummary::from_outcome(&entry.outcome));
+                    }
+                    // Evict bulky historical `Vec<Value>` records from heap RAM; full payloads
+                    // remain in `scan-cache-v2.db` for rare on-demand tail-resume or full fold.
+                    entry.outcome.records = None;
+                    entry.records_evicted = true;
+                    let _ = is_light;
+                    cache.files.insert(key, entry);
+                    true
+                } else {
+                    false
+                }
+            }) {
+                Ok(outcome) => {
+                    if outcome.matched {
+                        if outcome.dropped_rows > 0 {
+                            // Partial cache must never claim full committed_sequence sync; force clean rebuild on save.
+                            cache.committed_sequence = None;
+                            cache.reset_db = true;
+                            cache.dirty = true;
+                        } else {
+                            cache.committed_sequence = outcome.committed_sequence;
                         }
-                        cache.committed_sequence = committed_seq;
                     } else {
                         cache.reset_db = true;
                         cache.dirty = true;
                     }
+                    cache.db = Some(db);
                 }
                 Err(_) => {
+                    // Mid-scan SQLite error: drop partial rows, self-heal corrupt DB files, and rebuild cleanly.
+                    cache.files.clear();
+                    cache.committed_sequence = None;
                     cache.reset_db = true;
                     cache.dirty = true;
+                    drop(db);
+                    crate::scan_cache_db::ScanCacheDb::remove_db_files(&db_path);
+                    cache.db = crate::scan_cache_db::ScanCacheDb::open(&db_path).ok();
                 }
             }
-            cache.db = Some(db);
             // Clean up legacy monolithic scan-cache-v1.zst once v2 SQLite cache is active.
             let legacy = dir.join("scan-cache-v1.zst");
             if legacy.exists() {
@@ -2900,11 +2985,18 @@ impl ScanCache {
         } else {
             self.dirty_keys.iter().cloned().collect()
         };
-        let mut upserts = Vec::with_capacity(keys_to_write.len());
-        for key in keys_to_write {
-            if let Some(entry) = self.files.get(&key) {
-                if let Ok(raw) = serde_json::to_vec(entry) {
-                    upserts.push((key, entry.stamp.clone(), raw));
+        // If resetting the DB while some entries have evicted records, hydrate those payloads
+        // before the transaction deletes `file_cache`.
+        let mut hydrated_for_reset: HashMap<String, CachedFile> = HashMap::new();
+        if self.reset_db {
+            for key in &keys_to_write {
+                if self.files.get(key).is_some_and(|e| e.records_evicted) {
+                    if let Ok(Some((_st, raw))) = db.get_payload_row(key) {
+                        if let Ok(mut full) = serde_json::from_slice::<CachedFile>(&raw) {
+                            full.records_evicted = false;
+                            hydrated_for_reset.insert(key.clone(), full);
+                        }
+                    }
                 }
             }
         }
@@ -2913,21 +3005,81 @@ impl ScanCache {
         } else {
             self.removed_keys.iter().cloned().collect()
         };
-        if db
-            .flush_changes(
-                SCAN_CACHE_VERSION,
-                &self.salt,
-                self.committed_sequence,
-                &upserts,
-                &deletes,
-                self.reset_db,
-            )
-            .is_ok()
-        {
+        let still_unpersisted_outside_batch = if self.reset_db {
+            false
+        } else {
+            self.unpersisted_keys
+                .iter()
+                .any(|k| !self.dirty_keys.contains(k) && !self.removed_keys.contains(k))
+        };
+        let seq_to_persist = if still_unpersisted_outside_batch {
+            None
+        } else {
+            self.committed_sequence
+        };
+        #[cfg(test)]
+        let max_row_bytes = self
+            .max_row_bytes_override
+            .unwrap_or(crate::scan_cache_db::MAX_DECOMPRESSED_ROW);
+        #[cfg(not(test))]
+        let max_row_bytes = crate::scan_cache_db::MAX_DECOMPRESSED_ROW;
+        let files = &self.files;
+        if let Ok(skipped_keys) = db.flush_changes_stream_dual_with_limit(
+            SCAN_CACHE_VERSION,
+            &self.salt,
+            seq_to_persist,
+            &keys_to_write,
+            &deletes,
+            self.reset_db,
+            max_row_bytes,
+            |key, json_buf, light_buf| {
+                let entry = hydrated_for_reset.get(key).or_else(|| files.get(key))?;
+                if entry.records_evicted {
+                    return Some(Err(()));
+                }
+                if serde_json::to_writer(json_buf, entry).is_err() {
+                    return Some(Err(()));
+                }
+                let light = entry.light_clone();
+                let _ = serde_json::to_writer(light_buf, &light);
+                Some(Ok(entry.stamp.clone()))
+            },
+        ) {
+            let skipped_set: HashSet<&str> = skipped_keys.iter().map(String::as_str).collect();
+            // Evict in-memory `outcome.records` for every row now safely stored on disk.
+            for key in &keys_to_write {
+                if !skipped_set.contains(key.as_str()) {
+                    if let Some(entry) = self.files.get_mut(key) {
+                        if entry.summary.is_none() {
+                            entry.summary = Some(FileSummary::from_outcome(&entry.outcome));
+                        }
+                        entry.outcome.records = None;
+                        entry.records_evicted = true;
+                    }
+                }
+            }
+            if self.reset_db {
+                self.unpersisted_keys = skipped_keys.into_iter().collect();
+            } else {
+                for key in &keys_to_write {
+                    self.unpersisted_keys.remove(key);
+                }
+                for key in &deletes {
+                    self.unpersisted_keys.remove(key);
+                }
+                for key in skipped_keys {
+                    self.unpersisted_keys.insert(key);
+                }
+            }
+            if !self.unpersisted_keys.is_empty() {
+                self.committed_sequence = None;
+            }
             self.dirty = false;
             self.dirty_keys.clear();
             self.removed_keys.clear();
             self.reset_db = false;
+        } else {
+            self.committed_sequence = None;
         }
     }
 
@@ -2952,6 +3104,7 @@ impl ScanCache {
     }
 
     pub fn load_from_file(file_path: &std::path::Path, salt: &str) -> Self {
+        const MAX_LEGACY_SCAN_CACHE_BYTES: u64 = 256 * 1024 * 1024;
         let mut cache = Self::new(salt, false);
         let Ok(file) = std::fs::File::open(file_path) else {
             return cache;
@@ -2959,10 +3112,19 @@ impl ScanCache {
         let Ok(mut decoder) = zstd::stream::read::Decoder::new(file) else {
             return cache;
         };
-        let _ = decoder.window_log_max(27);
-        let Ok(disk) = serde_json::from_reader::<_, DiskScanCache>(std::io::BufReader::with_capacity(256 * 1024, decoder)) else {
+        if decoder
+            .window_log_max(crate::zstd_frame::DEFAULT_ZSTD_WINDOW_LOG_MAX)
+            .is_err()
+        {
+            return cache;
+        }
+        let mut limited = std::io::Read::take(decoder, MAX_LEGACY_SCAN_CACHE_BYTES + 1);
+        let Ok(disk) = serde_json::from_reader::<_, DiskScanCache>(std::io::BufReader::with_capacity(256 * 1024, &mut limited)) else {
             return cache;
         };
+        if limited.limit() == 0 {
+            return cache;
+        }
         if disk.version == SCAN_CACHE_VERSION && disk.salt == salt {
             cache.files = disk.files;
         }
@@ -3040,13 +3202,23 @@ fn parsed_file(agent: &str, file: &str, salt: &str, audit: &mut Audit, cache: Op
     if let Some(hit) = cache.files.get(&key) {
         if let Some(stamp) = &stamp {
             if &hit.stamp == stamp {
-                return hit.outcome.clone();
+                if let Some(full) = cache.load_full_entry(&key) {
+                    return full.outcome;
+                }
             }
         }
     }
-    let (prev_tail, prev_records) = cache
+    let prev_full = if cache
         .files
         .get(&key)
+        .is_some_and(|hit| hit.tail.is_some())
+    {
+        cache.load_full_entry(&key)
+    } else {
+        None
+    };
+    let (prev_tail, prev_records) = prev_full
+        .as_ref()
         .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
         .unwrap_or((None, None));
     let (outcome, next_tail) = parse_file_with_tail(agent, file, salt, audit, prev_tail, prev_records);
@@ -3126,9 +3298,13 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
                     continue;
                 }
             }
-            let (prev_tail, prev_records) = cache
-                .files
-                .get(&key)
+            let prev_full = if cache.files.contains_key(&key) {
+                cache.load_full_entry(&key)
+            } else {
+                None
+            };
+            let (prev_tail, prev_records) = prev_full
+                .as_ref()
                 .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
                 .unwrap_or((None, None));
             let (outcome, next_tail) = parse_file_with_tail(&entry.agent, file, salt, audit, prev_tail, prev_records);
@@ -3145,7 +3321,7 @@ pub fn refresh_cache(selected_roots: &Value, salt: &str, audit: &mut Audit, cach
             let serialized = outcome_signature(&outcome);
             let changed = match &fingerprint {
                 Some((_, old)) => old != &serialized,
-                None => match cache.files.get(&key) {
+                None => match &prev_full {
                     Some(hit) => outcome_signature(&hit.outcome) != serialized,
                     None => true,
                 },
@@ -3385,8 +3561,26 @@ pub fn scan_sources_incremental(
             let timed_out = AtomicBool::new(false);
             let miss_slots: Vec<std::sync::Mutex<Option<(u64, Outcome, Option<TailCheckpoint>)>>> =
                 (0..misses.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            // Hydrate previous records ONLY for the few modified files that have a valid tail checkpoint.
+            let mut hydrated_tails: HashMap<String, CachedFile> = HashMap::new();
+            if let Some(cache_ro) = cache.as_deref() {
+                for &file_idx in &misses {
+                    let (ref file, _) = eligible_files[file_idx];
+                    let key = format!("{agent}\0{file}");
+                    if cache_ro
+                        .files
+                        .get(&key)
+                        .is_some_and(|hit| hit.tail.is_some() && hit.records_evicted)
+                    {
+                        if let Some(full) = cache_ro.load_full_entry(&key) {
+                            hydrated_tails.insert(key, full);
+                        }
+                    }
+                }
+            }
             let cache_files_ro: Option<&HashMap<String, CachedFile>> =
                 cache.as_deref().map(|c| &c.files);
+            let hydrated_tails_ref = &hydrated_tails;
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     let cursor = &cursor;
@@ -3407,8 +3601,9 @@ pub fn scan_sources_incremental(
                         let file_idx = misses[pos];
                         let (ref file, _) = eligible_files[file_idx];
                         let key = format!("{agent}\0{file}");
-                        let (prev_tail, prev_records) = cache_files_ro
-                            .and_then(|files| files.get(&key))
+                        let (prev_tail, prev_records) = hydrated_tails_ref
+                            .get(&key)
+                            .or_else(|| cache_files_ro.and_then(|files| files.get(&key)))
                             .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
                             .unwrap_or((None, None));
                         let mut local_audit = Audit::new();
@@ -3526,10 +3721,10 @@ pub fn scan_sources_incremental(
                 if !fresh_codex_db_outcomes.is_empty() {
                     return false;
                 }
-                let mut seen_db_ids: HashSet<&str> = HashSet::new();
+                let mut seen_db_ids: HashSet<String> = HashSet::new();
                 codex_state_dbs.iter().all(|(db_file, _)| {
                     let key = format!("{agent}\0{db_file}");
-                    let Some(hit) = c.files.get(&key) else {
+                    let Some(hit) = c.load_full_entry(&key) else {
                         return false;
                     };
                     if hit.outcome.failure.is_some() {
@@ -3542,7 +3737,7 @@ pub fn scan_sources_incremental(
                     if let Some(ref recs) = hit.outcome.records {
                         for rec in recs {
                             if let Some(id) = rec.get("id").and_then(Value::as_str) {
-                                if !seen_db_ids.insert(id) {
+                                if !seen_db_ids.insert(id.to_owned()) {
                                     return false;
                                 }
                             }
@@ -3624,7 +3819,7 @@ pub fn scan_sources_incremental(
                 physical.insert(db_file.clone());
                 file_count += 1;
                 let key = format!("{agent}\0{db_file}");
-                let Some(hit) = cache_ro.files.get(&key) else {
+                let Some(hit) = cache_ro.load_full_entry(&key) else {
                     continue;
                 };
                 let outcome_ref = &hit.outcome;
@@ -3725,8 +3920,8 @@ pub fn scan_sources_incremental(
         for (idx, (file, _)) in eligible_files.iter().enumerate() {
             let outcome = if let Some(o) = fresh_outcomes.remove(&idx) {
                 o
-            } else if let Some(hit) = cache.as_deref().and_then(|c| c.files.get(&format!("{agent}\0{file}"))) {
-                hit.outcome.clone()
+            } else if let Some(full) = cache.as_deref().and_then(|c| c.load_full_entry(&format!("{agent}\0{file}"))) {
+                full.outcome
             } else {
                 continue;
             };
@@ -3805,8 +4000,8 @@ pub fn scan_sources_incremental(
                 }
                 let outcome = if let Some(o) = fresh_codex_db_outcomes.remove(&idx) {
                     o
-                } else if let Some(hit) = cache.as_deref().and_then(|c| c.files.get(&format!("{agent}\0{db_file}"))) {
-                    hit.outcome.clone()
+                } else if let Some(full) = cache.as_deref().and_then(|c| c.load_full_entry(&format!("{agent}\0{db_file}"))) {
+                    full.outcome
                 } else {
                     continue;
                 };
@@ -4320,5 +4515,180 @@ mod scan_cache_tests {
             2,
             "summary override preserves total observed count across clean + dirty files"
         );
+    }
+
+    #[test]
+    fn corrupt_or_unparseable_cache_row_clears_committed_seq_forces_full_fold_and_purges_on_save() {
+        let dir = tempdir().unwrap();
+        let codex_dir = dir.path().join("codex-sessions");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let file1 = codex_dir.join("rollout-2026-12-04T00-00-00-a.jsonl");
+        let file2 = codex_dir.join("rollout-2026-12-04T00-00-01-b.jsonl");
+        let body_a = concat!(
+            r#"{"timestamp":"2026-12-04T03:00:00.000Z","type":"session_meta","payload":{"id":"corrupt-a","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0,"total_tokens":120}}}}"#, "\n"
+        );
+        let body_b = concat!(
+            r#"{"timestamp":"2026-12-04T03:10:00.000Z","type":"session_meta","payload":{"id":"corrupt-b","cwd":"E:\\work"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#, "\n",
+            r#"{"timestamp":"2026-12-04T03:10:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":250}}}}"#, "\n"
+        );
+        fs::write(&file1, body_a).unwrap();
+        fs::write(&file2, body_b).unwrap();
+
+        let roots = json!({ "codex": [codex_dir.to_string_lossy().to_string()] });
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let mut audit = Audit::new();
+        let mut cache = ScanCache::load_from_dir(&cache_dir, "salt-corrupt");
+        let (scan1, _) = scan_sources_incremental(&roots, "salt-corrupt", &mut audit, Some(&mut cache), None, None);
+        assert_eq!(scan1["codex"].records.len(), 2);
+        cache.commit_and_save(&cache_dir, 10);
+        drop(cache);
+
+        // Corrupt file2's cached row (bad zstd) AND inject a bad-JSON row, then delete file2 on disk.
+        let db_path = cache_dir.join(crate::scan_cache_db::SCAN_CACHE_DB_FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let key2 = format!("codex\0{}", file2.to_string_lossy());
+            conn.execute(
+                "UPDATE file_cache SET payload = ?1 WHERE cache_key = ?2",
+                rusqlite::params![b"corrupt-zstd-bytes".as_slice(), key2],
+            )
+            .unwrap();
+            let bad_json = zstd::bulk::compress(b"{invalid-cached-file", 1).unwrap();
+            conn.execute(
+                "INSERT INTO file_cache(cache_key, stamp, payload) VALUES(?1, ?2, ?3)",
+                rusqlite::params!["codex\0ghost.jsonl", "1:1", bad_json.as_slice()],
+            )
+            .unwrap();
+        }
+        fs::remove_file(&file2).unwrap();
+
+        // Reload MUST drop committed_sequence and force reset_db = true so delta fast path is NOT taken.
+        let mut reloaded = ScanCache::load_from_dir(&cache_dir, "salt-corrupt");
+        assert_eq!(reloaded.committed_sequence, None);
+        assert!(reloaded.reset_db);
+        let (scan2, delta2) = scan_sources_incremental(&roots, "salt-corrupt", &mut audit, Some(&mut reloaded), None, Some(10));
+        assert!(
+            delta2.agent_overrides.is_empty(),
+            "incomplete cache load must fall back to full-agent fold rather than delta fast path"
+        );
+        assert_eq!(scan2["codex"].records.len(), 1);
+        reloaded.commit_and_save(&cache_dir, 11);
+        drop(reloaded);
+
+        // Next reload must be completely clean (corrupt rows purged by reset_db).
+        let clean = ScanCache::load_from_dir(&cache_dir, "salt-corrupt");
+        assert_eq!(clean.committed_sequence, Some(11));
+        assert!(!clean.reset_db);
+        assert_eq!(clean.files.len(), 1);
+
+        // Inject a SQLite column type mismatch mid-scan: load_from_dir must discard partial rows and self-heal DB.
+        drop(clean);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO file_cache(cache_key, stamp, payload) VALUES(?1, ?2, 999)",
+                rusqlite::params!["codex\0type-err.jsonl", "1:9"],
+            )
+            .unwrap();
+        }
+        let healed = ScanCache::load_from_dir(&cache_dir, "salt-corrupt");
+        assert!(healed.files.is_empty(), "mid-scan SQLite error must clear partially loaded files");
+        assert_eq!(healed.committed_sequence, None);
+        assert!(healed.reset_db);
+    }
+
+    #[test]
+    fn load_from_file_rejects_oversized_legacy_zst_bomb() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("scan-cache-v1.zst");
+        // Write >256 MiB of compressed JSON whitespace inside the JSON object (compresses tightly).
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        std::io::Write::write_all(&mut encoder, b"{\"version\":11,\"salt\":\"s\",\"files\":{").unwrap();
+        let spaces = vec![b' '; 1024 * 1024];
+        for _ in 0..260 {
+            std::io::Write::write_all(&mut encoder, &spaces).unwrap();
+        }
+        std::io::Write::write_all(&mut encoder, b"}}").unwrap();
+        let bomb = encoder.finish().unwrap();
+        fs::write(&legacy, bomb).unwrap();
+
+        let loaded = ScanCache::load_from_file(&legacy, "s");
+        assert!(loaded.files.is_empty(), "oversized legacy scan-cache-v1.zst must be rejected cleanly");
+    }
+
+    #[test]
+    fn unpersisted_oversized_row_blocks_committed_seq_across_ticks_until_cleared() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let make_entry = |stamp: &str, padding_len: usize| -> CachedFile {
+            let mut outcome = Outcome::default();
+            if padding_len > 0 {
+                outcome.errors.push("x".repeat(padding_len));
+            }
+            CachedFile::from_outcome(stamp.to_owned(), outcome, None)
+        };
+
+        let mut cache = ScanCache::load_from_dir(&cache_dir, "salt-unpersisted");
+        cache.max_row_bytes_override = Some(512);
+        cache.mark_upsert("codex\0small.jsonl".to_owned(), make_entry("1:1", 0));
+        cache.mark_upsert("codex\0huge.jsonl".to_owned(), make_entry("1:2", 1024));
+
+        // Tick 1: huge row skipped -> committed_sequence MUST be None in RAM and SQLite.
+        cache.commit_and_save(&cache_dir, 10);
+        assert_eq!(cache.committed_sequence(), None);
+        assert!(cache.unpersisted_keys.contains("codex\0huge.jsonl"));
+        assert_eq!(
+            ScanCache::load_from_dir(&cache_dir, "salt-unpersisted").committed_sequence(),
+            None
+        );
+
+        // Tick 2: unchanged refresh tick calling commit_and_save / mark_committed MUST NOT re-persist seq.
+        cache.commit_and_save(&cache_dir, 10);
+        assert_eq!(cache.committed_sequence(), None);
+        cache.mark_committed(10);
+        assert_eq!(cache.committed_sequence(), None);
+        assert_eq!(
+            ScanCache::load_from_dir(&cache_dir, "salt-unpersisted").committed_sequence(),
+            None
+        );
+
+        // Tick 3: unrelated incremental file upsert MUST keep committed_sequence = None while huge row is unpersisted.
+        cache.mark_upsert("codex\0other.jsonl".to_owned(), make_entry("1:3", 0));
+        cache.commit_and_save(&cache_dir, 11);
+        assert_eq!(cache.committed_sequence(), None);
+        let reloaded3 = ScanCache::load_from_dir(&cache_dir, "salt-unpersisted");
+        assert_eq!(reloaded3.committed_sequence(), None);
+        assert!(reloaded3.files.contains_key("codex\0small.jsonl"));
+        assert!(reloaded3.files.contains_key("codex\0other.jsonl"));
+        assert!(!reloaded3.files.contains_key("codex\0huge.jsonl"));
+        drop(reloaded3);
+
+        // Tick 4: once the oversized row shrinks below the limit and persists cleanly, committed_sequence recovers.
+        cache.mark_upsert("codex\0huge.jsonl".to_owned(), make_entry("1:4", 0));
+        cache.commit_and_save(&cache_dir, 12);
+        assert_eq!(cache.committed_sequence(), Some(12));
+        assert!(cache.unpersisted_keys.is_empty());
+        let reloaded4 = ScanCache::load_from_dir(&cache_dir, "salt-unpersisted");
+        assert_eq!(reloaded4.committed_sequence(), Some(12));
+        assert_eq!(reloaded4.files.len(), 3);
+        drop(reloaded4);
+
+        // Tick 5: also verify recovery via removal of an unpersisted row.
+        cache.mark_upsert("codex\0huge2.jsonl".to_owned(), make_entry("1:5", 1024));
+        cache.commit_and_save(&cache_dir, 13);
+        assert_eq!(cache.committed_sequence(), None);
+        assert!(cache.mark_remove("codex\0huge2.jsonl"));
+        cache.commit_and_save(&cache_dir, 14);
+        assert_eq!(cache.committed_sequence(), Some(14));
+        assert!(cache.unpersisted_keys.is_empty());
+        let reloaded5 = ScanCache::load_from_dir(&cache_dir, "salt-unpersisted");
+        assert_eq!(reloaded5.committed_sequence(), Some(14));
+        assert_eq!(reloaded5.files.len(), 3);
     }
 }

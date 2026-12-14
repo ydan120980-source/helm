@@ -30,7 +30,7 @@
  // Agents with a conversation reader derive from the canonical built-in agent catalogue.
  const isReadable=agent=>Boolean(window.agentCatalog?.isBuiltin?.(agent));
  // Several conversations may be open side by side (UI-SESSIONS-MULTI-20261102.md); each keeps its place when another closes.
- const MAX_ALSO=2,target=(session,slot)=>({key:session.key,slot,agent:session.agent,name:session.name||session.title||null,project:session.project||null,start:session.start,end:session.end,find:typeof session.find==='string'?session.find.slice(0,120):null,file:typeof session.file==='string'?session.file:null});let slots=0;
+ const MAX_ALSO=2,target=(session,slot)=>({key:session.key,slot,agent:session.agent,name:session.name||session.title||null,project:session.project||null,start:session.start,end:session.end,find:typeof session.find==='string'?session.find.slice(0,120):null,file:typeof session.file==='string'?session.file:null,itemIndex:Number.isInteger(session.itemIndex)&&session.itemIndex>=0?session.itemIndex:null,turn:Number.isInteger(session.turn)&&session.turn>0?session.turn:null});let slots=0;
  function read(session){if(!session||!isReadable(session.agent)){state.reading=null;state.also=[];publish();return;}state.also=state.also.filter(pane=>pane.key!==session.key);state.reading=target(session,state.reading?.slot??0);publish();}
  function readAlso(session){if(!state.reading||!isReadable(session?.agent)||state.reading.key===session.key||state.also.some(pane=>pane.key===session.key)||state.also.length>=MAX_ALSO)return;state.also=[...state.also,target(session,++slots)];publish();}
  function readInSlot(slot,session){if(!isReadable(session?.agent)||state.reading?.key===session.key||state.also.some(pane=>pane.key===session.key))return;if(state.reading?.slot===slot)state.reading=target(session,slot);else state.also=state.also.map(pane=>pane.slot===slot?target(session,slot):pane);publish();}
@@ -95,7 +95,7 @@
  window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly});
  // The pre-migration reader kept for the widgets, the usage page and the home page (list/loaded/reload/count).
  window.sessionsUi=Object.freeze({count,reload:load,drillDown,list:()=>state.list,get loaded(){return Boolean(state.list);}});
- window.addEventListener('ui-view-change',event=>{if(event.detail==='sessions')void load(state.range,false);});
+ window.addEventListener('ui-view-change',event=>{if(event.detail==='sessions'&&(!state.list||state.stale))void load(state.range,false);});
  // Collection busy/checkedAt notifications do not change the session facts.
  // The snapshot owner emits this only for changed facts (including repricing).
  window.addEventListener('usage-data-change',()=>{epoch++;state.stale=true;summaries.clear();recentEpoch++;recentStale=true;recentFailed=false;recentFailures=0;recentRetryAfter=0;allEpoch++;if(holds)void loadAll();if(visible())void load();else publish();});

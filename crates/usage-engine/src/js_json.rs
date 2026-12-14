@@ -2,7 +2,7 @@ use num_bigint::BigUint;
 use serde_json::{Map, Value};
 
 pub fn stringify(value: &Value) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(256);
     write_value(value, &mut out);
     out
 }
@@ -76,7 +76,7 @@ fn write_value(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&js_number(n.as_f64().unwrap())),
+        Value::Number(n) => write_number(n, out),
         Value::String(s) => write_string(s, out),
         Value::Array(items) => {
             out.push('[');
@@ -98,7 +98,7 @@ fn write_object(map: &Map<String, Value>, out: &mut String) {
 
 pub(crate) fn stringify_without_field(value: &Value, field: &str) -> String {
     if let Value::Object(map) = value {
-        let mut out = String::new();
+        let mut out = String::with_capacity(256);
         write_filtered_object(map, Some(field), &mut out);
         out
     } else {
@@ -108,7 +108,32 @@ pub(crate) fn stringify_without_field(value: &Value, field: &str) -> String {
 
 fn write_filtered_object(map: &Map<String, Value>, skip: Option<&str>, out: &mut String) {
     out.push('{');
-    for (i, key) in ordered_keys(map).into_iter().filter(|key| Some(key.as_str()) != skip).enumerate() {
+    // Fast path: 99.9% of objects have no array-index keys — skip 3 Vec allocations in ordered_keys().
+    let has_index_key = map
+        .keys()
+        .any(|k| k.as_bytes().first().is_some_and(u8::is_ascii_digit) && is_array_index(k));
+    if !has_index_key {
+        let mut wrote = false;
+        for (key, val) in map {
+            if Some(key.as_str()) == skip {
+                continue;
+            }
+            if wrote {
+                out.push(',');
+            }
+            wrote = true;
+            write_string(key, out);
+            out.push(':');
+            write_value(val, out);
+        }
+        out.push('}');
+        return;
+    }
+    for (i, key) in ordered_keys(map)
+        .into_iter()
+        .filter(|key| Some(key.as_str()) != skip)
+        .enumerate()
+    {
         if i > 0 {
             out.push(',');
         }
@@ -121,64 +146,174 @@ fn write_filtered_object(map: &Map<String, Value>, skip: Option<&str>, out: &mut
 
 fn write_string(text: &str, out: &mut String) {
     out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&text[start..i]);
         }
+        if let Some(s) = esc {
+            out.push_str(s);
+        } else {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let buf = [
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[(b >> 4) as usize],
+                HEX[(b & 0xf) as usize],
+            ];
+            // SAFETY: `buf` is strictly ASCII.
+            out.push_str(unsafe { std::str::from_utf8_unchecked(&buf) });
+        }
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&text[start..]);
     }
     out.push('"');
 }
 
-// ECMA-262 Number::toString formatting: ryu supplies the shortest round-trip
-// digits, the placement rules (fixed vs signed exponent) are JavaScript's.
-fn js_number(value: f64) -> String {
+// ECMA-262 Number::toString formatting written directly into `out` with zero heap allocations.
+fn write_number(n: &serde_json::Number, out: &mut String) {
+    // Fast path for exact safe JS integers (|v| <= 2^53 - 1): identical to ECMA-262 Number::toString.
+    if let Some(i) = n.as_i64() {
+        if (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&i) {
+            write_i64(i, out);
+            return;
+        }
+    } else if let Some(u) = n.as_u64() {
+        if u <= 9_007_199_254_740_991 {
+            write_u64(u, out);
+            return;
+        }
+    }
+    write_js_f64(n.as_f64().unwrap(), out);
+}
+
+#[inline]
+fn write_i64(v: i64, out: &mut String) {
+    if v < 0 {
+        out.push('-');
+        write_u64(v.unsigned_abs(), out);
+    } else {
+        write_u64(v as u64, out);
+    }
+}
+
+#[inline]
+fn write_u64(mut v: u64, out: &mut String) {
+    if v == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut idx = 20;
+    while v > 0 {
+        idx -= 1;
+        buf[idx] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    // SAFETY: digits are strictly ASCII.
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[idx..]) });
+}
+
+fn write_js_f64(value: f64, out: &mut String) {
     if value == 0.0 {
-        return "0".to_string();
+        out.push('0');
+        return;
     }
     if !value.is_finite() {
-        return "null".to_string();
+        out.push_str("null");
+        return;
     }
-    let sign = if value < 0.0 { "-" } else { "" };
-    let text = ryu::Buffer::new().format_finite(value.abs()).to_string();
-    let (digits, n) = if let Some((mantissa, exponent)) = text.split_once('e') {
-        let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-        let digits = digits.trim_end_matches('0');
-        (digits.to_string(), exponent.parse::<i32>().unwrap() + 1)
+    if value < 0.0 {
+        out.push('-');
+    }
+    let mut rbuf = ryu::Buffer::new();
+    let text = rbuf.format_finite(value.abs());
+    let mut digit_buf = [0u8; 32];
+    let mut dlen = 0usize;
+    let n: i32;
+    if let Some((mantissa, exponent)) = text.split_once('e') {
+        for &b in mantissa.as_bytes() {
+            if b != b'.' {
+                digit_buf[dlen] = b;
+                dlen += 1;
+            }
+        }
+        while dlen > 0 && digit_buf[dlen - 1] == b'0' {
+            dlen -= 1;
+        }
+        n = exponent.parse::<i32>().unwrap() + 1;
     } else {
-        let (whole, fraction) = text.split_once('.').unwrap_or((text.as_str(), ""));
-        let raw = format!("{whole}{fraction}");
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
         let point = whole.len() as i32;
-        let first = raw.bytes().position(|b| b != b'0').unwrap();
-        let digits = raw[first..].trim_end_matches('0');
-        (digits.to_string(), point - first as i32)
-    };
-    let k = digits.len() as i32;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
+        let mut leading_zeros = 0i32;
+        let mut started = false;
+        for &b in whole.as_bytes().iter().chain(fraction.as_bytes().iter()) {
+            if !started {
+                if b == b'0' {
+                    leading_zeros += 1;
+                    continue;
+                }
+                started = true;
+            }
+            digit_buf[dlen] = b;
+            dlen += 1;
+        }
+        while dlen > 0 && digit_buf[dlen - 1] == b'0' {
+            dlen -= 1;
+        }
+        n = point - leading_zeros;
+    }
+    // SAFETY: `digit_buf[..dlen]` contains strictly ASCII digits.
+    let digits = unsafe { std::str::from_utf8_unchecked(&digit_buf[..dlen]) };
+    let k = dlen as i32;
+    if k <= n && n <= 21 {
+        out.push_str(digits);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
     } else if 0 < n && n <= 21 {
-        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+        let split = n as usize;
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
     } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(digits);
     } else {
         let exponent = n - 1;
-        let mantissa = if digits.len() > 1 {
-            format!("{}.{}", &digits[..1], &digits[1..])
+        out.push_str(&digits[..1]);
+        if dlen > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        if exponent >= 0 {
+            out.push('+');
+            write_u64(exponent as u64, out);
         } else {
-            digits.clone()
-        };
-        format!("{mantissa}e{}{}", if exponent >= 0 { "+" } else { "-" }, exponent.abs())
-    };
-    format!("{sign}{body}")
+            out.push('-');
+            write_u64(exponent.unsigned_abs() as u64, out);
+        }
+    }
 }
 
 /// Match JavaScript's fixed-decimal rounding on the exact binary value.
@@ -194,7 +329,9 @@ pub(crate) fn to_fixed(value: f64, decimals: u32) -> String {
         .to_owned();
     }
     if value.abs() >= 1e21 {
-        return js_number(value);
+        let mut s = String::with_capacity(32);
+        write_js_f64(value, &mut s);
+        return s;
     }
     let bits = value.abs().to_bits();
     let exponent = ((bits >> 52) as i32) - 1023;

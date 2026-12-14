@@ -12,6 +12,8 @@
 @import "./widgets.css" layer(utilities);
 
 @source "../";
+@source not "../dev";
+@source not "../pages/mini";
 
 /* body.dark is the renderer's theme switch (preview.js applyTheme). */
 @custom-variant dark (&:where(.dark, .dark *));

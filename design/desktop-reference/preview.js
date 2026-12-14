@@ -242,6 +242,10 @@ function view(name) {
 }
 const themeKey = 'agentusage.theme.v1', darkScheme = matchMedia('(prefers-color-scheme: dark)');
 let themePreference = 'system';
+try {
+  const savedTheme = localStorage.getItem(themeKey);
+  if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') themePreference = savedTheme;
+} catch { /* Fallback to system theme when storage is unavailable. */ }
 function applyTheme() { window.appShell.theme(themePreference === 'dark' || themePreference === 'system' && darkScheme.matches); }
 function setTheme(value) { themePreference = value; try { localStorage.setItem(themeKey, value); } catch { /* Kept for this session. */ } applyTheme(); checkCalendar(); settingsChanged(); }
 applyTheme();

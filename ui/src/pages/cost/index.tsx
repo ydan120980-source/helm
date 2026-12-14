@@ -1,4 +1,4 @@
-import { Activity as ReactActivity, memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IconDownload } from "@tabler/icons-react";
 import {
   AgentFilter, IconButton, PageHeader, PaneGroup, ScrollArea, Segmented,
@@ -20,16 +20,16 @@ const showCoverage = () => window.costUi?.locate("coverage");
 
 // 费用 on the shared kit (owner 2026-10-27: one kit for every page; now embedded inside 统计).
 export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { active, visible, mounted, reveal: revealSections } = usePageStages("stats", 3, "cost");
+  const { active, mounted, reveal: revealSections } = usePageStages("stats", 3, "cost");
   const host = useCostHost(active), ref = useRef<HTMLDivElement>(null);
   const scheduled = useRef(0);
   const [waiting, setWaiting] = useState<string | null>(null);
-  const visibleStage = useRef(visible);
-  visibleStage.current = visible;
+  const mountedStage = useRef(mounted);
+  mountedStage.current = mounted;
   const reveal = useCallback((target: string) => {
     const shell = window.appShell.get();
     if (shell.view !== "stats" || shell.statsTab !== "cost") return;
-    if (target !== "analysis" && target !== "month" && visibleStage.current < 3) { setWaiting(target); return; }
+    if (target !== "analysis" && target !== "month" && mountedStage.current < 3) { setWaiting(target); return; }
     const element = target === "analysis" ? ref.current :
       ref.current?.querySelector<HTMLElement>('[data-cost-section="' + target + '"]');
     // A target below the first screen is not there yet on the frame it is asked for; it is placed
@@ -41,7 +41,7 @@ export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
     if (!active || waiting === null) return undefined;
     const frame = requestAnimationFrame(() => reveal(waiting));
     return () => cancelAnimationFrame(frame);
-  }, [active, waiting, visible, reveal]);
+  }, [active, waiting, mounted, reveal]);
   useEffect(() => {
     const locate: CostUi["locate"] = target => {
       appShell.navigate("cost");
@@ -67,7 +67,7 @@ export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
     };
   }, [host, reveal, revealSections]);
   const snapshot = host.get(), { state, folds, view } = snapshot;
-  return <ReactActivity mode={active ? "visible" : "hidden"}><div ref={ref} className="flex flex-col gap-6" data-cost-page>
+  return <div ref={ref} className="flex flex-col gap-6" data-cost-page>
     {!embedded ? <PageHeader
       title="费用"
       actions={
@@ -82,8 +82,8 @@ export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
           {state.agents ? [...state.agents].map(host.model.agentName).join("、") : "全部 Agent"}
         </span>
       </div>
-      {mounted > 0 ? <ReactActivity mode={visible > 0 ? "visible" : "hidden"}><TrendPanel host={host} snapshot={snapshot} /></ReactActivity> : null}
-      {mounted > 1 ? <ReactActivity mode={visible > 1 ? "visible" : "hidden"}><div data-cost-duo>
+      {mounted > 0 ? <TrendPanel host={host} snapshot={snapshot} /> : null}
+      {mounted > 1 ? <div data-cost-duo>
         <PaneGroup
           collapsed={state.panel === "both" ? null : state.panel === "where" ? "months" : "where"}
           onCollapsedChange={key => host.set({ panel: key === null ? "both" : key === "months" ? "where" : "months" })}
@@ -103,11 +103,11 @@ export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
             },
             { key: "months", title: "按月", node: <Months host={host} snapshot={snapshot} /> },
           ]} />
-      </div></ReactActivity> : null}
-      {mounted > 2 ? <ReactActivity mode={visible > 2 ? "visible" : "hidden"}><CostTableView host={host} snapshot={snapshot} />
+      </div> : null}
+      {mounted > 2 ? <><CostTableView host={host} snapshot={snapshot} />
       <Checks host={host} snapshot={snapshot} />
-      <AttentionNotice kind="cost" /></ReactActivity> : null}
+      <AttentionNotice kind="cost" /></> : null}
     </div>
     <DetailSheet detail={active ? view.detail : null} host={host} />
-  </div></ReactActivity>;
+  </div>;
 }

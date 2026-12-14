@@ -121,7 +121,7 @@ impl Input {
             return Ok(Box::new(BufReader::new(input)));
         }
         let mut decoder = zstd::stream::read::Decoder::new(input)?;
-        decoder.window_log_max(29)?;
+        decoder.window_log_max(crate::zstd_frame::DEFAULT_ZSTD_WINDOW_LOG_MAX)?;
         Ok(Box::new(BufReader::with_capacity(CHUNK, decoder)))
     }
 }
@@ -231,6 +231,12 @@ impl JsonlReader {
             + 8;
         let mut tail = Vec::with_capacity(overlap);
         let mut buffer = Vec::with_capacity(CHUNK + overlap);
+        let all_ascii = forms.iter().all(|f| f.is_ascii());
+        let mut ascii_buf = if all_ascii {
+            Vec::with_capacity(CHUNK + overlap)
+        } else {
+            Vec::new()
+        };
         let mut input = self.reader.buffered().take(self.limit);
         let mut found = false;
         while remaining() {
@@ -241,10 +247,22 @@ impl JsonlReader {
             buffer.clear();
             buffer.extend_from_slice(&tail);
             buffer.extend_from_slice(bytes);
-            let text = String::from_utf8_lossy(&buffer).to_lowercase();
-            if forms.iter().any(|form| text.contains(form)) {
-                found = true;
-                break;
+            if all_ascii {
+                ascii_buf.clear();
+                ascii_buf.extend(buffer.iter().map(u8::to_ascii_lowercase));
+                if forms
+                    .iter()
+                    .any(|form| memchr::memmem::find(&ascii_buf, form.as_bytes()).is_some())
+                {
+                    found = true;
+                    break;
+                }
+            } else {
+                let text = String::from_utf8_lossy(&buffer).to_lowercase();
+                if forms.iter().any(|form| text.contains(form)) {
+                    found = true;
+                    break;
+                }
             }
             tail.clear();
             tail.extend_from_slice(&buffer[buffer.len().saturating_sub(overlap)..]);
@@ -320,6 +338,23 @@ impl JsonlReader {
                 let line = String::from_utf8_lossy(&self.line);
                 let decoded = serde_json::from_str(&line).ok();
                 if visitor(span, &line, decoded).is_break() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        self.verify()?;
+        result
+    }
+
+    /// Visit raw line bytes without eager JSON parsing (lets callers pre-filter lines in microseconds).
+    pub(crate) fn visit_raw(
+        &mut self,
+        mut visitor: impl FnMut(LineSpan, &[u8]) -> ControlFlow<()>,
+    ) -> Result<(), LineError> {
+        let result = (|| {
+            while let Some(span) = self.next_line()? {
+                if visitor(span, &self.line).is_break() {
                     break;
                 }
             }

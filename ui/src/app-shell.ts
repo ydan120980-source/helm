@@ -87,10 +87,9 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
         });
       }
     }
-    presentation.uiMotion?.indicators();
     return () => cancelAnimationFrame(restoreFrame.current);
   }, [ready, view]);
-  const prevGeometryRef = useRef<{ view: ViewName; collapsed: boolean; dock: boolean; projects: boolean } | null>(null);
+  const prevGeometryRef = useRef<{ view: ViewName; collapsed: boolean; dock: boolean; projects: boolean; reading: boolean } | null>(null);
   useLayoutEffect(() => {
     const isProjects = view === "projects";
     const prev = prevGeometryRef.current;
@@ -98,8 +97,11 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     const sidebarChanged = prev !== null && prev.collapsed !== collapsed;
     const dockChanged = prev !== null && prev.dock !== dock;
     const geometryChanged = prev !== null && (sidebarChanged || dockChanged);
-    const beforeRect = geometryChanged && integrated ? measureShellMain() : null;
-    prevGeometryRef.current = { view, collapsed, dock, projects: isProjects };
+    const beforeRect = geometryChanged && integrated && prev
+      ? measureShellMain({ collapsed: prev.collapsed, dock: prev.dock, projects: prev.projects, reading: prev.reading })
+      : null;
+    const nextGeom = { collapsed, dock, projects: isProjects, reading };
+    prevGeometryRef.current = { view, ...nextGeom };
 
     document.body.classList.toggle("projects-workbench", isProjects);
     document.body.classList.toggle("integrated-titlebar", integrated);
@@ -111,13 +113,11 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     presentation.uiDetail?.cancelScroll();
 
     if (geometryChanged && beforeRect) {
-      glideShellTransition(beforeRect, sidebarChanged);
+      glideShellTransition(beforeRect, sidebarChanged, { viewChanged, afterGeom: nextGeom });
     } else if (viewChanged) {
       cancelShellTransition();
     }
-    const frame = requestAnimationFrame(() => presentation.uiMotion?.indicators());
-    return () => cancelAnimationFrame(frame);
-  }, [integrated, collapsed, dock, float, inactive, dark, view]);
+  }, [integrated, collapsed, dock, float, inactive, dark, view, reading]);
   useEffect(() => { setFloating(false); }, [wide]);
   const collapseSidebarRef = useRef(() => {});
   collapseSidebarRef.current = () => {

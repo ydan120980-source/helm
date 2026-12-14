@@ -57,7 +57,7 @@ const measure = () => {
     write(path.join(path.dirname(selected.codex[0]), 'session_index.jsonl'), index.join('\n') + '\n');
     const store = new Store(usageDir, selected); store.ingest(await scanSources(selected, store.state.salt, { reads: 0 }), { status: 'not-run' }); store.setEnabled(false);
     const app = await electron.launch({ executablePath: require('electron'), args: ['src/quota/main.js', '--usage-data-dir', usageDir, '--quota-data-dir', quotaDir, '--m1-fixture-root', home], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } }).catch(error => { throw error; });
-    const page = await app.firstWindow(); await page.waitForURL(/^file:/, { timeout: 30000 }); await keepVisible(app); await isolatePointer(app); await app.evaluate(({ BrowserWindow }) => { for (const win of BrowserWindow.getAllWindows()) win.setSize(1480, 960); }); await page.waitForTimeout(1500);
+    const page = await app.firstWindow(); await page.waitForURL(/^(?:file|helm):/, { timeout: 30000 }); await keepVisible(app); await isolatePointer(app); await app.evaluate(({ BrowserWindow }) => { for (const win of BrowserWindow.getAllWindows()) win.setSize(1480, 960); }); await page.waitForTimeout(1500);
     const report = { window: await page.evaluate(() => [innerWidth, innerHeight]), corner: await page.evaluate(() => CSS.supports('corner-shape', 'superellipse(1.25)')) };
     for (const view of ['quota', 'usage', 'cost', 'sessions', 'sources', 'settings']) {
       try { await showView(page, view); await settle(page); } catch (error) { report[view] = 'NAV ' + error.message.slice(0, 80); continue; }

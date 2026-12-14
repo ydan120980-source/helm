@@ -1,10 +1,43 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconBrandGithub, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconTag } from "@tabler/icons-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  IconAlertCircle,
+  IconArrowRight,
+  IconBrandGithub,
+  IconCircleCheck,
+  IconClock,
+  IconExternalLink,
+  IconGitBranch,
+  IconGitCommit,
+  IconGitFork,
+  IconGitPullRequest,
+  IconRefresh,
+  IconTag,
+} from "@tabler/icons-react";
 import { Banner, Button, EmptyState, Form, Marquee, Markdown, SearchField, Segmented, Select, Sheet, SplitPane, Switch, TextArea, TextField, toast } from "@ui/kit";
-import { getProjectBridge, projectErrorMessage, type GitState, type GithubProjectState, type ProjectEntry, type ProjectGovernanceState } from "@ui/data";
+import {
+  getProjectBridge,
+  projectErrorMessage,
+  type GitState,
+  type GithubProjectState,
+  type PrCheckItem,
+  type PrReviewThread,
+  type ProjectCollaborationState,
+  type ProjectEntry,
+  type ProjectGovernanceState,
+  type ProjectPrDetail,
+} from "@ui/data";
 import { githubActions, useGithub, type GithubRepoOverview } from "@ui/data/github-host";
 import { GithubExploreTab } from "./github-explore";
 import { GovernancePrEvidenceBanner } from "./governance-panels";
+import {
+  buildCiCheckFailureHandoff,
+  buildGithubIssueHandoff,
+  buildGithubPrHandoff,
+  buildPrReviewThreadHandoff,
+  type ProjectHandoffContext,
+} from "./agent-handoff";
+import { AgentHandoffButton } from "./agent-handoff-ui";
+import type { TimelineSheetTarget } from "./timeline-sheet";
 
 type GithubSubTab = "prs" | "issues" | "commits" | "repos" | "explore";
 
@@ -19,12 +52,24 @@ export function GithubTab({
   project,
   git,
   governance = null,
+  collaboration = null,
+  onOpenGovernance,
+  onOpenTimeline,
+  onFocusWorktree,
+  onCollaborationSync,
   onJumpCommit,
+  active = true,
 }: {
   project: ProjectEntry | null;
   git: GitState | null;
   governance?: ProjectGovernanceState | null;
+  collaboration?: ProjectCollaborationState | null;
+  onOpenGovernance?: () => void;
+  onOpenTimeline?: (target: TimelineSheetTarget) => void;
+  onFocusWorktree?: (worktreeId: string) => void;
+  onCollaborationSync?: () => void;
   onJumpCommit: (sha: string) => void;
+  active?: boolean;
 }) {
   const bridge = getProjectBridge();
   const { state: ghAccount } = useGithub();
@@ -45,6 +90,25 @@ export function GithubTab({
   const [selectedRepoName, setSelectedRepoName] = useState<string | null>(null);
   const [repoOverview, setRepoOverview] = useState<GithubRepoOverview | null>(null);
   const [repoOverviewLoading, setRepoOverviewLoading] = useState(false);
+  const [prDetailState, setPrDetailState] = useState<{ projectId: string; detail: ProjectPrDetail } | null>(null);
+  const [prDetailLoading, setPrDetailLoading] = useState(false);
+  const [showResolvedThreads, setShowResolvedThreads] = useState(false);
+  const ghSeqRef = useRef(0);
+  const prDetailSeqRef = useRef(0);
+  const ghCacheRef = useRef(new Map<string, GithubProjectState>());
+  const lastProjectIdRef = useRef<string | null>(project?.id ?? null);
+  const projectIdRef = useRef<string | null>(project?.id ?? null);
+  projectIdRef.current = project?.id ?? null;
+  const onCollaborationSyncRef = useRef(onCollaborationSync);
+  onCollaborationSyncRef.current = onCollaborationSync;
+  const gitBaseBranchRef = useRef(git?.baseBranch ?? null);
+  gitBaseBranchRef.current = git?.baseBranch ?? null;
+  const prDetail = prDetailState && prDetailState.projectId === (project?.id ?? null) ? prDetailState.detail : null;
+
+  const handoffCtx: ProjectHandoffContext | null = useMemo(
+    () => (project ? { project, git, governance } : null),
+    [project, git, governance],
+  );
 
   const [prOpen, setPrOpen] = useState(false);
   const [prTitle, setPrTitle] = useState("");
@@ -55,44 +119,71 @@ export function GithubTab({
   const [creatingPr, setCreatingPr] = useState(false);
 
   const projectId = project?.id ?? null;
+  const cacheKey = projectId ? `${projectId}|${prState}|${issueState}|${commitBranch}` : null;
 
-  const loadGithub = useCallback(async () => {
+  const loadGithub = useCallback(async (force = false) => {
+    const reqSeq = ++ghSeqRef.current;
     if (!bridge || !projectId) {
       setState(null);
+      setLoading(false);
       return;
     }
-    setLoading(true);
+    const cached = cacheKey ? ghCacheRef.current.get(cacheKey) ?? null : null;
+    if (!cached || force) setLoading(true);
     setError("");
-    const reply = await bridge.githubState(projectId, {
-      prState,
-      issueState,
-      branch: commitBranch === "default" ? null : commitBranch,
-    });
-    setLoading(false);
-    if (!reply.ok) {
-      setError(projectErrorMessage(reply.error));
-      return;
+    try {
+      const reply = await bridge.githubState(projectId, {
+        prState,
+        issueState,
+        branch: commitBranch === "default" ? null : commitBranch,
+        force,
+      });
+      if (ghSeqRef.current !== reqSeq || projectIdRef.current !== projectId) return;
+      setLoading(false);
+      if (!reply.ok) {
+        setError(projectErrorMessage(reply.error));
+        return;
+      }
+      if (cacheKey) ghCacheRef.current.set(cacheKey, reply.github);
+      setState(reply.github);
+      const defBase = reply.github.repoInfo?.defaultBranch ?? gitBaseBranchRef.current ?? "main";
+      setPrBase(defBase);
+      if (force) onCollaborationSyncRef.current?.();
+    } catch {
+      if (ghSeqRef.current === reqSeq && projectIdRef.current === projectId) {
+        setLoading(false);
+        setError(projectErrorMessage("PROJECT_GITHUB_UNAVAILABLE"));
+      }
     }
-    setState(reply.github);
-    const defBase = reply.github.repoInfo?.defaultBranch ?? git?.baseBranch ?? "main";
-    setPrBase(defBase);
-  }, [bridge, projectId, prState, issueState, commitBranch, git?.baseBranch]);
+  }, [bridge, projectId, cacheKey, prState, issueState, commitBranch]);
 
   useEffect(() => {
+    if (!active) return;
     if (ghConnected && ghAccount.repoCatalog === null && !ghAccount.repositoriesLoading) {
       void githubActions.repositories();
     }
-  }, [ghConnected, ghAccount.repoCatalog, ghAccount.repositoriesLoading]);
+  }, [active, ghConnected, ghAccount.repoCatalog, ghAccount.repositoriesLoading]);
 
   useEffect(() => {
-    setState(null);
+    const switchedProject = lastProjectIdRef.current !== projectId;
+    lastProjectIdRef.current = projectId;
+    if (switchedProject) {
+      setPrDetailState(null);
+      setQuery("");
+      setSelectedPrNum(null);
+      setSelectedIssueNum(null);
+      setSelectedCommitSha(null);
+    }
+    const cached = cacheKey ? ghCacheRef.current.get(cacheKey) ?? null : null;
+    if (cached) {
+      setState(cached);
+    } else if (switchedProject || !projectId) {
+      setState(null);
+    }
     setError("");
-    setQuery("");
-    setSelectedPrNum(null);
-    setSelectedIssueNum(null);
-    setSelectedCommitSha(null);
+    if (!active) return;
     void loadGithub();
-  }, [loadGithub]);
+  }, [active, projectId, cacheKey, loadGithub]);
 
   useEffect(() => {
     if (subTab === "explore") return;
@@ -147,7 +238,7 @@ export function GithubTab({
     setPrOpen(false);
     setPrTitle("");
     setPrBody("");
-    await loadGithub();
+    await loadGithub(true);
   };
 
   const qLower = query.trim().toLowerCase();
@@ -206,6 +297,40 @@ export function GithubTab({
     () => filteredRepos.find(r => r.fullName === selectedRepoName) ?? filteredRepos[0] ?? null,
     [filteredRepos, selectedRepoName],
   );
+
+  const loadPrDetail = useCallback(async (prNumber: number, force = false) => {
+    const reqSeq = ++prDetailSeqRef.current;
+    if (!bridge?.prDetail || !projectId) {
+      setPrDetailState(null);
+      setPrDetailLoading(false);
+      return;
+    }
+    setPrDetailLoading(true);
+    try {
+      const reply = await bridge.prDetail(projectId, prNumber, force);
+      if (prDetailSeqRef.current !== reqSeq || projectIdRef.current !== projectId) return;
+      setPrDetailLoading(false);
+      if (reply.ok) {
+        setPrDetailState({ projectId, detail: reply });
+        if (force) onCollaborationSyncRef.current?.();
+      }
+    } catch {
+      if (prDetailSeqRef.current === reqSeq && projectIdRef.current === projectId) {
+        setPrDetailLoading(false);
+      }
+    }
+  }, [bridge, projectId]);
+
+  useEffect(() => {
+    if (subTab !== "prs" || !activePr || !projectId) {
+      prDetailSeqRef.current += 1;
+      setPrDetailState(null);
+      setPrDetailLoading(false);
+      return;
+    }
+    setShowResolvedThreads(false);
+    void loadPrDetail(activePr.number, false);
+  }, [subTab, activePr?.number, projectId, loadPrDetail]);
 
   useEffect(() => {
     if (subTab !== "repos" || !ghConnected || !activeRepo) {
@@ -308,8 +433,8 @@ export function GithubTab({
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {!ghConnected ? (
-                <Button variant="primary" size="compact" leadingIcon={IconBrandGithub} onClick={openGithubConnect}>
+              {!ghConnected && !state?.available ? (
+                <Button variant="secondary" size="compact" leadingIcon={IconBrandGithub} onClick={openGithubConnect}>
                   {"前往连接 GitHub"}
                 </Button>
               ) : null}
@@ -322,7 +447,7 @@ export function GithubTab({
                   if (subTab === "repos") {
                     if (ghConnected) void githubActions.repositories();
                   } else {
-                    void loadGithub();
+                    void loadGithub(true);
                   }
                 }}
               >
@@ -334,7 +459,7 @@ export function GithubTab({
                 </Button>
               ) : null}
               {subTab !== "repos" && state?.available ? (
-                <Button variant="primary" size="compact" leadingIcon={IconGitPullRequest} onClick={openPrSheet}>
+                <Button variant="secondary" size="compact" leadingIcon={IconGitPullRequest} onClick={openPrSheet}>
                   {"发起 PR"}
                 </Button>
               ) : null}
@@ -403,6 +528,28 @@ export function GithubTab({
                 aria-label="搜索 GitHub 条目"
               />
             </div>
+            {subTab === "prs" && project && activePr && onOpenTimeline ? (
+              <button
+                type="button"
+                className="pj-inline-link pj-inline-link-muted"
+                data-github-open-timeline
+                onClick={() =>
+                  onOpenTimeline({
+                    projectId: project.id,
+                    projectName: project.name,
+                    title: `#${activePr.number} ${activePr.title}`,
+                    worktreeId: prDetail?.matchedWorktreeId ?? null,
+                    branch: activePr.headRef,
+                    prNumber: activePr.number,
+                    prUrl: activePr.url,
+                    primaryAgent: prDetail?.prCost?.primaryAgent ?? collaboration?.prCosts?.[String(activePr.number)]?.primaryAgent ?? null,
+                  })
+                }
+              >
+                <span>{"时间线与成本归因"}</span>
+                <IconArrowRight size={12} aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -508,6 +655,27 @@ export function GithubTab({
                         <div className="flex flex-col gap-1" role="listbox" aria-label="Pull Requests 列表">
                           {filteredPrs.map(pr => {
                             const selected = activePr?.number === pr.number;
+                            const prCost = collaboration?.prCosts?.[String(pr.number)] ?? null;
+                            const failedCi = pr.ciFailedCount ?? 0;
+                            const pendingCi = pr.ciPendingCount ?? 0;
+                            const unresolvedReviews = pr.unresolvedThreadCount ?? 0;
+                            const statusToneClass = failedCi > 0 || pr.mergeable === "CONFLICTING" || unresolvedReviews > 0
+                              ? "pj-st-err"
+                              : pendingCi > 0
+                                ? "pj-st-warn"
+                                : pr.reviewDecision === "APPROVED" || pr.state === "MERGED"
+                                  ? "pj-st-ok"
+                                  : "";
+                            const statusParts: string[] = [];
+                            if (failedCi > 0) statusParts.push(`CI ${failedCi} 失败`);
+                            else if (pendingCi > 0) statusParts.push(`CI ${pendingCi} 运行中`);
+                            if (unresolvedReviews > 0) statusParts.push(`${unresolvedReviews} 条待回复`);
+                            if (!statusParts.length) {
+                              if (pr.state === "MERGED") statusParts.push("已合并");
+                              else if (pr.reviewDecision === "APPROVED") statusParts.push("已批准 · 可合并");
+                              else if (pr.checksSummary) statusParts.push(pr.checksSummary);
+                            }
+
                             return (
                               <button
                                 key={pr.number}
@@ -519,21 +687,25 @@ export function GithubTab({
                                 onClick={() => setSelectedPrNum(pr.number)}
                               >
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className={
-                                    pr.state === "MERGED"
-                                      ? "pj-pill pj-pill-worktree shrink-0"
-                                      : pr.state === "OPEN"
-                                        ? "pj-pill pj-pill-ok shrink-0"
-                                        : "pj-pill pj-pill-neutral shrink-0"
-                                  }>
-                                    {pr.isDraft ? "Draft" : pr.state}
-                                  </span>
                                   <span className="shrink-0 font-mono text-micro text-muted-foreground">{"#" + pr.number}</span>
                                   <Marquee text={pr.title} className="min-w-0 flex-1 text-caption font-medium text-foreground" />
                                 </div>
                                 <div className="flex min-w-0 items-center justify-between gap-2 text-micro text-muted-foreground">
-                                  <Marquee text={pr.headRef + " → " + pr.baseRef} className="min-w-0 flex-1 font-mono" />
-                                  <span className="shrink-0 tabular-nums">{"+" + pr.additions + " −" + pr.deletions}</span>
+                                  <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                                    {statusParts.length ? (
+                                      <span className={"shrink-0 " + statusToneClass}>{statusParts.join(" · ")}</span>
+                                    ) : null}
+                                    {pr.headRef ? (
+                                      <span className="min-w-0 truncate font-mono text-muted-foreground" title={pr.headRef}>
+                                        {pr.headRef}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  <span className="shrink-0 tabular-nums">
+                                    {prCost && prCost.estimatedCostUsd > 0
+                                      ? `$${prCost.estimatedCostUsd.toFixed(2)}`
+                                      : `+${pr.additions} −${pr.deletions}`}
+                                  </span>
                                 </div>
                               </button>
                             );
@@ -622,45 +794,290 @@ export function GithubTab({
                 <div className="pj-pane">
                   <div className="pj-pane-scroll p-4">
                     {subTab === "prs" ? (
-                      activePr ? (
-                        <div className="flex flex-col gap-3">
-                          <div className="flex min-w-0 items-start justify-between gap-3 rounded-xl bg-surface-1 p-3">
-                            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                <span className={
-                                  activePr.state === "MERGED"
-                                    ? "pj-pill pj-pill-worktree"
-                                    : activePr.state === "OPEN"
-                                      ? "pj-pill pj-pill-ok"
-                                      : "pj-pill pj-pill-neutral"
-                                }>
-                                  {activePr.isDraft ? "Draft" : activePr.state}
-                                </span>
-                                <span className="font-mono text-caption text-muted-foreground">{"#" + activePr.number}</span>
-                                <code className="min-w-0 max-w-xs rounded-lg bg-card px-2 py-0.5 font-mono text-micro text-foreground">
-                                  <Marquee text={activePr.headRef + " → " + activePr.baseRef} />
-                                </code>
-                                <span className="text-micro text-muted-foreground tabular-nums">{"+" + activePr.additions + " −" + activePr.deletions}</span>
+                      activePr ? (() => {
+                        const detailMatches = prDetail?.pr.number === activePr.number ? prDetail : null;
+                        const checks: PrCheckItem[] = detailMatches?.checks ?? activePr.checks ?? [];
+                        const threads: PrReviewThread[] = detailMatches?.reviewThreads ?? activePr.reviewThreads ?? [];
+                        const failedChecks = checks.filter(c =>
+                          ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes((c.conclusion ?? "").toUpperCase()),
+                        );
+                        const pendingChecks = checks.filter(c =>
+                          ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING"].includes((c.status ?? "").toUpperCase()),
+                        );
+                        const unresolvedThreads = threads.filter(t => !t.isResolved && !t.isOutdated);
+                        const visibleThreads = showResolvedThreads ? threads : unresolvedThreads;
+                        const prCost = detailMatches?.prCost ?? collaboration?.prCosts?.[String(activePr.number)] ?? null;
+                        const matchedWtId = detailMatches?.matchedWorktreeId
+                          ?? git?.worktrees.find(w => w.branch === activePr.headRef)?.id
+                          ?? null;
+                        const localGov = detailMatches?.governanceLatest
+                          ?? (governance?.branch === activePr.headRef ? governance.latestRun ?? null : null);
+                        const hasPrBlockers = failedChecks.length > 0 || unresolvedThreads.length > 0;
+
+                        return (
+                          <div className="flex flex-col gap-3.5" data-pr-detail={activePr.number}>
+                            <div className="flex min-w-0 flex-col gap-2.5 rounded-2xl bg-surface-1 p-4">
+                              <div className="flex min-w-0 flex-col gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className={
+                                    activePr.state === "MERGED"
+                                      ? "pj-pill pj-pill-worktree shrink-0"
+                                      : activePr.state === "OPEN"
+                                        ? "pj-pill pj-pill-ok shrink-0"
+                                        : "pj-pill pj-pill-neutral shrink-0"
+                                  }>
+                                    {activePr.isDraft ? "Draft" : activePr.state}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-caption text-muted-foreground">{"#" + activePr.number}</span>
+                                  <h3 className="min-w-0 flex-1 truncate text-subtitle font-semibold text-foreground" title={activePr.title}>
+                                    {activePr.title}
+                                  </h3>
+                                </div>
+
+                                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-micro text-muted-foreground">
+                                  <code
+                                    className="inline-flex min-w-0 max-w-full items-center rounded-lg bg-card px-2 py-0.5 font-mono text-micro text-foreground"
+                                    title={activePr.headRef + " → " + activePr.baseRef}
+                                  >
+                                    <span className="truncate">{activePr.headRef + " → " + activePr.baseRef}</span>
+                                  </code>
+                                  <span className="shrink-0 tabular-nums">{"+" + activePr.additions + " −" + activePr.deletions}</span>
+                                  <span className="shrink-0">{"@" + (activePr.author || "unknown")}</span>
+                                  <span className="shrink-0 tabular-nums">{"更新于 " + activePr.updatedAt.slice(0, 16).replace("T", " ")}</span>
+                                  {matchedWtId && onFocusWorktree ? (
+                                    <button
+                                      type="button"
+                                      className="pj-inline-link"
+                                      onClick={() => onFocusWorktree(matchedWtId)}
+                                    >
+                                      <IconGitFork size={12} aria-hidden="true" />
+                                      <span>{"定位本地工作树"}</span>
+                                    </button>
+                                  ) : null}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  {handoffCtx ? (
+                                    <AgentHandoffButton
+                                      variant="secondary"
+                                      label={hasPrBlockers ? "复制 PR 问题单" : "交接 PR 核查"}
+                                      copiedLabel="已复制"
+                                      withPreview
+                                      previewIconOnly
+                                      handoffTag={`gh-pr-${activePr.number}`}
+                                      getPack={() =>
+                                        failedChecks.length > 0
+                                          ? buildCiCheckFailureHandoff(handoffCtx, activePr, failedChecks, state?.remoteRepo)
+                                          : unresolvedThreads.length > 0
+                                            ? buildPrReviewThreadHandoff(handoffCtx, activePr, unresolvedThreads, state?.remoteRepo)
+                                            : buildGithubPrHandoff(handoffCtx, activePr, state?.remoteRepo)
+                                      }
+                                    />
+                                  ) : null}
+                                  <Button
+                                    variant="secondary"
+                                    size="compact"
+                                    leadingIcon={IconRefresh}
+                                    loading={prDetailLoading}
+                                    onClick={() => void loadPrDetail(activePr.number, true)}
+                                  >
+                                    {"刷新检查"}
+                                  </Button>
+                                  <Button variant="ghost" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(activePr.url)}>
+                                    {"GitHub"}
+                                  </Button>
+                                </div>
                               </div>
-                              <h3 className="text-subtitle font-semibold text-foreground">{activePr.title}</h3>
-                              <div className="flex flex-wrap items-center gap-2 text-micro text-muted-foreground">
-                                <span>{"发起人 @" + (activePr.author || "unknown")}</span>
-                                {activePr.reviewDecision ? <span className="pj-pill pj-pill-neutral">{activePr.reviewDecision}</span> : null}
-                                {activePr.checksSummary ? <span className="pj-pill pj-pill-neutral">{activePr.checksSummary}</span> : null}
-                                <span>{"更新于 " + activePr.updatedAt.slice(0, 16).replace("T", " ")}</span>
+
+                              {/* 4-metric Merge Readiness Strip */}
+                              <div className="pj-pr-readiness" data-pr-readiness>
+                                <div>
+                                  <div className="pj-pr-rd-k">{"本地质量门禁"}</div>
+                                  <div className={"pj-pr-rd-v " + (localGov?.overallStatus === "pass" ? "pj-st-ok" : localGov?.overallStatus === "fail" || localGov?.overallStatus === "blocked" ? "pj-st-err" : "")}>
+                                    {localGov
+                                      ? `${localGov.verdictLabel} (${localGov.coverage.passed}/${localGov.coverage.applicable})`
+                                      : "未记录"}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="pj-pr-rd-k">{"远端 CI 检查"}</div>
+                                  <div className={"pj-pr-rd-v " + (failedChecks.length > 0 ? "pj-st-err" : pendingChecks.length > 0 ? "pj-st-warn" : checks.length > 0 ? "pj-st-ok" : "")}>
+                                    {checks.length === 0
+                                      ? (activePr.checksSummary || "暂无检查")
+                                      : failedChecks.length > 0
+                                        ? `${failedChecks.length} 失败 / ${checks.length}`
+                                        : pendingChecks.length > 0
+                                          ? `${pendingChecks.length} 运行中`
+                                          : `${checks.length} 项全通过`}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="pj-pr-rd-k">{"待解决审查"}</div>
+                                  <div className={"pj-pr-rd-v " + (unresolvedThreads.length > 0 ? "pj-st-err" : threads.length > 0 ? "pj-st-ok" : "")}>
+                                    {unresolvedThreads.length > 0
+                                      ? `${unresolvedThreads.length} 条待回复`
+                                      : threads.length > 0
+                                        ? "全部已解决"
+                                        : activePr.reviewDecision === "APPROVED"
+                                          ? "已批准"
+                                          : "暂无意见"}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="pj-pr-rd-k">{"归因估算费用"}</div>
+                                  <div className="pj-pr-rd-v">
+                                    {prCost && prCost.estimatedCostUsd > 0
+                                      ? `$${prCost.estimatedCostUsd.toFixed(2)}`
+                                      : "未归因"}
+                                  </div>
+                                </div>
                               </div>
                             </div>
-                            <Button variant="secondary" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(activePr.url)}>
-                              {"在 GitHub 打开"}
-                            </Button>
+
+                            {/* Individual CI Checks */}
+                            {checks.length > 0 ? (
+                              <section className="flex flex-col gap-2" data-pr-ci-checks>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-caption font-semibold text-foreground">
+                                    {`CI 检查明细 (${checks.length})`}
+                                  </span>
+                                  {handoffCtx && failedChecks.length > 0 ? (
+                                    <AgentHandoffButton
+                                      variant="ghost"
+                                      label={`复制失败检查 (${failedChecks.length})`}
+                                      copiedLabel="已复制"
+                                      handoffTag={`pr-ci-all-${activePr.number}`}
+                                      getPack={() => buildCiCheckFailureHandoff(handoffCtx, activePr, failedChecks, state?.remoteRepo)}
+                                    />
+                                  ) : null}
+                                </div>
+                                <div className="pj-pr-check-list">
+                                  {checks.map(ck => {
+                                    const isFail = ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes((ck.conclusion ?? "").toUpperCase());
+                                    const isPending = ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING"].includes((ck.status ?? "").toUpperCase());
+                                    return (
+                                      <div key={`${ck.name}:${ck.headSha ?? ""}`} className="pj-pr-check-row" data-pr-check-item={ck.name}>
+                                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                          {isFail ? (
+                                            <IconAlertCircle size={15} className="shrink-0 pj-st-err" aria-hidden="true" />
+                                          ) : isPending ? (
+                                            <IconClock size={15} className="shrink-0 pj-st-warn" aria-hidden="true" />
+                                          ) : (
+                                            <IconCircleCheck size={15} className="shrink-0 pj-st-ok" aria-hidden="true" />
+                                          )}
+                                          <div className="min-w-0 flex-1">
+                                            <div className="truncate font-medium text-foreground">{ck.name}</div>
+                                            {ck.summary ? (
+                                              <div className="truncate font-mono text-micro text-muted-foreground" title={ck.summary}>
+                                                {ck.summary}
+                                              </div>
+                                            ) : null}
+                                          </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                          {isFail && handoffCtx ? (
+                                            <AgentHandoffButton
+                                              variant="secondary"
+                                              label="交给 Agent"
+                                              copiedLabel="已复制"
+                                              handoffTag={`pr-ci-${activePr.number}-${ck.name}`}
+                                              getPack={() => buildCiCheckFailureHandoff(handoffCtx, activePr, [ck], state?.remoteRepo)}
+                                            />
+                                          ) : (
+                                            <span className="text-micro text-muted-foreground">
+                                              {isPending ? "运行中" : ck.conclusion === "SKIPPED" ? "已跳过" : "通过"}
+                                            </span>
+                                          )}
+                                          {ck.detailsUrl ? (
+                                            <button
+                                              type="button"
+                                              className="pj-inline-link pj-inline-link-muted"
+                                              aria-label={`打开 ${ck.name} 日志`}
+                                              onClick={() => void bridge?.openUrl(ck.detailsUrl)}
+                                            >
+                                              <IconExternalLink size={13} aria-hidden="true" />
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </section>
+                            ) : null}
+
+                            {/* Unresolved PR Review Threads */}
+                            {threads.length > 0 ? (
+                              <section className="flex flex-col gap-2" data-pr-review-threads>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-caption font-semibold text-foreground">
+                                    {`审查意见 (${unresolvedThreads.length} 待处理 / 共 ${threads.length})`}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    {threads.length > unresolvedThreads.length ? (
+                                      <button
+                                        type="button"
+                                        className="pj-inline-link pj-inline-link-muted"
+                                        onClick={() => setShowResolvedThreads(v => !v)}
+                                      >
+                                        {showResolvedThreads ? "仅看待处理" : "显示已解决"}
+                                      </button>
+                                    ) : null}
+                                    {handoffCtx && unresolvedThreads.length > 0 ? (
+                                      <AgentHandoffButton
+                                        variant="secondary"
+                                        label={`批量交接 (${unresolvedThreads.length})`}
+                                        copiedLabel="已复制"
+                                        withPreview
+                                        previewIconOnly
+                                        handoffTag={`pr-threads-all-${activePr.number}`}
+                                        getPack={() => buildPrReviewThreadHandoff(handoffCtx, activePr, unresolvedThreads, state?.remoteRepo)}
+                                      />
+                                    ) : null}
+                                  </div>
+                                </div>
+                                {visibleThreads.length ? (
+                                  <div className="pj-pr-review-list">
+                                    {visibleThreads.map(th => (
+                                      <div key={th.threadId} className="pj-pr-review-card" data-pr-review-thread={th.threadId}>
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-muted-foreground">
+                                          <span className="flex min-w-0 items-center gap-2">
+                                            <code className="truncate font-mono font-medium text-foreground">
+                                              {th.path ? `${th.path}${th.line ? `:${th.line}` : ""}` : "PR 整体评论"}
+                                            </code>
+                                            <span>{"@" + (th.author || "reviewer")}</span>
+                                            {th.isResolved ? <span className="pj-pill pj-pill-ok">{"已解决"}</span> : null}
+                                          </span>
+                                          {handoffCtx && !th.isResolved ? (
+                                            <AgentHandoffButton
+                                              variant="ghost"
+                                              label="交给 Agent 处理此意见"
+                                              copiedLabel="已复制"
+                                              handoffTag={`pr-thread-${th.threadId}`}
+                                              getPack={() => buildPrReviewThreadHandoff(handoffCtx, activePr, [th], state?.remoteRepo)}
+                                            />
+                                          ) : null}
+                                        </div>
+                                        <p className="text-caption text-foreground leading-relaxed whitespace-pre-wrap">
+                                          {th.body || "(无正文)"}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <EmptyState message="所有审查意见均已解决。" />
+                                )}
+                              </section>
+                            ) : null}
+
+                            {activePr.body ? (
+                              <Markdown text={activePr.body} onLink={url => void bridge?.openUrl(url)} />
+                            ) : checks.length === 0 && threads.length === 0 ? (
+                              <EmptyState message="此 Pull Request 没有附加描述。" />
+                            ) : null}
                           </div>
-                          {activePr.body ? (
-                            <Markdown text={activePr.body} onLink={url => void bridge?.openUrl(url)} />
-                          ) : (
-                            <EmptyState message="此 Pull Request 没有附加描述。" />
-                          )}
-                        </div>
-                      ) : (
+                        );
+                      })() : (
                         <EmptyState message="从左侧选择一个 Pull Request 查看详情。" />
                       )
                     ) : null}
@@ -668,8 +1085,8 @@ export function GithubTab({
                     {subTab === "issues" ? (
                       activeIssue ? (
                         <div className="flex flex-col gap-3">
-                          <div className="flex min-w-0 items-start justify-between gap-3 rounded-xl bg-surface-1 p-3">
-                            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          <div className="flex min-w-0 flex-col gap-2.5 rounded-xl bg-surface-1 p-3.5">
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={"pj-pill " + (activeIssue.state === "OPEN" ? "pj-pill-ok" : "pj-pill-neutral")}>
                                   {activeIssue.state}
@@ -679,14 +1096,27 @@ export function GithubTab({
                                   <span key={lbl} className="pj-pill pj-pill-tag">{lbl}</span>
                                 ))}
                               </div>
-                              <h3 className="text-subtitle font-semibold text-foreground">{activeIssue.title}</h3>
-                              <span className="text-micro text-muted-foreground">
-                                {"创建者 @" + (activeIssue.author || "unknown") + " · " + activeIssue.commentsCount + " 评论 · 更新于 " + activeIssue.updatedAt.slice(0, 16).replace("T", " ")}
-                              </span>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                {handoffCtx ? (
+                                  <AgentHandoffButton
+                                    variant="secondary"
+                                    label="交接 Issue"
+                                    copiedLabel="已复制"
+                                    withPreview
+                                    previewIconOnly
+                                    handoffTag={`gh-issue-${activeIssue.number}`}
+                                    getPack={() => buildGithubIssueHandoff(handoffCtx, activeIssue, state?.remoteRepo)}
+                                  />
+                                ) : null}
+                                <Button variant="secondary" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(activeIssue.url)}>
+                                  {"在 GitHub 打开"}
+                                </Button>
+                              </div>
                             </div>
-                            <Button variant="secondary" size="compact" leadingIcon={IconExternalLink} onClick={() => void bridge?.openUrl(activeIssue.url)}>
-                              {"在 GitHub 打开"}
-                            </Button>
+                            <h3 className="text-subtitle font-semibold text-foreground">{activeIssue.title}</h3>
+                            <span className="text-micro text-muted-foreground">
+                              {"创建者 @" + (activeIssue.author || "unknown") + " · " + activeIssue.commentsCount + " 评论 · 更新于 " + activeIssue.updatedAt.slice(0, 16).replace("T", " ")}
+                            </span>
                           </div>
                           {activeIssue.body ? (
                             <Markdown text={activeIssue.body} onLink={url => void bridge?.openUrl(url)} />
@@ -857,9 +1287,17 @@ export function GithubTab({
           <GovernancePrEvidenceBanner
             state={governance}
             headBranch={prHead || localBranches[0] || null}
+            onOpenGovernance={
+              onOpenGovernance
+                ? () => {
+                    setPrOpen(false);
+                    onOpenGovernance();
+                  }
+                : undefined
+            }
             onInsertSummary={md => {
               setPrBody(prev => (prev.trim() ? `${prev.trim()}\n\n${md}` : md));
-              toast.show("已将本地治理证据摘要写入 PR 说明");
+              toast.show("已将本地质量门禁摘要附入 PR 说明");
             }}
           />
           <div className="grid gap-3 sm:grid-cols-2">

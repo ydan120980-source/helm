@@ -5115,9 +5115,10 @@ where
 }
 
 async fn load_pricing_for_local_parse() -> Option<Arc<pricing::PricingService>> {
-    if std::env::var("TOKSCALE_PRICING_CACHE_ONLY")
-        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
-        .unwrap_or(false)
+    if paths::scoped_pricing_cache_only() == Some(true)
+        || std::env::var("TOKSCALE_PRICING_CACHE_ONLY")
+            .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+            .unwrap_or(false)
     {
         return pricing::PricingService::load_cached_any_age().map(Arc::new);
     }

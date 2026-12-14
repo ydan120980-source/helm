@@ -11,7 +11,7 @@ import {
   type HTMLAttributes,
   type InputHTMLAttributes,
 } from "react";
-import { Field } from "@base-ui/react/field";
+import { Field } from "@ui/kit/field";
 import type { IconComponent } from "@/lib/icon-context";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
@@ -182,6 +182,7 @@ const InputField = forwardRef<HTMLDivElement, InputFieldProps>(
         }}
         invalid={!!error}
         disabled={disabled}
+        controlId={props.id}
         className={cn(
           "flex flex-col gap-1 cursor-text",
           disabled && "opacity-50 pointer-events-none",
@@ -236,7 +237,7 @@ const InputField = forwardRef<HTMLDivElement, InputFieldProps>(
             // exactly on the ladder's control height.
             `flex items-center ${sizeClasses.gap} ${shape.input} ${
               compact ? "px-2" : "px-2.5"
-            } ${sizeClasses.control} ring-1 transition-all duration-80`,
+            } ${sizeClasses.control} ring-1 transition-[background-color,border-color,color,box-shadow,opacity] duration-80`,
             bgClass,
             ringClass
           )}

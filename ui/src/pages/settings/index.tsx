@@ -21,20 +21,48 @@ const sections: { value: SettingsSection; label: string }[] = [
 // categories across the top as on Agent 管理, one shown at a time, pricing first because that is what it is mostly for; a
 // search looks through all of them. The shell owns theme, collection, profile, demo state and export (window.settingsHost);
 // this page offers window.settingsUi for the sidebar, the usage page and the native menu.
+let savedSettingsUi: { current: SettingsSection; query: string } = { current: "pricing", query: "" };
+
 export function SettingsPage() {
   const root = useRef<HTMLDivElement>(null);
   useViewActive("settings");
-  const [current, setCurrent] = useState<SettingsSection>("pricing"), [query, setQuery] = useState("");
+  const [current, setCurrent] = useState<SettingsSection>(() => savedSettingsUi.current);
+  const [query, setQuery] = useState(() => savedSettingsUi.query);
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [profileOpen, setProfileOpen] = useState(false), [exportOpen, setExportOpen] = useState(false);
+  const profileReturnFocusRef = useRef<HTMLElement | null>(null);
+  const exportReturnFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    savedSettingsUi = { current, query };
+  }, [current, query]);
+  const resolveProfileReturnFocus = useCallback(() => {
+    const saved = profileReturnFocusRef.current;
+    return saved?.isConnected ? saved : document.getElementById("profileAvatar");
+  }, []);
+  const resolveExportReturnFocus = useCallback(() => {
+    const saved = exportReturnFocusRef.current;
+    return saved?.isConnected ? saved : document.getElementById("profileAvatar");
+  }, []);
   const onVisibility = useCallback((section: SettingsSection, shown: boolean) => setVisible(state => state[section] === shown ? state : { ...state, [section]: shown }), []);
 
   const scrollTo = useCallback((section: SettingsSection) => { setCurrent(section); window.scrollTo({ top: 0 }); }, []);
   useEffect(() => { startPricing(); }, []);
   useEffect(() => {
     window.settingsUi = Object.freeze({
-      openProfile: () => setProfileOpen(true),
-      openExport: () => setExportOpen(true),
+      openProfile: () => {
+        const activeEl = document.activeElement;
+        profileReturnFocusRef.current = activeEl instanceof HTMLElement && !activeEl.closest('[role="menu"]')
+          ? activeEl
+          : document.getElementById("profileAvatar");
+        setProfileOpen(true);
+      },
+      openExport: () => {
+        const activeEl = document.activeElement;
+        exportReturnFocusRef.current = activeEl instanceof HTMLElement && !activeEl.closest('[role="menu"]')
+          ? activeEl
+          : document.getElementById("profileAvatar");
+        setExportOpen(true);
+      },
       // The shell resets the scroll position after switching views, so scroll on the next frame.
       openSection: (section: SettingsSection) => { showView("settings"); requestAnimationFrame(() => scrollTo(section)); },
     });
@@ -57,7 +85,7 @@ export function SettingsPage() {
         {nothing ? <EmptyState message="未找到匹配的设置项。按 ESC 清空搜索。" /> : null}
       </div>
     </SearchProvider>
-    <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
-    <ExportSheet open={exportOpen} onOpenChange={setExportOpen} />
+    <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} returnFocusTo={resolveProfileReturnFocus} />
+    <ExportSheet open={exportOpen} onOpenChange={setExportOpen} returnFocusTo={resolveExportReturnFocus} />
   </div>;
 }

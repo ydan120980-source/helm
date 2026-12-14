@@ -24,11 +24,7 @@ fn raw_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
-pub fn directory(value: Option<&Value>) -> Option<String> {
-    let text = match value {
-        Some(Value::String(text)) => text,
-        _ => return None,
-    };
+pub fn directory_str(text: &str) -> Option<String> {
     if utf16_len(text) > 1024 || has_control(text) {
         return None;
     }
@@ -40,6 +36,14 @@ pub fn directory(value: Option<&Value>) -> Option<String> {
     } else {
         None
     }
+}
+
+pub fn directory(value: Option<&Value>) -> Option<String> {
+    let text = match value {
+        Some(Value::String(text)) => text,
+        _ => return None,
+    };
+    directory_str(text)
 }
 
 pub fn title(value: Option<&Value>) -> Option<String> {

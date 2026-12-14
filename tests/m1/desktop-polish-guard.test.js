@@ -204,11 +204,37 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   const summaryTsx = read('ui/src/pages/summary/index.tsx');
   assert.ok(summaryTsx.includes('data-summary-days-readout') && !summaryTsx.includes('tooltip={key => bars.find'), 'Summary 7-day bar chart must update header title inline on hover without covering the header or metric segmented control');
   const appShellTs = read('ui/src/app-shell.ts');
-  assert.ok(!appShellTs.includes('!viewChanged && (') && appShellTs.includes('const geometryChanged = prev !== null && (sidebarChanged || dockChanged);'), 'Switching to/from Projects or Settings must trigger GPU shell glide whenever sidebar or docked summary geometry changes');
+  assert.ok(
+    !appShellTs.includes('!viewChanged && geometryChanged') &&
+      appShellTs.includes('const geometryChanged = prev !== null && (sidebarChanged || dockChanged);') &&
+      appShellTs.includes('glideShellTransition(beforeRect, sidebarChanged, { viewChanged, afterGeom: nextGeom })') &&
+      !appShellTs.includes('uiMotion?.indicators()'),
+    'Switching to/from Projects or Settings must trigger GPU shell glide with { viewChanged, afterGeom } and zero synchronous uiMotion.indicators() forced reflow'
+  );
   const shellTransitionTs = read('ui/src/kit/shell-transition.ts');
-  assert.ok(shellTransitionTs.includes('sidebar-collapsing') && shellTransitionTs.includes('sidebar-expanding') && shellTransitionTs.includes('width: `${startW}px`'), 'shell-transition.ts must animate .topbar width in 1:1 lockstep with #panelFrame on collapse, expand, and mid-flight interrupts');
+  assert.ok(
+    shellTransitionTs.includes('computeShellRect') &&
+      shellTransitionTs.includes('frameStyle.setProperty("--glide-top"') &&
+      !shellTransitionTs.includes('root.setProperty("--glide-top"') &&
+      shellTransitionTs.includes('sidebar-collapsing') &&
+      shellTransitionTs.includes('sidebar-expanding') &&
+      shellTransitionTs.includes('clipPath: `inset(0px ${clipStart}px 0px 0px)`') &&
+      !shellTransitionTs.includes('width: `${startW}px`') &&
+      shellTransitionTs.includes('fill: "forwards"') &&
+      shellTransitionTs.includes('transitioning = !viewChanged;') &&
+      shellTransitionTs.includes('const shiftX = viewChanged ? 0 : dxLeft;'),
+    'shell-transition.ts must scope --glide-* to #panelFrame (never documentElement), compute rects via O(1) computeShellRect, animate .topbar via pure GPU clipPath, keep incoming view-switched pages anchored (shiftX=0), and never defer chart ResizeObservers across view switches'
+  );
   const shellCssCheck = read('ui/src/theme/shell.css');
   assert.ok(shellCssCheck.includes('.ff-plain-divider-bottom::after') && shellCssCheck.includes('linear-gradient(90deg, transparent'), 'Usage Hero bottom divider must use feathered gradient, never crude solid lines');
+  assert.ok(
+    shellCssCheck.includes('.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-workspace { display: none; }') &&
+      shellCssCheck.includes("body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button .nav-label") &&
+      !shellCssCheck.includes("body[data-motion='full']:not(.sidebar-collapsed):not(.sidebar-resizing) .topbar nav button .nav-label"),
+    'shell.css must hide collapsed .sidebar-workspace immediately when glide ends and scope sidebar-label-in strictly to .sidebar-expanding to prevent double-replay flash'
+  );
+  const appNavTsx = read('ui/src/app-navigation.tsx');
+  assert.ok(appNavTsx.includes('window.addEventListener("ui-shell-layout", schedule)'), 'SelectionIndicator must re-measure via ResizeObserver and scheduled ui-shell-layout without forcing synchronous layout');
   const controls = read('ui/src/kit/controls.tsx');
   assert.ok(controls.includes('error?: string') && controls.includes('error={error}'), 'Kit Select must forward error state to SelectTrigger');
 
@@ -251,6 +277,67 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   assert.ok(!shellCss.includes('transition: right var(--shell-glide)'), 'docked summary-panel must transition transform, not layout right');
   assert.ok(shellCss.includes('.integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench):not(.shell-gliding) .panel-frame'), 'docked .panel-frame rules must yield to .shell-gliding union box');
   const appTsx = read('ui/src/app.tsx');
-  assert.ok(appTsx.includes('useState<Partial<Record<ViewName, boolean>>>({})') && appTsx.includes('if (state.ready && !mountedViews[state.view])'), 'lazy mountedViews must wait for state.ready so StatsPage is never eagerly mounted at startup');
+  assert.ok(appTsx.includes('state.ready ? { [state.view]: true } : {}') && appTsx.includes('state.ready && mountedStats') && appTsx.includes('if (scrolledRef.current && scrollRef.current)'), 'App must gate visitedViews and StatsPage behind state.ready so cold quota boot never eagerly mounts StatsPage, keep visited views warm, and guard SummaryAside scrollTop reset with scrolledRef');
   assert.ok(appTsx.includes('if (state.ready) startPricing();') && appTsx.includes('<PricingOverlay />'), 'App must initialize startPricing and mount lazy PricingOverlay on state.ready so uiPricingEditor works before visiting Settings');
+
+  // High-FPS motion guards: forbid layout-thrashing width animations, 365-cell CPU SVG sweeps, and sidebar localeCompare sorts
+  const widgetsTsx = read('ui/src/kit/widgets.tsx');
+  assert.ok(!widgetsTsx.includes('animate={{ width:') && widgetsTsx.includes('animate={{ x: shiftPct }}'), 'WidgetCells must animate GPU translate3d x instead of layout-thrashing CSS width');
+  const dataDisplayTsx = read('ui/src/kit/data-display.tsx');
+  assert.ok(!dataDisplayTsx.includes('initial={{ width: 0 }}') && dataDisplayTsx.includes('animate={{ scaleX: 1 }}'), 'Meter must animate GPU scaleX instead of layout-thrashing CSS width');
+  const fluidHelpersCss = read('ui/src/theme/fluid-helpers.css');
+  assert.ok(!fluidHelpersCss.includes('[data-heat-sweep] .kit-heat-cell'), 'Heatmap entry must animate a single GPU [data-heat-sweep] layer instead of 365 individual SVG rect keyframes');
+  assert.ok(!shellExtras.includes('.localeCompare(a.end)'), 'SidebarWorkspace must use O(N) plain string comparison instead of O(N log N) localeCompare sorting');
+  const appNavTsx = read('ui/src/app-navigation.tsx');
+  assert.ok(!appNavTsx.includes('<motion.span') && appNavTsx.includes('translate3d('), 'SelectionIndicator must run on GPU CSS transform instead of per-frame JS style mutations');
+  assert.ok(shellCss.includes('main > section[hidden]') && shellCss.includes('contain: strict'), 'Hidden top-level sections must enforce strict containment to skip style invalidation across inactive pages');
+  const chartsCommonTsx = read('ui/src/kit/charts/common.tsx');
+  assert.ok(!chartsCommonTsx.includes('root.getBoundingClientRect()'), 'usePlot must rely on IntersectionObserver instead of synchronous root.getBoundingClientRect() forced reflow');
+  const stackBarTsx = read('ui/src/kit/charts/stack-bar.tsx');
+  assert.ok(!stackBarTsx.includes('root.current.getBoundingClientRect()'), 'StackBar must rely on ResizeObserver instead of synchronous getBoundingClientRect() forced reflow');
+  const usageIndexTsx = read('ui/src/pages/usage/index.tsx');
+  const costIndexTsx = read('ui/src/pages/cost/index.tsx');
+  assert.ok(!usageIndexTsx.includes('ReactActivity') && !costIndexTsx.includes('ReactActivity'), 'UsagePage and CostPage must stay warm inside CSS-contained hidden panes without ReactActivity effect teardown/remount flashes');
+  const heatmapCheck = read('ui/src/kit/charts/heatmap.tsx');
+  assert.ok(!heatmapCheck.includes('["--c" as string]'), 'Heatmap cells must not attach dead per-cell --c inline CSS custom properties across 365 SVG rects');
+  const extControlsTsx = read('ui/src/kit/extended-controls.tsx');
+  assert.ok(extControlsTsx.includes('chosen.offsetWidth === 0 && chosen.offsetHeight === 0'), 'AgentFilter must ignore 0x0 hidden ResizeObserver boxes so revisiting a page never collapses or re-springs the active pill');
+  // Round-1 review-loop-frontend guards (R1-01..R1-10)
+  assert.ok(shellCss.includes('@media (max-width: 800px)') && shellCss.includes('box-shadow: inset 0 -1px 0 var(--hairline)'), 'Narrow <=800px .topbar must keep opaque var(--bg) surface and hairline edge');
+  assert.ok(shellCss.includes('.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption { height: 18px;') && shellCss.includes('.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav button { justify-content: flex-start; padding: 6px 14px; }'), 'Collapsed 60px rail must preserve 18px nav-caption slot (0px vertical jump) and 14px optical icon centering');
+  const shellTransCheck = read('ui/src/kit/shell-transition.ts');
+  assert.ok(shellTransCheck.includes('cachedSidebarDefault') && shellTransCheck.includes('function readSidebarWidth()'), 'shell-transition.ts must resolve default --sidebar-width lazily only when no inline custom drag width is active');
+  const gitTabCheck = read('ui/src/pages/projects/git-tab.tsx');
+  assert.ok(gitTabCheck.includes('loadedDiffRef.current?.git === git') && gitTabCheck.includes('setFileDiffLoading(false)'), 'GitTab diff cache must key on git snapshot identity so Refresh updates diffs even with unchanged changes.length');
+  const sourcesPageCheck = read('ui/src/pages/sources/index.tsx');
+  assert.ok(sourcesPageCheck.includes('dirtyRef.current.connections = true'), 'SourcesPage must retain background connection/catalog invalidations while hidden and reload dirty slices on return');
+  const insightsUiJs = read('design/desktop-reference/insights-ui.js');
+  assert.ok(insightsUiJs.includes('markBackgroundStale') && insightsUiJs.includes('projectsDirty'), 'insights-ui.js must mark projects/sources dirty on background updates and reload fresh slices on revisit');
+  const sessionsPageCheck = read('ui/src/pages/sessions/index.tsx');
+  assert.ok(!sessionsPageCheck.includes('<ViewContent active>') && sessionsPageCheck.includes('<ViewContent active={active}>'), 'SessionsPage must pass active={active} to ViewContent so SettledContext settles on leave');
+  const agentMarkCheck = read('ui/src/kit/agent-mark.tsx');
+  assert.ok(agentMarkCheck.includes('object-contain'), 'AgentMark must apply object-contain so non-square vendor SVGs never stretch');
+  const pkgPs1 = read('scripts/m1/package-tauri-release-windows.ps1');
+  assert.ok(pkgPs1.includes('Low Mandatory Level') && pkgPs1.includes('RELEASE_DELIVERY_LOW_INTEGRITY'), 'package-tauri-release-windows.ps1 must fail fast if delivered NSIS installer inherits Low Mandatory Level');
+
+  // Release-gate guards: prevent regressions caught in review-loop-release Round 1
+  const markdownTsx = read('ui/src/kit/markdown.tsx');
+  assert.ok(markdownTsx.includes('portalRoot()') && !markdownTsx.includes('document.body'), 'Markdown lightbox MUST mount into portalRoot() so native @scope utilities apply');
+  const tokensCss = read('design/desktop-reference/tokens.css');
+  assert.ok(tokensCss.includes('body[data-scroll-locked]') && tokensCss.includes('margin-right: 0 !important'), 'tokens.css must neutralize react-remove-scroll margin-right when scrollbar-gutter: stable is active');
+  const fieldTsx = read('ui/src/kit/field.tsx');
+  assert.ok(fieldTsx.includes('"aria-describedby": ariaDescribedBy') && fieldTsx.includes('mergedDescribedBy'), 'Field.Control must merge custom aria-describedby with ctx.errorId instead of overwriting');
+  const projectWsJs = read('src/m1/project-workspace.js');
+  assert.ok(!projectWsJs.includes('for-each-ref\', \'--sort=-committerdate\', \'--format=%(refname)%x1f') && projectWsJs.includes('SAFE_GIT_PREFIX'), 'Electron project-workspace.js must use literal \\x1f for for-each-ref and enforce SAFE_GIT_PREFIX on git calls');
+  const govTabTsx = read('ui/src/pages/projects/governance-tab.tsx');
+  assert.equal((govTabTsx.match(/data-gov-trusted/g) || []).length, 1, 'governance-tab.tsx must render Workspace Trust badge in header only (never duplicated in history toolbar)');
+  assert.ok(
+    tokensCss.includes('.quota-segments .quota-fill i')
+    && tokensCss.includes('[data-widget-cells]')
+    && tokensCss.includes('[data-widget-shares]')
+    && tokensCss.includes('[data-meter-segment]')
+    && tokensCss.includes('.pj-lang-seg')
+    && tokensCss.includes('.mini-qbar-fill'),
+    'tokens.css forced-colors must keep Quota card segments, WidgetCells, WidgetShares, Meter, lang & mini-window bars visible'
+  );
 });

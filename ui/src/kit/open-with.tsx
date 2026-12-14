@@ -170,9 +170,10 @@ export function OpenWithMenu({
         size="compact"
         leadingIcon={IconExternalLink}
         disabled={disabled}
+        aria-label={title ?? `在 ${label ?? primary.label} 中打开`}
         onClick={() => triggerOpen(primary.id)}
       >
-        {label ?? primary.label}
+        <span className="ff-open-with-label">{label ?? primary.label}</span>
       </Button>
       <Menu
         trigger={

@@ -72,7 +72,9 @@ pub fn is_sensitive_path(rel_path: &str) -> bool {
 pub fn normalize_path(target: &Path) -> String {
     let resolved = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let mut s = resolved.to_string_lossy().to_string();
-    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{unc}");
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
         s = stripped.to_string();
     }
     s = s.replace('\\', "/");
@@ -127,16 +129,227 @@ pub fn safe_resolve_inside(root: &Path, rel_path: &str, allow_dirs: bool) -> Res
     Ok(full_real)
 }
 
-pub(super) struct CliOutput {
-    pub(super) ok: bool,
-    pub(super) stdout: String,
-    pub(super) stderr: String,
+pub struct CliOutput {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 
+const DEFAULT_CLI_TIMEOUT_MS: u64 = 15_000;
+const MAX_CLI_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+pub const SAFE_GIT_PREFIX: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.textconv=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "protocol.file.allow=user",
+];
+
+fn resolve_trusted_bin(bin: &str) -> Option<PathBuf> {
+    let p = Path::new(bin);
+    if p.is_absolute() && p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        if bin.eq_ignore_ascii_case("git") {
+            for candidate in [
+                r"C:\Program Files\Git\cmd\git.exe",
+                r"C:\Program Files\Git\bin\git.exe",
+                r"C:\Program Files (x86)\Git\cmd\git.exe",
+            ] {
+                let cp = Path::new(candidate);
+                if cp.is_file() {
+                    return Some(cp.to_path_buf());
+                }
+            }
+        } else if bin.eq_ignore_ascii_case("gh") {
+            for candidate in [
+                r"C:\Program Files\GitHub CLI\gh.exe",
+                r"C:\Program Files (x86)\GitHub CLI\gh.exe",
+            ] {
+                let cp = Path::new(candidate);
+                if cp.is_file() {
+                    return Some(cp.to_path_buf());
+                }
+            }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            let exe_name = if bin.to_ascii_lowercase().ends_with(".exe") {
+                bin.to_owned()
+            } else {
+                format!("{bin}.exe")
+            };
+            for dir in std::env::split_paths(&path_var) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let candidate = dir.join(&exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let candidate = dir.join(bin);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let candidate = Path::new(dir).join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+struct ProcessJobGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl ProcessJobGuard {
+    fn create_and_assign(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // SAFETY: Win32 Job Object handle creation & assignment for an owned live Child handle.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) == 0
+            {
+                CloseHandle(job);
+                return None;
+            }
+            let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+            if AssignProcessToJobObject(job, proc_handle) == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Self(job))
+        }
+    }
+
+    fn terminate(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: `self.0` is an owned live Job Object handle.
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessJobGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: `self.0` is closed exactly once on drop, reaping any lingering descendants.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+fn read_bounded_pipe<R: std::io::Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    buf
+}
+
 pub(super) fn run_cli(bin: &str, args: &[&str], cwd: Option<&Path>) -> CliOutput {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
+    run_cli_bounded(bin, args, cwd, DEFAULT_CLI_TIMEOUT_MS, MAX_CLI_OUTPUT_BYTES)
+}
+
+pub fn run_git_safe(args: &[&str], cwd: Option<&Path>) -> CliOutput {
+    run_git_safe_bounded(args, cwd, DEFAULT_CLI_TIMEOUT_MS, MAX_CLI_OUTPUT_BYTES)
+}
+
+pub fn run_git_safe_bounded(
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout_ms: u64,
+    max_bytes: usize,
+) -> CliOutput {
+    let mut full: Vec<&str> = Vec::with_capacity(SAFE_GIT_PREFIX.len() + args.len());
+    full.extend_from_slice(SAFE_GIT_PREFIX);
+    full.extend_from_slice(args);
+    run_cli_bounded("git", &full, cwd, timeout_ms, max_bytes)
+}
+
+pub(super) fn run_cli_bounded(
+    bin: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout_ms: u64,
+    max_bytes: usize,
+) -> CliOutput {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Defense-in-depth: ensure no `git` invocation ever runs without SAFE_GIT_PREFIX isolation.
+    if (bin.eq_ignore_ascii_case("git") || bin.eq_ignore_ascii_case("git.exe"))
+        && !args.starts_with(SAFE_GIT_PREFIX)
+    {
+        return run_git_safe_bounded(args, cwd, timeout_ms, max_bytes);
+    }
+
+    let Some(exe) = resolve_trusted_bin(bin) else {
+        return CliOutput {
+            ok: false,
+            stdout: String::new(),
+            stderr: "BIN_NOT_FOUND".to_owned(),
+        };
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -145,16 +358,71 @@ pub(super) fn run_cli(bin: &str, args: &[&str], cwd: Option<&Path>) -> CliOutput
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    match cmd.output() {
-        Ok(out) => CliOutput {
-            ok: out.status.success(),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-        },
-        Err(_) => CliOutput {
+    let Ok(mut child) = cmd.spawn() else {
+        return CliOutput {
             ok: false,
             stdout: String::new(),
             stderr: String::new(),
+        };
+    };
+    #[cfg(windows)]
+    let mut job = ProcessJobGuard::create_and_assign(&child);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        stdout_pipe
+            .map(|r| read_bounded_pipe(r, max_bytes))
+            .unwrap_or_default()
+    });
+    let err_thread = std::thread::spawn(move || {
+        stderr_pipe
+            .map(|r| read_bounded_pipe(r, max_bytes.min(1024 * 1024)))
+            .unwrap_or_default()
+    });
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    #[cfg(windows)]
+                    if let Some(j) = job.take() {
+                        j.terminate();
+                        drop(j);
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            Err(_) => {
+                #[cfg(windows)]
+                if let Some(j) = job.take() {
+                    j.terminate();
+                    drop(j);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // Drop job handle before joining pipe threads so any detached grandchildren holding
+    // inherited stdout/stderr handles are reaped and cannot deadlock join().
+    #[cfg(windows)]
+    drop(job);
+    let stdout_bytes = out_thread.join().unwrap_or_default();
+    let stderr_bytes = err_thread.join().unwrap_or_default();
+    CliOutput {
+        ok: !timed_out && status.is_some_and(|s| s.success()),
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: if timed_out {
+            "CLI_TIMEOUT".to_owned()
+        } else {
+            String::from_utf8_lossy(&stderr_bytes).to_string()
         },
     }
 }
@@ -241,11 +509,11 @@ pub fn project_id_for_key(key: &str) -> String {
 
 pub(super) fn first_remote_url(root: &Path) -> Option<String> {
     let root_s = root.to_string_lossy();
-    let origin = run_cli("git", &["-C", &root_s, "remote", "get-url", "origin"], Some(root));
+    let origin = run_git_safe(&["-C", &root_s, "remote", "get-url", "origin"], Some(root));
     if origin.ok && !origin.stdout.trim().is_empty() {
         return Some(origin.stdout.trim().to_owned());
     }
-    let all = run_cli("git", &["-C", &root_s, "remote", "-v"], Some(root));
+    let all = run_git_safe(&["-C", &root_s, "remote", "-v"], Some(root));
     if all.ok {
         if let Some(first) = all.stdout.lines().find(|l| !l.trim().is_empty()) {
             if let Some(url) = first.split_whitespace().nth(1) {

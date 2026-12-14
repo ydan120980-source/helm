@@ -49,7 +49,7 @@ async function run() {
     app = await electron.launch({ executablePath: process.env.QUOTA_PACKAGED_EXE || require('electron'), args: [
       ...(process.env.QUOTA_PACKAGED_EXE ? [] : [path.join(sourceRoot, 'src/quota/main.js')]), '--usage-data-dir', usage, '--quota-data-dir', path.join(root, 'quota'), '--m1-fixture-root', home], timeout: 60000 });
     await isolatePointer(app);
-    const page = await app.firstWindow(); await page.waitForURL(/^file:/); await page.waitForLoadState('load');
+    const page = await app.firstWindow(); await page.waitForURL(/^(?:file|helm):/); await page.waitForLoadState('load');
     await until(page, () => window.usageData.ready());
     report.environment = await app.evaluate(({ app, screen, BrowserWindow }) => ({ runtime: { ...process.versions }, rendererJsFlags: app.commandLine.getSwitchValue('js-flags'), bounds: BrowserWindow.getAllWindows()[0].getBounds(), displays: screen.getAllDisplays().map(d => ({ id: d.id, scale: d.scaleFactor, refreshRate: d.displayFrequency, size: d.size })) }));
     page.on('pageerror', error => report.errors.push(error.message));

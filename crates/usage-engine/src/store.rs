@@ -8,7 +8,8 @@ use crate::js_json::{stringify, write_statistics};
 use crate::jsonl_adapter::valid_saved;
 use crate::ledger_db::{
     delete_record_tx, remove_duplicate_tx, set_duplicate_tx, set_meta_tx, upsert_record_tx,
-    upsert_session_tx, upsert_status_tx, CompactRecord, LedgerDb, DB_FILE, LEGACY_JSON_FILE,
+    upsert_record_tx_with_raw, upsert_session_tx, upsert_status_tx, CompactRecord, LedgerDb,
+    DB_FILE, LEGACY_JSON_FILE,
 };
 use crate::ledger_view::reconcile;
 use crate::model_aliases;
@@ -563,19 +564,19 @@ impl Store {
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let owned_records = self.db.all_active_record_values()?;
-            let record_refs: Vec<&Value> = owned_records.iter().collect();
-            let mut state_with_sessions = self.state.clone();
-            state_with_sessions["sessions"] = Value::Object(self.db.all_sessions()?);
-            let ctx = workbench::BuildContext {
+            let session_cwds = self.db.session_cwd_map()?;
+            let salt = self.state["salt"].as_str().unwrap_or("");
+            let ctx = workbench::CompactBuildContext {
                 settings: &self.workbench_settings,
                 catalog,
                 estimator,
-                records: record_refs,
-                state: &state_with_sessions,
+                db: &self.db,
+                session_cwds: &session_cwds,
+                salt,
+                custom_sources: self.state.get("customSources"),
                 disabled_sources,
             };
-            let view = match workbench::build(ctx, &value, &snapshot, calendar.as_ref()) {
+            let view = match workbench::build_compact(ctx, &value, &snapshot, calendar.as_ref()) {
                 Ok(view) => view,
                 Err(error) => {
                     self.workbench_cache = Some(cache);
@@ -2208,9 +2209,11 @@ impl Store {
                         }
                     }
 
+                    let mut unchanged_from_old = false;
                     let mut saved = match (old, old_raw) {
                         (Some(old_val), Some(raw_str)) => {
                             if stringify(&choice.record) == raw_str {
+                                unchanged_from_old = true;
                                 old_val.clone()
                             } else {
                                 keep_identity(old_val, &choice.record)
@@ -2226,18 +2229,26 @@ impl Store {
                         saved["sharedKey"] = record["sharedKey"].clone();
                         saved["sharedRecordIds"] =
                             record.get("sharedRecordIds").cloned().unwrap_or(Value::Null);
+                        unchanged_from_old = false;
                     }
                     if record.get("csvIdentity").and_then(Value::as_str).is_some()
                         && saved.get("csvIdentity") != record.get("csvIdentity")
                     {
                         saved["csvIdentity"] = record["csvIdentity"].clone();
+                        unchanged_from_old = false;
                     }
 
-                    let changed_record = match old_raw {
-                        None => true,
-                        Some(raw_str) => stringify(&saved) != raw_str,
+                    let changed_raw = if unchanged_from_old {
+                        None
+                    } else {
+                        let candidate_raw = stringify(&saved);
+                        match old_raw {
+                            None => Some(candidate_raw),
+                            Some(raw_str) if candidate_raw != raw_str => Some(candidate_raw),
+                            Some(_) => None,
+                        }
                     };
-                    if changed_record {
+                    if let Some(saved_raw) = changed_raw {
                         if let Some(old_val) = old {
                             dirty_buckets.push(DirtyBucket::from_value(old_val));
                         }
@@ -2251,7 +2262,7 @@ impl Store {
                             }
                         };
                         let owner_dup = is_dup_tx(&tx, &owner_id);
-                        upsert_record_tx(&tx, &owner_id, owner_seq, &saved, owner_dup)?;
+                        upsert_record_tx_with_raw(&tx, &owner_id, owner_seq, &saved, &saved_raw, owner_dup)?;
                         durable_changed = true;
                     }
                 }
@@ -2675,8 +2686,11 @@ impl Store {
             let floor = truthy(self.billing.get("partialLowerBound"));
             return Ok(if fallback || floor {
                 let mut pricing = self.current_pricing();
-                let active_records = self.db.all_active_record_values()?;
-                valuation::coverage_of(&mut pricing, &active_records)
+                let mut acc = valuation::CoverageAcc::default();
+                self.db.stream_active_compact(|rec| {
+                    acc.add_compact(&mut pricing, &rec);
+                })?;
+                acc.into_value()
             } else {
                 Value::Null
             });
@@ -3011,35 +3025,32 @@ impl Store {
                 return Err("PRICE_SETTING_INVALID".to_string());
             }
         }
-        let records = self.db.all_active_record_values()?;
-        let mut groups: IndexMap<String, Vec<Value>> = IndexMap::new();
-        for record in &records {
-            let key = format!(
-                "{}/{}",
-                record.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
-                record.get("model").and_then(|v| v.as_str()).unwrap_or("")
-            );
-            groups.entry(key).or_default().push(record.clone());
-        }
+        let mut before_pricing = self.current_pricing();
+        let mut before_acc = valuation::CoverageAcc::default();
+        let mut groups: IndexMap<String, Vec<CompactRecord>> = IndexMap::new();
+        self.db.stream_active_compact(|record| {
+            before_acc.add_compact(&mut before_pricing, &record);
+            let key = format!("{}/{}", record.provider, record.model);
+            groups.entry(key).or_default().push(record);
+        })?;
         let observed: Vec<Value> = groups
             .values()
             .map(|list| {
                 json!({
-                    "provider": list[0].get("provider"),
-                    "model": list[0].get("model")
+                    "provider": list[0].provider,
+                    "model": list[0].model
                 })
             })
             .collect();
         let suggestions = model_aliases::suggest(&observed, &self.model_catalog, &self.overrides);
-        let plan_overrides = self.overrides.clone();
-        let plan_models = self.model_catalog.clone();
+        let plan_overrides = Arc::new(self.overrides.clone());
+        let plan_models = Arc::new(self.model_catalog.clone());
         let rules = |billing: &Value| {
-            Pricing::new(plan_overrides.clone(), plan_models.clone(), billing.clone())
-        };
-        let num_val = |v: Option<&Value>| -> f64 {
-            v.and_then(|x| x.as_f64())
-                .filter(|n| n.is_finite())
-                .unwrap_or(0.0)
+            Pricing::from_shared(
+                Arc::clone(&plan_overrides),
+                Arc::clone(&plan_models),
+                Arc::new(billing.clone()),
+            )
         };
         let tok_json = |n: f64| -> Value {
             if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
@@ -3048,31 +3059,15 @@ impl Store {
                 json!(n)
             }
         };
-        let closable = |coverage: &Value| -> f64 {
-            coverage
-                .get("left")
-                .and_then(|v| v.as_array())
-                .map(|rows| {
-                    rows.iter()
-                        .filter(|row| {
-                            FIXABLE.contains(
-                                &row.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
-                            )
-                        })
-                        .map(|row| num_val(row.get("tokens")))
-                        .sum()
-                })
-                .unwrap_or(0.0)
-        };
         let mut base = self.billing.as_object().cloned().unwrap_or_default();
         base.remove("fallback");
         base.remove("partialLowerBound");
         let base = Value::Object(base);
-        let start = rules(&base);
-        let agents_of = |list: &[Value]| -> Vec<Value> {
+        let mut start = rules(&base);
+        let agents_of = |list: &[CompactRecord]| -> Vec<Value> {
             let mut agents: Vec<Value> = Vec::new();
             for record in list {
-                let agent = record.get("agent").cloned().unwrap_or(Value::Null);
+                let agent = json!(record.agent);
                 if !agents.contains(&agent) {
                     agents.push(agent);
                 }
@@ -3082,11 +3077,8 @@ impl Store {
         let mut matched: Vec<Value> = Vec::new();
         let mut undecided: Vec<Value> = Vec::new();
         for (key, list) in &groups {
-            let current = {
-                let mut pricing = start.clone();
-                valuation::coverage_of(&mut pricing, list)
-            };
-            let open = closable(&current);
+            let current = valuation::coverage_acc_compact(&mut start, list);
+            let open = current.closable_tokens(&FIXABLE);
             if open <= 0.0 {
                 continue;
             }
@@ -3105,7 +3097,7 @@ impl Store {
                     .cloned()
                     .unwrap_or_default()
             };
-            let mut whole: Vec<(Value, Value)> = Vec::new();
+            let mut whole: Vec<(Value, valuation::CoverageAcc)> = Vec::new();
             for candidate in &candidates {
                 let mut billing = base.as_object().cloned().unwrap_or_default();
                 let mut mappings = billing
@@ -3115,13 +3107,9 @@ impl Store {
                     .unwrap_or_default();
                 mappings.insert(key.clone(), candidate["target"].clone());
                 billing.insert("mappings".into(), Value::Object(mappings));
-                let coverage = {
-                    let mut pricing = rules(&Value::Object(billing));
-                    valuation::coverage_of(&mut pricing, list)
-                };
-                if closable(&coverage) <= 0.0
-                    && num_val(coverage.get("counted")) > num_val(current.get("counted"))
-                {
+                let mut cand_pricing = rules(&Value::Object(billing));
+                let coverage = valuation::coverage_acc_compact(&mut cand_pricing, list);
+                if coverage.closable_tokens(&FIXABLE) <= 0.0 && coverage.counted > current.counted {
                     whole.push((candidate.clone(), coverage));
                 }
             }
@@ -3147,33 +3135,34 @@ impl Store {
                 "qwen",
             ];
             let observed_provider = key.split('/').next().unwrap_or("");
-            let pick_single_price = |items: &[&(Value, Value)]| -> Option<(Value, Value)> {
-                if items.is_empty() {
-                    return None;
-                }
-                let mut distinct: Vec<String> = Vec::new();
-                for (candidate, _) in items {
-                    let text = stringify(&candidate["rates"]);
-                    if !distinct.contains(&text) {
-                        distinct.push(text);
+            let pick_single_price =
+                |items: &[&(Value, valuation::CoverageAcc)]| -> Option<(Value, valuation::CoverageAcc)> {
+                    if items.is_empty() {
+                        return None;
                     }
-                }
-                if distinct.len() == 1 {
-                    Some(items[0].clone())
-                } else {
-                    None
-                }
-            };
+                    let mut distinct: Vec<String> = Vec::new();
+                    for (candidate, _) in items {
+                        let text = stringify(&candidate["rates"]);
+                        if !distinct.contains(&text) {
+                            distinct.push(text);
+                        }
+                    }
+                    if distinct.len() == 1 {
+                        Some(items[0].clone())
+                    } else {
+                        None
+                    }
+                };
             let chosen = if prices.len() == 1 {
                 whole.first().cloned()
             } else if prices.len() > 1 {
-                let same_provider: Vec<&(Value, Value)> = whole
+                let same_provider: Vec<&(Value, valuation::CoverageAcc)> = whole
                     .iter()
                     .filter(|(c, _)| {
                         c.get("provider").and_then(|v| v.as_str()) == Some(observed_provider)
                     })
                     .collect();
-                let official_only: Vec<&(Value, Value)> = whole
+                let official_only: Vec<&(Value, valuation::CoverageAcc)> = whole
                     .iter()
                     .filter(|(c, _)| {
                         c.get("provider")
@@ -3189,8 +3178,8 @@ impl Store {
                 matched.push(json!({
                     "key": key,
                     "target": candidate["target"],
-                    "tokens": tok_json(num_val(coverage.get("counted")) - num_val(current.get("counted"))),
-                    "lower": coverage["lower"],
+                    "tokens": tok_json(coverage.counted - current.counted),
+                    "lower": if coverage.has_priced { json!(coverage.lower) } else { Value::Null },
                     "agents": agents_of(list)
                 }));
             } else {
@@ -3261,23 +3250,36 @@ impl Store {
             rows.extend(undecided.iter().cloned());
             rows
         };
-        let gain = |from: &Pricing, to: &Pricing| -> Value {
+
+        let mut p_b = rules(&step_b);
+        let mut p_c = rules(&step_c);
+        let mut step_b_covs: Vec<valuation::CoverageAcc> = Vec::with_capacity(groups.len());
+        let mut step_c_covs: Vec<valuation::CoverageAcc> = Vec::with_capacity(groups.len());
+        let mut step_a_covs: Option<Vec<valuation::CoverageAcc>> = if fallback.is_some() {
+            let mut p_a = rules(&step_a);
+            let mut v = Vec::with_capacity(groups.len());
+            for list in groups.values() {
+                v.push(valuation::coverage_acc_compact(&mut p_a, list));
+            }
+            Some(v)
+        } else {
+            None
+        };
+        for list in groups.values() {
+            step_b_covs.push(valuation::coverage_acc_compact(&mut p_b, list));
+            step_c_covs.push(valuation::coverage_acc_compact(&mut p_c, list));
+        }
+        let gain_from = |from_covs: &[valuation::CoverageAcc],
+                         to_covs: &[valuation::CoverageAcc]|
+         -> Value {
             let mut models: Vec<Value> = Vec::new();
             let mut tokens = 0.0f64;
-            let mut usd = 0f64;
-            for (key, list) in &groups {
-                let a = {
-                    let mut pricing = from.clone();
-                    valuation::coverage_of(&mut pricing, list)
-                };
-                let b = {
-                    let mut pricing = to.clone();
-                    valuation::coverage_of(&mut pricing, list)
-                };
-                let more = num_val(b.get("counted")) - num_val(a.get("counted"));
+            let mut usd = 0.0f64;
+            for ((key, list), (a, b)) in groups.iter().zip(from_covs.iter().zip(to_covs.iter())) {
+                let more = b.counted - a.counted;
                 if more > 0.0 {
-                    let added = b.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0)
-                        - a.get("lower").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let added = (if b.has_priced { b.lower } else { 0.0 })
+                        - (if a.has_priced { a.lower } else { 0.0 });
                     models.push(json!({
                         "key": key,
                         "tokens": tok_json(more),
@@ -3288,22 +3290,24 @@ impl Store {
                     usd += added;
                 }
             }
-            models.sort_by(|a, b| num_val(b.get("tokens")).total_cmp(&num_val(a.get("tokens"))));
+            models.sort_by(|a, b| {
+                b.get("tokens")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.get("tokens").and_then(Value::as_f64).unwrap_or(0.0))
+            });
             json!({"models": models, "tokens": tok_json(tokens), "lower": usd})
         };
-        let final_rules = rules(if partial { &step_c } else { &step_b });
-        let before = {
-            let mut pricing = self.current_pricing();
-            valuation::coverage_of(&mut pricing, &records)
-        };
-        let after = {
-            let mut pricing = final_rules.clone();
-            valuation::coverage_of(&mut pricing, &records)
-        };
-        let fallback_view = match &fallback {
-            Some(fallback) => {
+        let before = before_acc.into_value();
+        let mut after_acc = valuation::CoverageAcc::default();
+        for cov in if partial { &step_c_covs } else { &step_b_covs } {
+            after_acc.merge(cov);
+        }
+        let after = after_acc.into_value();
+        let fallback_view = match (&fallback, step_a_covs.take()) {
+            (Some(fallback), Some(a_covs)) => {
                 let mut view = json!({"target": fallback});
-                let gained = gain(&rules(&step_a), &rules(&step_b));
+                let gained = gain_from(&a_covs, &step_b_covs);
                 if let Value::Object(gained) = gained {
                     for (key, value) in gained {
                         view[&key] = value;
@@ -3311,14 +3315,14 @@ impl Store {
                 }
                 view
             }
-            None => Value::Null,
+            _ => Value::Null,
         };
         Ok(json!({
             "before": before,
             "matched": matched,
             "undecided": lefts,
             "fallback": fallback_view,
-            "floor": gain(&rules(&step_b), &rules(&step_c)),
+            "floor": gain_from(&step_b_covs, &step_c_covs),
             "after": after,
             "mappings": mappings
         }))

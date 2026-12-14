@@ -157,8 +157,8 @@ export function RequestLogsPane({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const onUpdate = () => setRefreshTick(t => t + 1);
-    window.addEventListener("usage-host-change", onUpdate);
-    return () => window.removeEventListener("usage-host-change", onUpdate);
+    window.addEventListener("usage-data-change", onUpdate);
+    return () => window.removeEventListener("usage-data-change", onUpdate);
   }, [active]);
 
   useEffect(() => {

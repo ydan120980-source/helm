@@ -30,7 +30,7 @@ test('streamed saved sessions retain identical wire bytes and reject invalid or 
  assert.deepEqual(new Uint8Array(packIterable(stream()).sessionBytes),new Uint8Array(pack(source).sessionBytes));
  assert.deepEqual(unpack(packIterable(stream())),selectSessions(source));
  assert.throws(()=>pack(stream()),/INVALID_SESSION_LIST/,'public array contract is unchanged');
- for(const sessions of [null,{},(function*(){yield {...source.sessions[0],key:'invalid'};})(),(function*(){for(let i=0;i<50001;i++)yield source.sessions[0];})()])assert.throws(()=>packIterable({...source,sessions}),/INVALID_SESSION_LIST/);
+ for(const sessions of [null,{},(function*(){yield {...source.sessions[0],key:'invalid'};})(),(function*(){for(let i=0;i<250001;i++)yield source.sessions[0];})()])assert.throws(()=>packIterable({...source,sessions}),/INVALID_SESSION_LIST/);
 });
 test('the browser codec uses the same selector and supports cross-realm buffers and approved custom catalogues',()=>{
  const window={agentCatalog:require('../../src/m1/agent-catalog')},context=vm.createContext({window,TextEncoder,TextDecoder});for(const name of ['session-list','session-list-codec'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/m1',name+'.js'),'utf8'),context);const source=list();source.sessions[0].agent='custom-owned';const wire=pack(source,{...window.agentCatalog.agents,'custom-owned':{}});assert.equal(JSON.stringify(window.sessionListCodec.unpack(wire)),JSON.stringify(unpack(wire)));

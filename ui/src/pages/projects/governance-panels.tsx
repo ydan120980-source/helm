@@ -1,27 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  IconAdjustmentsHorizontal,
   IconAlertTriangle,
+  IconArrowRight,
   IconCheck,
-  IconFileCheck,
-  IconFileText,
+  IconCopy,
   IconGitBranch,
   IconLock,
-  IconPlayerPlay,
-  IconPlayerStop,
-  IconPlus,
-  IconRefresh,
   IconShieldCheck,
-  IconTrash,
 } from "@tabler/icons-react";
 import {
   Banner,
   Button,
   CodeBlock,
-  CopyButton,
-  Disclosure,
-  EmptyState,
+  Collapse,
   Form,
-  OpenWithMenu,
   Select,
   Sheet,
   Switch,
@@ -30,26 +23,27 @@ import {
   toast,
 } from "@ui/kit";
 import {
-  BREAKER_LEVEL_LABELS,
   CONTRACT_STAGE_LABELS,
   GATE_STATUS_LABELS,
-  GATE_TIER_SHORT_LABELS,
-  HOOK_SYNC_STATE_LABELS,
-  OVERALL_STATUS_LABELS,
-  VIOLATION_REASON_LABELS,
   getProjectBridge,
   governanceErrorMessage,
-  statusPillClass,
   type AcceptanceCriterion,
-  type CheckRunResult,
   type ContractStage,
-  type EvidenceLedgerEntry,
-  type GateTier,
+  type GitState,
   type ProjectEntry,
   type ProjectGovernanceState,
-  type ProtectedViolation,
+  type ProjectOverview,
   type SessionRow,
 } from "@ui/data";
+import {
+  cleanPlainText,
+  getCheckDisplay,
+  inferPathPresets,
+  summarizeGovernanceState,
+  summarizeHookStatus,
+} from "./governance-copy";
+import { buildSessionCleanHandoff, type ProjectHandoffContext } from "./agent-handoff";
+import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
 
 const STAGE_OPTIONS: { value: ContractStage; label: string }[] = [
   { value: "specify", label: CONTRACT_STAGE_LABELS.specify },
@@ -59,18 +53,18 @@ const STAGE_OPTIONS: { value: ContractStage; label: string }[] = [
   { value: "ready", label: CONTRACT_STAGE_LABELS.ready },
 ];
 
-function formatDurationMs(ms: number): string {
+export function formatDurationMs(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function formatRunWhen(iso: string): string {
+export function formatRunWhen(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-async function copyPlainText(text: string, okToast?: string): Promise<boolean> {
+export async function copyPlainText(text: string, okToast?: string): Promise<boolean> {
   try {
     if (window.usageBridge?.copyText) {
       await window.usageBridge.copyText(text);
@@ -86,805 +80,660 @@ async function copyPlainText(text: string, okToast?: string): Promise<boolean> {
   }
 }
 
+export function CopyActionButton({
+  text,
+  label,
+  copiedLabel = "已复制",
+  toastText,
+  variant = "secondary",
+  size = "compact",
+}: {
+  text: string;
+  label: string;
+  copiedLabel?: string;
+  toastText?: string;
+  variant?: "primary" | "secondary" | "ghost";
+  size?: "default" | "compact";
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    clearTimeout(timerRef.current);
+    const ok = await copyPlainText(text, toastText ?? `已复制：${label}`);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      toast.show("复制失败，请手动复制", { tone: "warn" });
+      return;
+    }
+    setCopied(true);
+    timerRef.current = setTimeout(() => {
+      if (mountedRef.current) setCopied(false);
+    }, 1600);
+  };
+
+  return (
+    <span
+      className="pj-gov-copy-wrap"
+      data-copied={copied || undefined}
+      data-variant={variant}
+    >
+      <Button
+        variant={variant}
+        size={size}
+        leadingIcon={copied ? IconCheck : IconCopy}
+        onClick={() => void handleCopy()}
+      >
+        {copied ? copiedLabel : label}
+      </Button>
+    </span>
+  );
+}
+
+function toneToPillClass(tone: "ok" | "warn" | "error" | "neutral" | "running"): string {
+  switch (tone) {
+    case "ok":
+      return "pj-pill-ok";
+    case "warn":
+      return "pj-pill-warn";
+    case "error":
+      return "pj-pill-error";
+    case "running":
+      return "pj-pill-head";
+    case "neutral":
+    default:
+      return "pj-pill-neutral";
+  }
+}
+
 export function GovernanceTopbarPill({
   state,
   running,
+  active = false,
   onClick,
 }: {
   state: ProjectGovernanceState | null;
   running: boolean;
+  active?: boolean;
   onClick: () => void;
 }) {
-  if (!state) return null;
-  const violationCount = state.liveViolations.length;
-  const breakerTripped = state.circuitBreaker?.level === "tripped";
-  const latest = state.latestRun ?? null;
-  let pillClass = "pj-pill-neutral";
-  let label = "治理待体检";
-  if (running) {
-    pillClass = "pj-pill-head";
-    label = "门禁体检中…";
-  } else if (violationCount > 0) {
-    pillClass = "pj-pill-error";
-    label = `受保护越界 ${violationCount}`;
-  } else if (breakerTripped) {
-    pillClass = "pj-pill-error";
-    label = `熔断 · 连败 ${state.circuitBreaker.consecutiveFailures}`;
-  } else if (latest) {
-    pillClass = statusPillClass(latest.overallStatus);
-    const cov = `${latest.coverage.executed}/${latest.coverage.applicable}`;
-    if (latest.overallStatus === "pass") {
-      label = state.latestMatchesHead ? `门禁通过 ${cov}` : `门禁已过期`;
-      if (!state.latestMatchesHead) pillClass = "pj-pill-warn";
-    } else if (latest.overallStatus === "partial") {
-      label = `部分覆盖 ${cov}`;
-    } else if (latest.overallStatus === "blocked") {
-      label = `门禁受阻`;
-    } else if (latest.overallStatus === "fail") {
-      label = `门禁失败 ${latest.coverage.failed}`;
-    } else {
-      label = `未体检`;
-    }
-  } else if (state.doctor.applicableCount > 0) {
-    label = `工具 ${state.doctor.installedCount}/${state.doctor.applicableCount}`;
-  }
+  if (!state && !running) return null;
+  const summary = summarizeGovernanceState(state, running);
+  const violationCount = state?.liveViolations.length ?? 0;
+  const breakerTripped = state?.circuitBreaker?.level === "tripped";
+  const pillClass = toneToPillClass(summary.tone);
 
   return (
     <button
       type="button"
       data-project-governance-pill
-      className={`pj-pill ${pillClass} shrink-0 cursor-pointer tabular-nums`}
+      data-active={active || undefined}
+      className={`pj-pill pj-gov-top-pill ${pillClass} shrink-0 cursor-pointer tabular-nums`}
       onClick={onClick}
-      title="查看项目 AI 工程治理体检、任务合同与证据台账"
+      title={`${summary.headline} — 点击打开「质量门禁」`}
     >
       {violationCount > 0 ? (
         <IconLock size={12} aria-hidden="true" />
-      ) : breakerTripped ? (
+      ) : breakerTripped || summary.tone === "error" ? (
         <IconAlertTriangle size={12} aria-hidden="true" />
       ) : (
         <IconShieldCheck size={12} aria-hidden="true" />
       )}
-      <span>{label}</span>
+      <span>{summary.topbarLabel}</span>
     </button>
   );
 }
 
-export function GovernanceDoctorSection({
-  project,
-  worktreeId,
+export function GovernanceOverviewHint({
   state,
-  loading,
-  onStateChange,
-  onOpenDoc,
-  onRefresh,
+  running,
+  onOpenGovernance,
 }: {
-  project: ProjectEntry;
-  worktreeId: string | null;
   state: ProjectGovernanceState | null;
-  loading: boolean;
-  onStateChange: (next: ProjectGovernanceState) => void;
-  onOpenDoc: (relPath: string) => void;
-  onRefresh: () => void;
+  running: boolean;
+  onOpenGovernance: () => void;
 }) {
   const bridge = getProjectBridge();
-  const [creatingReview, setCreatingReview] = useState(false);
-
-  if (!bridge?.governanceState) {
-    return null;
-  }
-
-  const handleInitReview = async () => {
-    if (!bridge.governanceInitReview) return;
-    setCreatingReview(true);
-    const reply = await bridge.governanceInitReview(project.id, { worktreeId });
-    setCreatingReview(false);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
-      return;
-    }
-    onStateChange(reply.state);
-    if (reply.result.created) {
-      toast.show("已生成 REVIEW.md 评审规范模板");
-      onOpenDoc(reply.result.path);
-    } else {
-      toast.show("仓库已存在 REVIEW.md");
-      onOpenDoc(reply.result.path);
-    }
-  };
-
-  const doctor = state?.doctor ?? null;
-  const applicableTools = doctor?.tools.filter(t => t.applicable) ?? [];
-
+  if (!bridge?.governanceState) return null;
+  const summary = summarizeGovernanceState(state, running);
+  const latest = state?.latestRun ?? null;
+  const hintTitle =
+    !running && latest && latest.overallStatus === "partial" && state?.latestMatchesHead
+      ? `已检 ${latest.coverage.passed}/${latest.coverage.applicable} 通过 · 缺工具`
+      : summary.headline;
   return (
-    <div className="mt-4 flex flex-col gap-2 border-t border-border/60 pt-3" data-governance-doctor>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-micro font-semibold text-muted-foreground">{"AI 工程治理工具链体检 (Toolchain Doctor)"}</span>
-        <div className="flex items-center gap-1.5">
-          {doctor ? (
-            <span className={"pj-pill tabular-nums " + (doctor.installedCount === doctor.applicableCount && doctor.applicableCount > 0 ? "pj-pill-ok" : "pj-pill-warn")}>
-              {`已就绪 ${doctor.installedCount}/${doctor.applicableCount}`}
-            </span>
-          ) : null}
-          <Button variant="ghost" size="compact" leadingIcon={IconRefresh} loading={loading} onClick={onRefresh}>
-            {"复检"}
-          </Button>
-        </div>
+    <div className="pj-gov-hint" data-governance-overview-hint>
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span
+          className="pj-status-dot"
+          data-tone={summary.tone === "running" ? "warn" : summary.tone === "neutral" ? undefined : summary.tone}
+          aria-hidden="true"
+        />
+        <span className="truncate text-caption font-medium text-foreground" title={hintTitle}>{hintTitle}</span>
+        {latest ? (
+          <span className="hidden shrink-0 font-mono text-micro text-muted-foreground tabular-nums sm:inline">
+            {formatDurationMs(latest.durationMs)}
+          </span>
+        ) : null}
       </div>
-
-      {!doctor ? (
-        <span className="text-micro text-muted-foreground">{"正在探测当前仓库适用的静态分析与测试工具…"}</span>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {doctor.docs.hasReviewMd && doctor.docs.reviewMdPath ? (
-              <button
-                type="button"
-                className="pj-pill pj-pill-ok cursor-pointer"
-                onClick={() => onOpenDoc(doctor.docs.reviewMdPath!)}
-                title="点击打开 REVIEW.md 评审规范"
-              >
-                <IconFileCheck size={12} aria-hidden="true" />
-                <span>{"REVIEW.md 已就绪"}</span>
-              </button>
-            ) : (
-              <Button
-                variant="secondary"
-                size="compact"
-                leadingIcon={IconPlus}
-                loading={creatingReview}
-                onClick={() => void handleInitReview()}
-              >
-                {"生成 REVIEW.md 评审规范"}
-              </Button>
-            )}
-            {doctor.docs.hasAgentsMd && doctor.docs.agentsMdPath ? (
-              <button
-                type="button"
-                className="pj-pill pj-pill-ok cursor-pointer"
-                onClick={() => onOpenDoc(doctor.docs.agentsMdPath!)}
-              >
-                <IconFileText size={12} aria-hidden="true" />
-                <span>{doctor.docs.agentsMdPath}</span>
-              </button>
-            ) : (
-              <span className="pj-pill pj-pill-neutral">{"未发现 AGENTS.md"}</span>
-            )}
-            {doctor.docs.hasPolicyFile ? (
-              <span className="pj-pill pj-pill-ok">{".helm/policy.json 已启用"}</span>
-            ) : null}
-            {doctor.docs.hasAllowFile ? (
-              <span className="pj-pill pj-pill-neutral">{".deslop-please.allow 基线"}</span>
-            ) : null}
-            {state?.hooks ? (
-              <span
-                className={
-                  "pj-pill " +
-                  (state.hooks.state === "synced"
-                    ? "pj-pill-ok"
-                    : state.hooks.state === "not_git"
-                      ? "pj-pill-neutral"
-                      : "pj-pill-warn")
-                }
-                title={state.hooks.summary}
-              >
-                {`Git Hooks：${HOOK_SYNC_STATE_LABELS[state.hooks.state]}`}
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            {applicableTools.map(tool => (
-              <div key={tool.id} className="pj-test-row">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="pj-pill pj-pill-neutral shrink-0">{tool.layer}</span>
-                    <span className="pj-pill pj-pill-neutral shrink-0">{GATE_TIER_SHORT_LABELS[tool.tier]}</span>
-                    <strong className="truncate text-caption font-medium text-foreground">{tool.name}</strong>
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {tool.installed ? (
-                      <span className="pj-pill pj-pill-ok tabular-nums" title={tool.resolvedPath ?? undefined}>
-                        {tool.version ?? "已安装"}
-                      </span>
-                    ) : (
-                      <>
-                        <span className="pj-pill pj-pill-warn">{"未安装 · 未覆盖"}</span>
-                        <CopyButton
-                          size="compact"
-                          label="复制安装命令"
-                          onCopy={() => copyPlainText(tool.installHint, `已复制：${tool.installHint}`)}
-                        />
-                      </>
-                    )}
-                  </div>
-                </div>
-                <span className="text-micro text-muted-foreground">{tool.reason}</span>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+      <Button variant="secondary" size="compact" leadingIcon={IconShieldCheck} onClick={onOpenGovernance}>
+        {"质量门禁"}
+      </Button>
     </div>
   );
 }
 
-export function GovernanceContractCard({
+export function GovernanceContractSheet({
+  open,
+  onOpenChange,
   project,
   worktreeId,
   state,
+  git = null,
+  overview = null,
   onStateChange,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   project: ProjectEntry;
   worktreeId: string | null;
   state: ProjectGovernanceState | null;
+  git?: GitState | null;
+  overview?: ProjectOverview | null;
   onStateChange: (next: ProjectGovernanceState) => void;
 }) {
   const bridge = getProjectBridge();
   const contract = state?.contract ?? null;
-  const policy = state?.policy ?? null;
 
-  const [contractSheetOpen, setContractSheetOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [stage, setStage] = useState<ContractStage>("implement");
   const [allowedText, setAllowedText] = useState("");
   const [forbiddenText, setForbiddenText] = useState("");
   const [acceptanceText, setAcceptanceText] = useState("");
-  const [savingContract, setSavingContract] = useState(false);
+  const [goalError, setGoalError] = useState("");
+  const [saving, setSaving] = useState(false);
 
-  const [policySheetOpen, setPolicySheetOpen] = useState(false);
-  const [protectedText, setProtectedText] = useState("");
-  const [allowProtected, setAllowProtected] = useState(false);
-  const [savingPolicy, setSavingPolicy] = useState(false);
-
-  const [hooksSheetOpen, setHooksSheetOpen] = useState(false);
-  const [overwriteHooks, setOverwriteHooks] = useState(false);
-  const [syncingHooks, setSyncingHooks] = useState(false);
+  const pathPresets = useMemo(() => inferPathPresets(git, overview), [git, overview]);
 
   useEffect(() => {
-    if (!contractSheetOpen) return;
+    if (!open) return;
     setTitle(contract?.title ?? "");
     setGoal(contract?.goal ?? "");
     setStage(contract?.stage ?? "implement");
     setAllowedText((contract?.allowedPaths ?? []).join("\n"));
     setForbiddenText((contract?.forbiddenPaths ?? []).join("\n"));
     setAcceptanceText((contract?.acceptance ?? []).map(a => a.text).join("\n"));
-  }, [contractSheetOpen, contract]);
-
-  useEffect(() => {
-    if (!policySheetOpen || !policy) return;
-    setProtectedText(policy.protectedPaths.join("\n"));
-    setAllowProtected(policy.allowProtectedEdits);
-  }, [policySheetOpen, policy]);
-
-  useEffect(() => {
-    if (!hooksSheetOpen) return;
-    setOverwriteHooks(false);
-  }, [hooksSheetOpen]);
-
-  if (!bridge?.governanceSaveContract) return null;
+    setGoalError("");
+  }, [open, contract]);
 
   const splitLines = (raw: string) => raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 
-  const handleSaveContract = async () => {
-    if (!bridge.governanceSaveContract || !title.trim() || !goal.trim()) return;
-    setSavingContract(true);
-    const existingByText = new Map((contract?.acceptance ?? []).map(a => [a.text.trim(), a]));
-    const acceptance: AcceptanceCriterion[] = splitLines(acceptanceText).map((text, idx) => {
-      const prev = existingByText.get(text);
-      return prev ?? { id: `ac-${idx + 1}`, text, checked: false };
-    });
-    const reply = await bridge.governanceSaveContract(
-      project.id,
-      {
-        taskId: contract?.taskId ?? null,
-        title: title.trim(),
-        goal: goal.trim(),
-        stage,
-        baseSha: contract?.baseSha ?? state?.headSha ?? null,
-        allowedPaths: splitLines(allowedText),
-        forbiddenPaths: splitLines(forbiddenText),
-        acceptance,
-      },
-      worktreeId,
-    );
-    setSavingContract(false);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+  const appendAllowedGlobs = (globs: string[]) => {
+    const existing = new Set(splitLines(allowedText));
+    for (const g of globs) existing.add(g);
+    setAllowedText([...existing].join("\n"));
+  };
+
+  const handleSave = async () => {
+    if (!bridge?.governanceSaveContract) return;
+    if (!title.trim()) {
+      toast.show("请先填写任务名称", { tone: "warn" });
       return;
     }
-    onStateChange(reply.state);
-    setContractSheetOpen(false);
-    toast.show("已冻结任务合同与路径边界");
-  };
-
-  const handleToggleAcceptance = async (criterionId: string) => {
-    if (!bridge.governanceSaveContract || !contract) return;
-    const nextAcc = contract.acceptance.map(a => (a.id === criterionId ? { ...a, checked: !a.checked } : a));
-    const reply = await bridge.governanceSaveContract(
-      project.id,
-      {
-        taskId: contract.taskId,
-        title: contract.title,
-        goal: contract.goal,
-        stage: contract.stage,
-        baseSha: contract.baseSha ?? null,
-        allowedPaths: contract.allowedPaths,
-        forbiddenPaths: contract.forbiddenPaths,
-        acceptance: nextAcc,
-      },
-      worktreeId,
-    );
-    if (reply.ok) onStateChange(reply.state);
-  };
-
-  const handleClearContract = async () => {
-    if (!bridge.governanceClearContract) return;
-    const reply = await bridge.governanceClearContract(project.id, worktreeId);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+    if (!goal.trim()) {
+      setGoalError("请简要填写本次要做什么或不改什么");
+      toast.show("请填写任务目标后再保存", { tone: "warn" });
       return;
     }
-    onStateChange(reply.state);
-    toast.show("已清除当前任务合同");
-  };
-
-  const handleSavePolicy = async () => {
-    if (!bridge.governanceSavePolicy || !policy) return;
-    setSavingPolicy(true);
-    const reply = await bridge.governanceSavePolicy(
-      project.id,
-      {
-        version: policy.version || 1,
-        protectedPaths: splitLines(protectedText),
-        allowProtectedEdits: allowProtected,
-        maxDiagnosticsInPrompt: policy.maxDiagnosticsInPrompt || 25,
-      },
-      worktreeId,
-    );
-    setSavingPolicy(false);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
-      return;
-    }
-    onStateChange(reply.state);
-    setPolicySheetOpen(false);
-    toast.show("已保存 .helm/policy.json 受保护路径策略");
-  };
-
-  const handleSyncHooks = async () => {
-    if (!bridge.governanceSyncHooks || !state?.hooks) return;
-    setSyncingHooks(true);
-    const reply = await bridge.governanceSyncHooks(project.id, {
-      worktreeId,
-      overwrite: overwriteHooks,
-      runInstall: state.hooks.lefthookInstalled,
-    });
-    setSyncingHooks(false);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
-      return;
-    }
-    onStateChange(reply.state);
-    toast.show(reply.result.message, {
-      tone: reply.result.wroteConfig && (!reply.result.ranInstall || reply.result.installOk) ? undefined : "warn",
-    });
-    if (reply.result.wroteConfig) {
-      setHooksSheetOpen(false);
+    setGoalError("");
+    setSaving(true);
+    try {
+      const existingByText = new Map((contract?.acceptance ?? []).map(a => [a.text.trim(), a]));
+      const acceptance: AcceptanceCriterion[] = splitLines(acceptanceText).map((text, idx) => {
+        const prev = existingByText.get(text);
+        return prev ?? { id: `ac-${idx + 1}`, text, checked: false };
+      });
+      const reply = await bridge.governanceSaveContract(
+        project.id,
+        {
+          taskId: contract?.taskId ?? null,
+          title: title.trim(),
+          goal: goal.trim(),
+          stage,
+          baseSha: contract?.baseSha ?? state?.headSha ?? null,
+          allowedPaths: splitLines(allowedText),
+          forbiddenPaths: splitLines(forbiddenText),
+          acceptance,
+        },
+        worktreeId,
+      );
+      if (!reply.ok) {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      onStateChange(reply.state);
+      onOpenChange(false);
+      toast.show("已保存本次任务范围与验收清单");
+    } catch (err) {
+      toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
+    } finally {
+      setSaving(false);
     }
   };
-
-  const hooks = state?.hooks ?? null;
 
   return (
-    <div className="mb-3 flex flex-col gap-2 rounded-xl bg-surface-1 p-3" data-governance-contract>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-caption font-semibold text-foreground">
-          <IconShieldCheck size={14} className="text-muted-foreground" aria-hidden="true" />
-          <span>{"当前任务合同与受保护路径"}</span>
-        </span>
-        <div className="flex flex-wrap items-center gap-1">
-          {hooks && hooks.state !== "not_git" && bridge.governanceSyncHooks ? (
-            <Button
-              variant="ghost"
-              size="compact"
-              leadingIcon={IconGitBranch}
-              onClick={() => setHooksSheetOpen(true)}
-            >
-              {hooks.state === "synced" ? "Hooks 已同步" : "同步 Hooks"}
-            </Button>
-          ) : null}
-          <Button variant="ghost" size="compact" leadingIcon={IconLock} onClick={() => setPolicySheetOpen(true)}>
-            {"受保护路径"}
-          </Button>
-          <Button variant="secondary" size="compact" onClick={() => setContractSheetOpen(true)}>
-            {contract ? "编辑合同" : "新建合同"}
-          </Button>
-          {contract ? (
-            <Button variant="ghost" size="compact" leadingIcon={IconTrash} onClick={() => void handleClearContract()}>
-              {"清除"}
-            </Button>
-          ) : null}
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={contract ? "编辑本次任务范围" : "设定本次任务范围"}
+      description="划定本轮修改的目标、允许改动目录与验收项。仅保存在 Helm 应用目录，不会在你的仓库中新增任何文件。"
+      size="lg"
+      scrollable
+    >
+      <Form onSubmit={() => void handleSave()} aria-label="保存任务范围">
+        <div className="grid items-start gap-3 sm:grid-cols-2">
+          <TextField label="任务名称" value={title} onChange={setTitle} placeholder="例如：优化项目工作台质量门禁页面" required />
+          <div className="flex flex-col gap-1">
+            <span className="pl-2.5 text-body text-muted-foreground">{"当前进度阶段"}</span>
+            <Select aria-label="当前进度阶段" value={stage} onChange={v => setStage(v as ContractStage)} options={STAGE_OPTIONS} />
+          </div>
         </div>
-      </div>
+        <TextArea
+          label="要做什么 / 不改什么（必填）"
+          value={goal}
+          onChange={v => {
+            setGoal(v);
+            if (goalError && v.trim()) setGoalError("");
+          }}
+          error={goalError || undefined}
+          rows={3}
+          fullWidth
+          placeholder="简要写清本轮改动目标，避免 AI 顺手扩大修改范围…"
+        />
 
-      {contract ? (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <strong className="text-caption font-semibold text-foreground">{contract.title}</strong>
-            <span className="pj-pill pj-pill-head">{CONTRACT_STAGE_LABELS[contract.stage]}</span>
-            <code className="pj-pill pj-pill-neutral font-mono" title={`合同摘要：${contract.contractDigest}`}>
-              {`#${contract.contractDigest.slice(0, 8)}`}
-            </code>
-            {contract.baseSha ? (
-              <code className="pj-pill pj-pill-branch font-mono">{`base ${contract.baseSha.slice(0, 7)}`}</code>
-            ) : null}
-          </div>
-          <p className="text-micro text-muted-foreground">{contract.goal}</p>
-
-          {contract.allowedPaths.length || contract.forbiddenPaths.length ? (
-            <div className="flex flex-wrap gap-1.5 text-micro">
-              {contract.allowedPaths.map(p => (
-                <span key={`allow:${p}`} className="pj-pill pj-pill-ok font-mono">{`允许 ${p}`}</span>
+        {pathPresets.length ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-micro font-medium text-muted-foreground">{"一键填入允许修改目录（可多选叠加）"}</span>
+            <div className="flex flex-wrap gap-1.5">
+              {pathPresets.map(preset => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="pj-pill pj-pill-neutral cursor-pointer"
+                  onClick={() => appendAllowedGlobs(preset.globs)}
+                  title={`填入：${preset.globs.join("、")}`}
+                >
+                  {`+ ${preset.label}`}
+                </button>
               ))}
-              {contract.forbiddenPaths.map(p => (
-                <span key={`deny:${p}`} className="pj-pill pj-pill-error font-mono">{`禁止 ${p}`}</span>
-              ))}
-            </div>
-          ) : null}
-
-          {contract.acceptance.length ? (
-            <div className="flex flex-col gap-1 pt-1">
-              {contract.acceptance.map(item => (
-                <label key={item.id} className="flex cursor-pointer items-center gap-2 text-micro text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    onChange={() => void handleToggleAcceptance(item.id)}
-                  />
-                  <span className={item.checked ? "line-through text-muted-foreground" : ""}>{item.text}</span>
-                </label>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <p className="text-micro text-muted-foreground">
-          {"尚未冻结任务合同。建立合同后，Helm 会在每次体检和 PR 前自动核对越界修改与禁止路径（合同保存在应用数据目录，不污染业务仓库）。"}
-        </p>
-      )}
-
-      <Sheet
-        open={contractSheetOpen}
-        onOpenChange={setContractSheetOpen}
-        title={contract ? "编辑任务合同" : "新建任务合同"}
-        description="冻结本轮开发的目标、允许/禁止修改路径与验收清单，生成不可篡改 SHA-256 摘要。"
-        size="lg"
-      >
-        <Form onSubmit={() => void handleSaveContract()} aria-label="保存任务合同">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <TextField label="任务标题" value={title} onChange={setTitle} placeholder="例如：实现治理 V1 闭环" required />
-            <Select aria-label="当前阶段" value={stage} onChange={v => setStage(v as ContractStage)} options={STAGE_OPTIONS} />
-          </div>
-          <TextArea label="任务目标与范围说明" value={goal} onChange={setGoal} rows={3} placeholder="清晰描述本次要完成的目标与不做事项…" />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <TextArea
-              label="允许修改路径（每行一条 Glob，留空不限）"
-              value={allowedText}
-              onChange={setAllowedText}
-              rows={3}
-              placeholder={"crates/helm-governance/**\nui/src/pages/projects/**"}
-            />
-            <TextArea
-              label="禁止修改路径（每行一条 Glob）"
-              value={forbiddenText}
-              onChange={setForbiddenText}
-              rows={3}
-              placeholder={"src/**\npackage.json"}
-            />
-          </div>
-          <TextArea
-            label="验收标准（每行一条）"
-            value={acceptanceText}
-            onChange={setAcceptanceText}
-            rows={3}
-            placeholder={"快速体检与架构守卫全部通过\n新增功能含单元测试覆盖"}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setContractSheetOpen(false)}>{"取消"}</Button>
-            <Button variant="primary" type="submit" loading={savingContract}>{"保存并冻结摘要"}</Button>
-          </div>
-        </Form>
-      </Sheet>
-
-      <Sheet
-        open={policySheetOpen}
-        onOpenChange={setPolicySheetOpen}
-        title="受保护治理路径策略 (.helm/policy.json)"
-        description="改动下列路径时，门禁将自动阻断放行，防止外部 Agent 偷改规则、白名单或 CI 来过检。"
-        size="lg"
-      >
-        <Form onSubmit={() => void handleSavePolicy()} aria-label="保存受保护路径策略">
-          <TextArea
-            label="受保护路径清单（每行一条相对路径或 Glob）"
-            value={protectedText}
-            onChange={setProtectedText}
-            rows={6}
-          />
-          <Switch
-            label="临时允许本次提交修改受保护路径（人工明确授权时再开启）"
-            checked={allowProtected}
-            onChange={setAllowProtected}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setPolicySheetOpen(false)}>{"取消"}</Button>
-            <Button variant="primary" type="submit" loading={savingPolicy}>{"保存到仓库 .helm/policy.json"}</Button>
-          </div>
-        </Form>
-      </Sheet>
-
-      <Sheet
-        open={hooksSheetOpen}
-        onOpenChange={setHooksSheetOpen}
-        title="跨终端 Git 提交拦截 (Lefthook)"
-        description="将受保护治理路径与本机已装快速门禁同步为 lefthook.yml，使终端或外部 Agent 直接 git commit 时同样受控。"
-        size="lg"
-        scrollable
-      >
-        {hooks ? (
-          <div className="flex flex-col gap-3">
-            <Banner
-              tone={hooks.state === "synced" ? "info" : "warn"}
-              title={`当前状态：${HOOK_SYNC_STATE_LABELS[hooks.state]}`}
-              action={
-                !hooks.lefthookInstalled ? (
-                  <CopyButton
-                    size="compact"
-                    label="复制安装命令"
-                    onCopy={() => copyPlainText("winget install EvilMartians.Lefthook", "已复制：winget install EvilMartians.Lefthook")}
-                  />
-                ) : undefined
-              }
-            >
-              {hooks.summary}
-              {hooks.lefthookVersion ? `（本机 Lefthook：${hooks.lefthookVersion}）` : ""}
-            </Banner>
-
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-micro font-semibold text-muted-foreground">{"将写入的 lefthook.yml 预览"}</span>
-                <CopyButton
-                  size="compact"
-                  label="复制 YAML"
-                  onCopy={() => copyPlainText(hooks.previewYaml, "已复制 lefthook.yml 内容")}
-                />
-              </div>
-              <CodeBlock text={hooks.previewYaml} aria-label="lefthook.yml 配置预览" />
-            </div>
-
-            {hooks.configExists && !hooks.managedByHelm ? (
-              <Switch
-                label={`覆盖仓库既有自定义配置（${hooks.configPath ?? "lefthook.yml"}）`}
-                checked={overwriteHooks}
-                onChange={setOverwriteHooks}
-              />
-            ) : null}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button variant="ghost" onClick={() => setHooksSheetOpen(false)}>{"取消"}</Button>
-              <Button
-                variant="primary"
-                leadingIcon={IconGitBranch}
-                loading={syncingHooks}
-                disabled={hooks.configExists && !hooks.managedByHelm && !overwriteHooks}
-                onClick={() => void handleSyncHooks()}
-              >
-                {hooks.lefthookInstalled ? "写入并执行 lefthook install" : "仅写入 lefthook.yml"}
-              </Button>
             </div>
           </div>
         ) : null}
-      </Sheet>
-    </div>
+
+        <div className="grid items-start gap-3 sm:grid-cols-2">
+          <TextArea
+            label="允许修改路径（留空不限）"
+            value={allowedText}
+            onChange={setAllowedText}
+            rows={4}
+            mono
+            fullWidth
+            placeholder={"ui/src/pages/projects/**\ncrates/helm-governance/**"}
+          />
+          <TextArea
+            label="额外禁止路径（每行一条）"
+            value={forbiddenText}
+            onChange={setForbiddenText}
+            rows={4}
+            mono
+            fullWidth
+            placeholder={"src/**\npackage.json"}
+          />
+        </div>
+        <TextArea
+          label="验收清单（每行一条，保存后可直接勾选）"
+          value={acceptanceText}
+          onChange={setAcceptanceText}
+          rows={4}
+          fullWidth
+          placeholder={"快速自检与提交前检查全部通过\n浅色与深色模式排版均无遮挡"}
+        />
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{"取消"}</Button>
+          <Button variant="primary" type="submit" loading={saving}>{"保存任务范围"}</Button>
+        </div>
+      </Form>
+    </Sheet>
   );
 }
 
-export function GovernanceGatePanel({
+export function GovernancePolicySheet({
+  open,
+  onOpenChange,
+  project,
+  worktreeId,
   state,
-  loading,
-  running,
-  onRun,
-  onCancel,
-  onOpenFile,
+  onStateChange,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  project: ProjectEntry;
+  worktreeId: string | null;
   state: ProjectGovernanceState | null;
-  loading: boolean;
-  running: boolean;
-  onRun: (tier: GateTier) => void;
-  onCancel: () => void;
-  onOpenFile: (appId: string, relPath: string, line?: number | null) => void;
+  onStateChange: (next: ProjectGovernanceState) => void;
 }) {
   const bridge = getProjectBridge();
-  if (!bridge?.governanceRun) {
-    return null;
-  }
+  const policy = state?.policy ?? null;
 
-  const latest = state?.latestRun ?? null;
-  const liveViolations = state?.liveViolations ?? [];
-  const breaker = state?.circuitBreaker ?? null;
+  const [protectedText, setProtectedText] = useState("");
+  const [allowProtected, setAllowProtected] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open || !policy) return;
+    setProtectedText(policy.protectedPaths.join("\n"));
+    setAllowProtected(policy.allowProtectedEdits);
+  }, [open, policy]);
+
+  const handleSave = async () => {
+    if (!bridge?.governanceSavePolicy || !policy) return;
+    setSaving(true);
+    try {
+      const lines = protectedText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const reply = await bridge.governanceSavePolicy(
+        project.id,
+        {
+          version: policy.version || 1,
+          protectedPaths: lines,
+          allowProtectedEdits: allowProtected,
+          maxDiagnosticsInPrompt: policy.maxDiagnosticsInPrompt || 25,
+        },
+        worktreeId,
+      );
+      if (!reply.ok) {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      onStateChange(reply.state);
+      onOpenChange(false);
+      toast.show("已更新受保护文件清单 (.helm/policy.json)");
+    } catch (err) {
+      toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-3" data-governance-panel>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="primary"
-            size="compact"
-            leadingIcon={IconPlayerPlay}
-            loading={running}
-            onClick={() => onRun("quick")}
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="受保护文件清单 (.helm/policy.json)"
+      description="修改这些关键规则、CI 或白名单文件时，质量门禁会自动拦截，防止 AI 绕过检查规则。"
+      size="lg"
+    >
+      <Form onSubmit={() => void handleSave()} aria-label="保存受保护文件清单">
+        <TextArea
+          label="受保护文件路径（每行一条相对路径或通配符）"
+          value={protectedText}
+          onChange={setProtectedText}
+          rows={6}
+          mono
+          fullWidth
+        />
+        <Switch
+          label="本次临时允许修改受保护文件（确认属于人工授权改动时再开启）"
+          checked={allowProtected}
+          onChange={setAllowProtected}
+        />
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{"取消"}</Button>
+          <Button variant="primary" type="submit" loading={saving}>{"保存到仓库策略"}</Button>
+        </div>
+      </Form>
+    </Sheet>
+  );
+}
+
+export function GovernanceHooksSheet({
+  open,
+  onOpenChange,
+  project,
+  worktreeId,
+  state,
+  onStateChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  project: ProjectEntry;
+  worktreeId: string | null;
+  state: ProjectGovernanceState | null;
+  onStateChange: (next: ProjectGovernanceState) => void;
+}) {
+  const bridge = getProjectBridge();
+  const hooks = state?.hooks ?? null;
+  const hookSummary = summarizeHookStatus(hooks);
+
+  const [overwriteHooks, setOverwriteHooks] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (open) setOverwriteHooks(false);
+  }, [open]);
+
+  const handleSync = async () => {
+    if (!bridge?.governanceSyncHooks || !hooks) return;
+    setSyncing(true);
+    try {
+      const reply = await bridge.governanceSyncHooks(project.id, {
+        worktreeId,
+        overwrite: overwriteHooks,
+        runInstall: hooks.lefthookInstalled,
+      });
+      if (!reply.ok) {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      onStateChange(reply.state);
+      toast.show(reply.result.message, {
+        tone: reply.result.wroteConfig && (!reply.result.ranInstall || reply.result.installOk) ? undefined : "warn",
+      });
+      if (reply.result.wroteConfig) {
+        onOpenChange(false);
+      }
+    } catch (err) {
+      toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="终端提交自动把关 (Git Hooks / Lefthook)"
+      description="同步后，即使在终端或 Claude / Codex 中直接执行 git commit，也会自动拦截受保护路径改动与基础违规。"
+      size="lg"
+      scrollable
+    >
+      {hooks ? (
+        <div className="flex flex-col gap-3">
+          <Banner
+            tone={hooks.state === "synced" ? "info" : "warn"}
+            title={`当前状态：${hookSummary.label}`}
+            action={
+              !hooks.lefthookInstalled ? (
+                <CopyActionButton
+                  text="winget install EvilMartians.Lefthook"
+                  label="复制安装命令"
+                  toastText="已复制：winget install EvilMartians.Lefthook"
+                />
+              ) : undefined
+            }
           >
-            {"快速体检 (Tier 1)"}
-          </Button>
-          <Button
-            variant="secondary"
-            size="compact"
-            leadingIcon={IconShieldCheck}
-            disabled={running}
-            onClick={() => onRun("pre_commit")}
-          >
-            {"提交前门禁 (Tier 2)"}
-          </Button>
-          <Button
-            variant="secondary"
-            size="compact"
-            leadingIcon={IconFileCheck}
-            disabled={running}
-            onClick={() => onRun("full")}
-          >
-            {"合并前全量 (Tier 3)"}
-          </Button>
-          {running ? (
-            <Button variant="ghost" size="compact" leadingIcon={IconPlayerStop} onClick={onCancel}>
-              {"停止"}
+            {cleanPlainText(hooks.summary)}
+            {hooks.lefthookVersion ? `（本机 Lefthook：${hooks.lefthookVersion}）` : ""}
+          </Banner>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-micro font-semibold text-muted-foreground">{"将写入仓库的 lefthook.yml 预览"}</span>
+              <CopyActionButton text={hooks.previewYaml} label="复制 YAML" variant="secondary" />
+            </div>
+            <CodeBlock text={hooks.previewYaml} aria-label="lefthook.yml 配置预览" />
+          </div>
+
+          {hooks.configExists && !hooks.managedByHelm ? (
+            <Switch
+              label={`覆盖仓库已有的自定义配置（${hooks.configPath ?? "lefthook.yml"}）`}
+              checked={overwriteHooks}
+              onChange={setOverwriteHooks}
+            />
+          ) : null}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>{"取消"}</Button>
+            <Button
+              variant="primary"
+              leadingIcon={IconGitBranch}
+              loading={syncing}
+              disabled={hooks.configExists && !hooks.managedByHelm && !overwriteHooks}
+              onClick={() => void handleSync()}
+            >
+              {hooks.lefthookInstalled ? "写入并激活 Git 钩子" : "先写入 lefthook.yml"}
             </Button>
-          ) : null}
+          </div>
         </div>
-        {latest?.fixPrompt ? (
-          <CopyButton
-            size="compact"
-            label="复制修复指令给 Agent"
-            onCopy={() => copyPlainText(latest.fixPrompt, "已复制压缩后的治理诊断与约束指令")}
+      ) : null}
+    </Sheet>
+  );
+}
+
+export function GovernanceBudgetSheet({
+  open,
+  onOpenChange,
+  project,
+  worktreeId,
+  state,
+  onStateChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  project: ProjectEntry;
+  worktreeId: string | null;
+  state: ProjectGovernanceState | null;
+  onStateChange?: (next: ProjectGovernanceState) => void;
+}) {
+  const bridge = getProjectBridge();
+  const policy = state?.budgetPolicy ?? null;
+
+  const [enabled, setEnabled] = useState(true);
+  const [maxFailText, setMaxFailText] = useState("3");
+  const [maxSessionText, setMaxSessionText] = useState("15");
+  const [maxDailyText, setMaxDailyText] = useState("50");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open || !policy) return;
+    setEnabled(policy.enabled);
+    setMaxFailText(String(policy.maxConsecutiveFailures));
+    setMaxSessionText(String(policy.maxSessionCostUsd));
+    setMaxDailyText(String(policy.maxDailyCostUsd));
+  }, [open, policy]);
+
+  const handleSave = async () => {
+    if (!bridge?.governanceSaveBudget) return;
+    const parsedFail = Number(maxFailText.trim());
+    const parsedSession = Number(maxSessionText.trim());
+    const parsedDaily = Number(maxDailyText.trim());
+    if (!Number.isFinite(parsedFail) || parsedFail < 1 || parsedFail > 20) {
+      toast.show("连续失败提醒次数须为 1–20 的数字", { tone: "warn" });
+      return;
+    }
+    if (!Number.isFinite(parsedSession) || parsedSession < 0.5 || parsedSession > 5000) {
+      toast.show("单会话提醒线须在 $0.5–$5000 之间", { tone: "warn" });
+      return;
+    }
+    if (!Number.isFinite(parsedDaily) || parsedDaily < 1 || parsedDaily > 20000) {
+      toast.show("单日估算提醒线须在 $1–$20000 之间", { tone: "warn" });
+      return;
+    }
+    setSaving(true);
+    try {
+      const reply = await bridge.governanceSaveBudget(
+        project.id,
+        {
+          enabled,
+          maxConsecutiveFailures: Math.round(parsedFail),
+          maxSessionCostUsd: Math.round(parsedSession * 100) / 100,
+          maxDailyCostUsd: Math.round(parsedDaily * 100) / 100,
+        },
+        worktreeId,
+      );
+      if (!reply.ok) {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+        return;
+      }
+      onStateChange?.(reply.state);
+      onOpenChange(false);
+      toast.show("已更新 AI 防失控护栏设置");
+    } catch (err) {
+      toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="AI 防失控护栏设置"
+      description="仅保存在 Helm 本地目录，不会改写代码仓库。费用按 API 等价估算计算（订阅套餐不会额外扣费），用于提醒超长上下文或 AI 陷入死循环重试。"
+    >
+      <Form onSubmit={() => void handleSave()} aria-label="保存 AI 防失控护栏">
+        <Switch
+          label="开启单会话超额提醒与连续失败熔断"
+          checked={enabled}
+          onChange={setEnabled}
+        />
+        <TextField
+          label="门禁连续失败几次后提醒暂停重试（1–20）"
+          value={maxFailText}
+          onChange={setMaxFailText}
+          placeholder="3"
+        />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <TextField
+            label="单会话 API 等价估算提醒线 (USD)"
+            value={maxSessionText}
+            onChange={setMaxSessionText}
+            placeholder="15"
           />
-        ) : null}
-      </div>
-
-      {breaker && breaker.level !== "normal" ? (
-        <Banner
-          tone={breaker.level === "tripped" ? "error" : "warn"}
-          title={
-            breaker.level === "tripped"
-              ? `重试熔断已触发（连续失败 ${breaker.consecutiveFailures}/${breaker.threshold} 次）`
-              : `连续失败熔断预警（${breaker.consecutiveFailures}/${breaker.threshold} 次）`
-          }
-        >
-          <div className="flex flex-col gap-1.5 text-micro">
-            <span>{breaker.message}</span>
-            {breaker.repeatedErrorFingerprints.length ? (
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="font-medium">{"重复卡点："}</span>
-                {breaker.repeatedErrorFingerprints.map(fp => (
-                  <code key={fp} className="pj-pill pj-pill-error font-mono">{fp}</code>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </Banner>
-      ) : null}
-
-      {liveViolations.length ? (
-        <Banner tone="error" title={`检测到 ${liveViolations.length} 处审写分离阻断（受保护路径或合同越界）`}>
-          <div className="mt-1 flex flex-col gap-1">
-            {liveViolations.slice(0, 8).map((v: ProtectedViolation) => (
-              <div key={`${v.reason}:${v.path}`} className="flex items-center justify-between gap-2 text-micro">
-                <span className="min-w-0 truncate font-mono">{v.path}</span>
-                <span className="shrink-0">{`${VIOLATION_REASON_LABELS[v.reason]} (${v.source})`}</span>
-              </div>
-            ))}
-          </div>
-        </Banner>
-      ) : null}
-
-      {loading && !state ? (
-        <EmptyState message="正在读取项目治理状态与证据台账…" />
-      ) : latest ? (
-        <div className="flex flex-col gap-2 rounded-xl bg-surface-1 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className={`pj-pill ${statusPillClass(latest.overallStatus)}`}>
-                {OVERALL_STATUS_LABELS[latest.overallStatus]}
-              </span>
-              <strong className="text-caption font-semibold text-foreground">{latest.verdictLabel}</strong>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted-foreground tabular-nums">
-              {latest.headSha ? <code className="pj-pill pj-pill-branch font-mono">{latest.headSha.slice(0, 7)}</code> : null}
-              <span className={"pj-pill " + (state?.latestMatchesHead ? "pj-pill-ok" : "pj-pill-warn")}>
-                {state?.latestMatchesHead ? "匹配当前工作区" : "工作区已变动，建议重检"}
-              </span>
-              <span>{formatDurationMs(latest.durationMs)}</span>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5 pt-1">
-            {latest.checks.map((check: CheckRunResult) => (
-              <div key={check.id} className="rounded-lg bg-surface-2/70 px-2.5 py-2">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className={`pj-pill ${statusPillClass(check.status)} shrink-0`}>
-                      {GATE_STATUS_LABELS[check.status]}
-                    </span>
-                    <span className="pj-pill pj-pill-neutral shrink-0">{check.layer}</span>
-                    <strong className="truncate text-caption font-medium text-foreground">{check.name}</strong>
-                  </span>
-                  <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">
-                    {check.exitCode !== null && check.exitCode !== undefined ? `exit ${check.exitCode} · ` : ""}
-                    {formatDurationMs(check.durationMs)}
-                  </span>
-                </div>
-                <p className="mt-1 text-micro text-muted-foreground">{check.summary}</p>
-                {check.diagnostics.length ? (
-                  <div className="mt-1.5 flex flex-col gap-1 border-t border-border/50 pt-1.5">
-                    {check.diagnostics.slice(0, 12).map((d, idx) => (
-                      <div key={`${check.id}:${idx}`} className="flex min-w-0 items-start justify-between gap-2 text-micro">
-                        <div className="min-w-0 flex-1">
-                          {d.file ? (
-                            <code className="mr-1.5 font-mono text-foreground">
-                              {d.line ? `${d.file}:${d.line}` : d.file}
-                            </code>
-                          ) : null}
-                          {d.ruleId ? <span className="mr-1.5 font-mono text-muted-foreground">{`[${d.ruleId}]`}</span> : null}
-                          <span className="text-muted-foreground">{d.message}</span>
-                        </div>
-                        {d.file ? (
-                          <OpenWithMenu
-                            iconOnly
-                            targetKind="file"
-                            title={`打开 ${d.file}`}
-                            onOpen={appId => onOpenFile(appId, d.file!, d.line)}
-                          />
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-
-          {state && state.recentRuns.length > 1 ? (
-            <Disclosure summary={<span className="text-micro text-muted-foreground">{`历史证据台账 (${state.recentRuns.length} 次)`}</span>}>
-              <div className="mt-1 flex flex-col gap-1">
-                {state.recentRuns.slice(1, 8).map((r: EvidenceLedgerEntry) => (
-                  <div key={r.runId} className="flex items-center justify-between gap-2 rounded-lg bg-surface-2/50 px-2 py-1 text-micro">
-                    <span className="flex items-center gap-1.5">
-                      <span className={`pj-pill ${statusPillClass(r.overallStatus)}`}>{OVERALL_STATUS_LABELS[r.overallStatus]}</span>
-                      <span className="text-foreground">{r.verdictLabel}</span>
-                    </span>
-                    <span className="font-mono text-muted-foreground tabular-nums">
-                      {(r.headSha ? `${r.headSha.slice(0, 7)} · ` : "") + formatRunWhen(r.finishedAt)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </Disclosure>
-          ) : null}
+          <TextField
+            label="单日项目 API 等价估算提醒线 (USD)"
+            value={maxDailyText}
+            onChange={setMaxDailyText}
+            placeholder="50"
+          />
         </div>
-      ) : (
-        <div className="rounded-xl bg-surface-1 p-3 text-micro text-muted-foreground">
-          {"尚无本地治理证据记录。点击上方「快速体检 (Tier 1)」立刻执行受保护路径校验、循环依赖扫描与秒级静态检查。"}
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{"取消"}</Button>
+          <Button variant="primary" type="submit" loading={saving}>{"保存设置"}</Button>
         </div>
-      )}
-    </div>
+      </Form>
+    </Sheet>
   );
 }
 
@@ -892,15 +741,18 @@ export function GovernancePrEvidenceBanner({
   state,
   headBranch = null,
   onInsertSummary,
+  onOpenGovernance,
 }: {
   state: ProjectGovernanceState | null;
   headBranch?: string | null;
   onInsertSummary: (markdown: string) => void;
+  onOpenGovernance?: () => void;
 }) {
   if (!state) return null;
   const latest = state.latestRun ?? null;
   const violations = state.liveViolations;
   const branchMismatch = Boolean(state.branch && headBranch && state.branch !== headBranch);
+  const summary = summarizeGovernanceState(state, false);
 
   const tone: "error" | "warn" | "info" =
     branchMismatch
@@ -914,47 +766,54 @@ export function GovernancePrEvidenceBanner({
   const sha = state.headSha?.slice(0, 8) ?? "unborn";
   const summaryMd = latest
     ? [
-        "### Helm 本地治理证据摘要",
-        `- **精确 HEAD SHA**: \`${latest.headSha ?? "unborn"}\`（分支 \`${latest.branch ?? state.branch ?? "detached"}\` · ${state.latestMatchesHead ? "匹配当前工作区" : "注意：运行后工作区已有新改动"}）`,
-        `- **门禁结论**: ${latest.verdictLabel}`,
-        ...(state.contract ? [`- **任务合同**: \`${state.contract.taskId}\` · 摘要 \`${state.contract.contractDigest.slice(0, 12)}\``] : []),
-        `- **检查明细**: ${latest.checks.map(c => `${c.name}=${GATE_STATUS_LABELS[c.status]}`).join("；")}`,
+        "### Helm 本地质量门禁记录",
+        `- **HEAD 提交**: \`${latest.headSha ?? "unborn"}\`（分支 \`${latest.branch ?? state.branch ?? "detached"}\` · ${state.latestMatchesHead ? "匹配当前工作区" : "注意：运行后工作区已有新改动"}）`,
+        `- **检查结论**: ${summary.headline}${latest.coverage.missing > 0 ? `（另有 ${latest.coverage.missing} 项缺工具未检）` : ""}`,
+        ...(state.contract ? [`- **任务范围**: \`${state.contract.taskId}\` — ${state.contract.title}（摘要 \`${state.contract.contractDigest.slice(0, 12)}\`）`] : []),
+        `- **检查明细**: ${latest.checks.map(c => `${getCheckDisplay(c.id, c.name, c.layer).title}=${GATE_STATUS_LABELS[c.status]}`).join("；")}`,
       ].join("\n")
-    : `### Helm 本地治理状态\n- 当前 HEAD \`${sha}\` 尚未运行本地确定性门禁体检。`;
+    : `### Helm 本地质量门禁\n- 当前 HEAD \`${sha}\` 尚未运行本地检查。`;
 
   return (
     <Banner
       tone={tone}
       title={
         branchMismatch
-          ? `分支不一致：当前门禁证据属于 ${state.branch}，PR 源分支为 ${headBranch}`
+          ? `分支不一致：当前门禁结果来自 ${state.branch}，PR 源分支为 ${headBranch}`
           : violations.length > 0
-            ? `合并前预警：${violations.length} 处受保护路径或合同越界改动`
+            ? `合并前拦截：${violations.length} 处受保护文件或越界改动`
             : latest
-              ? `合并前证据 (${latest.headSha?.slice(0, 7) ?? "HEAD"})：${latest.verdictLabel}`
-              : `当前分支 HEAD (${sha}) 尚无本地门禁证据`
+              ? `合并前检查 (${latest.headSha?.slice(0, 7) ?? "HEAD"})：${summary.headline}`
+              : `当前分支 (${sha}) 尚未运行质量门禁`
       }
       action={
-        <Button
-          variant="secondary"
-          size="compact"
-          leadingIcon={IconCheck}
-          disabled={branchMismatch}
-          onClick={() => onInsertSummary(summaryMd)}
-        >
-          {"写入 PR 说明"}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onOpenGovernance && (!latest || !state.latestMatchesHead || violations.length > 0 || latest.overallStatus === "fail" || latest.overallStatus === "blocked") ? (
+            <Button variant="ghost" size="compact" leadingIcon={IconShieldCheck} onClick={onOpenGovernance}>
+              {"去质量门禁"}
+            </Button>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="compact"
+            leadingIcon={IconCheck}
+            disabled={branchMismatch}
+            onClick={() => onInsertSummary(summaryMd)}
+          >
+            {"附入 PR 说明"}
+          </Button>
+        </div>
       }
     >
       {branchMismatch
-        ? `为避免把错误分支的提交 SHA 写入 PR，请先切换到 ${headBranch} 对应的 Worktree 重新体检，或将源分支改为 ${state.branch}。`
+        ? `为避免把其他分支的提交记录附入 PR，请先切换到 ${headBranch} 对应的工作副本重新检查，或将源分支改为 ${state.branch}。`
         : violations.length > 0
-          ? `涉及文件：${violations.slice(0, 4).map(v => v.path).join("、")}。请确认是否属于人工明确批准的治理变更。`
+          ? `涉及文件：${violations.slice(0, 4).map(v => v.path).join("、")}。请确认是否属于人工明确授权的改动。`
           : latest && !state.latestMatchesHead
-            ? "提示：最近一次门禁证据已早于当前工作区最新改动，建议先在「计划与测试」重跑提交前门禁。"
+            ? "最近一次检查后代码已有新变动，建议先去「质量门禁」重跑提交前检查。"
             : latest?.overallStatus === "partial"
-              ? `存在 ${latest.coverage.missing} 项缺工具未运行的检查，不代表全量通过。`
-              : "点击右侧按钮可将精确 HEAD SHA 与证据摘要自动附入 PR 说明。"}
+              ? `当前已检项均通过；另有 ${latest.coverage.missing} 项因本机未装工具未运行，不代表全量通过。`
+              : "点击右侧按钮可把精确提交 SHA 与检查结果自动附入 PR 说明。"}
     </Banner>
   );
 }
@@ -969,6 +828,8 @@ function localTodayKey(): string {
 
 export function GovernanceBudgetGuardBar({
   project,
+  git = null,
+  overview = null,
   worktreeId,
   state,
   sessions,
@@ -977,6 +838,8 @@ export function GovernanceBudgetGuardBar({
   onOpenGovernance,
 }: {
   project: ProjectEntry;
+  git?: GitState | null;
+  overview?: ProjectOverview | null;
   worktreeId: string | null;
   state: ProjectGovernanceState | null;
   sessions: SessionRow[];
@@ -989,19 +852,6 @@ export function GovernanceBudgetGuardBar({
   const breaker = state?.circuitBreaker ?? null;
 
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [enabled, setEnabled] = useState(true);
-  const [maxFailText, setMaxFailText] = useState("3");
-  const [maxSessionText, setMaxSessionText] = useState("15");
-  const [maxDailyText, setMaxDailyText] = useState("50");
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (!sheetOpen || !policy) return;
-    setEnabled(policy.enabled);
-    setMaxFailText(String(policy.maxConsecutiveFailures));
-    setMaxSessionText(String(policy.maxSessionCostUsd));
-    setMaxDailyText(String(policy.maxDailyCostUsd));
-  }, [sheetOpen, policy]);
 
   const spendStats = useMemo(() => {
     const today = localTodayKey();
@@ -1009,6 +859,7 @@ export function GovernanceBudgetGuardBar({
     let todayCostUsd = 0;
     let maxRecentSessionCostUsd = 0;
     let maxRecentSessionTitle = "";
+    let maxRecentSession: SessionRow | null = null;
     for (const s of sessions) {
       let sTotal = 0;
       let activeToday = false;
@@ -1025,14 +876,26 @@ export function GovernanceBudgetGuardBar({
       if (isRecent && sTotal > maxRecentSessionCostUsd) {
         maxRecentSessionCostUsd = sTotal;
         maxRecentSessionTitle = s.title || s.id || s.agent;
+        maxRecentSession = s;
       }
     }
     return {
       todayCostUsd,
       maxSessionCostUsd: maxRecentSessionCostUsd,
       maxSessionTitle: maxRecentSessionTitle,
+      maxSession: maxRecentSession,
     };
   }, [sessions]);
+
+  const handoffCtx: ProjectHandoffContext = useMemo(
+    () => ({
+      project,
+      git,
+      overview,
+      governance: state,
+    }),
+    [project, git, overview, state],
+  );
 
   if (!state || !policy || !breaker) return null;
 
@@ -1041,146 +904,145 @@ export function GovernanceBudgetGuardBar({
   const breakerTripped = breaker.level === "tripped";
   const breakerWarn = breaker.level === "warn";
 
-  const alertLevel: "error" | "warn" | "ok" =
-    breakerTripped || dailyOver || sessionOver ? "error" : breakerWarn ? "warn" : "ok";
+  const statusTone: "ok" | "warn" | "error" | "neutral" = !policy.enabled
+    ? "neutral"
+    : breakerTripped
+      ? "error"
+      : dailyOver || sessionOver || breakerWarn
+        ? "warn"
+        : "ok";
 
-  const handleSave = async () => {
-    if (!bridge?.governanceSaveBudget) return;
-    const parsedFail = Number(maxFailText.trim());
-    const parsedSession = Number(maxSessionText.trim());
-    const parsedDaily = Number(maxDailyText.trim());
-    if (!Number.isFinite(parsedFail) || parsedFail < 1 || parsedFail > 20) {
-      toast.show("连续失败熔断次数须为 1–20 的有效数字", { tone: "warn" });
-      return;
-    }
-    if (!Number.isFinite(parsedSession) || parsedSession < 0.5 || parsedSession > 5000) {
-      toast.show("单会话费用阈值须在 $0.5–$5000 之间", { tone: "warn" });
-      return;
-    }
-    if (!Number.isFinite(parsedDaily) || parsedDaily < 1 || parsedDaily > 20000) {
-      toast.show("单日项目费用阈值须在 $1–$20000 之间", { tone: "warn" });
-      return;
-    }
-    setSaving(true);
-    const reply = await bridge.governanceSaveBudget(
-      project.id,
-      {
-        enabled,
-        maxConsecutiveFailures: Math.round(parsedFail),
-        maxSessionCostUsd: Math.round(parsedSession * 100) / 100,
-        maxDailyCostUsd: Math.round(parsedDaily * 100) / 100,
-      },
-      worktreeId,
-    );
-    setSaving(false);
-    if (!reply.ok) {
-      toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
-      return;
-    }
-    onStateChange?.(reply.state);
-    setSheetOpen(false);
-    toast.show("已更新项目预算与重试熔断阈值");
-  };
+  const statusText = !policy.enabled
+    ? "已关闭"
+    : breakerTripped
+      ? "连败熔断"
+      : dailyOver
+        ? "今日偏高"
+        : sessionOver
+          ? "单会话偏长"
+          : breakerWarn
+            ? "连败预警"
+            : "正常";
+
+  const showNotice = Boolean(policy.enabled && (breakerTripped || dailyOver || sessionOver));
 
   return (
-    <div className="flex flex-col gap-2 border-b border-border/60 bg-surface-1/60 px-3 py-2" data-governance-budget-guard>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-micro tabular-nums">
-          <span className={"pj-pill " + (alertLevel === "error" ? "pj-pill-error" : alertLevel === "warn" ? "pj-pill-warn" : "pj-pill-ok")}>
-            {!policy.enabled
-              ? "护栏已暂停"
-              : breakerTripped
-                ? `重试${BREAKER_LEVEL_LABELS.tripped}`
-                : dailyOver || sessionOver
-                  ? "费用触及阈值"
-                  : `护栏${BREAKER_LEVEL_LABELS[breaker.level]}`}
-          </span>
-          {scopeLabel ? <span className="pj-pill pj-pill-neutral">{scopeLabel}</span> : null}
-          <span className="text-muted-foreground">
-            {`今日 $${spendStats.todayCostUsd.toFixed(2)} / $${policy.maxDailyCostUsd}`}
-          </span>
-          <span aria-hidden="true" className="text-muted-foreground">{"·"}</span>
-          <span className="text-muted-foreground">
-            {`近 24h 单会话峰值 $${spendStats.maxSessionCostUsd.toFixed(2)} / $${policy.maxSessionCostUsd}`}
-          </span>
-          <span aria-hidden="true" className="text-muted-foreground">{"·"}</span>
-          <span className="text-muted-foreground">
-            {`门禁连败 ${breaker.consecutiveFailures}/${breaker.threshold}`}
-          </span>
+    <div className="pj-guard-strip" data-governance-budget-guard>
+      <div className="pj-guard-head">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span
+            className="pj-status-dot"
+            data-tone={statusTone === "neutral" ? undefined : statusTone}
+            aria-hidden="true"
+          />
+          <span className="truncate text-caption font-medium text-foreground">{"AI 防失控护栏"}</span>
+          <span className={`pj-pill ${toneToPillClass(statusTone)} shrink-0`}>{statusText}</span>
+          {scopeLabel ? <span className="pj-pill pj-pill-neutral shrink-0" title={scopeLabel}>{scopeLabel}</span> : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!showNotice ? (
+            <AgentHandoffIconButton
+              label="生成新开干净会话交接单（可预览精简 / 完整版）"
+              mode="preview"
+              handoffTag="session-guard-handoff"
+              getPack={() =>
+                buildSessionCleanHandoff(handoffCtx, {
+                  focusSession: spendStats.maxSession,
+                  focusSessionTitle: spendStats.maxSessionTitle || undefined,
+                  todayCostUsd: spendStats.todayCostUsd,
+                  maxSessionCostUsd: spendStats.maxSessionCostUsd,
+                  scopeLabel,
+                })
+              }
+            />
+          ) : null}
           {onOpenGovernance ? (
-            <Button variant="ghost" size="compact" onClick={onOpenGovernance}>
-              {"门禁台账"}
+            <Button variant="secondary" size="compact" leadingIcon={IconArrowRight} onClick={onOpenGovernance}>
+              {"前往门禁"}
             </Button>
           ) : null}
           {bridge?.governanceSaveBudget ? (
-            <Button variant="secondary" size="compact" onClick={() => setSheetOpen(true)}>
-              {"调整护栏"}
+            <Button variant="secondary" size="compact" leadingIcon={IconAdjustmentsHorizontal} onClick={() => setSheetOpen(true)}>
+              {"调整阈值"}
             </Button>
           ) : null}
         </div>
       </div>
 
-      {policy.enabled && (breakerTripped || dailyOver || sessionOver) ? (
-        <Banner
-          tone="error"
-          title={
-            breakerTripped
-              ? `连续失败熔断（${breaker.consecutiveFailures}/${breaker.threshold} 次）`
-              : "项目 Agent 费用已触及软熔断阈值"
-          }
-        >
-          <div className="flex flex-col gap-0.5 text-micro">
-            {breakerTripped ? <span>{breaker.message}</span> : null}
-            {dailyOver ? (
-              <span>{`今日该项目估算费用 $${spendStats.todayCostUsd.toFixed(2)} 已达日上限 $${policy.maxDailyCostUsd}，建议收敛任务范围。`}</span>
-            ) : null}
-            {sessionOver ? (
-              <span>{`单会话「${spendStats.maxSessionTitle}」估算费用 $${spendStats.maxSessionCostUsd.toFixed(2)} 已达上限 $${policy.maxSessionCostUsd}，建议新建干净上下文会话。`}</span>
+      <div className="pj-guard-metrics">
+        <div className="pj-guard-metric">
+          <span className="text-micro text-muted-foreground">{"今日估算"}</span>
+          <span className={"font-mono text-caption tabular-nums " + (dailyOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
+            {`$${spendStats.todayCostUsd.toFixed(2)}`}
+            <span className="text-micro font-normal text-muted-foreground">{`/$${policy.maxDailyCostUsd}`}</span>
+          </span>
+        </div>
+        <div className="pj-guard-metric">
+          <span className="text-micro text-muted-foreground">{"24h 单会话峰值"}</span>
+          <span className={"font-mono text-caption tabular-nums " + (sessionOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
+            {`$${spendStats.maxSessionCostUsd.toFixed(2)}`}
+            <span className="text-micro font-normal text-muted-foreground">{`/$${policy.maxSessionCostUsd}`}</span>
+          </span>
+        </div>
+        <div className="pj-guard-metric">
+          <span className="text-micro text-muted-foreground">{"门禁连败"}</span>
+          <span className={"font-mono text-caption tabular-nums " + (breakerTripped ? "pj-tone-error font-semibold" : breakerWarn ? "pj-tone-warn font-semibold" : "text-foreground")}>
+            {`${breaker.consecutiveFailures}`}
+            <span className="text-micro font-normal text-muted-foreground">{`/${breaker.threshold} 次`}</span>
+          </span>
+        </div>
+      </div>
+
+      <Collapse open={showNotice} id={`pj-guard-notice-${project.id}`} aria-label="AI 防失控护栏提醒">
+        <div className="pj-guard-notice" data-tone={breakerTripped ? "error" : "warn"}>
+          <div className="w-full min-w-0 text-micro leading-relaxed">
+            {breakerTripped ? (
+              <span>{`已连续 ${breaker.consecutiveFailures} 次未通过质量门禁，建议暂停自动重试并人工核查根因。`}</span>
+            ) : dailyOver ? (
+              <span>{`今日 API 等价估算 $${spendStats.todayCostUsd.toFixed(2)} 已超出日提醒线 $${policy.maxDailyCostUsd}（订阅套餐不额外扣费），建议收敛任务范围或调高阈值。`}</span>
+            ) : (
+              <span>{`近 24h 会话「${spendStats.maxSessionTitle}」估算 $${spendStats.maxSessionCostUsd.toFixed(2)} 超出提醒线 $${policy.maxSessionCostUsd}（API 等价估算），可新开干净上下文或调高阈值。`}</span>
+            )}
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-end gap-1.5">
+            <AgentHandoffButton
+              variant="secondary"
+              label="新会话交接单"
+              copiedLabel="已复制"
+              withPreview
+              previewIconOnly
+              handoffTag="session-guard-notice"
+              getPack={() =>
+                buildSessionCleanHandoff(handoffCtx, {
+                  focusSession: spendStats.maxSession,
+                  focusSessionTitle: spendStats.maxSessionTitle || undefined,
+                  todayCostUsd: spendStats.todayCostUsd,
+                  maxSessionCostUsd: spendStats.maxSessionCostUsd,
+                  scopeLabel,
+                })
+              }
+            />
+            {breakerTripped && onOpenGovernance ? (
+              <Button variant="secondary" size="compact" leadingIcon={IconArrowRight} onClick={onOpenGovernance}>
+                {"看门禁"}
+              </Button>
+            ) : bridge?.governanceSaveBudget ? (
+              <Button variant="secondary" size="compact" onClick={() => setSheetOpen(true)}>
+                {"调高阈值"}
+              </Button>
             ) : null}
           </div>
-        </Banner>
-      ) : null}
+        </div>
+      </Collapse>
 
-      <Sheet
+      <GovernanceBudgetSheet
         open={sheetOpen}
         onOpenChange={setSheetOpen}
-        title="AI 预算与重试熔断护栏"
-        description="仅保存在 Helm 应用数据目录（不污染代码仓库）；超过阈值时提醒暂停外部 Agent 死循环重试。"
-      >
-        <Form onSubmit={() => void handleSave()} aria-label="保存预算与重试熔断阈值">
-          <Switch
-            label="启用该项目预算与连续失败熔断提醒"
-            checked={enabled}
-            onChange={setEnabled}
-          />
-          <TextField
-            label="连续门禁失败熔断次数（1–20）"
-            value={maxFailText}
-            onChange={setMaxFailText}
-            placeholder="3"
-          />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <TextField
-              label="单会话费用预警阈值 (USD)"
-              value={maxSessionText}
-              onChange={setMaxSessionText}
-              placeholder="15"
-            />
-            <TextField
-              label="单日项目费用预警阈值 (USD)"
-              value={maxDailyText}
-              onChange={setMaxDailyText}
-              placeholder="50"
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setSheetOpen(false)}>{"取消"}</Button>
-            <Button variant="primary" type="submit" loading={saving}>{"保存护栏阈值"}</Button>
-          </div>
-        </Form>
-      </Sheet>
+        project={project}
+        worktreeId={worktreeId}
+        state={state}
+        onStateChange={onStateChange}
+      />
     </div>
   );
 }

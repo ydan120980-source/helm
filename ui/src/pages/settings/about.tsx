@@ -25,10 +25,10 @@ export function About() {
     : update.status === "downloading" ? (update.progress?.total
       ? `正在下载 ${update.latest?.version ?? ""} · ${percent}% (${fmtBytes(update.progress.transferred)} / ${fmtBytes(update.progress.total)}${update.progress.bytesPerSecond > 0 ? " · " + fmtBytes(update.progress.bytesPerSecond) + "/s" : ""})`
       : "正在下载新版本安装包…")
-    : update.status === "downloaded" ? (update.verified === false
-      ? `新版本 ${update.latest?.version ?? ""} 已下载（未签名预览包，缺少校验摘要），请确认后重启安装或前往发布页核对`
-      : `新版本 ${update.latest?.version ?? ""} 已下载并校验完成，点击重启安装`)
-    : update.status === "available" ? `发现新版本 ${update.latest?.version ?? ""}${update.latest?.publishedAt ? " · 发布于 " + fmtTime(update.latest.publishedAt) : ""}`
+    : update.status === "downloaded"
+      ? `新版本 ${update.latest?.version ?? ""} 已下载并校验完成，点击重启安装`
+    : update.status === "available"
+      ? `发现新版本 ${update.latest?.version ?? ""}${update.latest?.publishedAt ? " · 发布于 " + fmtTime(update.latest.publishedAt) : ""}（需前往发布页核验下载）`
     : update.status === "latest" ? `已是最新版本${checkedLabel}`
     : update.status === "unconfigured" ? updateMessage("UPDATE_NOT_CONFIGURED")
     : `启动后自动检查更新${checkedLabel}`;

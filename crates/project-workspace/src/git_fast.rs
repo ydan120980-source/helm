@@ -1,4 +1,4 @@
-use super::paths::{file_mtime_ms, normalize_path, parse_git_remote_repo, run_cli, worktree_id_for_path};
+use super::paths::{file_mtime_ms, normalize_path, parse_git_remote_repo, run_git_safe, worktree_id_for_path};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,15 +78,14 @@ pub fn git_common_dir(dir: &Path) -> Option<String> {
         return None;
     }
     let dir_str = dir.to_string_lossy();
-    let res = run_cli(
-        "git",
+    let res = run_git_safe(
         &["-C", &dir_str, "rev-parse", "--path-format=absolute", "--git-common-dir"],
         Some(dir),
     );
     let raw = if res.ok && !res.stdout.trim().is_empty() {
         res.stdout.trim().to_owned()
     } else {
-        let fallback = run_cli("git", &["-C", &dir_str, "rev-parse", "--git-common-dir"], Some(dir));
+        let fallback = run_git_safe(&["-C", &dir_str, "rev-parse", "--git-common-dir"], Some(dir));
         if !fallback.ok || fallback.stdout.trim().is_empty() {
             return None;
         }

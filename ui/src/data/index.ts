@@ -19,6 +19,7 @@ export {
   projectErrorMessage,
   projectNavigation,
   useProjectSelection,
+  useProjectSelector,
 } from "./project-host";
 export type * from "./project-host";
 export {

@@ -1,4 +1,4 @@
-import { Activity as ReactActivity, memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { AgentMark, Banner, Button, IconButton, PageHeader, Segmented } from "@ui/kit";
 import { motionAllowed } from "@ui/data";
@@ -14,7 +14,7 @@ import { Trend as TrendView } from "./trend";
 // has a new view identity; an empty-state refresh button still follows busy.
 type ContentProps = { host: UsageHost; snapshot: UsageSnapshot };
 const sameFacts = (a:ContentProps,b:ContentProps) => a.host===b.host && a.snapshot.view===b.snapshot.view;
-const Overview = memo(OverviewView,(a,b)=>sameFacts(a,b)&&a.showClients===b.showClients&&a.mountClients===b.mountClients&&(!b.snapshot.view.today.empty||a.snapshot.busy===b.snapshot.busy));
+const Overview = memo(OverviewView,(a,b)=>sameFacts(a,b)&&a.mountClients===b.mountClients&&(!b.snapshot.view.today.empty||a.snapshot.busy===b.snapshot.busy));
 const Activity = memo(ActivityView,sameFacts), Trend = memo(TrendView,sameFacts);
 
 const periods = [
@@ -22,12 +22,15 @@ const periods = [
   { value: "7", label: "7 天" }, { value: "today", label: "今日" },
 ];
 export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { active, visible, mounted, reveal } = usePageStages("stats", 3, "usage");
+  const { active, mounted, reveal } = usePageStages("stats", 3, "usage");
   const host = useUsageHost(active), root = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const scheduled = useRef(0), held = useRef<{ element: HTMLElement; top: number; scrollY: number } | null>(null);
   useEffect(() => {
     let locating = false;
     const interrupt = () => {
+      if (!activeRef.current && !locating && !held.current) return;
       cancelAnimationFrame(scheduled.current);
       held.current = null;
       if (!locating) return;
@@ -90,7 +93,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
     const section = document.activeElement?.closest<HTMLElement>("[data-usage-trend],[data-usage-activity]");
     if (section) held.current = { element: section, top: section.getBoundingClientRect().top, scrollY: window.scrollY };
   };
-  return <ReactActivity mode={active ? "visible" : "hidden"}><div ref={root} className="flex w-full min-w-0 flex-col gap-6" data-usage-page
+  return <div ref={root} className="flex w-full min-w-0 flex-col gap-6" data-usage-page
     onClickCapture={remember} onKeyDownCapture={remember}>
     {!embedded ? <PageHeader title="用量" actions={
       <div className="flex flex-wrap items-center justify-end gap-3">
@@ -108,9 +111,9 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
     {snapshot.loading ? <Banner tone="info">{"正在读取本地统计…"}</Banner> : null}
     {snapshot.error ? <Banner tone="warn">{snapshot.error}</Banner> : null}
     {snapshot.recovery ? <Banner tone="warn">{snapshot.recovery}</Banner> : null}
-    <Overview host={host} snapshot={snapshot} showClients={visible > 0} mountClients={mounted > 0} />
-    {mounted > 1 ? <ReactActivity mode={visible > 1 ? "visible" : "hidden"}><Activity host={host} snapshot={snapshot} /></ReactActivity> : null}
-    {mounted > 2 ? <ReactActivity mode={visible > 2 ? "visible" : "hidden"}><Trend host={host} snapshot={snapshot} />
+    <Overview host={host} snapshot={snapshot} mountClients={mounted > 0} />
+    {mounted > 1 ? <Activity host={host} snapshot={snapshot} /> : null}
+    {mounted > 2 ? <><Trend host={host} snapshot={snapshot} />
     <section className="flex flex-wrap items-center gap-3" aria-label="采集来源" data-usage-sources>
       <Button variant="ghost" onClick={host.sources}>{"采集来源 "}{view.sourceCount}{" · Agent 管理"}</Button>
       {view.sourceMarks.map(source =>
@@ -118,6 +121,6 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
           <AgentMark agent={source.id} variant="icon" size={20} />
         </span>
       )}
-    </section></ReactActivity> : null}
-  </div></ReactActivity>;
+    </section></> : null}
+  </div>;
 }

@@ -215,7 +215,7 @@ async function resizeContent(app, page, w, h) {
     await page.evaluate(() => window.uiMotion.setPreference('system'));
     await page.locator('[data-usage-clients]').first().waitFor({ state: 'visible' });
     const costAlignOk = await page.evaluate(() => {
-      const cells = [...document.querySelectorAll('[data-usage-clients] tbody tr td:last-child > span')];
+      const cells = [...document.querySelectorAll('[data-usage-clients] .usage-clients-row > span:last-child, [data-usage-clients] tbody tr td:last-child > span')];
       return cells.length > 0 && cells.every(el => {
         const s = getComputedStyle(el);
         return s.display === 'flex' && s.justifyContent === 'flex-end';
@@ -275,14 +275,14 @@ async function resizeContent(app, page, w, h) {
     await assertWithinParent(page, '.pj-test-row', '.pj-pane-scroll', 'Overview test rows');
     await assertNoHorizontalOverflow(page, 'Projects Overview Plans 1280');
 
-    // 2. Git 与工作树 -> Commit 树 + FileTree -> SplitDiff geometry + zero giant conflict banner + zero header wrap / ref overlap
+    // 2. Git 与工作树 -> 提交图谱 + FileTree -> SplitDiff geometry + zero giant conflict banner + zero header wrap / ref overlap
     const leftRailTabs = page.locator('[data-projects-page] [role="tablist"][aria-label="项目工作台视图"]');
     const gitSubTabs = page.locator('[data-project-git-nav]');
     await leftRailTabs.getByRole('tab', { name: /Git 与工作树/ }).click();
-    await gitSubTabs.getByRole('tab', { name: /Commit 树/ }).click();
+    await gitSubTabs.getByRole('tab', { name: /提交图谱/ }).click();
     await until(page, () => document.querySelectorAll('[data-commit-row]').length >= 3);
-    assert.equal(await page.locator('[data-project-git] .ff-banner, [data-project-git] [role="status"]').filter({ hasText: '重叠' }).count(), 0, 'No giant warning banner wall in Commit 树');
-    await page.locator('[data-project-conflict-pill]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-project-git] .ff-banner, [data-project-git] [role="status"]').filter({ hasText: '重叠' }).count(), 0, 'No giant warning banner wall in 提交图谱');
+    await gitSubTabs.getByRole('tab', { name: /并行任务与冲突.*冲突/ }).waitFor({ state: 'visible' });
 
     const graphHeaderHeight = await page.locator('.pj-graph-header').evaluate(el => el.getBoundingClientRect().height);
     assert(graphHeaderHeight <= 38, `GitGraph header wrapped vertically (${graphHeaderHeight}px > 38px)`);
@@ -306,13 +306,13 @@ async function resizeContent(app, page, w, h) {
     await page.locator('[data-split-diff]').waitFor({ state: 'visible' });
     const diffWidth = await page.locator('[data-split-diff]').evaluate(el => el.getBoundingClientRect().width);
     assert(diffWidth >= 420, `SplitDiff width should be >= 420px at 1280x860 (got ${Math.round(diffWidth)}px)`);
-    await page.locator('[data-split-diff]').getByRole('tab', { name: 'Unified', exact: true }).click();
+    await page.locator('[data-split-diff]').getByRole('tab', { name: '行内', exact: true }).click();
     await page.locator('[data-split-diff] [data-diff]').waitFor({ state: 'visible' });
-    await page.locator('[data-split-diff]').getByRole('tab', { name: 'Split 并排', exact: true }).click();
-    await assertNoHorizontalOverflow(page, 'Projects Commit 树 1280');
+    await page.locator('[data-split-diff]').getByRole('tab', { name: '并排', exact: true }).click();
+    await assertNoHorizontalOverflow(page, 'Projects 提交图谱 1280');
 
-    // 3. Worktree 与冲突 -> Multi-Agent Conflict Detection Matrix -> live SplitDiff on click
-    await gitSubTabs.getByRole('tab', { name: /Worktree 与冲突/ }).click();
+    // 3. 并行任务与冲突 -> Multi-Agent Conflict Detection Matrix -> live SplitDiff on click
+    await gitSubTabs.getByRole('tab', { name: /并行任务与冲突/ }).click();
     await page.locator('[data-worktree-conflict="dirty-overlap"]').waitFor({ state: 'visible' });
     await page.locator('.pj-matrix-summary').waitFor({ state: 'visible' });
     assert(await page.locator('.pj-matrix-wt-cell').count() >= 2, 'Conflict matrix renders colliding worktree cells');
@@ -340,7 +340,7 @@ async function resizeContent(app, page, w, h) {
       await assertNoHorizontalOverflow(page, `Projects Dark 960 (${pattern})`);
     }
     await leftRailTabs.getByRole('tab', { name: /Git 与工作树/ }).click();
-    for (const pattern of [/Commit 树/, /工作区变更/, /Worktree 与冲突/]) {
+    for (const pattern of [/提交图谱/, /工作区改动/, /并行任务与冲突/]) {
       await gitSubTabs.getByRole('tab', { name: pattern }).click();
       await settle(page);
       await assertNoHorizontalOverflow(page, `Projects Git SubView Dark 960 (${pattern})`);

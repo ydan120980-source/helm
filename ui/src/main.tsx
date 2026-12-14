@@ -64,6 +64,6 @@ if (appElement) {
   // Data hosts loaded next can read the shell elements synchronously. Pages
   // activate only after those hosts finish loading, within this same root.
   flushSync(() => root.render(<UiProviders><App /></UiProviders>));
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", appShell.start, { once: true });
-  else appShell.start();
+  if (document.readyState === "complete") appShell.start();
+  else document.addEventListener("DOMContentLoaded", appShell.start, { once: true });
 }

@@ -12,14 +12,15 @@ Helm 的 Windows 正式发布包含**两层独立且互补的签名**：
 **必须先做 Windows Authenticode 签名，再生成 Tauri Minisign `.sig`。**
 
 - 若通过 `WINDOWS_SIGN_COMMAND` 或 `WINDOWS_CERTIFICATE_THUMBPRINT` 接入 `scripts/m1/package-tauri-release-windows.ps1`，Tauri 会在打包主程序与 NSIS 安装包时自动调用 Authenticode 签名，**然后再计算 `.sig`**，顺序天然正确。
-- 若使用 **SignPath Foundation** 等异步 CI 签名服务（先产出未签名安装包 → 上传 SignPath 签名 → 下载已签名安装包），则**必须在取回 Authenticode 签名后的 `.exe` 之后**，再用 `npx @tauri-apps/cli signer sign <已签名安装包>` 重新生成 `.sig` 并写入 `latest-tauri.json`。
+- 若使用 **SignPath Foundation** 等异步 CI 签名服务（先产出未签名安装包 → 上传 SignPath 签名 → 下载已签名安装包），则**必须在取回 Authenticode 签名后的 `.exe` 之后**，再用本地 `package-lock.json` 锁定的 `.\node_modules\.bin\tauri.cmd signer sign --app-version <版本> <已签名安装包>` 重新生成 `.sig` 并写入 `latest-tauri.json`（禁止在持有签名私钥的步骤调用 `npx --yes`）。
 
 ## 1. 生成 Tauri Updater 密钥对（免费、可立即完成）
 
 在离线或个人受控终端生成（切勿提交私钥到仓库）：
 
 ```powershell
-npx --yes @tauri-apps/cli@2.12.6 signer generate -w "$env:USERPROFILE\.helm-signing\helm-updater.key"
+# 先执行 npm ci 安装锁定的 @tauri-apps/cli，再调用本地二进制生成密钥
+.\node_modules\.bin\tauri.cmd signer generate -w "$env:USERPROFILE\.helm-signing\helm-updater.key"
 ```
 
 将生成结果配置到 GitHub 仓库 `Settings → Secrets and variables → Actions`：

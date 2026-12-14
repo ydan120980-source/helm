@@ -36,7 +36,16 @@ test('committed mini-ui.js and mini-ui.css match ui/vite.mini.config.ts output b
 });
 
 test('mini-ui bundle stays strictly leaner than full app bundle and scopes every utility', async () => {
-  const fullJs = fs.statSync(path.join(DESIGN, 'ui/agent-ui.js')).size;
+  const sumJs = dir => {
+    let total = 0;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) total += sumJs(full);
+      else if (entry.name.endsWith('.js')) total += fs.statSync(full).size;
+    }
+    return total;
+  };
+  const fullJs = sumJs(path.join(DESIGN, 'ui'));
   const miniJs = fs.statSync(path.join(TRAY, 'mini-ui.js')).size;
   const fullCss = fs.statSync(path.join(DESIGN, 'ui/agent-ui.css')).size;
   const miniCss = fs.statSync(path.join(TRAY, 'mini-ui.css')).size;
@@ -45,17 +54,20 @@ test('mini-ui bundle stays strictly leaner than full app bundle and scopes every
   for (const forbidden of ['pipette', 'chevrons-up-down', 'sliders-horizontal', 'corner-down-right', 'DialogContent', 'DialogOverlay']) {
     assert.ok(!miniJsText.includes(forbidden), `mini-ui.js must not bundle unused main-app symbol: ${forbidden}`);
   }
-  assert.ok(miniJs < fullJs * 0.75, `mini-ui.js (${miniJs}) should stay strictly leaner than agent-ui.js (${fullJs})`);
+  assert.ok(miniJs < fullJs * 0.75, `mini-ui.js (${miniJs}) should stay strictly leaner than full app JS (${fullJs})`);
   assert.ok(miniCss < fullCss * 0.75, `mini-ui.css (${miniCss}) should stay strictly leaner than agent-ui.css (${fullCss})`);
 
-  const { SCOPE, splitSelectors } = await import(pathToFileURL(path.join(ROOT, 'ui/scripts/scope-utilities.mjs')).href);
+  const { SCOPE_AT_RULE } = await import(pathToFileURL(path.join(ROOT, 'ui/scripts/scope-utilities.mjs')).href);
   const utilities = layerBody(fs.readFileSync(path.join(TRAY, 'mini-ui.css'), 'utf8'), 'utilities');
-  const selectors = [];
-  for (const match of utilities.matchAll(/(?:^|[{}])([^{}@]+)\{/g)) {
-    if (!/^(from|to|\d+%)/.test(match[1].trim())) selectors.push(...splitSelectors(match[1]));
+  const scopeAt = utilities.indexOf(SCOPE_AT_RULE + '{');
+  assert.ok(scopeAt >= 0, 'mini-ui.css utilities layer must wrap rules inside ' + SCOPE_AT_RULE);
+  let depth = 0, end = utilities.indexOf('{', scopeAt);
+  for (; end < utilities.length; end++) {
+    if (utilities[end] === '{') depth++;
+    else if (utilities[end] === '}' && --depth === 0) break;
   }
-  assert.ok(selectors.length > 40);
-  assert.deepEqual(selectors.filter(selector => !selector.startsWith(SCOPE + ' ')), []);
+  assert.equal(utilities.slice(end + 1).trim(), '', 'unexpected unscoped utility rule after @scope in mini-ui.css');
+  assert.ok(utilities.slice(scopeAt, end).length > 1000);
 });
 
 test('tray/card.html enforces strict CSP and loads only shared pure models + mini-ui bundle', () => {

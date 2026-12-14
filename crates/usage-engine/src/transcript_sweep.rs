@@ -72,6 +72,26 @@ pub struct FileHit {
     pub calls: usize,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProvenanceHit {
+    pub path: String,
+    pub session_key: String,
+    pub agent: String,
+    pub session_id: String,
+    pub turn_number: usize,
+    pub item_index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    pub tool_name: String,
+    pub added: usize,
+    pub removed: usize,
+    pub calls: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_snippet: Option<String>,
+    pub matched_path: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolHit {
@@ -504,6 +524,248 @@ pub fn file_history(
     })
 }
 
+fn clean_prompt_snippet(raw: &str) -> Option<String> {
+    let mut cleaned = raw.trim().to_owned();
+    for _ in 0..4 {
+        let trimmed = cleaned.trim_start();
+        if !trimmed.starts_with('<') {
+            break;
+        }
+        let Some(gt) = trimmed.find('>') else {
+            break;
+        };
+        let tag_inner = &trimmed[1..gt];
+        let tag_name = tag_inner
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if tag_name.is_empty()
+            || !tag_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+        {
+            break;
+        }
+        if !tag_inner.starts_with('/') {
+            let close_tag = format!("</{tag_name}>");
+            if let Some(close_pos) = trimmed[gt + 1..].find(&close_tag) {
+                let after = trimmed[gt + 1 + close_pos + close_tag.len()..].trim();
+                if !after.is_empty() {
+                    cleaned = after.to_owned();
+                } else {
+                    cleaned = trimmed[gt + 1..gt + 1 + close_pos].trim().to_owned();
+                }
+                continue;
+            }
+        }
+        cleaned = trimmed[gt + 1..].trim().to_owned();
+    }
+    let source = if cleaned.is_empty() { raw } else { cleaned.as_str() };
+    let line = source.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let no_heading = line.trim_start_matches('#').trim();
+    let flat = spaces(no_heading);
+    let trimmed = flat.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out: String = trimmed.chars().take(100).collect();
+    if trimmed.chars().count() > 100 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn is_user_question_item(item: &super::Item) -> bool {
+    if item.side.is_some() {
+        return false;
+    }
+    item.kind == "user" || matches!(item.body, Body::Image { from: "user", .. })
+}
+
+fn provenance_session(
+    entry: &Entry,
+    session: Session,
+    targets: &[(String, Placed)],
+    control: &TranscriptControl<'_>,
+) -> Result<Option<Vec<FileProvenanceHit>>, ReaderError> {
+    let mut replay = Replay::new(&session.sources, control);
+    let mut current_turn: usize = 0;
+    let mut has_body = false;
+    let mut turn_has_question = false;
+    let mut turn_user_idx: Option<usize> = None;
+    let mut turn_snippet_cache: HashMap<usize, Option<String>> = HashMap::new();
+    let mut by_path: IndexMap<String, FileProvenanceHit> = IndexMap::new();
+
+    for (item_index, item) in session.items.iter().enumerate() {
+        control.check()?;
+        if is_user_question_item(item) {
+            if has_body {
+                has_body = false;
+                turn_has_question = false;
+                turn_user_idx = None;
+            }
+            if !turn_has_question {
+                current_turn += 1;
+                turn_has_question = true;
+            }
+            if turn_user_idx.is_none() && item.kind == "user" {
+                turn_user_idx = Some(item_index);
+            }
+            continue;
+        }
+        has_body = true;
+
+        let Body::Tool(tool) = &item.body else {
+            continue;
+        };
+        if tool.failed {
+            continue;
+        }
+        let Some((_, changes, _)) = &tool.change else {
+            continue;
+        };
+
+        for changed in changes {
+            let actual = placed(&changed.path, entry.cwd.as_deref());
+            for (rel_path, target) in targets {
+                let exact = target.absolute.as_ref().is_some_and(|t| {
+                    !t.is_empty() && actual.absolute.as_ref() == Some(t)
+                });
+                let relative = target.relative.as_ref().is_some_and(|t| {
+                    !t.is_empty() && actual.relative.as_ref() == Some(t)
+                });
+                if !exact && !relative {
+                    continue;
+                }
+
+                let prompt_snippet = if let Some(uidx) = turn_user_idx {
+                    if let Some(cached) = turn_snippet_cache.get(&uidx) {
+                        cached.clone()
+                    } else {
+                        let computed = match &session.items[uidx].body {
+                            Body::Text(text) => {
+                                let max_len = text.length.min(480);
+                                text.range(&mut replay, 0, max_len)
+                                    .ok()
+                                    .and_then(|s| clean_prompt_snippet(&s))
+                            }
+                            _ => None,
+                        };
+                        turn_snippet_cache.insert(uidx, computed.clone());
+                        computed
+                    }
+                } else {
+                    None
+                };
+
+                let key = rel_path.to_ascii_lowercase();
+                match by_path.get_mut(&key) {
+                    Some(existing) => {
+                        existing.calls += 1;
+                        existing.added += changed.added;
+                        existing.removed += changed.removed;
+                        // Keep the latest step in this session so jump lands on the final edit.
+                        existing.turn_number = current_turn;
+                        existing.item_index = item_index;
+                        if item.at.is_some() {
+                            existing.at = item.at.clone();
+                        }
+                        existing.tool_name = tool.name.clone();
+                        existing.matched_path = changed.path.clone();
+                        if prompt_snippet.is_some() {
+                            existing.prompt_snippet = prompt_snippet;
+                        }
+                    }
+                    None => {
+                        by_path.insert(
+                            key,
+                            FileProvenanceHit {
+                                path: rel_path.clone(),
+                                session_key: entry.key.clone(),
+                                agent: entry.agent.clone(),
+                                session_id: entry.id.clone(),
+                                turn_number: current_turn,
+                                item_index,
+                                at: item.at.clone(),
+                                tool_name: tool.name.clone(),
+                                added: changed.added,
+                                removed: changed.removed,
+                                calls: 1,
+                                prompt_snippet,
+                                matched_path: changed.path.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    replay.finish()?;
+    if by_path.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(by_path.into_values().collect()))
+    }
+}
+
+/// Scans project-scoped sessions newest-first to trace which Agent session, turn, and step
+/// modified any of `rel_paths` inside `worktree_cwd`.
+pub fn file_provenance(
+    entries: &[Entry],
+    roots: &Value,
+    worktree_cwd: &str,
+    rel_paths: &[String],
+    budget: Duration,
+    control: &TranscriptControl<'_>,
+) -> Result<Batch<FileProvenanceHit>, ReaderError> {
+    let mut targets: Vec<(String, Placed)> = Vec::new();
+    let mut prefilter: Vec<String> = Vec::new();
+    for raw in rel_paths.iter().take(40) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !allowed_text(trimmed, 1000) {
+            continue;
+        }
+        let target = placed(trimmed, Some(worktree_cwd));
+        let slash = slashes(trimmed);
+        let base = slash.rsplit('/').next().unwrap_or_default();
+        if !base.is_empty() {
+            for form in forms(base) {
+                if !prefilter.contains(&form) {
+                    prefilter.push(form);
+                }
+            }
+        }
+        targets.push((trimmed.replace('\\', "/"), target));
+    }
+    if targets.is_empty() || entries.is_empty() {
+        return Ok(Batch {
+            results: Vec::new(),
+            scanned: 0,
+        });
+    }
+
+    let batch = Scan {
+        roots,
+        prefilter: &prefilter,
+        codex_event_fallback: false,
+        budget,
+        control,
+    }
+    .run(entries, |entry, session| {
+        provenance_session(entry, session, &targets, control)
+    })?;
+
+    let mut flattened = Vec::new();
+    for group in batch.results {
+        flattened.extend(group);
+    }
+    Ok(Batch {
+        results: flattened,
+        scanned: batch.scanned,
+    })
+}
+
 pub fn tool_use(
     entries: &[Entry],
     roots: &Value,
@@ -560,4 +822,113 @@ pub fn tool_use(
             skill: encode(skill),
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_prompt_snippet_strips_wrapper_tags_and_markdown_headings() {
+        assert_eq!(
+            clean_prompt_snippet("<USER_REQUEST>\n# 优化质量门禁页\n补充详细内容\n</USER_REQUEST>").as_deref(),
+            Some("优化质量门禁页")
+        );
+        assert_eq!(
+            clean_prompt_snippet("<system-reminder>ignored</system-reminder>\n修复 AGENTS.md 校验").as_deref(),
+            Some("修复 AGENTS.md 校验")
+        );
+    }
+
+    #[test]
+    fn file_provenance_traces_exact_turn_timestamp_and_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude_root = tmp.path().join("claude-projects");
+        let project_dir = claude_root.join("demo-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let worktree = tmp.path().join("work1");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let wt_str = worktree.to_string_lossy().replace('\\', "/");
+        let target_abs = format!("{wt_str}/AGENTS.md");
+
+        let session_id = "11111111-2222-3333-4444-555555555555";
+        let jsonl_path = project_dir.join(format!("{session_id}.jsonl"));
+        let rows = [
+            json!({
+                "type": "user",
+                "timestamp": "2026-12-10T10:00:00Z",
+                "message": { "role": "user", "content": "先检查项目目录结构" }
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-12-10T10:00:10Z",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": "已查看完毕。" }] }
+            }),
+            json!({
+                "type": "user",
+                "timestamp": "2026-12-10T10:05:00Z",
+                "message": { "role": "user", "content": "帮我更新 AGENTS.md 里的打包规范" }
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-12-10T10:05:22Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "Edit",
+                        "input": {
+                            "file_path": target_abs,
+                            "old_string": "old rule",
+                            "new_string": "new rule\nextra line"
+                        }
+                    }]
+                }
+            }),
+            json!({
+                "type": "user",
+                "timestamp": "2026-12-10T10:05:23Z",
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "call_1",
+                        "content": "File updated"
+                    }]
+                }
+            }),
+        ];
+        let body = rows.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(&jsonl_path, body).unwrap();
+
+        let entries = vec![Entry {
+            key: "a".repeat(64),
+            agent: "claude".to_owned(),
+            id: session_id.to_owned(),
+            cwd: Some(wt_str.clone()),
+        }];
+        let roots = json!({
+            "claude": [claude_root.to_string_lossy().to_string()]
+        });
+        let control = TranscriptControl::default();
+        let batch = file_provenance(
+            &entries,
+            &roots,
+            &wt_str,
+            &["AGENTS.md".to_owned()],
+            Duration::from_secs(5),
+            &control,
+        )
+        .unwrap();
+        assert_eq!(batch.results.len(), 1);
+        let hit = &batch.results[0];
+        assert_eq!(hit.path, "AGENTS.md");
+        assert_eq!(hit.turn_number, 2);
+        assert_eq!(hit.tool_name, "Edit");
+        assert_eq!(hit.at.as_deref(), Some("2026-12-10T10:05:22.000Z"));
+        assert_eq!(hit.prompt_snippet.as_deref(), Some("帮我更新 AGENTS.md 里的打包规范"));
+        assert!(hit.added >= 1);
+        assert_eq!(hit.calls, 1);
+    }
 }

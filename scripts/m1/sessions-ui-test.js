@@ -77,7 +77,7 @@ async function ledger(root) {
         await pickSelect(page.locator('[data-sessions-page]'), page, '会话排序', '按成本'); await settle(page);
         assert.deepEqual(await groups(), ['work-alpha', "it's $(calc) `x`; dir", '未知项目'], 'projects by cost, unknown last; the old session is outside today');
         assert.match(await page.locator('[data-session-summary]').textContent(), /9 个会话 · 3 个项目/);
-        assert(await page.locator('[data-session-tokens] svg').count() > 0, 'session token proportion bar rendered');
+        assert(await page.locator('[data-session-tokens] [data-stack-bar]').count() > 0, 'session token proportion bar rendered');
         // Folded projects keep no rows in the page; the recent Codex session sits in the second project.
         await group(1).locator('[data-fold-head] button[aria-expanded]').click(); await settle(page);
         assert(await group(1).locator('[data-session-agent] [data-status-dot]').count() > 0, 'active dot rendered for recent session');

@@ -64,14 +64,25 @@ function safeResolveInside(root, relPath, { allowDirs = false } = {}) {
   return fullReal;
 }
 
+const SAFE_GIT_PREFIX = [
+  '-c', 'core.fsmonitor=false',
+  '-c', 'diff.external=',
+  '-c', 'core.textconv=',
+  '-c', 'core.pager=cat',
+  '-c', 'protocol.file.allow=user',
+];
+
 function runCli(bin, args, cwd, timeoutMs = 15000) {
+  const isGit = bin === 'git' || bin === 'git.exe';
+  const finalArgs = isGit && !(args[0] === '-c' && args[1] === 'core.fsmonitor=false') ? [...SAFE_GIT_PREFIX, ...args] : args;
   return new Promise(resolve => {
-    execFile(bin, args, {
+    execFile(bin, finalArgs, {
       cwd: cwd || undefined,
       timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
       encoding: 'utf8',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
     }, (error, stdout, stderr) => {
       resolve({
         ok: !error,
@@ -929,8 +940,8 @@ async function inspectProjectGit(root, projectId, options = {}) {
 
   const [wtRes, brRes, tagRes, stashRes, remoteRes] = await Promise.all([
     runCli('git', ['-C', root, 'worktree', 'list', '--porcelain'], root, 8000),
-    runCli('git', ['-C', root, 'for-each-ref', '--sort=-committerdate', '--format=%(refname)%x1f%(refname:short)%x1f%(objectname)%x1f%(upstream:short)%x1f%(upstream:track)%x1f%(committerdate:iso-strict)', 'refs/heads', 'refs/remotes'], root, 8000),
-    runCli('git', ['-C', root, 'for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%x1f%(objectname)%x1f%(creatordate:iso-strict)', 'refs/tags'], root, 5000),
+    runCli('git', ['-C', root, 'for-each-ref', '--sort=-committerdate', '--format=%(refname)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(committerdate:iso-strict)', 'refs/heads', 'refs/remotes'], root, 8000),
+    runCli('git', ['-C', root, 'for-each-ref', '--sort=-creatordate', '--format=%(refname:short)\x1f%(objectname)\x1f%(creatordate:iso-strict)', 'refs/tags'], root, 5000),
     runCli('git', ['-C', root, 'stash', 'list', '--format=%gd%x1f%s%x1f%aI'], root, 5000),
     runCli('git', ['-C', root, 'remote', 'get-url', 'origin'], root, 4000),
   ]);
@@ -1219,7 +1230,8 @@ async function inspectGitCommit(root, hash) {
 }
 
 async function inspectGitFileDiff(root, filePath, options = {}) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('..') || path.isAbsolute(filePath) || isSensitiveName(filePath)) {
+  const pathSegments = typeof filePath === 'string' ? filePath.replace(/\\/g, '/').split('/').filter(Boolean) : [];
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('..') || path.isAbsolute(filePath) || pathSegments.some(seg => seg === '.git' || isSensitiveName(seg))) {
     throw Error('PROJECT_PATH_REJECTED');
   }
   if (typeof options.commit === 'string' && options.commit.trim()) {

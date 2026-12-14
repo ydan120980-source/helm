@@ -40,6 +40,16 @@ body.integrated-titlebar {
   z-index: 1;
   isolation: isolate;
 }
+.integrated-titlebar main > section,
+[data-stats-pane] {
+  contain: layout style;
+}
+.integrated-titlebar main > section[hidden],
+[data-stats-pane][hidden] {
+  display: none;
+  content-visibility: hidden;
+  contain: strict;
+}
 
 /* Seamless borderless Apple tonal surface: bounded 420px outline covers max sidebar/summary gutters
    with ~25x fewer GPU fill pixels than 100vmax while preserving crisp 16px rounded corners. */
@@ -70,7 +80,7 @@ body.integrated-titlebar {
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
-  padding: 4px 10px 6px;
+  padding: 4px 14px 6px;
   margin-bottom: 14px;
   color: var(--text);
   text-decoration: none;
@@ -88,7 +98,7 @@ body.integrated-titlebar {
   font-feature-settings: "ss01" 1, "cv05" 1, "liga" 1;
   user-select: none;
   white-space: nowrap;
-  transition: opacity var(--motion-feedback) var(--ease-out), letter-spacing 220ms var(--ease-out);
+  transition: opacity var(--motion-feedback) var(--ease-out);
 }
 .brand-glyph-h,
 .brand-glyph-rest {
@@ -117,15 +127,17 @@ body.dark .brand-glyph-rest {
   position: absolute;
   left: 0.5px;
   bottom: -4px;
-  width: 18px;
+  width: 100%;
   height: 1.5px;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent-text) 0%, color-mix(in srgb, var(--text) 28%, transparent) 72%, transparent 100%);
   opacity: .82;
-  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity var(--motion-feedback) var(--ease-out);
+  transform-origin: left center;
+  transform: scaleX(0.32);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity var(--motion-feedback) var(--ease-out);
 }
 .topbar .brand:hover .brand-wordmark { opacity: .94; }
-.topbar .brand:hover .brand-rule { width: 100%; opacity: 1; }
+.topbar .brand:hover .brand-rule { transform: scaleX(1); opacity: 1; }
 body[data-motion='off'] :is(.brand-wordmark, .brand-rule) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   :is(.brand-wordmark, .brand-rule) { transition: none; }
@@ -138,12 +150,12 @@ body[data-motion='off'] :is(.brand-wordmark, .brand-rule) { transition: none; }
 body[data-motion='full'] .sidebar-resizer:hover .sidebar-resizer-tip, body[data-motion='full'] .sidebar-resizer[data-dragging] .sidebar-resizer-tip { opacity: 1; transform: translateY(-50%) translateX(0); }
 .sidebar-collapsed .sidebar-resizer { display: none; }
 @media (max-width: 800px) { .sidebar-resizer, .sidebar-resizer-tip { display: none; } }
-body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar, main, .panel-frame) { transition: background-color var(--motion-theme) var(--motion-ease); }
+body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing):not(.shell-gliding) main { transition: background-color var(--motion-theme) var(--motion-ease); }
 .sidebar-resizing .topbar, .sidebar-resizing main, .sidebar-resizing .panel-frame { transition: none !important; }
 .topbar nav { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
-.topbar nav .nav-caption { margin: 16px 10px 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.topbar nav .nav-caption { position: relative; height: 18px; line-height: 18px; margin: 14px 10px 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .topbar nav .nav-caption:first-child { margin-top: 0; }
-.topbar nav button { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; box-sizing: border-box; min-height: 34px; padding: 6px 12px; border: 0; border-radius: var(--radius-m); background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; text-align: left; white-space: nowrap; overflow: hidden; cursor: pointer; transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }
+.topbar nav button { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; box-sizing: border-box; min-height: 34px; padding: 6px 14px; border: 0; border-radius: var(--radius-m); background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; text-align: left; white-space: nowrap; overflow: hidden; cursor: pointer; transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out); }
 .topbar nav button img { width: 16px; height: 16px; opacity: .7; }
 .topbar nav button:hover:not([aria-current='page']) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
 .topbar nav button:active:not([aria-current='page']) { background: color-mix(in srgb, var(--text) 8%, transparent); }
@@ -157,7 +169,7 @@ body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar,
 /* No wrap: a wrapping column grows to its widest child (a long profile name) past the sidebar. The collection card was removed (owner 2026-10-29: nobody turns collection off). */
 .topbar .top-actions { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; margin-top: auto; padding: 8px 0 0; border-top: 1px solid var(--hairline); }
 .topbar .top-actions > * { min-width: 0; }
-.topbar .sidebar-profile { position: relative; display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 6px 8px; border-radius: var(--radius-m); overflow: hidden; white-space: nowrap; transition: background-color var(--motion-feedback) var(--ease-out); }
+.topbar .sidebar-profile { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; box-sizing: border-box; min-height: 36px; padding: 6px 10px; border-radius: var(--radius-m); overflow: hidden; white-space: nowrap; transition: background-color var(--motion-feedback) var(--ease-out); }
 .topbar .sidebar-profile:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
 .topbar .sidebar-profile .sidebar-avatar { width: 24px; height: 24px; min-height: 24px; }
 .topbar .sidebar-profile .sidebar-identity strong { font-size: var(--text-footnote); font-weight: 500; line-height: 1.3; color: var(--text); }
@@ -168,31 +180,38 @@ body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing) :is(.topbar,
 .topbar .sidebar-profile .profile-edit:hover,
 .topbar .sidebar-profile .profile-edit:focus-visible { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar .top-actions { padding: 8px 0 0; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-profile { flex: none; justify-content: center; width: 36px; height: 36px; min-height: 36px; margin: 0 auto; padding: 0; border-radius: 50%; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-profile .sidebar-avatar { width: 26px; height: 26px; min-height: 26px; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-profile { flex: none; justify-content: flex-start; width: 100%; height: 36px; min-height: 36px; padding: 6px 10px; border-radius: var(--radius-m); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-profile .sidebar-avatar { width: 24px; height: 24px; min-height: 24px; }
 .sidebar-collapsed:not(.sidebar-collapsing) .sidebar-profile-dots { display: none; }
 
-/* Collapsed: the column narrows to a rail of icons; captions become space. */
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption { height: 0; margin: 8px 0; overflow: hidden; color: transparent; background: none; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand { align-self: center; justify-content: center; padding: 4px 0 6px; }
+/* Collapsed: pixel-locked X & Y icon geometry for 60px rail (8+14+16+14+8=60 -> 0px off-center, 0px jump). */
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption { height: 18px; margin: 14px 10px 6px; overflow: hidden; color: transparent; background: none; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption:first-child { margin-top: 0; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption:not(:first-child)::before { content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 1px; transform: translate(-50%, -50%); background: var(--hairline); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand { align-self: flex-start; justify-content: flex-start; padding: 4px 14px 6px; }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-glyph-rest { display: none; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-rule { left: 50%; width: 12px; transform: translateX(-50%); }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand:hover .brand-rule { width: 16px; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav button { justify-content: center; padding: 6px 0; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-rule { left: 0.5px; width: 16px; transform-origin: left center; transform: scaleX(0.75); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand:hover .brand-rule { transform: scaleX(1); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar nav button { justify-content: flex-start; padding: 6px 14px; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-workspace { display: none; }
 
-/* Synchronized sidebar collapse/expand glide (0px corner shear, fluid rounded active pill, zero half-cut text). */
+/* Synchronized GPU compositor sidebar glide (0px icon jump, 0 per-frame layouts, continuous indicator). */
 .integrated-titlebar.shell-gliding .topbar {
   background: transparent;
   overflow: hidden;
+  will-change: clip-path;
 }
-.integrated-titlebar:is(.sidebar-collapsing, .sidebar-expanding) .topbar nav .motion-indicator {
-  opacity: 0;
+.integrated-titlebar.shell-gliding.sidebar-collapsed .topbar {
+  width: var(--sidebar-width);
+}
+.integrated-titlebar.shell-gliding :is(.topbar, main, .panel-frame) {
+  transition: none;
 }
 .integrated-titlebar.sidebar-collapsing .topbar :is(.brand-glyph-rest, .nav-label, .nav-caption, .sidebar-workspace, .sidebar-identity, .sidebar-profile-dots, .profile-edit, .nav-badge) {
   animation: sidebar-text-fade-out 60ms var(--ease-out) both;
   pointer-events: none;
 }
-.integrated-titlebar.sidebar-expanding .topbar :is(.brand-glyph-rest, .nav-label, .nav-caption, .sidebar-workspace, .sidebar-identity, .sidebar-profile-dots) {
+.integrated-titlebar.sidebar-expanding .topbar :is(.brand-glyph-rest, .nav-caption, .sidebar-workspace, .sidebar-identity, .sidebar-profile-dots) {
   animation: sidebar-text-reveal 160ms var(--ease-out) 60ms both;
 }
 @keyframes sidebar-text-fade-out {
@@ -837,6 +856,13 @@ body.dark .right-rail-ring-tip {
   box-shadow: var(--card-edge);
   pointer-events: none;
 }
+body[data-motion='full'] .right-rail-indicator[data-animated='true'] {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms var(--ease-out);
+  will-change: transform;
+}
+body[data-motion='reduced'] .right-rail-indicator[data-animated='true'] {
+  transition: opacity 160ms var(--ease-out);
+}
 .right-rail-indicator::before {
   content: "";
   position: absolute;
@@ -910,6 +936,11 @@ body.dark .right-rail-ring-tip {
 /* Preserve the existing narrow-window strip. Unlayered M9 column rules must
    yield to the same <=800px layout the shell already offered before M9. */
 @media (max-width: 800px) {
+  .integrated-titlebar .topbar,
+  .integrated-titlebar.sidebar-collapsed .topbar {
+    background: var(--bg);
+    box-shadow: inset 0 -1px 0 var(--hairline);
+  }
   .topbar .brand { margin-bottom: 0; }
   .topbar nav { flex-direction: row; gap: 5px; }
   .topbar nav .nav-caption { display: none; }
@@ -971,22 +1002,23 @@ body.dark .right-rail-ring-tip {
   mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
 }
 
-/* Sidebar scrub drag fade + 0.36s top-down label cascade. */
+/* Sidebar scrub drag fade + synchronized expand label cascade (scoped strictly to
+   .sidebar-expanding so labels settle by 230ms and never replay when the glide finishes). */
 .sidebar-resizing .topbar nav .nav-label,
 .sidebar-resizing .topbar .sidebar-identity,
 .sidebar-resizing .topbar .sidebar-workspace {
   opacity: var(--sidebar-label-progress, 1);
   transform: translateX(calc((1 - var(--sidebar-label-progress, 1)) * -6px));
 }
-body[data-motion='full']:not(.sidebar-collapsed):not(.sidebar-resizing) .topbar nav button .nav-label {
-  animation: sidebar-label-in 160ms var(--ease-out) both;
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button .nav-label {
+  animation: sidebar-label-in 140ms var(--ease-out) both;
 }
-body[data-motion='full'] .topbar nav button[data-nav-index='0'] .nav-label { animation-delay: 0ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='1'] .nav-label { animation-delay: 10ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='2'] .nav-label { animation-delay: 20ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='3'] .nav-label { animation-delay: 30ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='4'] .nav-label { animation-delay: 40ms; }
-body[data-motion='full'] .topbar nav button[data-nav-index='5'] .nav-label { animation-delay: 50ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='0'] .nav-label { animation-delay: 50ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='1'] .nav-label { animation-delay: 58ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='2'] .nav-label { animation-delay: 66ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='3'] .nav-label { animation-delay: 74ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='4'] .nav-label { animation-delay: 82ms; }
+body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav button[data-nav-index='5'] .nav-label { animation-delay: 90ms; }
 @keyframes sidebar-label-in {
   from { opacity: 0; transform: translateX(-6px); }
   to { opacity: 1; transform: none; }
@@ -1409,5 +1441,14 @@ body[data-motion='off'] .right-rail-pop-ctrl.is-busy svg {
   .right-rail-btn.is-busy svg,
   .right-rail-pop-ctrl.is-busy svg {
     animation: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar-account-popover,
+  body.dark .sidebar-account-popover,
+  .right-rail-credit-popover {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--card);
   }
 }

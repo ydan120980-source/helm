@@ -339,10 +339,13 @@ pub fn canonical_files(files: &[String]) -> Vec<String> {
 }
 
 pub fn decode_deepseek(bytes: &[u8], compressed: bool, on_incomplete: &mut dyn FnMut()) -> Result<String, String> {
+    const MAX_DEEPSEEK_BYTES: usize = 512 * 1024 * 1024;
     if !compressed {
         return Ok(String::from_utf8_lossy(bytes).to_string());
     }
     let mut chunks: Vec<u8> = Vec::new();
+    let mut dctx = zstd::zstd_safe::DCtx::create();
+    let mut scratch = [0u8; 32 * 1024];
     let mut offset = 0usize;
     while offset < bytes.len() {
         let end = match frame_end(bytes, offset) {
@@ -353,21 +356,41 @@ pub fn decode_deepseek(bytes: &[u8], compressed: bool, on_incomplete: &mut dyn F
             }
             Err(_) => return Err("SOURCE_COMPRESSION_INVALID".to_string()),
         };
-        let remaining = 512 * 1024 * 1024 - chunks.len();
-        let mut decoder = zstd::stream::read::Decoder::new(&bytes[offset..end]).map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
-        let mut decoded = Vec::new();
-        let mut limited = (&mut decoder).take(remaining as u64 + 1);
-        limited.read_to_end(&mut decoded).map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
-        if decoded.len() > remaining {
-            return Err("SOURCE_COMPRESSION_INVALID".to_string());
+        dctx.reset(zstd::zstd_safe::ResetDirective::SessionAndParameters)
+            .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
+        let mut decoder = zstd::stream::read::Decoder::with_context(&bytes[offset..end], &mut dctx);
+        decoder
+            .window_log_max(crate::zstd_frame::DEFAULT_ZSTD_WINDOW_LOG_MAX)
+            .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
+        loop {
+            match decoder.read(&mut scratch) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let next_len = chunks
+                        .len()
+                        .checked_add(n)
+                        .ok_or_else(|| "SOURCE_COMPRESSION_INVALID".to_string())?;
+                    if next_len >= MAX_DEEPSEEK_BYTES {
+                        return Err("SOURCE_COMPRESSION_INVALID".to_string());
+                    }
+                    if next_len > chunks.capacity() {
+                        let target_cap = chunks
+                            .capacity()
+                            .saturating_mul(2)
+                            .max(next_len)
+                            .min(MAX_DEEPSEEK_BYTES);
+                        chunks.reserve_exact(target_cap - chunks.len());
+                    }
+                    chunks.extend_from_slice(&scratch[..n]);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err("SOURCE_COMPRESSION_INVALID".to_string()),
+            }
         }
         offset = end;
-        chunks.extend_from_slice(&decoded);
-        if chunks.len() >= 512 * 1024 * 1024 {
-            return Err("SOURCE_COMPRESSION_INVALID".to_string());
-        }
     }
-    Ok(String::from_utf8_lossy(&chunks).to_string())
+    Ok(String::from_utf8(chunks)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 pub fn deepseek(objects: &[Value], salt: &str, file: &str) -> Result<Parsed, String> {

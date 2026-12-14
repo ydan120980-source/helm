@@ -268,3 +268,186 @@ fn bench_50k_ledger_lifecycle() {
     let pack_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("[8] snapshot_codec::pack: {pack_ms:.2} ms (daily_packed_rows={})", packed["daily"]["rows"].as_array().unwrap().len());
 }
+
+#[test]
+#[ignore]
+fn bench_wave_hotpaths() {
+    use usage_engine::js_json::stringify;
+    use usage_engine::sources::{ScanCache, refresh_cache};
+    use usage_engine::transcript::{PartField, PartRequest, TranscriptControl, part, preview};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let usage_dir = tmp.path().join("usage");
+    let count = 20_000usize;
+    let (roots, salt) = seed_synthetic_json_ledger(tmp.path(), &usage_dir, count);
+    let usage_str = usage_dir.to_str().unwrap();
+
+    // Open & migrate once
+    let mut store = Store::new(usage_str, &roots).unwrap();
+    let _ = store.snapshot().unwrap();
+    drop(store);
+    let mut store = Store::new(usage_str, &roots).unwrap();
+
+    // 1. workbench() on 20k records
+    let t = Instant::now();
+    let wb = store.workbench(&json!({})).unwrap();
+    let wb_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. pricing(Some("coverage")) & price_plan()
+    let t = Instant::now();
+    let _cov = store.pricing(Some("coverage")).unwrap();
+    let cov_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    let t = Instant::now();
+    let _plan = store.price_plan(&json!({})).unwrap();
+    let plan_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    // 3. session_list("all") & session_list("recent")
+    let t = Instant::now();
+    let sl_all = store.session_list(&json!({"range": "all"})).unwrap();
+    let sl_all_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    let t = Instant::now();
+    let sl_recent = store.session_list(&json!({"recent": true})).unwrap();
+    let sl_recent_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    // 4. request_logs("30")
+    let t = Instant::now();
+    let rl = store.request_logs(&json!({"period": "30", "page": 1, "pageSize": 50})).unwrap();
+    let rl_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    // 5. js_json::stringify 10,000 realistic records
+    let sample_rec = json!({
+        "id": "bench-rec-12345",
+        "agent": "codex",
+        "entry": "cli",
+        "provider": "openai",
+        "model": "gpt-5.4",
+        "timestamp": "2026-12-13T12:34:56.789Z",
+        "sessionKey": "codex:sess-42",
+        "quality": "measured",
+        "totalTokens": 45678,
+        "inputUncached": 20000,
+        "output": 5678,
+        "cacheRead": 18000,
+        "cacheWrite": 2000,
+        "reasoning": 512,
+        "durationMs": 3240.5,
+        "firstTokenMs": 412.25
+    });
+    let t = Instant::now();
+    let mut total_bytes = 0usize;
+    for _ in 0..10_000 {
+        total_bytes += stringify(&sample_rec).len();
+    }
+    let stringify_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    // 6. Transcript preview + part on a 1,200-line Codex JSONL alongside 150 sibling JSONL files
+    let codex_dir = tmp.path().join("codex_bench");
+    let day_dir = codex_dir.join("sessions").join("2026").join("12").join("13");
+    fs::create_dir_all(&day_dir).unwrap();
+    for i in 0..150 {
+        let sib = day_dir.join(format!("rollout-2026-12-13T10-00-{i:03}-other-sess-{i:04}.jsonl"));
+        let line = format!(
+            "{{\"timestamp\":\"2026-12-13T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"other-sess-{i:04}\",\"cwd\":\"C:/mock/proj\"}}}}\n"
+        );
+        fs::write(&sib, line).unwrap();
+    }
+    let target_id = "target-bench-sess-9999";
+    let target_file = day_dir.join(format!("rollout-2026-12-13T11-00-00-{target_id}.jsonl"));
+    let mut jsonl = String::with_capacity(2 * 1024 * 1024);
+    jsonl.push_str(&format!(
+        "{{\"timestamp\":\"2026-12-13T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{target_id}\",\"cwd\":\"C:/mock/helm\"}}}}\n"
+    ));
+    let long_output = "x".repeat(4096);
+    for turn in 0..400 {
+        jsonl.push_str(&format!(
+            "{{\"timestamp\":\"2026-12-13T11:{:02}:{:02}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"Turn {turn} user request text\"}}]}}}}\n",
+            (turn / 60) % 60, turn % 60
+        ));
+        jsonl.push_str(&format!(
+            "{{\"timestamp\":\"2026-12-13T11:{:02}:{:02}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call\",\"name\":\"shell\",\"call_id\":\"call-{turn}\",\"arguments\":\"{{\\\"cmd\\\":\\\"echo {turn}\\\"}}\"}}}}\n",
+            (turn / 60) % 60, turn % 60
+        ));
+        jsonl.push_str(&format!(
+            "{{\"timestamp\":\"2026-12-13T11:{:02}:{:02}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call_output\",\"call_id\":\"call-{turn}\",\"output\":\"{long_output}\"}}}}\n",
+            (turn / 60) % 60, turn % 60
+        ));
+    }
+    fs::write(&target_file, &jsonl).unwrap();
+    let tr_roots = vec![codex_dir.to_string_lossy().to_string()];
+    let control = TranscriptControl::default();
+    let t = Instant::now();
+    let prev = preview("codex", target_id, &tr_roots, None, &control).unwrap();
+    let tr_preview_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let stamp = prev["stamp"].as_str().unwrap().to_owned();
+    let items = prev["items"].as_array().unwrap();
+    let tool_idx = items
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, item)| item.get("tool").is_some())
+        .map(|(i, _)| i)
+        .unwrap();
+    let t = Instant::now();
+    for _ in 0..5 {
+        let _p = part(
+            "codex",
+            target_id,
+            &tr_roots,
+            &PartRequest {
+                stamp: stamp.clone(),
+                index: tool_idx,
+                field: PartField::Output,
+                offset: 0,
+            },
+            &control,
+        )
+        .unwrap();
+    }
+    let tr_part_avg_ms = t.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+    // 7. ScanCache cold load with 150 Codex JSONL files
+    let cache_dir = tmp.path().join("scan_cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let mut scan_roots = policy::roots(tmp.path().join("empty_home").to_str().unwrap(), &HashMap::new());
+    scan_roots["codex"] = json!([codex_dir.to_string_lossy().to_string()]);
+    let mut sc = ScanCache::new(&salt, false);
+    let mut audit = policy::Audit::new();
+    let _ = refresh_cache(&scan_roots, &salt, &mut audit, &mut sc, None);
+    sc.commit_and_save(&cache_dir, 1);
+    drop(sc);
+    let (mem_before, _) = process_mem_mib();
+    let t = Instant::now();
+    let loaded_sc = ScanCache::load_from_dir(&cache_dir, &salt);
+    let sc_load_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let (mem_after, peak_ws) = process_mem_mib();
+    let sc_files = loaded_sc.files.len();
+    drop(loaded_sc);
+
+    println!(
+        "WAVE_BENCH_JSON={}",
+        json!({
+            "records": count,
+            "workbench_ms": (wb_ms * 100.0).round() / 100.0,
+            "workbench_items": wb["items"].as_array().map(|a| a.len()).unwrap_or(0),
+            "pricing_coverage_ms": (cov_ms * 100.0).round() / 100.0,
+            "price_plan_ms": (plan_ms * 100.0).round() / 100.0,
+            "session_list_all_ms": (sl_all_ms * 100.0).round() / 100.0,
+            "session_list_all_rows": sl_all.sessions.len(),
+            "session_list_recent_ms": (sl_recent_ms * 100.0).round() / 100.0,
+            "session_list_recent_rows": sl_recent.sessions.len(),
+            "request_logs_30d_ms": (rl_ms * 100.0).round() / 100.0,
+            "request_logs_total": rl["total"],
+            "stringify_10k_ms": (stringify_ms * 100.0).round() / 100.0,
+            "stringify_bytes": total_bytes,
+            "transcript_preview_ms": (tr_preview_ms * 100.0).round() / 100.0,
+            "transcript_items": items.len(),
+            "transcript_part_avg_ms": (tr_part_avg_ms * 100.0).round() / 100.0,
+            "scan_cache_load_ms": (sc_load_ms * 100.0).round() / 100.0,
+            "scan_cache_files": sc_files,
+            "scan_cache_mem_delta_mib": ((mem_after - mem_before) * 100.0).round() / 100.0,
+            "peak_ws_mib": (peak_ws * 100.0).round() / 100.0,
+        })
+    );
+}

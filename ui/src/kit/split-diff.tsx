@@ -155,13 +155,30 @@ function computeWordDiff(oldText: string, newText: string): {
   return { oldSegments: oldSegs, newSegments: newSegs };
 }
 
+const SPLIT_VIRT_THRESHOLD = 160;
+const SPLIT_ROW_H = 20;
+const SPLIT_OVERSCAN = 32;
+const SPLIT_BUCKET_ROWS = 8;
+
+const wordDiffCache = new WeakMap<SplitLine, { oldSegments: WordSegment[]; newSegments: WordSegment[] } | null>();
+
+function getRowWordDiff(row: SplitLine): { oldSegments: WordSegment[]; newSegments: WordSegment[] } | null {
+  if (row.kind !== "pair" || row.oldKind !== "del" || row.newKind !== "add") return null;
+  if (wordDiffCache.has(row)) return wordDiffCache.get(row) ?? null;
+  const computed = computeWordDiff(row.oldText, row.newText);
+  wordDiffCache.set(row, computed);
+  return computed;
+}
+
 function parseSplitDiff(text: string, omitFileHeader = false): {
   rows: SplitLine[];
   hunkCount: number;
+  hunkRowIndices: number[];
   pureSide: "add" | "del" | null;
   capped: boolean;
 } {
   const rows: SplitLine[] = [];
+  const hunkRowIndices: number[] = [];
   const normalized = text.replace(/\r\n?/g, "\n");
   const raw = normalized.endsWith("\n") ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
   let oldLine = 1;
@@ -181,17 +198,14 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
       const a = adds[i];
       if (d) hasOldContent = true;
       if (a) hasNewContent = true;
-      const word = d && a ? computeWordDiff(d.text, a.text) : null;
       rows.push({
         kind: "pair",
         oldNum: d ? String(d.num) : "",
         oldText: d ? d.text : "",
         oldKind: d ? "del" : "",
-        oldSegments: word?.oldSegments ?? null,
         newNum: a ? String(a.num) : "",
         newText: a ? a.text : "",
         newKind: a ? "add" : "",
-        newSegments: word?.newSegments ?? null,
       });
     }
     dels.length = 0;
@@ -231,6 +245,7 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
       oldLine = Math.max(1, Number(hunk[1]));
       newLine = Math.max(1, Number(hunk[2]));
       inHunk = true;
+      hunkRowIndices.push(rows.length);
       rows.push({
         kind: "hunk",
         hunkIndex: hunkCount++,
@@ -273,7 +288,33 @@ function parseSplitDiff(text: string, omitFileHeader = false): {
       : null;
   const maxRows = 4000;
   const capped = rows.length > maxRows;
-  return { rows: capped ? rows.slice(0, maxRows) : rows, hunkCount, pureSide, capped };
+  const finalRows = capped ? rows.slice(0, maxRows) : rows;
+  const finalHunkRowIndices = capped ? hunkRowIndices.filter(idx => idx < maxRows) : hunkRowIndices;
+  return {
+    rows: finalRows,
+    hunkCount: finalHunkRowIndices.length,
+    hunkRowIndices: finalHunkRowIndices,
+    pureSide,
+    capped,
+  };
+}
+
+function estimateSplitRowHeight(row: SplitLine, charsPerLine: number): number {
+  if (row.kind !== "pair") return 28;
+  const maxLen = Math.max(row.oldText.length, row.newText.length);
+  const wrappedLines = Math.max(1, Math.ceil(maxLen / charsPerLine));
+  return wrappedLines * 20 + 6;
+}
+
+function lowerBoundOffset(offsets: Float64Array, targetY: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= targetY) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function renderSegments(text: string, segments: WordSegment[] | null | undefined, markClass: string) {
@@ -318,11 +359,17 @@ export const SplitDiff = memo(function SplitDiff({
 }) {
   const [mode, setMode] = useState<DiffViewMode>(query ? "unified" : defaultMode);
   const [activeHunk, setActiveHunk] = useState(0);
+  const [scrollWindow, setScrollWindow] = useState({ scrollTop: 0, viewport: 720, width: 960 });
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (query) setMode("unified");
   }, [query]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+  }, []);
 
   const slicedText = useMemo(() => {
     if (!text) return "";
@@ -333,13 +380,64 @@ export const SplitDiff = memo(function SplitDiff({
     return perFile.get(key) ?? text;
   }, [text, filePath]);
 
-  const { rows: splitRows, hunkCount, pureSide, capped } = useMemo(
-    () => (mode === "split" && slicedText ? parseSplitDiff(slicedText, Boolean(filePath)) : { rows: [], hunkCount: 0, pureSide: null, capped: false }),
+  const { rows: splitRows, hunkCount, hunkRowIndices, pureSide, capped } = useMemo(
+    () => (mode === "split" && slicedText
+      ? parseSplitDiff(slicedText, Boolean(filePath))
+      : { rows: [], hunkCount: 0, hunkRowIndices: [], pureSide: null, capped: false }),
     [mode, slicedText, filePath],
   );
 
+  const virtualized = splitRows.length > SPLIT_VIRT_THRESHOLD;
+  const rowOffsets = useMemo(() => {
+    if (!virtualized) return null;
+    // Estimate monospace chars per half-pane column (split pane = ~44% of container width minus gutters).
+    const colWidth = Math.max(220, (scrollWindow.width - 120) / (pureSide ? 1 : 2));
+    const charsPerLine = Math.max(28, Math.floor(colWidth / 7.4));
+    const offsets = new Float64Array(splitRows.length + 1);
+    let y = 0;
+    for (let i = 0; i < splitRows.length; i++) {
+      offsets[i] = y;
+      y += estimateSplitRowHeight(splitRows[i], charsPerLine);
+    }
+    offsets[splitRows.length] = y;
+    return offsets;
+  }, [virtualized, splitRows, pureSide, scrollWindow.width]);
+
+  const { startIdx, endIdx, topPad, bottomPad } = useMemo(() => {
+    if (!virtualized || !rowOffsets) return { startIdx: 0, endIdx: splitRows.length, topPad: 0, bottomPad: 0 };
+    const topIdx = lowerBoundOffset(rowOffsets, scrollWindow.scrollTop);
+    const botIdx = lowerBoundOffset(rowOffsets, scrollWindow.scrollTop + scrollWindow.viewport);
+    const end = Math.min(splitRows.length, botIdx + SPLIT_OVERSCAN + 1);
+    const start = Math.min(end, Math.max(0, topIdx - SPLIT_OVERSCAN));
+    const totalH = rowOffsets[splitRows.length];
+    return {
+      startIdx: start,
+      endIdx: end,
+      topPad: rowOffsets[start],
+      bottomPad: Math.max(0, totalH - rowOffsets[end]),
+    };
+  }, [virtualized, splitRows.length, rowOffsets, scrollWindow.scrollTop, scrollWindow.viewport]);
+
+  const handleSplitScroll = () => {
+    if (!virtualized || scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollerRef.current;
+      if (!el) return;
+      const quantTop = Math.floor(el.scrollTop / 120) * 120;
+      const viewport = Math.max(320, el.clientHeight || 720);
+      const width = Math.max(480, Math.round((el.clientWidth || 960) / 80) * 80);
+      setScrollWindow(prev => (
+        prev.scrollTop === quantTop && Math.abs(prev.viewport - viewport) < 40 && prev.width === width
+          ? prev
+          : { scrollTop: quantTop, viewport, width }
+      ));
+    });
+  };
+
   useEffect(() => {
     setActiveHunk(0);
+    setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   }, [slicedText, mode]);
 
@@ -347,6 +445,11 @@ export const SplitDiff = memo(function SplitDiff({
     if (!hunkCount || !scrollerRef.current) return;
     const next = (activeHunk + delta + hunkCount) % hunkCount;
     setActiveHunk(next);
+    const rowIdx = hunkRowIndices[next];
+    if (virtualized && rowOffsets && rowIdx !== undefined) {
+      scrollerRef.current.scrollTo({ top: Math.max(0, rowOffsets[rowIdx] - 12), behavior: "smooth" });
+      return;
+    }
     const target = scrollerRef.current.querySelector<HTMLElement>(`[data-hunk-idx="${next}"]`);
     target?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
@@ -360,31 +463,31 @@ export const SplitDiff = memo(function SplitDiff({
   return (
     <div className={"pj-diff-root" + (embedded ? " pj-diff-embedded" : "")} data-split-diff>
       <div className="pj-diff-toolbar">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="pj-diff-toolbar-left">
           {filePath ? <FileMark path={filePath} size={14} /> : null}
-          <span className="min-w-0 flex-1 truncate font-mono text-caption font-medium text-foreground" title={displayTitle}>
+          <span className="pj-diff-title font-mono text-caption font-medium text-foreground" title={displayTitle}>
             {displayTitle}
           </span>
           {mode === "split" && pureSide ? (
-            <span className="pj-pill shrink-0">
+            <span className="pj-pill pj-diff-pure-pill shrink-0">
               {pureSide === "add" ? "新增文件 · 全宽" : "已删除文件 · 全宽"}
             </span>
           ) : null}
           {(added || removed) ? (
-            <span className="flex shrink-0 items-center gap-1 font-mono text-micro tabular-nums">
+            <span className="pj-diff-stats font-mono text-micro tabular-nums">
               {added ? <span className="ff-count-add">{"+" + added}</span> : null}
               {removed ? <span className="ff-count-del">{"−" + removed}</span> : null}
             </span>
           ) : null}
           {truncated ? (
-            <span className="shrink-0 text-micro text-muted-foreground">{"· 已截断至 256 KB"}</span>
+            <span className="pj-diff-trunc-note shrink-0 text-micro text-muted-foreground">{"· 截断 256KB"}</span>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="pj-diff-toolbar-right">
           {mode === "split" && hunkCount > 0 ? (
-            <span className="flex items-center gap-0.5 pr-1 text-micro text-muted-foreground tabular-nums">
+            <span className="pj-diff-hunk-nav text-micro text-muted-foreground tabular-nums">
               <IconButton icon={IconArrowUp} label="上一个差异块" size="compact" onClick={() => jumpHunk(-1)} />
-              <span className="px-1">{`${activeHunk + 1}/${hunkCount}`}</span>
+              <span className="px-0.5">{`${activeHunk + 1}/${hunkCount}`}</span>
               <IconButton icon={IconArrowDown} label="下一个差异块" size="compact" onClick={() => jumpHunk(1)} />
             </span>
           ) : null}
@@ -394,8 +497,8 @@ export const SplitDiff = memo(function SplitDiff({
             onChange={setMode}
             aria-label="差异对比视图"
             items={[
-              { value: "split", label: "Split 并排" },
-              { value: "unified", label: "Unified" },
+              { value: "split", label: "并排" },
+              { value: "unified", label: "行内" },
             ]}
           />
           {actions}
@@ -404,22 +507,24 @@ export const SplitDiff = memo(function SplitDiff({
 
       {mode === "unified" ? (
         <div ref={scrollerRef} className="pj-diff-scroll">
-          <DiffBlock text={slicedText} query={query} current={current} fill={!embedded} />
+          <DiffBlock text={slicedText} query={query} current={current} fill={!embedded} embedded={embedded} />
         </div>
       ) : splitRows.length === 0 ? (
         <div className="pj-split-diff flex items-center justify-center p-6">
           <EmptyState message="此文件暂无文本行差异（可能为二进制文件、权限变更或空白差异）。" />
         </div>
       ) : pureSide ? (
-        <div ref={scrollerRef} className="pj-split-diff">
+        <div ref={scrollerRef} className="pj-split-diff" onScroll={handleSplitScroll}>
           <table className="pj-split-table" data-pure-side={pureSide}>
             <colgroup>
               <col className="pj-col-num" />
               <col className="pj-col-code-full" />
             </colgroup>
             <tbody>
-              {splitRows.map((row, idx) =>
-                row.kind === "file" || row.kind === "hunk" ? (
+              {topPad > 0 ? <tr aria-hidden="true"><td colSpan={2} style={{ height: topPad, padding: 0, border: 0 }} /></tr> : null}
+              {splitRows.slice(startIdx, endIdx).map((row, relIdx) => {
+                const idx = startIdx + relIdx;
+                return row.kind === "file" || row.kind === "hunk" ? (
                   <tr
                     key={idx}
                     data-hunk-idx={row.kind === "hunk" ? row.hunkIndex : undefined}
@@ -431,13 +536,12 @@ export const SplitDiff = memo(function SplitDiff({
                   <tr key={idx} className="pj-split-row">
                     <td className={"pj-split-num " + (pureSide === "add" ? "pj-split-add" : "pj-split-del")}>{pureSide === "add" ? row.newNum : row.oldNum}</td>
                     <td className={"pj-split-code " + (pureSide === "add" ? "pj-split-add" : "pj-split-del")}>
-                      {pureSide === "add"
-                        ? renderSegments(row.newText, row.newSegments, "pj-word-add")
-                        : renderSegments(row.oldText, row.oldSegments, "pj-word-del")}
+                      {pureSide === "add" ? (row.newText || " ") : (row.oldText || " ")}
                     </td>
                   </tr>
-                ),
-              )}
+                );
+              })}
+              {bottomPad > 0 ? <tr aria-hidden="true"><td colSpan={2} style={{ height: bottomPad, padding: 0, border: 0 }} /></tr> : null}
               {capped ? (
                 <tr className="pj-split-row pj-split-hunk">
                   <td colSpan={2} className="text-micro">{"… 已展示前 4,000 行差异；完整内容可切换 Unified 或在编辑器中查看。"}</td>
@@ -447,7 +551,7 @@ export const SplitDiff = memo(function SplitDiff({
           </table>
         </div>
       ) : (
-        <div ref={scrollerRef} className="pj-split-diff">
+        <div ref={scrollerRef} className="pj-split-diff" onScroll={handleSplitScroll}>
           <table className="pj-split-table">
             <colgroup>
               <col className="pj-col-num" />
@@ -456,28 +560,35 @@ export const SplitDiff = memo(function SplitDiff({
               <col className="pj-col-code" />
             </colgroup>
             <tbody>
-              {splitRows.map((row, idx) =>
-                row.kind === "file" || row.kind === "hunk" ? (
-                  <tr
-                    key={idx}
-                    data-hunk-idx={row.kind === "hunk" ? row.hunkIndex : undefined}
-                    className={"pj-split-row " + (row.kind === "file" ? "pj-split-file" : "pj-split-hunk")}
-                  >
-                    <td colSpan={4} className="font-medium">{row.header}</td>
-                  </tr>
-                ) : (
+              {topPad > 0 ? <tr aria-hidden="true"><td colSpan={4} style={{ height: topPad, padding: 0, border: 0 }} /></tr> : null}
+              {splitRows.slice(startIdx, endIdx).map((row, relIdx) => {
+                const idx = startIdx + relIdx;
+                if (row.kind === "file" || row.kind === "hunk") {
+                  return (
+                    <tr
+                      key={idx}
+                      data-hunk-idx={row.kind === "hunk" ? row.hunkIndex : undefined}
+                      className={"pj-split-row " + (row.kind === "file" ? "pj-split-file" : "pj-split-hunk")}
+                    >
+                      <td colSpan={4} className="font-medium">{row.header}</td>
+                    </tr>
+                  );
+                }
+                const word = getRowWordDiff(row);
+                return (
                   <tr key={idx} className="pj-split-row">
                     <td className={"pj-split-num " + (row.oldKind === "del" ? "pj-split-del" : !row.oldNum && !row.oldKind ? "pj-split-empty" : "")}>{row.oldNum}</td>
                     <td className={"pj-split-code " + (row.oldKind === "del" ? "pj-split-del" : !row.oldNum && !row.oldKind ? "pj-split-empty" : "")}>
-                      {renderSegments(row.oldText, row.oldSegments, "pj-word-del")}
+                      {renderSegments(row.oldText, word?.oldSegments, "pj-word-del")}
                     </td>
                     <td className={"pj-split-num pj-split-divider " + (row.newKind === "add" ? "pj-split-add" : !row.newNum && !row.newKind ? "pj-split-empty" : "")}>{row.newNum}</td>
                     <td className={"pj-split-code " + (row.newKind === "add" ? "pj-split-add" : !row.newNum && !row.newKind ? "pj-split-empty" : "")}>
-                      {renderSegments(row.newText, row.newSegments, "pj-word-add")}
+                      {renderSegments(row.newText, word?.newSegments, "pj-word-add")}
                     </td>
                   </tr>
-                ),
-              )}
+                );
+              })}
+              {bottomPad > 0 ? <tr aria-hidden="true"><td colSpan={4} style={{ height: bottomPad, padding: 0, border: 0 }} /></tr> : null}
               {capped ? (
                 <tr className="pj-split-row pj-split-hunk">
                   <td colSpan={4} className="text-micro">{"… 已展示前 4,000 行差异；完整内容可切换 Unified 或在编辑器中查看。"}</td>

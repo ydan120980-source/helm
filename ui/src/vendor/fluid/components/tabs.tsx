@@ -340,7 +340,7 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
             // segmentPad + segmentItem add up to the ladder's control height
             // (36px default, 28px compact) so the segmented control's outer
             // box lines up with buttons, selects, and inputs beside it.
-            "relative inline-flex items-center select-none bg-track",
+            "relative inline-flex items-center select-none bg-track [contain:layout_style]",
             sizeClasses.segmentPad,
             shape.container,
             className
@@ -351,14 +351,14 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
           {selectedRect && (
             <motion.div
               className={cn(
-                "absolute pointer-events-none bg-thumb shadow-thumb",
+                "absolute left-0 top-0 pointer-events-none bg-thumb shadow-thumb",
                 indicatorShape
               )}
               initial={false}
               animate={{
-                left: selectedRect.left,
+                x: selectedRect.left,
+                y: selectedRect.top,
                 width: selectedRect.width,
-                top: selectedRect.top,
                 height: selectedRect.height,
                 // Dims to 0.85 while another tab is hovered: the selection
                 // reads as "current" and the hover pill as "next".
@@ -385,30 +385,30 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
             {hoverRect && !isHoveringSelected && selectedRect && (
               <motion.div
                 className={cn(
-                  "absolute pointer-events-none bg-hover",
+                  "absolute left-0 top-0 pointer-events-none bg-hover",
                   shape.bg
                 )}
                 initial={
                   reduced
                     ? {
-                        left: hoverRect.left,
+                        x: hoverRect.left,
+                        y: hoverRect.top,
                         width: hoverRect.width,
-                        top: hoverRect.top,
                         height: hoverRect.height,
                         opacity: 0,
                       }
                     : {
-                        left: selectedRect.left,
+                        x: selectedRect.left,
+                        y: selectedRect.top,
                         width: selectedRect.width,
-                        top: selectedRect.top,
                         height: selectedRect.height,
                         opacity: 0,
                       }
                 }
                 animate={{
-                  left: hoverRect.left,
+                  x: hoverRect.left,
+                  y: hoverRect.top,
                   width: hoverRect.width,
-                  top: hoverRect.top,
                   height: hoverRect.height,
                   // bg-hover at 0.4 stays well below the active pill.
                   opacity: 0.4,
@@ -419,9 +419,9 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
                 exit={
                   !reduced && !mouseInside && selectedRect
                     ? {
-                        left: selectedRect.left,
+                        x: selectedRect.left,
+                        y: selectedRect.top,
                         width: selectedRect.width,
-                        top: selectedRect.top,
                         height: selectedRect.height,
                         opacity: 0,
                         transition: {
@@ -452,13 +452,13 @@ const TabsList = forwardRef<HTMLDivElement, TabsListProps>(
             {focusRect && (
               <motion.div
                 className={cn(
-                  "absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]",
+                  "absolute left-0 top-0 pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]",
                   shape.focusRing
                 )}
                 initial={false}
                 animate={{
-                  left: focusRect.left - 2,
-                  top: focusRect.top - 2,
+                  x: focusRect.left - 2,
+                  y: focusRect.top - 2,
                   width: focusRect.width + 4,
                   height: focusRect.height + 4,
                 }}
@@ -496,12 +496,14 @@ interface TabItemProps
   label: string;
   /** Optional quiet trailing count badge (kept inside both sizer and visible label so width never shifts). */
   count?: string | number;
+  /** Semantic emphasis tone for count badges (keeps full contrast instead of dimmed default opacity). */
+  countTone?: "default" | "danger" | "warn";
   /** @internal Auto-assigned by TabsList. */
   _index?: number;
 }
 
 const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
-  ({ value, icon: Icon, label, count, _index = 0, className, onClick, ...props }, ref) => {
+  ({ value, icon: Icon, label, count, countTone = "default", _index = 0, className, onClick, ...props }, ref) => {
     const internalRef = useRef<HTMLButtonElement>(null);
     const sizeClasses = useSize();
     const { registerTab, hoveredIndex, selectedValue, setOptimisticIdx } = useTabsList();
@@ -606,9 +608,14 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
             <span>{label}</span>
             {count !== undefined && count !== "" ? (
               <span
+                data-tab-count-tone={countTone !== "default" ? countTone : undefined}
                 className={cn(
                   "font-mono text-micro tabular-nums transition-opacity duration-80",
-                  isSelected ? "opacity-75" : "opacity-65"
+                  countTone !== "default"
+                    ? "opacity-100 font-semibold"
+                    : isSelected
+                      ? "opacity-75"
+                      : "opacity-65"
                 )}
               >
                 {count}

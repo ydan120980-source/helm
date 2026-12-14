@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconMessages } from "@tabler/icons-react";
-import { AgentMark, Badge, Button, EmptyState, Marquee, Select, SideRow, SplitPane } from "@ui/kit";
-import { getGlobals, normalizePathKey, useSessionsHost, type GitState, type ProjectEntry, type ProjectGovernanceState, type SessionRow } from "@ui/data";
+import { AgentMark, Badge, Button, EmptyState, Marquee, Segmented, Select, SideRow, SplitPane } from "@ui/kit";
+import { getGlobals, normalizePathKey, useSessionsHost, type GitState, type ProjectEntry, type ProjectGovernanceState, type ProjectOverview, type SessionRow } from "@ui/data";
 import { useInsightsHost } from "@ui/data/insights-host";
 import { Projects } from "../cost/projects";
 import { GovernanceBudgetGuardBar } from "./governance-panels";
+import { buildSessionCleanHandoff, type ProjectHandoffContext } from "./agent-handoff";
+import { AgentHandoffIconButton } from "./agent-handoff-ui";
 
 const OPAQUE_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}|ses_[A-Za-z0-9_-]{12,})$/i;
 function compactTokens(value: number) {
@@ -18,6 +20,7 @@ function compactTokens(value: number) {
 export function SessionsBudgetTab({
   project,
   git,
+  overview = null,
   governance = null,
   worktreeId = null,
   onGovernanceStateChange,
@@ -26,6 +29,7 @@ export function SessionsBudgetTab({
 }: {
   project: ProjectEntry | null;
   git: GitState | null;
+  overview?: ProjectOverview | null;
   governance?: ProjectGovernanceState | null;
   worktreeId?: string | null;
   onGovernanceStateChange?: (next: ProjectGovernanceState) => void;
@@ -36,6 +40,7 @@ export function SessionsBudgetTab({
   const insights = useInsightsHost(active);
   const catalog = getGlobals().agentCatalog.agents;
   const [wtFilter, setWtFilter] = useState<string>("all");
+  const [groupMode, setGroupMode] = useState<"flat" | "worktree">("flat");
 
   useEffect(() => {
     if (!active) return;
@@ -57,7 +62,7 @@ export function SessionsBudgetTab({
         const key = normalizePathKey(s.cwd);
         return Boolean(key) && roots.some(r => key === r || key.startsWith(r + "/"));
       })
-      .sort((a, b) => b.end.localeCompare(a.end));
+      .sort((a, b) => (b.end > a.end ? 1 : b.end < a.end ? -1 : 0));
   }, [rawSessions, project]);
 
   const worktreeNameByPath = useMemo(() => {
@@ -78,6 +83,39 @@ export function SessionsBudgetTab({
     if (wtFilter === "all") return projectSessions;
     return projectSessions.filter(s => worktreeNameByPath(s.cwd)?.id === wtFilter);
   }, [projectSessions, wtFilter, worktreeNameByPath]);
+
+  const groupedByWorktree = useMemo(() => {
+    if (groupMode !== "worktree") return [];
+    const groups = new Map<string, {
+      id: string;
+      label: string;
+      sessions: SessionRow[];
+      tokens: number;
+      cost: number;
+      hasPriced: boolean;
+    }>();
+    for (const s of filteredSessions) {
+      const m = worktreeNameByPath(s.cwd);
+      const id = m?.id ?? "__other__";
+      const label = m?.label ?? project?.name ?? "主目录";
+      const cur = groups.get(id) ?? { id, label, sessions: [], tokens: 0, cost: 0, hasPriced: false };
+      cur.sessions.push(s);
+      for (const d of s.days) {
+        cur.tokens += d.totalTokens;
+        if (d.estimatedCostUsd !== null) {
+          cur.cost += d.estimatedCostUsd;
+          cur.hasPriced = true;
+        }
+      }
+      groups.set(id, cur);
+    }
+    return [...groups.values()].sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);
+  }, [groupMode, filteredSessions, worktreeNameByPath, project?.name]);
+
+  const handoffCtx: ProjectHandoffContext | null = useMemo(
+    () => (project ? { project, git, overview, governance } : null),
+    [project, git, overview, governance],
+  );
 
   const openSession = (session: SessionRow) => {
     sessionsHost.read(session);
@@ -124,6 +162,16 @@ export function SessionsBudgetTab({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                <Segmented
+                  size="compact"
+                  value={groupMode}
+                  onChange={v => setGroupMode(v as "flat" | "worktree")}
+                  aria-label="会话展示方式"
+                  items={[
+                    { value: "flat", label: "全部" },
+                    { value: "worktree", label: "按工作树分组" },
+                  ]}
+                />
                 {hasMultipleWorktrees && git ? (
                   <Select
                     size="compact"
@@ -155,6 +203,8 @@ export function SessionsBudgetTab({
 
             <GovernanceBudgetGuardBar
               project={project}
+              git={git}
+              overview={overview}
               worktreeId={worktreeId}
               state={governance}
               sessions={filteredSessions}
@@ -169,6 +219,48 @@ export function SessionsBudgetTab({
 
             <div className="pj-pane-scroll p-2" data-project-session-list>
               {filteredSessions.length ? (
+                groupMode === "worktree" ? (
+                  <div className="flex flex-col gap-3" data-sessions-grouped-worktree>
+                    {groupedByWorktree.map(group => (
+                      <div key={group.id} className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-1 px-2.5 py-1.5 text-micro">
+                          <span className="truncate font-mono font-semibold text-foreground">{group.label}</span>
+                          <span className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
+                            <span>{`${group.sessions.length} 会话`}</span>
+                            <span>{compactTokens(group.tokens)}</span>
+                            <span className="font-medium text-foreground">
+                              {group.hasPriced ? `$${group.cost.toFixed(2)}` : "未定价"}
+                            </span>
+                          </span>
+                        </div>
+                        {group.sessions.slice(0, 12).map(session => {
+                          const tokens = session.days.reduce((sum, d) => sum + d.totalTokens, 0);
+                          const pricedDays = session.days.filter(d => d.estimatedCostUsd !== null);
+                          const cost = pricedDays.length
+                            ? pricedDays.reduce((sum, d) => sum + (d.estimatedCostUsd ?? 0), 0)
+                            : null;
+                          const agentName = catalog[session.agent]?.name ?? insights.format.agent(session.agent);
+                          const label = sessionsHost.labels()[session.key]?.alias || session.title || session.subagentRole || `${agentName} 会话`;
+                          return (
+                            <SideRow
+                              key={session.key}
+                              onClick={() => openSession(session)}
+                              lead={<AgentMark agent={session.agent} variant="icon" size={16} />}
+                              tail={
+                                <span className="flex shrink-0 items-center gap-2 pl-2 text-caption tabular-nums">
+                                  <span className="text-muted-foreground">{compactTokens(tokens)}</span>
+                                  <span className="font-medium text-foreground">{cost !== null ? "$" + cost.toFixed(2) : "未定价"}</span>
+                                </span>
+                              }
+                            >
+                              <span className="block truncate">{label}</span>
+                            </SideRow>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
                 <div className="flex flex-col gap-0.5">
                   {filteredSessions.slice(0, 60).map(session => {
                     const tokens = session.days.reduce((sum, d) => sum + d.totalTokens, 0);
@@ -198,6 +290,21 @@ export function SessionsBudgetTab({
                             <span className="text-muted-foreground" title={insights.format.count(tokens) + " Token"}>{compactTokens(tokens)}</span>
                             <span className="font-medium text-foreground">{cost !== null ? "$" + cost.toFixed(2) : "未定价"}</span>
                           </span>
+                        }
+                        actions={
+                          handoffCtx ? (
+                            <AgentHandoffIconButton
+                              label={`基于会话「${label}」生成新开干净会话交接单`}
+                              handoffTag="session-row-handoff"
+                              getPack={() =>
+                                buildSessionCleanHandoff(handoffCtx, {
+                                  focusSession: session,
+                                  focusSessionTitle: label,
+                                  focusSessionAgentName: agentName,
+                                })
+                              }
+                            />
+                          ) : undefined
                         }
                         below={
                           <span className="flex min-w-0 items-center gap-1.5 text-micro text-muted-foreground">
@@ -234,6 +341,7 @@ export function SessionsBudgetTab({
                     );
                   })}
                 </div>
+                )
               ) : (
                 <EmptyState message="暂未检测到关联到此项目或 Worktree 目录的会话记录。" />
               )}

@@ -8,7 +8,8 @@
   const budgetOverview=()=>state.general?.budgetOverview;
   // The settings page's reprice block moved to the React layer with the page (M3, 2026-10-25).
   const visiblePage=()=>['projects','stats','sources','sessions','cost'].find(id=>$(id)&&!$(id).hidden);
-  let revision=0;
+  let revision=0,projectsDirty=false,sourcesDirty=false;
+  function markBackgroundStale(){const page=visiblePage();if(page!=='projects')projectsDirty=true;if(page!=='sources')sourcesDirty=true;}
   function publish(){revision++;window.dispatchEvent(new CustomEvent('insights-change'));}
   function message(text,error=false){
     if(['projects','cost','sources'].includes(visiblePage())){state[error?'error':'message']=text;publish();return;}
@@ -59,7 +60,9 @@
       ]);
       if(version!==state.version||state.busy)return;
       state.general=general;
+      if(detail==='sources'||!bridge.attention)sourcesDirty=false;
       if(view){
+        projectsDirty=false;
         state.view=view;
         if(!state.dirty)state.draft=view.budget.limitUsd==null?'':String(view.budget.limitUsd);
       }
@@ -133,11 +136,11 @@
     projects:{load:loadProjects,export:()=>act(async()=>{const result=await bridge.exportProjects(selection());message(result.canceled?'已取消导出。':'项目汇总已导出，不含绝对路径和原始身份。');},'')},
     format:{count,money,budgetMoney,cost,agent,budgetKey,budgetName,budgetStates,budgetLabels,periods:PERIODS}
   });
-  window.addEventListener('ui-view-change',event=>{if(event.detail==='sources')void load('sources',true);if(event.detail==='projects')void load('projects',true);});
+  window.addEventListener('ui-view-change',event=>{if(event.detail==='sources'&&(!(state.general?.sources?.length)||sourcesDirty))void load('sources',true);if(event.detail==='projects'&&(!state.view||projectsDirty))void load('projects',true);});
   // The sidebar count stays current after each collection, whichever page is open.
-  window.addEventListener('usage-collection',()=>{if(!window.usageData.collection().collecting)void loadCurrent();});
+  window.addEventListener('usage-collection',()=>{if(!window.usageData.collection().collecting){markBackgroundStale();void loadCurrent();}});
   void loadCurrent();
   window.addEventListener('usage-collection',attention);
-  bridge?.onUpdate(()=>void loadCurrent());
+  bridge?.onUpdate(()=>{markBackgroundStale();void loadCurrent();});
   controls();
 })();

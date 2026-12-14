@@ -210,6 +210,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       <>
         <span
           aria-hidden
+          data-btn-bg=""
           className={cn(
             "absolute inset-px rounded-[inherit] transition-[box-shadow,background-color] [transition-duration:180ms,80ms] [transition-timing-function:cubic-bezier(0.23,1,0.32,1),ease] group-active:[transition-duration:80ms,80ms]",
             bgClass
@@ -278,6 +279,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <Comp
         ref={ref}
+        data-btn-variant={variant ?? "primary"}
         className={cn(
           buttonVariants({
             variant,

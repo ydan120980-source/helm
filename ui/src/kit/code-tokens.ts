@@ -19,31 +19,72 @@ const LANGUAGES: Record<string, string> = {
   py: "py", python: "py", rb: "py", ruby: "py", sh: "sh", bash: "sh", shell: "sh", zsh: "sh", ps1: "ps", powershell: "ps", pwsh: "ps",
   json: "json", jsonc: "json", sql: "sql", css: "css", scss: "css", less: "css", yaml: "yaml", yml: "yaml", toml: "yaml",
 };
+const isDigit = (c: number) => c >= 48 && c <= 57;
+const isIdentStart = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+const isIdentPart = (c: number) => isIdentStart(c) || isDigit(c);
+const isNumPart = (c: number) => isIdentPart(c) || c === 46;
+
 /** Tokens for a known language, or null: an unknown language is left plain rather than guessed. */
 export function codeTokens(text: string, lang: string): CodeToken[] | null {
-  const family = FAMILIES[LANGUAGES[lang.toLowerCase()] ?? ""]; if (!family) return null;
-  const out: CodeToken[] = []; let plain = "", at = 0;
-  const flush = () => { if (plain) out.push({ text: plain, kind: null }); plain = ""; };
-  const push = (end: number, kind: CodeToken["kind"]) => { flush(); out.push({ text: text.slice(at, end), kind }); at = end; };
-  while (at < text.length) {
-    const ch = text[at];
-    if (family.line && text.startsWith(family.line, at)) { const end = text.indexOf("\n", at); push(end < 0 ? text.length : end, "comment"); continue; }
-    if (family.block && text.startsWith("/*", at)) { const end = text.indexOf("*/", at + 2); push(end < 0 ? text.length : end + 2, "comment"); continue; }
-    if (ch === '"' || ch === "'" || ch === String.fromCharCode(96)) {
-      let end = at + 1;
-      while (end < text.length && text[end] !== ch && (ch === String.fromCharCode(96) || text[end] !== "\n")) end += text[end] === "\\" ? 2 : 1;
-      push(Math.min(text.length, end + 1), "string"); continue;
-    }
-    if (/[0-9]/.test(ch) && !/[\w$]/.test(text[at - 1] ?? "")) { let end = at; while (end < text.length && /[\w.]/.test(text[end])) end++; push(end, "number"); continue; }
-    if (/[A-Za-z_$]/.test(ch)) {
-      let end = at; while (end < text.length && /[\w$]/.test(text[end])) end++;
-      const word = text.slice(at, end);
-      if (family.keywords.has(word) || (LANGUAGES[lang.toLowerCase()] === "sql" && family.keywords.has(word.toLowerCase()))) push(end, "keyword");
-      else { plain += word; at = end; }
+  const familyKey = LANGUAGES[lang.toLowerCase()];
+  const family = familyKey ? FAMILIES[familyKey] : undefined;
+  if (!family) return null;
+  const isSql = familyKey === "sql";
+  const out: CodeToken[] = [];
+  const len = text.length;
+  let plainStart = 0;
+  let at = 0;
+  const flushPlain = (end: number) => {
+    if (end > plainStart) out.push({ text: text.slice(plainStart, end), kind: null });
+    plainStart = end;
+  };
+  const push = (end: number, kind: CodeToken["kind"]) => {
+    flushPlain(at);
+    out.push({ text: text.slice(at, end), kind });
+    at = end;
+    plainStart = end;
+  };
+  while (at < len) {
+    const code = text.charCodeAt(at);
+    if (family.line && text.startsWith(family.line, at)) {
+      const end = text.indexOf("\n", at);
+      push(end < 0 ? len : end, "comment");
       continue;
     }
-    plain += ch; at++;
+    if (family.block && code === 47 && text.charCodeAt(at + 1) === 42) {
+      const end = text.indexOf("*/", at + 2);
+      push(end < 0 ? len : end + 2, "comment");
+      continue;
+    }
+    if (code === 34 || code === 39 || code === 96) {
+      let end = at + 1;
+      while (end < len) {
+        const c = text.charCodeAt(end);
+        if (c === code || (code !== 96 && c === 10)) break;
+        end += c === 92 ? 2 : 1;
+      }
+      push(Math.min(len, end + 1), "string");
+      continue;
+    }
+    if (isDigit(code) && (at === 0 || !isIdentPart(text.charCodeAt(at - 1)))) {
+      let end = at + 1;
+      while (end < len && isNumPart(text.charCodeAt(end))) end++;
+      push(end, "number");
+      continue;
+    }
+    if (isIdentStart(code)) {
+      let end = at + 1;
+      while (end < len && isIdentPart(text.charCodeAt(end))) end++;
+      const word = text.slice(at, end);
+      if (family.keywords.has(word) || (isSql && family.keywords.has(word.toLowerCase()))) {
+        push(end, "keyword");
+      } else {
+        at = end;
+      }
+      continue;
+    }
+    at++;
   }
-  flush();
+  flushPlain(len);
   return out;
 }

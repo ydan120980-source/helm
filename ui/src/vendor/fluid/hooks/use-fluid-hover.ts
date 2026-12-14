@@ -243,6 +243,31 @@ const useIsoLayoutEffect =
  */
 const measurementAttempts = 3;
 
+// FastDOM microtask batching across all useFluidHover instances on the page:
+// Phase 1 runs every offset* DOM read while layout is clean; Phase 2 applies all
+// React setState commits together before browser paint, eliminating N-way read/write thrash.
+type MeasurementJob = () => (() => void) | null;
+const pendingMeasurements = new Set<MeasurementJob>();
+let batchScheduled = false;
+function flushBatchedMeasurements() {
+  batchScheduled = false;
+  const jobs = [...pendingMeasurements];
+  pendingMeasurements.clear();
+  const commits: (() => void)[] = [];
+  for (const job of jobs) {
+    const commit = job();
+    if (commit) commits.push(commit);
+  }
+  for (const commit of commits) commit();
+}
+function enqueueBatchedMeasurement(job: MeasurementJob) {
+  pendingMeasurements.add(job);
+  if (!batchScheduled) {
+    batchScheduled = true;
+    queueMicrotask(flushBatchedMeasurements);
+  }
+}
+
 export function useFluidHover<T extends HTMLElement>(
   containerRef: RefObject<T | null>,
   options: UseFluidHoverOptions = {}
@@ -298,9 +323,9 @@ export function useFluidHover<T extends HTMLElement>(
    * layout box) — nothing is published in that case, so the last complete
    * measurement stands instead of being overwritten with zeroes.
    */
-  const runMeasurement = useCallback(() => {
+  const readRects = useCallback((): ItemRect[] | null => {
     const container = containerRef.current;
-    if (!container) return false;
+    if (!container) return null;
     const rects: ItemRect[] = [];
     let everyItemHasLayout = true;
     itemsRef.current.forEach((element, index) => {
@@ -342,7 +367,10 @@ export function useFluidHover<T extends HTMLElement>(
         width: element.offsetWidth,
       };
     });
-    if (!everyItemHasLayout) return false;
+    return everyItemHasLayout ? rects : null;
+  }, [containerRef]);
+
+  const commitRects = useCallback((rects: ItemRect[]) => {
     // Skip the state update when nothing moved (a cheap top/left/width/height
     // compare) so redundant remeasures don't churn re-renders.
     const prev = itemRectsRef.current;
@@ -363,21 +391,37 @@ export function useFluidHover<T extends HTMLElement>(
       itemRectsRef.current = rects;
       setItemRects(rects);
     }
+  }, []);
+
+  const runMeasurement = useCallback(() => {
+    const rects = readRects();
+    if (!rects) return false;
+    commitRects(rects);
     return true;
-  }, [containerRef]);
+  }, [readRects, commitRects]);
 
   const measureItems = useCallback(() => {
     runMeasurement();
   }, [runMeasurement]);
 
+  const batchedJobRef = useRef<MeasurementJob | null>(null);
   const measureAfterLayout = useCallback(() => {
-    if (!runMeasurement()) return;
-    if (remeasureRafIdRef.current !== null) {
-      cancelAnimationFrame(remeasureRafIdRef.current);
-      remeasureRafIdRef.current = null;
-    }
-    setIsMeasured(true);
-  }, [runMeasurement]);
+    const job: MeasurementJob = () => {
+      const rects = readRects();
+      if (!rects) return null;
+      return () => {
+        if (remeasureRafIdRef.current !== null) {
+          cancelAnimationFrame(remeasureRafIdRef.current);
+          remeasureRafIdRef.current = null;
+        }
+        commitRects(rects);
+        setIsMeasured(true);
+      };
+    };
+    if (batchedJobRef.current) pendingMeasurements.delete(batchedJobRef.current);
+    batchedJobRef.current = job;
+    enqueueBatchedMeasurement(job);
+  }, [readRects, commitRects]);
 
   /**
    * Fallback for changes that do not resize a box, such as removing a row
@@ -569,6 +613,10 @@ export function useFluidHover<T extends HTMLElement>(
   // Clean up rAF and the item observer on unmount
   useEffect(() => {
     return () => {
+      if (batchedJobRef.current) {
+        pendingMeasurements.delete(batchedJobRef.current);
+        batchedJobRef.current = null;
+      }
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
       }

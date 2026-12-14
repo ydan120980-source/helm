@@ -379,7 +379,7 @@ function buildPackedFixture() {
     assert.equal(daysAfter.hasTip, false, '7d bar chart must NOT cover header/segmented control with floating tooltip');
     assert.equal(daysAfter.rules, 0, '7d bar chart must NOT render floating vertical rule sticks');
 
-    // Switching from stats -> projects must smoothly GPU-glide sidebar collapse instead of hard-snapping.
+    // Switching from stats -> projects must smoothly GPU-glide sidebar collapse while keeping #main anchored (zero horizontal shove/flash).
     const toProjects = await page.evaluate(() => new Promise(resolve => {
       const btn = document.querySelector('.topbar nav button[data-view="projects"]');
       btn.click();
@@ -393,32 +393,53 @@ function buildPackedFixture() {
           collapsed: document.body.classList.contains('sidebar-collapsed'),
           topbarAnims: topbar.getAnimations().length,
           mainAnims: main.getAnimations().length,
+          mainTransform: getComputedStyle(main).transform,
           frameAnims: frame.getAnimations().length,
         });
       }));
     }));
     assert.equal(toProjects.gliding, true, 'Switching to Projects must activate GPU shell-gliding');
     assert.equal(toProjects.collapsing, true, 'Switching to Projects must activate sidebar-collapsing clip glide');
+    assert.equal(toProjects.mainTransform, 'none', 'Switching to Projects must keep #main anchored without horizontal translate shove');
     assert.ok(toProjects.topbarAnims >= 1 && toProjects.mainAnims >= 1 && toProjects.frameAnims >= 1, `Switching to Projects must animate topbar/main/panelFrame smoothly (got ${JSON.stringify(toProjects)})`);
     await page.waitForTimeout(320);
 
-    // Switching back projects -> stats must smoothly GPU-glide sidebar expand.
+    // Switching back projects -> stats must smoothly GPU-glide sidebar expand with #main anchored and zero post-glide label replay or chart width jump.
     const fromProjects = await page.evaluate(() => new Promise(resolve => {
       const btn = document.querySelector('.topbar nav button[data-view="stats"]');
       btn.click();
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
         const topbar = document.querySelector('.topbar');
-        resolve({
+        const main = document.getElementById('main');
+        const svgMid = Math.round(document.querySelector('[data-usage-strip] svg')?.getBoundingClientRect().width || 0);
+        const mid = {
           gliding: document.body.classList.contains('shell-gliding'),
           expanding: document.body.classList.contains('sidebar-expanding'),
           topbarAnims: topbar.getAnimations().length,
-        });
+          mainTransform: getComputedStyle(main).transform,
+          svgMid,
+        };
+        setTimeout(() => {
+          const navLabel = document.querySelector('.topbar nav button[data-view="stats"] .nav-label');
+          const svgAfter = Math.round(document.querySelector('[data-usage-strip] svg')?.getBoundingClientRect().width || 0);
+          resolve({
+            ...mid,
+            settledGliding: document.body.classList.contains('shell-gliding'),
+            settledLabelAnim: navLabel ? getComputedStyle(navLabel).animationName : null,
+            settledLabelOpacity: navLabel ? Number(getComputedStyle(navLabel).opacity) : 0,
+            svgAfter,
+          });
+        }, 320);
       }));
     }));
     assert.equal(fromProjects.gliding, true, 'Leaving Projects must activate GPU shell-gliding');
     assert.equal(fromProjects.expanding, true, 'Leaving Projects must activate sidebar-expanding clip unveil');
-    assert.ok(fromProjects.topbarAnims >= 1, 'Leaving Projects must animate .topbar clipPath smoothly');
-    await page.waitForTimeout(300);
+    assert.equal(fromProjects.mainTransform, 'none', 'Leaving Projects must keep #main anchored without shoving under expanding sidebar');
+    assert.ok(fromProjects.topbarAnims >= 1, 'Leaving Projects must animate .topbar GPU clipPath smoothly');
+    assert.equal(fromProjects.settledGliding, false, 'Shell glide must settle cleanly after leaving Projects');
+    assert.equal(fromProjects.settledLabelAnim, 'none', 'Settled sidebar labels must not replay sidebar-label-in after glide ends');
+    assert.equal(fromProjects.settledLabelOpacity, 1, 'Settled sidebar labels must remain fully visible');
+    assert.ok(fromProjects.svgMid > 240 && fromProjects.svgMid === fromProjects.svgAfter, `Leaving Projects must render charts at final width immediately without 240ms deferred jump (mid=${fromProjects.svgMid}, after=${fromProjects.svgAfter})`);
 
     // 7. [P1-5] Standalone Scheme A1 mini-window render at fixed 520x560 (zero errors, zero broken images).
     const miniCtx = await browser.newContext({ viewport: { width: 520, height: 560 }, deviceScaleFactor: 2 });

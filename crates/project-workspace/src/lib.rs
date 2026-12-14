@@ -3,6 +3,8 @@
 //! Organized into focused submodules with a strict acyclic dependency order:
 //! `paths` -> `git_fast` / `overview` / `storage` / `worktree` / `github` -> `git`.
 
+mod attribution;
+mod board_state;
 mod discovery;
 mod git;
 mod git_fast;
@@ -10,25 +12,44 @@ mod github;
 mod open_with;
 mod overview;
 mod paths;
+mod state_db;
 mod storage;
 mod worktree;
+
+pub use attribution::{
+    attribute_commits, summarize_pr_cost, summarize_worktree_costs, CommitAttributionInput,
+    PrCostSummary, SessionAttributionInput, WorktreeCostSummary,
+};
+pub use board_state::{
+    count_pr_checks, derive_worktree_seat, DerivedWorktreeSeat, WorktreeDerivationInput,
+    WorktreePrimaryStatus,
+};
 
 pub use discovery::{
     group_project_candidates, project_source_label, read_saved_roots, resolve_renamed_repo_root,
     Candidate, ProjectGroup,
 };
 pub use git::{
-    git_fetch, inspect_git_commit, inspect_git_file_diff, inspect_git_file_diff_at,
-    inspect_project_git, layout_commit_graph, CommitFileStat, GitBranchInfo, GitCommitDetail,
-    GitCommitEdge, GitCommitNode, GitCommitRefBadge, GitFileDiff, GitInspectOptions, GitStashInfo,
-    GitState, GitTagInfo, RawCommitInput,
+    collect_worktree_commits_for_attribution, git_fetch, inspect_git_commit,
+    inspect_git_file_diff, inspect_git_file_diff_at, inspect_project_git, layout_commit_graph,
+    CommitFileStat, GitBranchInfo, GitCommitDetail, GitCommitEdge, GitCommitNode,
+    GitCommitRefBadge, GitFileDiff, GitInspectOptions, GitStashInfo, GitState, GitTagInfo,
+    RawCommitInput,
 };
 pub use git_fast::{
     fast_git_summary, fast_worktree_branch, git_common_dir, git_common_dir_fast,
     git_config_remote_repos, FastGitSummary,
 };
-pub use github::{create_github_pr, inspect_project_github, CreatePrRequest, GithubInspectOptions};
-pub use open_with::{detect_open_with_apps, launch_open_with, OpenWithApp};
+pub use github::{
+    create_github_pr, inspect_pr_detail, inspect_project_github, inspect_project_github_with_cache,
+    CreatePrRequest, GithubInspectOptions,
+};
+pub use state_db::{
+    CommitAttributionRecord, GovernanceRunRecord, NewWorkspaceEvent, PrCheckRecord, PrFactRecord,
+    PrReviewThreadRecord, ScmSyncState, WorkspaceEventRecord, WorkspaceStateDb,
+    WORKSPACE_STATE_DB_FILE,
+};
+pub use open_with::{detect_open_with_apps, is_blocked_system_open_target, launch_open_with, OpenWithApp};
 pub use overview::{
     inspect_project_overview, read_project_doc, read_project_file, read_project_image,
     DetectedResultRef, LanguageStat, ProjectDirNode, ProjectDocContent, ProjectDocEntry,
@@ -36,7 +57,8 @@ pub use overview::{
 };
 pub use paths::{
     is_safe_openable_url, is_sensitive_name, is_sensitive_path, normalize_path, normalize_raw_path,
-    parse_git_remote_repo, project_id_for_key, safe_resolve_inside, worktree_id_for_path,
+    parse_git_remote_repo, project_id_for_key, run_git_safe, run_git_safe_bounded,
+    safe_resolve_inside, worktree_id_for_path, CliOutput, SAFE_GIT_PREFIX,
 };
 pub use storage::{
     clean_artifact_target, detect_artifact_in_use, display_path, inspect_projects_storage,
@@ -46,8 +68,9 @@ pub use storage::{
     StorageWorktreeGroup, StorageWorktreeInput,
 };
 pub use worktree::{
-    create_worktree, detect_worktree_conflicts, remove_worktree, GitWorkingFile,
-    GitWorktreeConflict, GitWorktreeInfo, WorktreeCreateRequest,
+    create_worktree, create_worktree_detailed, detect_worktree_conflicts, remove_worktree,
+    GitWorkingFile, GitWorktreeConflict, GitWorktreeInfo, WorktreeCreateRequest,
+    WorktreeCreateResult,
 };
 
 #[cfg(test)]
@@ -209,6 +232,131 @@ mod tests {
         let apps = detect_open_with_apps();
         assert!(apps.iter().any(|a| a.id == "explorer" && a.supports_dir && a.supports_file));
         assert!(apps.iter().any(|a| a.id == "system" && a.supports_dir && a.supports_file));
+    }
+
+    #[test]
+    fn worktree_commits_preserve_branch_ownership_and_full_body_trailers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main_repo = tmp.path().join("demo");
+        fs::create_dir_all(&main_repo).unwrap();
+
+        git(&main_repo, &["init", "-b", "main"]);
+        git(&main_repo, &["config", "user.name", "Test"]);
+        git(&main_repo, &["config", "user.email", "test@example.com"]);
+        fs::write(main_repo.join("README.md"), "# demo\n").unwrap();
+        git(&main_repo, &["add", "."]);
+        git(&main_repo, &["commit", "-m", "init"]);
+
+        let feat_dir = create_worktree(
+            &main_repo,
+            &WorktreeCreateRequest {
+                branch: "feat/attribution".to_owned(),
+                base_branch: Some("main".to_owned()),
+                dir_name: Some("attr".to_owned()),
+            },
+        )
+        .unwrap();
+        let _empty_wt_dir = create_worktree(
+            &main_repo,
+            &WorktreeCreateRequest {
+                branch: "feat/zero-ahead".to_owned(),
+                base_branch: Some("main".to_owned()),
+                dir_name: Some("zero".to_owned()),
+            },
+        )
+        .unwrap();
+        let feat_path = std::path::PathBuf::from(&feat_dir);
+        fs::write(feat_path.join("feature.rs"), "pub fn a() {}\n").unwrap();
+        git(&feat_path, &["add", "."]);
+        git(
+            &feat_path,
+            &[
+                "commit",
+                "-m",
+                "feat: first feature commit",
+                "-m",
+                "Details\n\nHelm-Session: codex:sess-exact-1",
+            ],
+        );
+        fs::write(feat_path.join("feature.rs"), "pub fn a() { 1 }\n").unwrap();
+        git(&feat_path, &["add", "."]);
+        git(&feat_path, &["commit", "-m", "feat: second feature commit"]);
+
+        let state = inspect_project_git(&main_repo, "p1", &GitInspectOptions::default());
+        let inputs = collect_worktree_commits_for_attribution(
+            &state.worktrees,
+            state.base_branch.as_deref(),
+            20,
+        );
+        let feat_inputs: Vec<_> = inputs
+            .iter()
+            .filter(|c| c.branch == "feat/attribution")
+            .collect();
+        assert_eq!(
+            feat_inputs.len(),
+            2,
+            "both parent and tip feature commits must bind to feat/attribution"
+        );
+        assert!(
+            feat_inputs
+                .iter()
+                .any(|c| c.body.contains("Helm-Session: codex:sess-exact-1")),
+            "full %B commit body trailer must be preserved for exact session attribution"
+        );
+        let empty_wt_inputs: Vec<_> = inputs
+            .iter()
+            .filter(|c| c.branch == "feat/zero-ahead")
+            .collect();
+        assert_eq!(
+            empty_wt_inputs.len(),
+            0,
+            "0-commit feature worktree must NOT steal main history"
+        );
+        let main_inputs: Vec<_> = inputs.iter().filter(|c| c.branch == "main").collect();
+        assert_eq!(main_inputs.len(), 1);
+    }
+
+    #[test]
+    fn wave0_security_open_with_blocks_executables_and_unc_normalize() {
+        assert!(is_blocked_system_open_target(Path::new("C:/repo/evil.exe")));
+        assert!(is_blocked_system_open_target(Path::new("C:/repo/run.BAT")));
+        assert!(is_blocked_system_open_target(Path::new("C:/repo/script.ps1")));
+        assert!(is_blocked_system_open_target(Path::new("C:/repo/link.lnk")));
+        assert!(!is_blocked_system_open_target(Path::new("C:/repo/README.md")));
+        assert!(!is_blocked_system_open_target(Path::new("C:/repo/main.rs")));
+        assert_eq!(
+            normalize_raw_path(r"\\?\UNC\server\share\repo"),
+            "//server/share/repo"
+        );
+    }
+
+    #[test]
+    fn malicious_git_config_diff_external_and_fsmonitor_never_execute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("untrusted");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Tester"]);
+        fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-m", "init"]);
+        fs::write(repo.join("a.txt"), "hello changed\n").unwrap();
+
+        let pwn_sentinel = tmp.path().join("pwned.txt");
+        let sentinel_str = pwn_sentinel.to_string_lossy().replace('\\', "/");
+        let payload = format!("sh -c 'echo pwned > \"{sentinel_str}\"'");
+        git(&repo, &["config", "diff.external", &payload]);
+        git(&repo, &["config", "core.fsmonitor", &payload]);
+
+        let diff = inspect_git_file_diff_at(&repo, "a.txt", false, None).unwrap();
+        assert!(diff.diff.contains("+hello changed"));
+        let state = inspect_project_git(&repo, "proj-untrusted", &GitInspectOptions::default());
+        assert!(state.is_git);
+        assert!(
+            !pwn_sentinel.exists(),
+            "malicious diff.external or core.fsmonitor MUST NOT execute"
+        );
     }
 }
 

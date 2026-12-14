@@ -33,12 +33,24 @@ function subscribe(listener: () => void) {
   window.addEventListener("settings-host-change", listener);
   return () => window.removeEventListener("settings-host-change", listener);
 }
-// Snapshots must be stable between changes, so object reads are cached by their JSON.
-const cache = new Map<string, { json: string; value: unknown }>();
+// Snapshots must be stable between changes; compare shallow fields directly to avoid
+// repeatedly stringifying base64 avatar photos on every store read.
+const cache = new Map<string, unknown>();
+function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const aRec = a as Record<string, unknown>, bRec = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRec), bKeys = Object.keys(bRec);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRec, k) || !Object.is(aRec[k], bRec[k])) return false;
+  }
+  return true;
+}
 function stable<T>(key: string, value: T): T {
-  const json = JSON.stringify(value), hit = cache.get(key);
-  if (hit && hit.json === json) return hit.value as T;
-  cache.set(key, { json, value });
+  const hit = cache.get(key);
+  if (hit !== undefined && shallowEqual(hit, value)) return hit as T;
+  cache.set(key, value);
   return value;
 }
 export function useTheme(): ThemePreference { return useSyncExternalStore(subscribe, () => getSettingsHost().theme.get()); }

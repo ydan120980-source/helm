@@ -210,6 +210,7 @@ mod tests {
                 summary: "test".to_owned(),
                 diagnostics: diag.into_iter().collect(),
                 command_preview: None,
+                raw_output: None,
                 truncated: false,
             }],
             fix_prompt: String::new(),

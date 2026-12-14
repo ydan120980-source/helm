@@ -1,0 +1,1531 @@
+import { useState } from "react";
+import {
+  IconAdjustmentsHorizontal,
+  IconArrowRight,
+  IconCheck,
+  IconClock,
+  IconEyeOff,
+  IconFileCheck,
+  IconFileDiff,
+  IconFileText,
+  IconGitBranch,
+  IconLock,
+  IconPlayerPlay,
+  IconPlus,
+  IconRestore,
+  IconShieldCheck,
+  IconTerminal2,
+  IconTool,
+  IconTrash,
+} from "@tabler/icons-react";
+import {
+  AgentMark,
+  Button,
+  CheckMark,
+  Collapse,
+  EmptyState,
+  OpenWithMenu,
+  TreeChevron,
+} from "@ui/kit";
+import {
+  CONTRACT_STAGE_LABELS,
+  GATE_STATUS_LABELS,
+  statusPillClass,
+  type CheckRunResult,
+  type EvidenceLedgerEntry,
+  type FileProvenanceEntry,
+  type FileProvenanceHit,
+  type GateTier,
+  type ProjectCollaborationState,
+  type ProjectGovernanceState,
+  type ProtectedViolation,
+  type ToolDoctorEntry,
+} from "@ui/data";
+import {
+  HUMAN_VIOLATION_LABELS,
+  cleanCheckSummary,
+  cleanPlainText,
+  extractInstallHint,
+  formatClockTime,
+  getCheckDisplay,
+  summarizeHookStatus,
+  type GovernanceTone,
+} from "./governance-copy";
+import type { GovernanceDrawerTarget } from "./governance-detail-sheet";
+import { CopyActionButton, formatDurationMs } from "./governance-panels";
+import {
+  buildGovernanceCheckHandoff,
+  buildGovernanceContractBriefHandoff,
+  buildGovernanceDiagnosticHandoff,
+  buildGovernanceRunHandoff,
+  buildGovernanceSetupGapHandoff,
+  buildGovernanceToolGapHandoff,
+  type ProjectHandoffContext,
+} from "./agent-handoff";
+import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
+
+function tonePill(tone: GovernanceTone): string {
+  switch (tone) {
+    case "ok":
+      return "pj-pill-ok";
+    case "warn":
+      return "pj-pill-warn";
+    case "error":
+      return "pj-pill-error";
+    case "running":
+      return "pj-pill-head";
+    case "neutral":
+    default:
+      return "pj-pill-neutral";
+  }
+}
+
+function ProvenanceInlineRow({
+  filePath,
+  trace,
+  traceLoading,
+  onJumpSessionHit,
+  jumpAttr,
+}: {
+  filePath?: string | null;
+  trace: FileProvenanceEntry | null;
+  traceLoading?: boolean;
+  onJumpSessionHit?: (hit: FileProvenanceHit) => void;
+  jumpAttr?: string;
+}) {
+  const hit = trace?.hits?.[0] ?? null;
+  if (hit && onJumpSessionHit) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="pj-gov-prov-chip"
+          data-gov-prov-jump={jumpAttr ?? undefined}
+          onClick={() => onJumpSessionHit(hit)}
+          title={hit.promptSnippet ? `该轮指令：${hit.promptSnippet}` : "跳转到关联会话步骤"}
+        >
+          <AgentMark agent={hit.agent} variant="icon" size={12} />
+          <span className="truncate">
+            {`来源：${hit.sessionTitle || hit.sessionId} · 第 ${hit.turnNumber} 轮 · ${hit.toolName}${hit.at ? ` · ${formatClockTime(hit.at)}` : ""}`}
+          </span>
+          <IconArrowRight size={11} aria-hidden="true" />
+        </button>
+        {hit.promptSnippet ? (
+          <span className="min-w-0 truncate text-micro text-muted-foreground" title={hit.promptSnippet}>
+            {`「${hit.promptSnippet}」`}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+  if (filePath && trace) {
+    return (
+      <span className="mt-1 inline-block text-micro text-muted-foreground">
+        {"来源：未匹配近期 Agent 编辑步骤（可能为本地手动修改或终端命令写入）"}
+      </span>
+    );
+  }
+  if (filePath && traceLoading) {
+    return (
+      <span className="mt-1 inline-block text-micro text-muted-foreground">
+        {"正在回溯修改该文件的关联会话…"}
+      </span>
+    );
+  }
+  return null;
+}
+
+function renderCheckDiagnostics(
+  check: CheckRunResult,
+  handoffCtx: ProjectHandoffContext,
+  onOpenFile: (appId: string, relPath: string, line?: number | null) => void,
+  traceByPath?: Record<string, FileProvenanceEntry>,
+  traceLoading?: boolean,
+  onJumpSessionHit?: (hit: FileProvenanceHit) => void,
+) {
+  if (!check.diagnostics.length) return null;
+  return (
+    <div className="pj-gov-diags">
+      {check.diagnostics.slice(0, 15).map((d, idx) => {
+        const trace = d.file && traceByPath ? (traceByPath[d.file] ?? null) : null;
+        return (
+          <div key={`${check.id}:${idx}`} className="pj-gov-diag-row">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {d.file ? (
+                  <code className="font-mono text-micro font-medium text-foreground">
+                    {d.line ? `${d.file}:${d.line}` : d.file}
+                  </code>
+                ) : null}
+                {d.ruleId ? (
+                  <span className="pj-pill pj-pill-neutral font-mono" title={d.ruleId}>{d.ruleId}</span>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-micro text-muted-foreground">{d.message}</p>
+              <ProvenanceInlineRow
+                filePath={d.file}
+                trace={trace}
+                traceLoading={traceLoading}
+                onJumpSessionHit={onJumpSessionHit}
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <AgentHandoffIconButton
+                label={`复制单点问题交接单：${d.file ? (d.line ? `${d.file}:${d.line}` : d.file) : check.name}`}
+                handoffTag={`gov-diag-${check.id}`}
+                getPack={() => buildGovernanceDiagnosticHandoff(handoffCtx, check, d)}
+              />
+              {d.file ? (
+                <OpenWithMenu
+                  iconOnly
+                  targetKind="file"
+                  title={`在编辑器中打开 ${d.file}`}
+                  onOpen={appId => onOpenFile(appId, d.file!, d.line)}
+                />
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+      {check.truncated ? (
+        <span className="mt-1.5 text-micro text-muted-foreground">
+          {"问题较多，点击「查看详情与日志」可检索完整诊断与脱敏终端输出。"}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function GovernanceChecksView({
+  state,
+  handoffCtx,
+  loading,
+  error = null,
+  running,
+  isViewingHistory,
+  inspectedRun,
+  groupedChecks,
+  doctorToolsById,
+  expandedChecks,
+  installMissingInRunCmd,
+  traceByPath,
+  traceLoading,
+  rerunningCheckIds,
+  approvingPaths,
+  revokingApprovalIds,
+  ignoringToolIds,
+  canRunSingleCheck,
+  canApproveViolation,
+  canIgnoreTool,
+  onToggleCheckExpand,
+  onRunTier,
+  onRefresh,
+  onRerunCheck,
+  onOpenDrawer,
+  onQuickApprove,
+  onRevokeApproval,
+  onToggleIgnoreTool,
+  onJumpSessionHit,
+  onOpenHooksSheet,
+  onOpenFile,
+}: {
+  state: ProjectGovernanceState | null;
+  handoffCtx: ProjectHandoffContext;
+  loading: boolean;
+  error?: string | null;
+  running: boolean;
+  isViewingHistory: boolean;
+  inspectedRun: EvidenceLedgerEntry | null;
+  groupedChecks: {
+    issues: CheckRunResult[];
+    passed: CheckRunResult[];
+    missing: CheckRunResult[];
+  };
+  doctorToolsById: Map<string, ToolDoctorEntry>;
+  expandedChecks: Set<string>;
+  installMissingInRunCmd: string;
+  traceByPath: Record<string, FileProvenanceEntry>;
+  traceLoading: boolean;
+  rerunningCheckIds: ReadonlySet<string>;
+  approvingPaths: ReadonlySet<string>;
+  revokingApprovalIds: ReadonlySet<string>;
+  ignoringToolIds: ReadonlySet<string>;
+  canRunSingleCheck: boolean;
+  canApproveViolation: boolean;
+  canIgnoreTool: boolean;
+  onToggleCheckExpand: (id: string) => void;
+  onRunTier: (tier: GateTier) => void;
+  onRefresh?: () => void;
+  onRerunCheck: (checkId: string) => void;
+  onOpenDrawer: (target: GovernanceDrawerTarget) => void;
+  onQuickApprove: (violation: ProtectedViolation) => void;
+  onRevokeApproval: (approvalId: string, path: string) => void;
+  onToggleIgnoreTool: (toolId: string, ignored: boolean) => void;
+  onJumpSessionHit: (hit: FileProvenanceHit) => void;
+  onOpenHooksSheet: () => void;
+  onOpenFile: (appId: string, relPath: string, line?: number | null) => void;
+}) {
+  const [approvedOpen, setApprovedOpen] = useState(false);
+
+  if (loading && !state) {
+    return <EmptyState message="正在读取项目质量门禁状态与历史记录…" />;
+  }
+  if (error && !state) {
+    return (
+      <EmptyState
+        message={`质量门禁状态加载失败：${error}`}
+        action={
+          onRefresh ? (
+            <Button variant="secondary" size="compact" onClick={onRefresh}>
+              {"重试"}
+            </Button>
+          ) : undefined
+        }
+      />
+    );
+  }
+
+  const liveViolations = !isViewingHistory ? (state?.liveViolations ?? []) : [];
+  const approvedViolations = !isViewingHistory ? (state?.approvedViolations ?? []) : [];
+  const staleByPath = new Map((state?.staleApprovals ?? []).map(s => [s.path, s]));
+  const ignoredSet = new Set(state?.ignoredTools ?? []);
+  const hooksNeedUpgrade =
+    Boolean(state?.hooks) &&
+    state!.hooks.state === "synced" &&
+    state!.hooks.supportsHashApproval === false;
+
+  const renderViolationRows = (violations: ProtectedViolation[]) => (
+    <div className="pj-gov-diags" data-gov-violation-list>
+      {violations.map(v => {
+        const trace = traceByPath[v.path] ?? null;
+        const stale = staleByPath.get(v.path) ?? null;
+        const mtime = v.modifiedAt ?? trace?.modifiedAt ?? null;
+        const isApproving = approvingPaths.has(v.path);
+        return (
+          <div key={`${v.reason}:${v.path}`} className="pj-gov-violation-row" data-gov-violation-row={v.path}>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  className="pj-gov-file-link font-mono text-caption font-semibold text-foreground"
+                  onClick={() =>
+                    onOpenDrawer({
+                      kind: "violation",
+                      path: v.path,
+                      reason: v.reason,
+                      source: v.source,
+                      matchedRule: v.matchedRule,
+                      contentSha256: v.contentSha256,
+                      modifiedAt: mtime,
+                      added: v.added,
+                      removed: v.removed,
+                    })
+                  }
+                >
+                  {v.path}
+                </button>
+                <span className="pj-pill pj-pill-error">{HUMAN_VIOLATION_LABELS[v.reason] ?? v.reason}</span>
+                {v.matchedRule ? (
+                  <span className="pj-pill pj-pill-neutral font-mono" title={`命中规则：${v.matchedRule}`}>
+                    {`规则 ${v.matchedRule}`}
+                  </span>
+                ) : null}
+                {stale ? (
+                  <span className="pj-pill pj-pill-warn">{"上次批准已随新改动失效"}</span>
+                ) : null}
+              </div>
+
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-muted-foreground tabular-nums">
+                <span>{v.source === "staged" ? "已暂存" : v.source === "untracked" ? "未跟踪新文件" : "未暂存修改"}</span>
+                {mtime ? (
+                  <span className="inline-flex items-center gap-1">
+                    <IconClock size={11} aria-hidden="true" />
+                    <span>{formatClockTime(mtime)}</span>
+                  </span>
+                ) : null}
+                {(v.added || v.removed) ? (
+                  <span className="inline-flex items-center gap-1 font-mono">
+                    {v.added ? <span className="pj-diff-add">{`+${v.added}`}</span> : null}
+                    {v.removed ? <span className="pj-diff-del">{`-${v.removed}`}</span> : null}
+                  </span>
+                ) : null}
+              </div>
+
+              <ProvenanceInlineRow
+                filePath={v.path}
+                trace={trace}
+                traceLoading={traceLoading}
+                onJumpSessionHit={onJumpSessionHit}
+                jumpAttr={v.path}
+              />
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="compact"
+                leadingIcon={IconFileDiff}
+                onClick={() =>
+                  onOpenDrawer({
+                    kind: "violation",
+                    path: v.path,
+                    reason: v.reason,
+                    source: v.source,
+                    matchedRule: v.matchedRule,
+                    contentSha256: v.contentSha256,
+                    modifiedAt: mtime,
+                    added: v.added,
+                    removed: v.removed,
+                  })
+                }
+              >
+                {"查看 Diff 与处置"}
+              </Button>
+              {canApproveViolation ? (
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  leadingIcon={IconCheck}
+                  loading={isApproving}
+                  onClick={() => onQuickApprove(v)}
+                >
+                  {"批准放行"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderApprovedStrip = () => {
+    if (!approvedViolations.length) return null;
+    return (
+      <div className="pj-gov-approved-strip" data-gov-approved-strip>
+        <button
+          type="button"
+          className="pj-gov-approved-head"
+          aria-expanded={approvedOpen}
+          onClick={() => setApprovedOpen(open => !open)}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <IconShieldCheck size={15} className="shrink-0 pj-tone-ok" aria-hidden="true" />
+            <span className="text-caption font-semibold text-foreground">
+              {`已人工批准放行 (${approvedViolations.length})`}
+            </span>
+            <span className="truncate text-micro text-muted-foreground">
+              {"按当前文件内容哈希精准放行；若文件再次改动将自动恢复拦截"}
+            </span>
+          </span>
+          <TreeChevron open={approvedOpen} />
+        </button>
+        <Collapse open={approvedOpen} id="pj-gov-approved-list" aria-label="已批准放行文件列表">
+          <div className="flex flex-col gap-1.5 px-3 pb-3">
+            {hooksNeedUpgrade ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-1 px-2.5 py-2 text-micro">
+                <span className="pj-tone-warn">
+                  {"当前仓库 Git Hooks 为旧版本，升级后命令行 git commit 也能识别单文件哈希放行。"}
+                </span>
+                <Button variant="secondary" size="compact" leadingIcon={IconGitBranch} onClick={onOpenHooksSheet}>
+                  {"升级 Hooks"}
+                </Button>
+              </div>
+            ) : null}
+            {approvedViolations.map(item => (
+              <div key={item.approval.id} className="pj-gov-approved-row" data-gov-approved-row={item.path}>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <code className="font-mono text-caption font-medium text-foreground">{item.path}</code>
+                    <code className="pj-pill pj-pill-neutral font-mono">
+                      {`sha256:${item.approval.contentSha256.slice(0, 8)}`}
+                    </code>
+                    <span className="text-micro text-muted-foreground tabular-nums">
+                      {formatClockTime(item.approval.approvedAt)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-micro text-muted-foreground">{item.approval.note}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    onClick={() =>
+                      onOpenDrawer({
+                        kind: "violation",
+                        path: item.path,
+                        reason: item.reason,
+                        source: item.source,
+                        matchedRule: item.matchedRule,
+                        contentSha256: item.approval.contentSha256,
+                        modifiedAt: item.modifiedAt,
+                        added: item.added,
+                        removed: item.removed,
+                      })
+                    }
+                  >
+                    {"查看 Diff"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="compact"
+                    loading={revokingApprovalIds.has(item.approval.id)}
+                    onClick={() => onRevokeApproval(item.approval.id, item.path)}
+                  >
+                    {"撤销批准"}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Collapse>
+      </div>
+    );
+  };
+
+  if (!inspectedRun) {
+    const quickTools = (state?.doctor?.tools ?? []).filter(
+      t => t.applicable && t.id !== "lefthook" && t.tier === "quick" && !ignoredSet.has(t.id),
+    );
+    const builtinPreviews = [
+      { id: "protected-paths", title: "改动边界与受保护文件", category: "边界防线", purpose: "核对是否触碰受保护文件或超出任务范围" },
+      { id: "builtin-cycle-scan", title: "模块循环依赖检查", category: "架构", purpose: "扫描 TS/JS 与 Rust 内部模块循环引用" },
+    ];
+
+    return (
+      <div className="flex flex-col gap-5 py-1" data-governance-empty>
+        {liveViolations.length > 0 ? (
+          <div className="pj-gov-section">
+            <div className="pj-gov-section-head">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="pj-gov-legend-dot" data-kind="fail" aria-hidden="true" />
+                  <span className="text-caption font-semibold text-foreground">
+                    {`实时越界与受保护改动 (${liveViolations.length})`}
+                  </span>
+                </div>
+                <span className="text-micro text-muted-foreground">
+                  {"点击文件打开右侧详情抽屉，可查看改动 Diff、溯源会话步骤并决定还原或批准放行"}
+                </span>
+              </div>
+            </div>
+            <div className="pj-gov-issue-card">
+              {renderViolationRows(liveViolations)}
+            </div>
+          </div>
+        ) : null}
+
+        {renderApprovedStrip()}
+
+        <div className="pj-gov-steps">
+          <div className="pj-gov-step">
+            <span className="pj-gov-step-num">{"1"}</span>
+            <div className="flex flex-col gap-0.5">
+              <strong className="text-caption font-semibold text-foreground">{"改前圈范围（可选）"}</strong>
+              <span className="text-micro text-muted-foreground">
+                {"限定本次允许改动的目录与验收项，防 AI 改偏"}
+              </span>
+            </div>
+          </div>
+          <div className="pj-gov-step">
+            <span className="pj-gov-step-num">{"2"}</span>
+            <div className="flex flex-col gap-0.5">
+              <strong className="text-caption font-semibold text-foreground">{"改完跑快速自检"}</strong>
+              <span className="text-micro text-muted-foreground">
+                {"几秒核对受保护文件、循环依赖与代码规范"}
+              </span>
+            </div>
+          </div>
+          <div className="pj-gov-step">
+            <span className="pj-gov-step-num">{"3"}</span>
+            <div className="flex flex-col gap-0.5">
+              <strong className="text-caption font-semibold text-foreground">{"问题与缺口一键交接"}</strong>
+              <span className="text-micro text-muted-foreground">
+                {"客观汇总报错定位、工具缺口与边界，交给 Agent 自主排查"}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="pj-gov-section">
+          <div className="pj-gov-section-head">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-caption font-semibold text-foreground">{"快速自检将包含的检查项"}</span>
+              <span className="text-micro text-muted-foreground">
+                {"不会修改仓库内任何业务代码；未装工具项将自动跳过且不计为通过。"}
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {quickTools.some(t => !t.installed) ? (
+                <AgentHandoffButton
+                  variant="ghost"
+                  label="复制缺检报告"
+                  copiedLabel="已复制"
+                  withPreview
+                  previewIconOnly
+                  handoffTag="gov-preview-missing"
+                  getPack={() => buildGovernanceToolGapHandoff(handoffCtx, quickTools.filter(t => !t.installed), "快速自检缺失工具")}
+                />
+              ) : null}
+              <Button
+                variant="secondary"
+                size="compact"
+                leadingIcon={IconPlayerPlay}
+                loading={running}
+                onClick={() => onRunTier("quick")}
+              >
+                {"开始快速自检"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            {builtinPreviews.map(item => (
+              <div key={item.id} className="pj-gov-missing-row">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="pj-status-dot" data-tone="ok" aria-hidden="true" />
+                    <span className="text-caption font-medium text-foreground">{item.title}</span>
+                    <span className="pj-pill pj-pill-neutral">{item.category}</span>
+                  </div>
+                  <p className="mt-0.5 text-micro text-muted-foreground">{item.purpose}</p>
+                </div>
+                <span className="pj-pill pj-pill-ok shrink-0">{"Helm 内置 · 就绪"}</span>
+              </div>
+            ))}
+            {quickTools.map(tool => {
+              const display = getCheckDisplay(tool.id, tool.name, tool.layer, tool.reason);
+              return (
+                <div key={tool.id} className="pj-gov-missing-row">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="pj-status-dot"
+                        data-tone={tool.installed ? "ok" : undefined}
+                        aria-hidden="true"
+                      />
+                      <span className="text-caption font-medium text-foreground">{display.title}</span>
+                      {display.toolTag ? (
+                        <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                      ) : null}
+                      <span className="pj-pill pj-pill-neutral">{display.category}</span>
+                    </div>
+                    <p className="mt-0.5 text-micro text-muted-foreground">
+                      {display.purpose || cleanPlainText(tool.reason)}
+                    </p>
+                  </div>
+                  {tool.installed ? (
+                    <span className="pj-pill pj-pill-ok shrink-0 tabular-nums" title={tool.resolvedPath ?? undefined}>
+                      {tool.version ? `已就绪 · ${tool.version}` : "已就绪"}
+                    </span>
+                  ) : (
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <code className="pj-gov-cmd" title={tool.installHint}>{tool.installHint}</code>
+                      <CopyActionButton
+                        text={tool.installHint}
+                        label="复制安装命令"
+                        toastText={`已复制：${tool.installHint}`}
+                        variant="secondary"
+                      />
+                      <AgentHandoffIconButton
+                        label={`复制「${display.title}」工具缺失报告给 Agent`}
+                        handoffTag={`gov-preview-tool-${tool.id}`}
+                        getPack={() => buildGovernanceToolGapHandoff(handoffCtx, [tool])}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const hasProtectedIssueInRun = groupedChecks.issues.some(c => c.id === "protected-paths");
+  const showStandaloneLiveViolations = !isViewingHistory && liveViolations.length > 0 && !hasProtectedIssueInRun;
+  const visibleMissingChecks = groupedChecks.missing.filter(c => !ignoredSet.has(c.id));
+  const totalIssueCards = groupedChecks.issues.length + (showStandaloneLiveViolations ? 1 : 0);
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Group 1: Needs Attention (Failed / Blocked) */}
+      {totalIssueCards > 0 ? (
+        <div className="pj-gov-section">
+          <div className="pj-gov-section-head">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="pj-gov-legend-dot" data-kind="fail" aria-hidden="true" />
+                <span className="text-caption font-semibold text-foreground">
+                  {`需要处理 (${totalIssueCards})`}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">
+                {"点击文件或「查看详情与日志」打开右侧抽屉，支持看 Diff、溯源会话、单文件批准/还原与单项重跑"}
+              </span>
+            </div>
+            <AgentHandoffButton
+              variant="secondary"
+              label="复制问题报告"
+              copiedLabel="已复制"
+              withPreview
+              previewIconOnly
+              handoffTag="gov-issues-all"
+              getPack={() => buildGovernanceRunHandoff(handoffCtx, inspectedRun)}
+            />
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {showStandaloneLiveViolations ? (
+              <div className="pj-gov-issue-card" data-gov-issue-card="protected-paths-live">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="pj-pill pj-pill-error shrink-0">{"受阻"}</span>
+                    <strong className="truncate text-caption font-semibold text-foreground">
+                      {"改动边界与受保护文件"}
+                    </strong>
+                    <span className="pj-pill pj-pill-neutral shrink-0">{"实时工作区"}</span>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-caption text-foreground">
+                  {`当前工作区实时检测到 ${liveViolations.length} 处受保护文件或任务范围违规，需先核对后放行或还原`}
+                </p>
+                {renderViolationRows(liveViolations)}
+              </div>
+            ) : null}
+
+            {groupedChecks.issues.map(check => {
+              const tool = doctorToolsById.get(check.id);
+              const display = getCheckDisplay(check.id, check.name, check.layer, tool?.reason);
+              const isProtectedCard = check.id === "protected-paths" && !isViewingHistory && liveViolations.length > 0;
+              return (
+                <div key={check.id} className="pj-gov-issue-card" data-gov-issue-card={check.id}>
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className={`pj-pill ${statusPillClass(check.status)} shrink-0`}>
+                        {GATE_STATUS_LABELS[check.status]}
+                      </span>
+                      <strong className="truncate text-caption font-semibold text-foreground" title={display.title}>
+                        {display.title}
+                      </strong>
+                      <span className="pj-pill pj-pill-neutral shrink-0">{display.category}</span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">
+                        {formatDurationMs(check.durationMs)}
+                      </span>
+                      {canRunSingleCheck && check.id !== "protected-paths" ? (
+                        <Button
+                          variant="ghost"
+                          size="compact"
+                          leadingIcon={IconPlayerPlay}
+                          loading={rerunningCheckIds.has(check.id)}
+                          onClick={() => onRerunCheck(check.id)}
+                        >
+                          {"重跑此项"}
+                        </Button>
+                      ) : null}
+                      {check.id !== "protected-paths" ? (
+                        <Button
+                          variant="secondary"
+                          size="compact"
+                          leadingIcon={IconTerminal2}
+                          onClick={() => onOpenDrawer({ kind: "check", checkId: check.id })}
+                        >
+                          {"详情与日志"}
+                        </Button>
+                      ) : null}
+                      <AgentHandoffButton
+                        variant="ghost"
+                        label="交接本项"
+                        copiedLabel="已复制"
+                        withPreview
+                        previewIconOnly
+                        handoffTag={`gov-check-${check.id}`}
+                        getPack={() => buildGovernanceCheckHandoff(handoffCtx, check, tool)}
+                      />
+                    </div>
+                  </div>
+                  <p className="mt-1.5 text-caption text-foreground">
+                    {cleanCheckSummary(check, tool)}
+                  </p>
+                  {isProtectedCard
+                    ? renderViolationRows(liveViolations)
+                    : renderCheckDiagnostics(check, handoffCtx, onOpenFile, traceByPath, traceLoading, onJumpSessionHit)}
+                  {check.commandPreview ? (
+                    <div className="mt-2 flex items-center gap-1.5 font-mono text-micro text-muted-foreground">
+                      <IconTerminal2 size={12} className="shrink-0" aria-hidden="true" />
+                      <code className="truncate" title={check.commandPreview}>{check.commandPreview}</code>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Calm Collapsible Approved Violations Strip */}
+      {renderApprovedStrip()}
+
+      {/* Group 2: Passed Checks */}
+      {groupedChecks.passed.length > 0 ? (
+        <div className="pj-gov-section">
+          <div className="pj-gov-section-head">
+            <div className="flex items-center gap-2">
+              <span className="pj-gov-legend-dot" data-kind="pass" aria-hidden="true" />
+              <span className="text-caption font-semibold text-foreground">
+                {`已通过 (${groupedChecks.passed.length})`}
+              </span>
+              <span className="text-micro text-muted-foreground">
+                {"点击任意项可展开查看执行的命令与详情"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            {groupedChecks.passed.map(check => {
+              const tool = doctorToolsById.get(check.id);
+              const display = getCheckDisplay(check.id, check.name, check.layer, tool?.reason);
+              const isOpen = expandedChecks.has(check.id);
+              return (
+                <div key={check.id} className="pj-gov-row-wrap">
+                  <button
+                    type="button"
+                    className="pj-gov-row"
+                    aria-expanded={isOpen}
+                    aria-controls={`gov-chk-${check.id}`}
+                    onClick={() => onToggleCheckExpand(check.id)}
+                  >
+                    <span className="pj-gov-row-icon" data-tone="ok" aria-hidden="true">
+                      <IconCheck size={13} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-caption font-medium text-foreground">{display.title}</span>
+                        {display.toolTag ? (
+                          <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                        ) : null}
+                        <span className="pj-pill pj-pill-neutral">{display.category}</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-micro text-muted-foreground" title={cleanCheckSummary(check, tool)}>
+                        {cleanCheckSummary(check, tool)}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">
+                      {formatDurationMs(check.durationMs)}
+                    </span>
+                    <TreeChevron open={isOpen} />
+                  </button>
+                  <Collapse open={isOpen} id={`gov-chk-${check.id}`} aria-label={`${display.title} 执行详情`}>
+                    <div className="pj-gov-row-detail">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {display.purpose ? <span>{`检查目的：${display.purpose}`}</span> : null}
+                          {check.exitCode !== null && check.exitCode !== undefined ? (
+                            <span className="font-mono">{`退出码 ${check.exitCode}`}</span>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {canRunSingleCheck ? (
+                            <Button
+                              variant="ghost"
+                              size="compact"
+                              leadingIcon={IconPlayerPlay}
+                              loading={rerunningCheckIds.has(check.id)}
+                              onClick={() => onRerunCheck(check.id)}
+                            >
+                              {"重跑"}
+                            </Button>
+                          ) : null}
+                          <Button
+                            variant="ghost"
+                            size="compact"
+                            leadingIcon={IconTerminal2}
+                            onClick={() => onOpenDrawer({ kind: "check", checkId: check.id })}
+                          >
+                            {"原始输出"}
+                          </Button>
+                        </div>
+                      </div>
+                      {check.commandPreview ? (
+                        <code
+                          className="block truncate rounded-lg bg-surface-1 px-2.5 py-1.5 font-mono text-micro text-muted-foreground"
+                          title={check.commandPreview}
+                        >
+                          {check.commandPreview}
+                        </code>
+                      ) : null}
+                      {renderCheckDiagnostics(check, handoffCtx, onOpenFile, traceByPath, traceLoading, onJumpSessionHit)}
+                    </div>
+                  </Collapse>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Group 3: Missing Tools (Honest NotRun + Direct Install Copy + Per-Project Ignore) */}
+      {visibleMissingChecks.length > 0 ? (
+        <div className="pj-gov-section">
+          <div className="pj-gov-section-head">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="pj-gov-legend-dot" data-kind="missing" aria-hidden="true" />
+                <span className="text-caption font-semibold text-foreground">
+                  {`未安装工具 · 暂未覆盖 (${visibleMissingChecks.length})`}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">
+                {"不代表代码有错，也不会计为通过；装完点「刷新状态」生效，或对不需要的工具点「本项目忽略」"}
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <AgentHandoffButton
+                variant="secondary"
+                label="复制缺检报告"
+                copiedLabel="已复制"
+                withPreview
+                previewIconOnly
+                handoffTag="gov-run-missing-all"
+                getPack={() => {
+                  const tools = visibleMissingChecks
+                    .map(c => doctorToolsById.get(c.id))
+                    .filter((t): t is ToolDoctorEntry => Boolean(t));
+                  return tools.length
+                    ? buildGovernanceToolGapHandoff(handoffCtx, tools, "本次未覆盖检测工具")
+                    : buildGovernanceRunHandoff(handoffCtx, inspectedRun);
+                }}
+              />
+              {visibleMissingChecks.length >= 2 && installMissingInRunCmd ? (
+                <CopyActionButton
+                  text={installMissingInRunCmd}
+                  label="复制全部安装命令"
+                  copiedLabel="已复制全部"
+                  variant="secondary"
+                />
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            {visibleMissingChecks.map(check => {
+              const tool = doctorToolsById.get(check.id);
+              const display = getCheckDisplay(check.id, check.name, check.layer, tool?.reason);
+              const installHint = extractInstallHint(check, tool);
+              return (
+                <div key={check.id} className="pj-gov-missing-row">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-caption font-medium text-foreground">{display.title}</span>
+                      {display.toolTag ? (
+                        <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                      ) : null}
+                      <span className="pj-pill pj-pill-neutral">{display.category}</span>
+                    </div>
+                    <p className="mt-0.5 text-micro text-muted-foreground">
+                      {display.purpose || cleanCheckSummary(check, tool)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {installHint ? (
+                      <>
+                        <code className="pj-gov-cmd" title={installHint}>{installHint}</code>
+                        <CopyActionButton
+                          text={installHint}
+                          label="复制安装命令"
+                          toastText={`已复制：${installHint}`}
+                          variant="secondary"
+                        />
+                      </>
+                    ) : (
+                      <span className="pj-pill pj-pill-neutral shrink-0">{"未安装"}</span>
+                    )}
+                    {canIgnoreTool ? (
+                      <Button
+                        variant="ghost"
+                        size="compact"
+                        leadingIcon={IconEyeOff}
+                        loading={ignoringToolIds.has(check.id)}
+                        onClick={() => onToggleIgnoreTool(check.id, true)}
+                      >
+                        {"本项目忽略"}
+                      </Button>
+                    ) : null}
+                    <AgentHandoffIconButton
+                      label={`复制「${display.title}」工具缺失报告给 Agent`}
+                      handoffTag={`gov-run-missing-${check.id}`}
+                      getPack={() =>
+                        tool
+                          ? buildGovernanceToolGapHandoff(handoffCtx, [tool])
+                          : buildGovernanceCheckHandoff(handoffCtx, check, null)
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function GovernanceRulesView({
+  state,
+  collaboration = null,
+  handoffCtx,
+  canSyncHooks,
+  canSaveBudget,
+  clearingContract,
+  onOpenContractSheet,
+  onClearContract,
+  onToggleAcceptance,
+  onOpenPolicySheet,
+  onOpenHooksSheet,
+  onOpenBudgetSheet,
+}: {
+  state: ProjectGovernanceState | null;
+  collaboration?: ProjectCollaborationState | null;
+  handoffCtx: ProjectHandoffContext;
+  canSyncHooks: boolean;
+  canSaveBudget: boolean;
+  clearingContract: boolean;
+  onOpenContractSheet: () => void;
+  onClearContract: () => void;
+  onToggleAcceptance: (criterionId: string) => void;
+  onOpenPolicySheet: () => void;
+  onOpenHooksSheet: () => void;
+  onOpenBudgetSheet: () => void;
+}) {
+  const contract = state?.contract ?? null;
+  const policy = state?.policy ?? null;
+  const hooks = state?.hooks ?? null;
+  const budgetPolicy = state?.budgetPolicy ?? null;
+  const breaker = state?.circuitBreaker ?? null;
+  const hookSummary = summarizeHookStatus(hooks);
+
+  return (
+    <div className="flex flex-col gap-5" data-governance-contract>
+      {/* 1. Task Scope */}
+      <div className="pj-gov-section">
+        <div className="pj-gov-section-head">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-caption font-semibold text-foreground">{"本次任务范围与验收清单"}</span>
+            <span className="text-micro text-muted-foreground">
+              {"划定本轮允许改动的目录与验收项（仅存在 Helm 应用数据目录，不会污染业务仓库）。"}
+            </span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {contract ? (
+              <AgentHandoffButton
+                variant="secondary"
+                label="复制开工交接单"
+                copiedLabel="已复制"
+                withPreview
+                previewIconOnly
+                handoffTag="gov-contract-brief"
+                getPack={() => buildGovernanceContractBriefHandoff(handoffCtx)}
+              />
+            ) : null}
+            <Button variant="secondary" size="compact" onClick={onOpenContractSheet}>
+              {contract ? "编辑范围" : "设定任务范围"}
+            </Button>
+            {contract ? (
+              <Button
+                variant="ghost"
+                size="compact"
+                leadingIcon={IconTrash}
+                loading={clearingContract}
+                onClick={onClearContract}
+              >
+                {"结束清除"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {contract ? (
+          <div className="flex flex-col gap-2.5 rounded-xl bg-surface-1 p-3.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <strong className="text-body font-semibold text-foreground">{contract.title}</strong>
+              <span className="pj-pill pj-pill-head">{CONTRACT_STAGE_LABELS[contract.stage]}</span>
+              {contract.baseSha ? (
+                <code className="pj-pill pj-pill-branch font-mono">{`基于 ${contract.baseSha.slice(0, 7)}`}</code>
+              ) : null}
+            </div>
+            <p className="text-caption text-muted-foreground">{contract.goal}</p>
+
+            {contract.allowedPaths.length || contract.forbiddenPaths.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {contract.allowedPaths.map(p => (
+                  <span
+                    key={`allow:${p}`}
+                    className="pj-gov-path-chip pj-pill-ok font-mono"
+                    title={`允许修改：${p}`}
+                  >
+                    {`允许 ${p}`}
+                  </span>
+                ))}
+                {contract.forbiddenPaths.map(p => (
+                  <span
+                    key={`deny:${p}`}
+                    className="pj-gov-path-chip pj-pill-error font-mono"
+                    title={`禁止修改：${p}`}
+                  >
+                    {`禁止 ${p}`}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {contract.acceptance.length ? (
+              <div className="flex flex-col gap-1.5 border-t border-border/50 pt-2.5">
+                <span className="text-micro font-medium text-muted-foreground">{"验收清单"}</span>
+                {contract.acceptance.map(item => (
+                  <div key={item.id} className="flex items-center gap-2 text-caption text-foreground">
+                    <CheckMark
+                      checked={item.checked}
+                      onChange={() => onToggleAcceptance(item.id)}
+                      label={`验收项：${item.text}`}
+                    />
+                    <span
+                      className={
+                        "cursor-pointer select-none " +
+                        (item.checked ? "line-through text-muted-foreground" : "")
+                      }
+                      onClick={() => onToggleAcceptance(item.id)}
+                    >
+                      {item.text}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-1 px-3.5 py-3">
+            <span className="text-micro text-muted-foreground">
+              {"尚未限定本轮任务范围。未设定时仍会自动守住下方的「受保护文件」，设定后可进一步拦截超范围修改。"}
+            </span>
+            <Button variant="secondary" size="compact" leadingIcon={IconPlus} onClick={onOpenContractSheet}>
+              {"现在设定"}
+            </Button>
+          </div>
+        )}
+
+        {(() => {
+          const otherContracts = (collaboration?.contracts ?? []).filter(
+            c => c.worktreeId !== state?.worktreeId && c.contract.allowedPaths.length > 0,
+          );
+          if (!otherContracts.length) return null;
+          return (
+            <div className="flex flex-col gap-2 rounded-xl bg-surface-1 p-3" data-gov-sibling-scopes>
+              <span className="text-micro font-medium text-muted-foreground">
+                {`其他并行工作树已占目录（${otherContracts.length} 个工作树，编辑范围时避免重叠）`}
+              </span>
+              <div className="flex flex-col gap-1.5">
+                {otherContracts.map(item => (
+                  <div key={item.worktreeId} className="flex flex-wrap items-center gap-1.5 text-micro">
+                    <span className="font-mono font-medium text-foreground">
+                      {item.branch || item.worktreeName || item.worktreeId}
+                    </span>
+                    <span className="text-muted-foreground">{item.contract.title}</span>
+                    {item.contract.allowedPaths.slice(0, 4).map(p => (
+                      <code key={p} className="pj-pill pj-pill-neutral font-mono">{p}</code>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* 2. Protected Paths */}
+      <div className="pj-gov-section">
+        <div className="pj-gov-section-head">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="text-caption font-semibold text-foreground">{"受保护文件（防 AI 绕过检查）"}</span>
+              {policy ? (
+                <span className={"pj-pill " + (policy.allowProtectedEdits ? "pj-pill-warn" : "pj-pill-ok")}>
+                  {policy.allowProtectedEdits ? "已临时放行" : "严格拦截中"}
+                </span>
+              ) : null}
+            </div>
+            <span className="text-micro text-muted-foreground">
+              {"改动这些规则、白名单或 CI 文件时会被自动拦截，防止外部 Agent 偷改检查标准。"}
+            </span>
+          </div>
+          <Button variant="secondary" size="compact" leadingIcon={IconLock} onClick={onOpenPolicySheet}>
+            {"编辑保护清单"}
+          </Button>
+        </div>
+
+        {policy?.protectedPaths.length ? (
+          <div className="flex flex-wrap gap-1.5 rounded-xl bg-surface-1 p-3">
+            {policy.protectedPaths.slice(0, 14).map(p => (
+              <code key={p} className="pj-gov-path-chip pj-gov-path-chip-protected font-mono" title={p}>
+                {p}
+              </code>
+            ))}
+            {policy.protectedPaths.length > 14 ? (
+              <span className="pj-gov-path-chip pj-gov-path-chip-protected">
+                {`等共 ${policy.protectedPaths.length} 条`}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <span className="text-micro text-muted-foreground">{"暂无受保护路径。"}</span>
+        )}
+      </div>
+
+      {/* 3. Cross-Terminal Git Hooks (Lefthook) */}
+      <div className="pj-gov-section">
+        <div className="pj-gov-section-head">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="text-caption font-semibold text-foreground">{"终端提交自动把关 (Git Hooks)"}</span>
+              <span className={`pj-pill ${tonePill(hookSummary.tone)}`}>{hookSummary.label}</span>
+            </div>
+            <span className="text-micro text-muted-foreground">{hookSummary.detail}</span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {hooks && hooks.state !== "synced" && hooks.state !== "not_git" ? (
+              <AgentHandoffButton
+                variant="ghost"
+                label="复制缺口报告"
+                copiedLabel="已复制"
+                withPreview
+                previewIconOnly
+                handoffTag="gov-hooks-gap"
+                getPack={() => buildGovernanceSetupGapHandoff(handoffCtx, "hooks")}
+              />
+            ) : null}
+            {hooks && hooks.state !== "not_git" && canSyncHooks ? (
+              <Button variant="secondary" size="compact" leadingIcon={IconGitBranch} onClick={onOpenHooksSheet}>
+                {hooks.state === "synced" ? "查看 / 更新 Hooks" : "开启提交拦截"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Retry Circuit Breaker & Cost Guard */}
+      {budgetPolicy && breaker ? (
+        <div className="pj-gov-section">
+          <div className="pj-gov-section-head">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-caption font-semibold text-foreground">{"AI 防失控与熔断护栏"}</span>
+                <span className={"pj-pill " + (budgetPolicy.enabled ? "pj-pill-ok" : "pj-pill-neutral")}>
+                  {budgetPolicy.enabled ? "已开启" : "已关闭"}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">
+                {`连续失败 ${budgetPolicy.maxConsecutiveFailures} 次提醒暂停重试 · 单会话估算提醒线 $${budgetPolicy.maxSessionCostUsd} · 单日估算提醒线 $${budgetPolicy.maxDailyCostUsd}`}
+              </span>
+            </div>
+            {canSaveBudget ? (
+              <Button
+                variant="secondary"
+                size="compact"
+                leadingIcon={IconAdjustmentsHorizontal}
+                onClick={onOpenBudgetSheet}
+              >
+                {"调整阈值"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function GovernanceToolsView({
+  doctor,
+  error = null,
+  handoffCtx,
+  toolsByGroup,
+  ignoredTools,
+  ignoringToolIds,
+  canIgnoreTool,
+  creatingReview,
+  onRefresh,
+  onToggleIgnoreTool,
+  onInitReview,
+  onOpenDoc,
+  onOpenPolicySheet,
+}: {
+  doctor: ProjectGovernanceState["doctor"] | null;
+  error?: string | null;
+  handoffCtx: ProjectHandoffContext;
+  toolsByGroup: { key: string; title: string; subtitle: string; items: ToolDoctorEntry[] }[];
+  ignoredTools: string[];
+  ignoringToolIds: ReadonlySet<string>;
+  canIgnoreTool: boolean;
+  creatingReview: boolean;
+  onRefresh?: () => void;
+  onToggleIgnoreTool: (toolId: string, ignored: boolean) => void;
+  onInitReview: () => void;
+  onOpenDoc: (relPath: string) => void;
+  onOpenPolicySheet: () => void;
+}) {
+  const [ignoredOpen, setIgnoredOpen] = useState(false);
+  const ignoredSet = new Set(ignoredTools);
+  const ignoredEntries = (doctor?.tools ?? []).filter(t => t.applicable && ignoredSet.has(t.id));
+  const activeGroups = toolsByGroup
+    .map(g => ({ ...g, items: g.items.filter(t => !ignoredSet.has(t.id)) }))
+    .filter(g => g.items.length > 0);
+
+  return (
+    <div className="flex flex-col gap-5" data-governance-doctor>
+      {/* Collaboration & Review Docs */}
+      <div className="pj-gov-section">
+        <div className="pj-gov-section-head">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-caption font-semibold text-foreground">{"仓库协作与评审规范"}</span>
+            <span className="text-micro text-muted-foreground">
+              {"Claude Code、Codex 与 GitHub Copilot 会优先读取仓库根目录的协作与评审规则。"}
+            </span>
+          </div>
+        </div>
+
+        <div className="pj-gov-docs-tray">
+          <div className="pj-gov-docs-grid">
+            <div className="pj-gov-doc-tile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-caption font-medium text-foreground">
+                  <IconFileCheck size={14} className="text-muted-foreground" aria-hidden="true" />
+                  <span>{"REVIEW.md"}</span>
+                </span>
+                <span className={"pj-pill " + (doctor?.docs.hasReviewMd ? "pj-pill-ok" : "pj-pill-neutral")}>
+                  {doctor?.docs.hasReviewMd ? "已就绪" : "未创建"}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">{"定义代码评审标准与发布红线"}</span>
+              <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
+                {doctor?.docs.hasReviewMd && doctor.docs.reviewMdPath ? (
+                  <Button variant="secondary" size="compact" onClick={() => onOpenDoc(doctor.docs.reviewMdPath!)}>
+                    {"打开阅读"}
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      leadingIcon={IconPlus}
+                      loading={creatingReview}
+                      onClick={onInitReview}
+                    >
+                      {"一键生成模板"}
+                    </Button>
+                    <AgentHandoffIconButton
+                      label="复制 REVIEW.md 缺失报告给 Agent"
+                      handoffTag="gov-setup-review"
+                      getPack={() => buildGovernanceSetupGapHandoff(handoffCtx, "review")}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="pj-gov-doc-tile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-caption font-medium text-foreground">
+                  <IconFileText size={14} className="text-muted-foreground" aria-hidden="true" />
+                  <span>{doctor?.docs.agentsMdPath ?? "AGENTS.md"}</span>
+                </span>
+                <span className={"pj-pill " + (doctor?.docs.hasAgentsMd ? "pj-pill-ok" : "pj-pill-neutral")}>
+                  {doctor?.docs.hasAgentsMd ? "已就绪" : "未发现"}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">{"声明项目工作规范与目录边界"}</span>
+              <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
+                {doctor?.docs.hasAgentsMd && doctor.docs.agentsMdPath ? (
+                  <Button variant="secondary" size="compact" onClick={() => onOpenDoc(doctor.docs.agentsMdPath!)}>
+                    {"打开阅读"}
+                  </Button>
+                ) : (
+                  <AgentHandoffButton
+                    variant="secondary"
+                    label="复制缺口报告"
+                    copiedLabel="已复制"
+                    withPreview
+                    previewIconOnly
+                    handoffTag="gov-setup-agents"
+                    getPack={() => buildGovernanceSetupGapHandoff(handoffCtx, "agents")}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="pj-gov-doc-tile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-caption font-medium text-foreground">
+                  <IconLock size={14} className="text-muted-foreground" aria-hidden="true" />
+                  <span>{".helm/policy.json"}</span>
+                </span>
+                <span className={"pj-pill " + (doctor?.docs.hasPolicyFile ? "pj-pill-ok" : "pj-pill-neutral")}>
+                  {doctor?.docs.hasPolicyFile ? "自定义策略" : "内置默认"}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">{"仓库级受保护路径清单（可随团队共享）"}</span>
+              <div className="mt-auto pt-2">
+                <Button variant="secondary" size="compact" onClick={onOpenPolicySheet}>
+                  {"查看 / 编辑"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tools Grouped Transparently by Tier + Separate Git Hook Group */}
+      {activeGroups.length ? (
+        activeGroups.map(group => (
+          <div key={group.key} className="pj-gov-section">
+            <div className="pj-gov-section-head">
+              <div className="flex flex-wrap items-center gap-2">
+                <IconTool size={14} className="text-muted-foreground" aria-hidden="true" />
+                <span className="text-caption font-semibold text-foreground">{group.title}</span>
+                <span className="text-micro text-muted-foreground">{group.subtitle}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-col">
+              {group.items.map(tool => {
+                const display = getCheckDisplay(tool.id, tool.name, tool.layer, tool.reason);
+                return (
+                  <div key={tool.id} className="pj-gov-missing-row">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="pj-status-dot"
+                          data-tone={tool.installed ? "ok" : undefined}
+                          aria-hidden="true"
+                        />
+                        <span className="text-caption font-medium text-foreground">{display.title}</span>
+                        {display.toolTag ? (
+                          <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                        ) : null}
+                        <span className="pj-pill pj-pill-neutral">{display.category}</span>
+                      </div>
+                      <p className="mt-0.5 text-micro text-muted-foreground">
+                        {display.purpose || cleanPlainText(tool.reason)}
+                      </p>
+                    </div>
+
+                    {tool.installed ? (
+                      <span
+                        className="pj-pill pj-pill-ok shrink-0 tabular-nums"
+                        title={tool.resolvedPath ?? undefined}
+                      >
+                        {tool.version ? `已就绪 · ${tool.version}` : "已就绪"}
+                      </span>
+                    ) : (
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <code className="pj-gov-cmd" title={tool.installHint}>{tool.installHint}</code>
+                        <CopyActionButton
+                          text={tool.installHint}
+                          label="复制安装命令"
+                          toastText={`已复制：${tool.installHint}`}
+                          variant="secondary"
+                        />
+                        {canIgnoreTool && tool.id !== "lefthook" ? (
+                          <Button
+                            variant="ghost"
+                            size="compact"
+                            leadingIcon={IconEyeOff}
+                            loading={ignoringToolIds.has(tool.id)}
+                            onClick={() => onToggleIgnoreTool(tool.id, true)}
+                          >
+                            {"本项目忽略"}
+                          </Button>
+                        ) : null}
+                        <AgentHandoffIconButton
+                          label={`复制「${display.title}」工具缺失报告给 Agent`}
+                          handoffTag={`gov-tool-missing-${tool.id}`}
+                          getPack={() => buildGovernanceToolGapHandoff(handoffCtx, [tool])}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))
+      ) : error && !doctor ? (
+        <EmptyState
+          message={`暂未能读取工具状态：${error}`}
+          action={
+            onRefresh ? (
+              <Button variant="secondary" size="compact" onClick={onRefresh}>
+                {"重试"}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <EmptyState message="正在探测当前仓库适用的静态检查与测试工具…" />
+      )}
+
+      {ignoredEntries.length > 0 ? (
+        <div className="pj-gov-approved-strip" data-gov-ignored-tools>
+          <button
+            type="button"
+            className="pj-gov-approved-head"
+            aria-expanded={ignoredOpen}
+            onClick={() => setIgnoredOpen(open => !open)}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <IconEyeOff size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="text-caption font-semibold text-foreground">
+                {`已忽略外部工具 (${ignoredEntries.length})`}
+              </span>
+              <span className="truncate text-micro text-muted-foreground">
+                {"已从本项目未装工具缺口中排除，绝不计为通过，可随时恢复"}
+              </span>
+            </span>
+            <TreeChevron open={ignoredOpen} />
+          </button>
+          <Collapse open={ignoredOpen} id="pj-gov-ignored-list" aria-label="已忽略的外部工具列表">
+            <div className="flex flex-col gap-1.5 px-3 pb-3">
+              {ignoredEntries.map(tool => {
+                const display = getCheckDisplay(tool.id, tool.name, tool.layer, tool.reason);
+                return (
+                  <div key={tool.id} className="pj-gov-approved-row" data-gov-ignored-row={tool.id}>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-caption font-medium text-foreground">{display.title}</span>
+                        {display.toolTag ? (
+                          <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                        ) : null}
+                      </div>
+                      <p className="mt-0.5 text-micro text-muted-foreground">{display.purpose}</p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      leadingIcon={IconRestore}
+                      loading={ignoringToolIds.has(tool.id)}
+                      onClick={() => onToggleIgnoreTool(tool.id, false)}
+                    >
+                      {"恢复启用"}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </Collapse>
+        </div>
+      ) : null}
+    </div>
+  );
+}

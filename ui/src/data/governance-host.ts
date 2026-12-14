@@ -66,6 +66,83 @@ export interface ProtectedViolation {
   path: string;
   reason: ViolationReason;
   source: string;
+  matchedRule?: string | null;
+  contentSha256?: string | null;
+  modifiedAt?: string | null;
+  added?: number | null;
+  removed?: number | null;
+}
+
+export interface FileApproval {
+  id: string;
+  worktreeId: string;
+  path: string;
+  reason: ViolationReason;
+  contentSha256: string;
+  gitBlobOid?: string | null;
+  note: string;
+  approvedAt: string;
+  headSha?: string | null;
+}
+
+export interface ApprovedViolation {
+  path: string;
+  reason: ViolationReason;
+  source: string;
+  matchedRule?: string | null;
+  modifiedAt?: string | null;
+  added?: number | null;
+  removed?: number | null;
+  approval: FileApproval;
+}
+
+export interface StaleApprovalNotice {
+  approvalId: string;
+  path: string;
+  reason: ViolationReason;
+  approvedAt: string;
+  approvedSha256: string;
+  currentSha256?: string | null;
+  note: string;
+}
+
+export interface FileRevertResult {
+  path: string;
+  reverted: boolean;
+  message: string;
+}
+
+export interface FileProvenanceHit {
+  path: string;
+  sessionKey: string;
+  agent: string;
+  sessionId: string;
+  sessionTitle?: string | null;
+  sessionEnd?: string | null;
+  turnNumber: number;
+  itemIndex: number;
+  at?: string | null;
+  toolName: string;
+  added: number;
+  removed: number;
+  calls: number;
+  promptSnippet?: string | null;
+  matchedPath: string;
+}
+
+export interface FileProvenanceEntry {
+  path: string;
+  modifiedAt?: string | null;
+  exists: boolean;
+  contentSha256?: string | null;
+  hits: FileProvenanceHit[];
+}
+
+export interface GovernanceTraceFilesReply {
+  ok: true;
+  files: Record<string, FileProvenanceEntry>;
+  scanned: number;
+  total: number;
 }
 
 export interface AcceptanceCriterion {
@@ -111,6 +188,7 @@ export interface CheckRunResult {
   summary: string;
   diagnostics: GovernanceDiagnostic[];
   commandPreview?: string | null;
+  rawOutput?: string | null;
   truncated: boolean;
 }
 
@@ -154,6 +232,7 @@ export interface HookSyncStatus {
   configPath?: string | null;
   gitHookInstalled: boolean;
   managedByHelm: boolean;
+  supportsHashApproval?: boolean;
   previewYaml: string;
   summary: string;
 }
@@ -193,10 +272,14 @@ export interface ProjectGovernanceState {
   policy: ProtectedPathsPolicy;
   contract?: TaskContract | null;
   liveViolations: ProtectedViolation[];
+  approvedViolations?: ApprovedViolation[];
+  staleApprovals?: StaleApprovalNotice[];
+  ignoredTools?: string[];
   latestRun?: EvidenceLedgerEntry | null;
   recentRuns: EvidenceLedgerEntry[];
   latestMatchesHead: boolean;
   running: boolean;
+  trusted?: boolean;
   hooks: HookSyncStatus;
   budgetPolicy: GovernanceBudgetPolicy;
   circuitBreaker: CircuitBreakerState;
@@ -261,10 +344,18 @@ export const BREAKER_LEVEL_LABELS: Record<BreakerLevel, string> = {
 export const GOVERNANCE_ERRORS: Record<string, string> = {
   GOVERNANCE_EXEC_FAILED: "治理门禁执行异常，请重试。",
   GOVERNANCE_CANCELED: "本次门禁体检已取消。",
-  GOVERNANCE_CONTRACT_INVALID: "请填写任务标题和目标后再保存合同。",
+  GOVERNANCE_CONTRACT_INVALID: "请填写任务名称和目标后再保存。",
   GOVERNANCE_PATH_REJECTED: "目标治理路径不安全或包含符号链接，已拒绝写入。",
   GOVERNANCE_WRITE_FAILED: "写入治理配置文件失败，请检查目录权限。",
   GOVERNANCE_LOCK_POISONED: "治理调度锁状态异常，请重启应用后重试。",
+  GOVERNANCE_REVERT_UNTRACKED: "该文件是未跟踪的新建文件，不支持 Git 还原；请打开所在目录手动处理。",
+  GOVERNANCE_REVERT_NO_HEAD: "当前仓库尚未建立首次提交，无法通过 Git 还原文件。",
+  GOVERNANCE_REVERT_FAILED: "还原文件到 HEAD 失败，请检查文件占用或仓库状态。",
+  GOVERNANCE_TOOL_INVALID: "内置核心防线检查项不支持忽略。",
+  GOVERNANCE_CHECK_UNKNOWN: "未找到对应的门禁检查项。",
+  GOVERNANCE_CHECK_NOT_APPLICABLE: "当前项目不适用该门禁检查项。",
+  GOVERNANCE_TRACE_FAILED: "回溯关联会话记录失败，请稍后重试。",
+  GOVERNANCE_WORKSPACE_UNTRUSTED: "当前工作区尚未信任，请先在质量门禁页确认信任后再执行本地检查或安装钩子。",
 };
 
 export function governanceErrorMessage(code: string | null | undefined, fallback = "治理操作未能完成，请重试。"): string {

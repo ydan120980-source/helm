@@ -153,7 +153,7 @@ async function launch() {
       '--m1-fixture-root', home], timeout: 50_000, env });
     pid = await app.evaluate(() => process.pid);
     page = await app.firstWindow();
-    await page.waitForURL(/^file:/);
+    await page.waitForURL(/^(?:file|helm):/);
   }
   startSampler();
   await waitFor(() => memory.some(row => row.complete), 'SAMPLER_START_FAILED');

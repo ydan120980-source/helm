@@ -33,7 +33,8 @@ pub struct Pricing {
     pub billing: Arc<Value>,
     case_catalog: Option<Arc<HashMap<String, Option<String>>>>,
     kw_cache: HashMap<(String, String, bool, bool), Option<String>>,
-    resolved_cache: HashMap<(String, String, String, bool, bool), Arc<ResolvedPrice>>,
+    resolved_cache: HashMap<String, Arc<ResolvedPrice>>,
+    key_buf: String,
     multiplier_cache: Arc<HashMap<String, f64>>,
     partial_lower_bound: bool,
 }
@@ -120,6 +121,7 @@ impl Pricing {
             case_catalog: None,
             kw_cache: HashMap::new(),
             resolved_cache: HashMap::new(),
+            key_buf: String::with_capacity(64),
             multiplier_cache: Arc::new(multiplier_cache),
             partial_lower_bound,
         }
@@ -306,16 +308,18 @@ impl Pricing {
     fn resolve_cached_view(&mut self, record: &RecordView<'_>) -> Arc<ResolvedPrice> {
         let need_read = record.cache_read.unwrap_or(0.0) > 0.0;
         let need_write = record.cache_write.unwrap_or(0.0) > 0.0;
-        let cache_key = (
-            record.agent.to_owned(),
-            record.provider.to_owned(),
-            record.model.to_owned(),
-            need_read,
-            need_write,
-        );
-        if let Some(cached) = self.resolved_cache.get(&cache_key) {
+        self.key_buf.clear();
+        self.key_buf.push_str(record.agent);
+        self.key_buf.push('\0');
+        self.key_buf.push_str(record.provider);
+        self.key_buf.push('\0');
+        self.key_buf.push_str(record.model);
+        self.key_buf.push(if need_read { '1' } else { '0' });
+        self.key_buf.push(if need_write { '1' } else { '0' });
+        if let Some(cached) = self.resolved_cache.get(self.key_buf.as_str()) {
             return Arc::clone(cached);
         }
+        let cache_key = self.key_buf.clone();
         let own = self.resolve_own_parts(record.agent, record.provider, record.model, need_read, need_write);
         let fallback = self.billing.get("fallback").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
         let own_rates = own.get("rates").filter(|v| v.is_object());
@@ -396,7 +400,12 @@ impl Pricing {
     }
 
     pub fn estimate_view(&mut self, record: &RecordView<'_>) -> FullEstimate {
+        self.estimate_view_with_fallback(record).0
+    }
+
+    pub fn estimate_view_with_fallback(&mut self, record: &RecordView<'_>) -> (FullEstimate, bool) {
         let resolved = self.resolve_cached_view(record);
+        let is_fallback_rate = resolved.is_fallback;
         let empty = Value::Object(Map::new());
         let mut eval = match &resolved.merged_rates {
             Some(merged) => evaluate_view(record, &empty, Some(merged)),
@@ -490,16 +499,27 @@ impl Pricing {
             let tier_mult = service_tier_multiplier_view(record, Some(base_rates), is_manual);
             savings = (cr_save - cw_premium) * multiplier * tier_mult;
         }
-        FullEstimate {
-            eval,
-            parts: parts_arr,
-            savings,
-            lower_bound: is_lower_bound,
-        }
+        let has_lower = eval.lower.is_some();
+        (
+            FullEstimate {
+                eval,
+                parts: parts_arr,
+                savings,
+                lower_bound: is_lower_bound,
+            },
+            is_fallback_rate && has_lower,
+        )
     }
 
     pub fn estimate_compact(&mut self, record: &crate::ledger_db::CompactRecord) -> FullEstimate {
         self.estimate_view(&RecordView::from_compact(record))
+    }
+
+    pub fn estimate_compact_with_fallback(
+        &mut self,
+        record: &crate::ledger_db::CompactRecord,
+    ) -> (FullEstimate, bool) {
+        self.estimate_view_with_fallback(&RecordView::from_compact(record))
     }
 
     pub fn estimate_full(&mut self, record: &Value) -> FullEstimate {
@@ -508,14 +528,13 @@ impl Pricing {
 
     pub fn estimate(&mut self, record: &Value) -> Value {
         let view = RecordView::from_value(record);
-        let resolved = self.resolve_cached_view(&view);
-        let full = self.estimate_view(&view);
+        let (full, is_fallback) = self.estimate_view_with_fallback(&view);
         let mut estimate = full.eval.to_value();
         let object = estimate.as_object_mut().unwrap();
         if full.lower_bound {
             object.insert("lowerBound".into(), json!(true));
         }
-        if resolved.is_fallback && full.eval.lower.is_some() {
+        if is_fallback {
             object.insert("fallback".into(), json!(true));
         }
         if full.eval.lower.is_some() {
@@ -642,6 +661,146 @@ pub fn validate_billing(value: &Value, overrides: &Value, model_catalog: &Value,
         out.insert("partialLowerBound".into(), json!(true));
     }
     Ok(Value::Object(out))
+}
+
+#[derive(Clone, Default)]
+pub struct CoverageAcc {
+    pub records: usize,
+    pub tokens: f64,
+    pub has_tokens: bool,
+    pub counted: f64,
+    pub has_priced: bool,
+    pub lower: f64,
+    pub upper: f64,
+    pub fallback_tokens: f64,
+    pub fallback_usd: f64,
+    pub has_fallback: bool,
+    pub floor_tokens: f64,
+    pub floor_usd: f64,
+    pub has_floor: bool,
+    pub left: indexmap::IndexMap<(String, Option<String>), (f64, u64)>,
+}
+
+impl CoverageAcc {
+    pub fn add_compact(&mut self, pricing: &mut Pricing, record: &crate::ledger_db::CompactRecord) {
+        let (full, is_fallback) = pricing.estimate_compact_with_fallback(record);
+        let total = if record.total_tokens.is_finite() {
+            record.total_tokens
+        } else {
+            0.0
+        };
+        self.records += 1;
+        self.tokens += total;
+        self.has_tokens = true;
+        match full.eval.lower {
+            None => {
+                let entry = self
+                    .left
+                    .entry((full.eval.reason, full.eval.cause))
+                    .or_insert((0.0, 0));
+                entry.0 += total;
+                entry.1 += 1;
+            }
+            Some(lower) => {
+                let upper = full.eval.upper.unwrap_or(lower);
+                self.counted += total;
+                self.lower += lower;
+                self.upper += upper;
+                self.has_priced = true;
+                if is_fallback {
+                    self.fallback_tokens += total;
+                    self.fallback_usd += lower;
+                    self.has_fallback = true;
+                }
+                if full.lower_bound {
+                    self.floor_tokens += total;
+                    self.floor_usd += lower;
+                    self.has_floor = true;
+                }
+            }
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.records += other.records;
+        if other.has_tokens {
+            self.tokens += other.tokens;
+            self.has_tokens = true;
+        }
+        if other.has_priced {
+            self.counted += other.counted;
+            self.lower += other.lower;
+            self.upper += other.upper;
+            self.has_priced = true;
+        }
+        if other.has_fallback {
+            self.fallback_tokens += other.fallback_tokens;
+            self.fallback_usd += other.fallback_usd;
+            self.has_fallback = true;
+        }
+        if other.has_floor {
+            self.floor_tokens += other.floor_tokens;
+            self.floor_usd += other.floor_usd;
+            self.has_floor = true;
+        }
+        for (key, &(toks, recs)) in &other.left {
+            let entry = self.left.entry(key.clone()).or_insert((0.0, 0));
+            entry.0 += toks;
+            entry.1 += recs;
+        }
+    }
+
+    pub fn closable_tokens(&self, fixable: &[&str]) -> f64 {
+        self.left
+            .iter()
+            .filter(|((reason, _), _)| fixable.contains(&reason.as_str()))
+            .map(|(_, &(tokens, _))| if tokens.is_finite() { tokens } else { 0.0 })
+            .sum()
+    }
+
+    pub fn into_value(&self) -> Value {
+        let mut rows: Vec<Value> = self
+            .left
+            .iter()
+            .map(|((reason, cause), &(tokens, recs))| {
+                json!({
+                    "reason": reason,
+                    "cause": cause,
+                    "tokens": tokens,
+                    "records": recs as f64,
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b["tokens"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&a["tokens"].as_f64().unwrap_or(0.0))
+        });
+        json!({
+            "records": self.records,
+            "tokens": if self.has_tokens { json!(self.tokens) } else { json!(0) },
+            "counted": if self.has_priced { json!(self.counted) } else { json!(0) },
+            "lower": if self.has_priced { json!(self.lower) } else { Value::Null },
+            "upper": if self.has_priced { json!(self.upper) } else { Value::Null },
+            "fallbackTokens": if self.has_fallback { json!(self.fallback_tokens) } else { json!(0) },
+            "fallbackUsd": if self.has_fallback { json!(self.fallback_usd) } else { json!(0) },
+            "floorTokens": if self.has_floor { json!(self.floor_tokens) } else { json!(0) },
+            "floorUsd": if self.has_floor { json!(self.floor_usd) } else { json!(0) },
+            "left": rows,
+        })
+    }
+}
+
+pub fn coverage_acc_compact(
+    pricing: &mut Pricing,
+    records: &[crate::ledger_db::CompactRecord],
+) -> CoverageAcc {
+    let mut acc = CoverageAcc::default();
+    for record in records {
+        acc.add_compact(pricing, record);
+    }
+    acc
 }
 
 pub fn coverage_of(pricing: &mut Pricing, records: &[Value]) -> Value {

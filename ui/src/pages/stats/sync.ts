@@ -8,11 +8,11 @@ export function useStatsSync(usageHost: UsageHost, costHost: CostHost) {
   const syncing = useRef(false);
   const syncedModelQuery = useRef("");
   const prevUsage = useRef(usageHost.get().state);
-  const prevCost = useRef(costHost.get().state);
+  const prevCost = useRef(costHost.state());
 
   useEffect(() => {
     const initialUsage = usageHost.get().state;
-    const initialCost = costHost.get().state;
+    const initialCost = costHost.state();
     if (
       initialUsage.selectedDay
       && (initialCost.custom?.from !== initialUsage.selectedDay || initialCost.custom?.to !== initialUsage.selectedDay)
@@ -25,7 +25,7 @@ export function useStatsSync(usageHost: UsageHost, costHost: CostHost) {
       }
     }
     prevUsage.current = usageHost.get().state;
-    prevCost.current = costHost.get().state;
+    prevCost.current = costHost.state();
 
     const onUsageChange = () => {
       const nextUsage = usageHost.get().state;
@@ -35,7 +35,7 @@ export function useStatsSync(usageHost: UsageHost, costHost: CostHost) {
       }
       const prev = prevUsage.current;
       prevUsage.current = nextUsage;
-      const plan = diffUsageToCost(prev, nextUsage, costHost.get().state, syncedModelQuery.current);
+      const plan = diffUsageToCost(prev, nextUsage, costHost.state(), syncedModelQuery.current);
       if (!plan) return;
       syncedModelQuery.current = plan.nextSyncedModelQuery;
       syncing.current = true;
@@ -43,15 +43,14 @@ export function useStatsSync(usageHost: UsageHost, costHost: CostHost) {
         if (plan.period !== undefined) costHost.period(plan.period);
         if (plan.selectRange) costHost.selectRange(plan.selectRange.from, plan.selectRange.to);
         if (Object.keys(plan.patch).length > 0) costHost.set(plan.patch);
-        prevCost.current = costHost.get().state;
+        prevCost.current = costHost.state();
       } finally {
         syncing.current = false;
       }
     };
 
     const onCostChange = () => {
-      const snap = costHost.get();
-      const nextCost = snap.state;
+      const nextCost = costHost.state();
       if (syncing.current) {
         prevCost.current = nextCost;
         return;

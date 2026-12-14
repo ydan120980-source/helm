@@ -65,7 +65,7 @@ function codex(selected, id, name, cwd, at, turns, extra = []) {
 
     const app = await electron.launch({ executablePath: process.env.QUOTA_PACKAGED_EXE || require('electron'), args: [...(process.env.QUOTA_PACKAGED_EXE ? [] : ['src/quota/main.js']), '--usage-data-dir', usageDir, '--quota-data-dir', quotaDir, '--m1-fixture-root', home], timeout: 60000 });
     const page = await app.firstWindow(), errors = []; page.on('pageerror', error => errors.push(error.message));
-    await page.waitForURL(/^file:/, { timeout: 30000 }); await keepVisible(app); await isolatePointer(app);
+    await page.waitForURL(/^(?:file|helm):/, { timeout: 30000 }); await keepVisible(app); await isolatePointer(app);
     const contrast = async (selector, label) => {
       const found = await page.locator(selector).evaluateAll(all => {
         const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; const paint = canvas.getContext('2d', { willReadFrequently: true });
@@ -210,8 +210,8 @@ function codex(selected, id, name, cwd, at, turns, extra = []) {
       const boxes = selector => page.locator(selector).evaluateAll(all => all.map(item => { const box = item.getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height }; }));
       const clear = async () => { const panes = await boxes('[data-reader-page]'), [nav] = await boxes('[data-reader-nav]'), [side] = await boxes('[data-reader-side]'); for (const pane of panes) { assert(pane.width >= 320, 'a pane stays readable ' + pane.width); if (nav) assert(nav.right <= pane.left + 1, 'the left column covers no pane'); if (side) assert(side.left >= pane.right - 1, 'the right column covers no pane'); } return panes; };
       await clear(); await page.waitForTimeout(400); await shot('split-both');
-      // The head is one line, the same height in both, and it fits.
-      for (const head of await boxes('[data-reader-header]')) assert(head.height <= 45, 'one line ' + head.height);
+      // The head is one line (single compact row with py-2 + min-h-9 = 52px), the same height in both, and it fits.
+      for (const head of await boxes('[data-reader-header]')) assert(head.height <= 56, 'one line ' + head.height);
       for (const row of await page.locator('[data-reader-header-row]').evaluateAll(rows => rows.map(item => [item.scrollWidth, item.clientWidth]))) assert(row[0] <= row[1] + 1, 'a head fits ' + row);
       await page.locator('[data-reader-side-toggle] button').click(); await until(page, () => !document.querySelector('[data-reader-side]')); await settle(page); await clear(); await shot('split-nav');
       await page.locator('[data-reader-nav-toggle] button').click(); await until(page, () => !document.querySelector('[data-reader-nav]')); await settle(page); await shot('split');

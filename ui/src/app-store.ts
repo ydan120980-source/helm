@@ -75,7 +75,11 @@ export const appShell = Object.freeze({
   },
   toast(message: string) {
     clearTimeout(toastTimer); patchShell({ toast: message });
-    toastTimer = setTimeout(() => patchShell({ toast: "" }), 4500);
+    if (message) toastTimer = setTimeout(() => patchShell({ toast: "" }), 4500);
+  },
+  dismissToast() {
+    clearTimeout(toastTimer);
+    if (snapshot.toast) patchShell({ toast: "" });
   },
 });
 declare global { interface Window { appShell: typeof appShell } }

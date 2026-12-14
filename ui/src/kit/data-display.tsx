@@ -6,6 +6,7 @@ import { data, numberRoll, reducedFade, spring, staggerDelay } from "@ui/design/
 import { Value } from "./surfaces";
 import type { UnknownLabel } from "./surfaces";
 import { useKitMotion } from "./motion-mode";
+import { useSettled } from "./settled";
 
 function useMotionSetting() {
   return useKitMotion().mode;
@@ -21,7 +22,7 @@ function RollingDigit({ character, index, initial, tier }: { character: string; 
   const tierRef = useRef(tier);
   tierRef.current = tier;
   const offset = useMotionValue(initial ? 0 : target);
-  const y = useTransform(offset, value => `${-value}%`);
+  const transform = useTransform(offset, value => `translate3d(0, ${-value}%, 0)`);
   useEffect(() => {
     const controls = animate(offset, target, { ...tierRef.current, delay: staggerDelay(index) });
     return () => {
@@ -30,17 +31,19 @@ function RollingDigit({ character, index, initial, tier }: { character: string; 
     };
   }, [target, index, offset]);
   return <span className="odometer-digit relative inline-flex overflow-hidden leading-none" aria-hidden="true"><span className="invisible">{character}</span>
-    <motion.span data-digit-strip className="absolute left-0 top-0 whitespace-pre leading-none" style={{ y }}>{digitStrip}</motion.span>
+    <motion.span data-digit-strip className="absolute left-0 top-0 whitespace-pre leading-none" style={{ transform }}>{digitStrip}</motion.span>
   </span>;
 }
 export function Figure({ text, unit, size, unknown = "未知", animated = true }: FigureProps) {
-  const previous = useRef<string | null>(null), mode = useMotionSetting(), reduced = useReducedMotion();
+  const settled = useSettled();
+  const previous = useRef<string | null>(settled ? text : null), mode = useMotionSetting(), reduced = useReducedMotion();
   const initial = previous.current === null, inherit = size === "inherit";
+  const heroRoll = size === "xl" || size === "cost-hero" || size === "lg" || size === "md";
   // Right-to-left keying keeps lower columns stationary when a figure gains or loses a digit,
   // and updating in place without remounting prevents flashing during background scans.
   const transition = initial ? data.enter : numberRoll;
   useEffect(() => { previous.current = text; }, [text]);
-  const direct = !animated || mode !== "full" || reduced, fade = animated && (mode === "reduced" || mode === "full" && Boolean(reduced));
+  const direct = !animated || !heroRoll || mode !== "full" || reduced, fade = animated && (mode === "reduced" || mode === "full" && Boolean(reduced));
   let value: ReactNode;
   if (text === null) value = <Value value={null} unknown={unknown} />;
   else if (!direct) {
@@ -89,6 +92,10 @@ export const toast = {
     if (listeners.size === 0 && window.appShell?.toast) { window.appShell.toast(message); return; }
     publish({ id: ++sequence, message, tone });
   },
+  dismiss() {
+    publish(null);
+    window.appShell?.dismissToast?.();
+  },
 };
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); if (listeners.size === 0) { currentToast = null; clearTimeout(toastTimer); } }; }
 // Mounted with the gallery now and the app shell at M9. The newest announcement replaces the
@@ -119,14 +126,14 @@ export function Avatar({ initials, label, tone, photo, size }: { initials: strin
 // computed by the existing modules; an unknown share is left out by the page and shown as Value.
 const meterTones = { done: "bg-success", warn: "bg-warn", muted: "bg-muted-foreground" };
 export function Meter({ segments, "aria-label": label }: { segments: { value: number; tone: "done" | "warn" | "muted"; label: string }[]; "aria-label": string }) {
-  const mode = useMotionSetting(), reduced = useReducedMotion(), seen = useRef(false);
+  const mode = useMotionSetting(), reduced = useReducedMotion(), settled = useSettled(), seen = useRef(settled);
   const direct = mode !== "full" || reduced, transition = seen.current ? data.update : data.enter;
   useEffect(() => { seen.current = true; }, []);
-  return <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="img" aria-label={label}>
+  return <div data-meter="" className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="img" aria-label={label}>
     {segments.map(segment => {
       const width = Math.max(0, Math.min(1, segment.value)) * 100 + "%";
       return direct ? <span key={segment.label} className={"h-full " + meterTones[segment.tone]} data-meter-segment={segment.label} style={{ width }} />
-        : <motion.span key={segment.label} className={"h-full " + meterTones[segment.tone]} data-meter-segment={segment.label} initial={{ width: 0 }} animate={{ width }} transition={transition} />;
+        : <motion.span key={segment.label} className={"h-full origin-left " + meterTones[segment.tone]} data-meter-segment={segment.label} style={{ width }} initial={seen.current ? false : { scaleX: 0 }} animate={{ scaleX: 1 }} transition={transition} />;
     })}
   </div>;
 }

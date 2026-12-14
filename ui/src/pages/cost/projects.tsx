@@ -76,12 +76,24 @@ export function Projects() {
     {view ? <>
       <div data-cost-project-totals className="pj-budget-totals" aria-label="当前范围汇总">
         {[
-          ["API 等价估算 · 已计价部分", f.cost(view.total)],
-          ["已观测 Token", f.count(view.total.totalTokens)],
-          ["计价覆盖", view.total.records ? view.total.pricedRecords.toLocaleString("zh-CN") + " / " + view.total.records.toLocaleString("zh-CN") + " 条记录" : "暂无数据"],
-        ].map(([label, value]) => <div key={label} className="flex min-w-0 flex-col gap-1">
+          ["API 等价估算 · 已计价部分", f.cost(view.total), ""],
+          ["已观测 Token", f.count(view.total.totalTokens), ""],
+          [
+            "计价覆盖",
+            view.total.records
+              ? view.total.pricedRecords.toLocaleString("zh-CN") + " / " + view.total.records.toLocaleString("zh-CN")
+              : "暂无数据",
+            view.total.records ? "条记录" : "",
+          ],
+        ].map(([label, value, unit]) => <div key={label} className="flex min-w-0 flex-col gap-1">
           <span className={note + " truncate"} title={label}>{label}</span>
-          <strong className="text-figure-sm font-semibold text-foreground tabular-nums" title={value}>{value}</strong>
+          <strong
+            className="whitespace-nowrap text-figure-sm font-semibold text-foreground tabular-nums"
+            title={unit ? `${value} ${unit}` : value}
+          >
+            {value}
+            {unit ? <span className="ml-1 text-caption font-normal text-muted-foreground">{unit}</span> : null}
+          </strong>
         </div>)}
       </div>
       <Card title="预算提醒">
@@ -165,6 +177,6 @@ export function Projects() {
         </div>
       </Card>
       <AttentionNotice kind="budget" />
-    </> : <EmptyState message="项目与诊断暂不可用，请重试。" />}
+    </> : snapshot.error ? null : <EmptyState message="项目与诊断暂不可用，请重试。" />}
   </div>;
 }

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
 
-pub const MAX_SESSIONS: usize = 50_000;
+pub const MAX_SESSIONS: usize = 250_000;
 pub const MAX_DAYS: usize = 4_000;
 pub const MAX_MODEL_STATS: usize = 256;
 pub const COUNTS: [&str; 5] = [

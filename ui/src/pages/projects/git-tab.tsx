@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { IconDatabase, IconFolder, IconGitBranch, IconTrash } from "@tabler/icons-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { IconArrowRight, IconDatabase, IconFolder, IconGitBranch, IconTrash } from "@tabler/icons-react";
 import {
   AgentMark,
   Banner,
@@ -14,6 +14,7 @@ import {
   OpenWithMenu,
   SearchField,
   Segmented,
+  Sheet,
   SplitDiff,
   SplitPane,
   firstDiffLine,
@@ -23,7 +24,6 @@ import {
   type FileTreeEntry,
 } from "@ui/kit";
 import {
-  OVERALL_STATUS_LABELS,
   getProjectBridge,
   matchWorktreeSessions,
   normalizePathKey,
@@ -35,10 +35,24 @@ import {
   type GitState,
   type GitWorktreeConflict,
   type GitWorktreeInfo,
+  type ProjectCollaborationState,
   type ProjectEntry,
   type ProjectGovernanceState,
+  type ProjectOverview,
   type SessionRow,
 } from "@ui/data";
+import { formatWorktreeGatePill } from "./governance-copy";
+import {
+  buildGitCommitHandoff,
+  buildGitConflictsHandoff,
+  buildGitWorkingChangesHandoff,
+  buildGovernanceViolationHandoff,
+  buildScopeOverlapHandoff,
+  type ConflictMatrixFileRowInput,
+  type ProjectHandoffContext,
+} from "./agent-handoff";
+import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
+import type { TimelineSheetTarget } from "./timeline-sheet";
 
 export type GitSubView = "graph" | "changes" | "worktrees";
 
@@ -68,8 +82,11 @@ interface MatrixPairFilter {
 export function GitTab({
   project,
   git,
+  overview = null,
   governance = null,
+  collaboration = null,
   onOpenGovernance,
+  onOpenTimeline,
   loading,
   error,
   subView,
@@ -92,8 +109,11 @@ export function GitTab({
 }: {
   project: ProjectEntry;
   git: GitState | null;
+  overview?: ProjectOverview | null;
   governance?: ProjectGovernanceState | null;
+  collaboration?: ProjectCollaborationState | null;
   onOpenGovernance?: () => void;
+  onOpenTimeline?: (target: TimelineSheetTarget) => void;
   loading: boolean;
   error: string;
   subView: GitSubView;
@@ -133,13 +153,40 @@ export function GitTab({
   const [wtQuery, setWtQuery] = useState("");
   const [selectedPairKey, setSelectedPairKey] = useState<string>("all");
   const [removedWtHint, setRemovedWtHint] = useState<{ name: string; bytes: number } | null>(null);
+  const [confirmRemoveWt, setConfirmRemoveWt] = useState<GitWorktreeInfo | null>(null);
+  const [removingWt, setRemovingWt] = useState(false);
+
+  const seatByWorktreeId = useMemo(() => {
+    const map = new Map<string, NonNullable<ProjectCollaborationState["seats"]>[number]>();
+    for (const s of collaboration?.seats ?? []) map.set(s.worktreeId, s);
+    return map;
+  }, [collaboration]);
+
+  const contractByWorktreeId = useMemo(() => {
+    const map = new Map<string, NonNullable<ProjectCollaborationState["contracts"]>[number]["contract"]>();
+    for (const c of collaboration?.contracts ?? []) map.set(c.worktreeId, c.contract);
+    return map;
+  }, [collaboration]);
+
+  const attributionBySha = useMemo(() => {
+    const map = new Map<string, NonNullable<ProjectCollaborationState["commitAttributions"]>[number]>();
+    for (const a of collaboration?.commitAttributions ?? []) map.set(a.sha, a);
+    return map;
+  }, [collaboration]);
+
+  const scopeOverlaps = collaboration?.scopeOverlaps ?? [];
 
   useEffect(() => {
     if (!active) return;
     void sessionsHost.ensure("all");
   }, [active, sessionsHost]);
 
+  const loadedCommitRef = useRef<{ git: typeof git; key: string } | null>(null);
+  const loadedDiffRef = useRef<{ git: typeof git; key: string } | null>(null);
+
   useEffect(() => {
+    loadedCommitRef.current = null;
+    loadedDiffRef.current = null;
     setSelectedHash(focusCommitHash ?? null);
     setCommitDetail(null);
     setSelectedCommitFile(null);
@@ -148,6 +195,8 @@ export function GitTab({
     setFileDiff(null);
     setSelectedPairKey("all");
     setRemovedWtHint(null);
+    setConfirmRemoveWt(null);
+    setRemovingWt(false);
   }, [project.id, focusCommitHash]);
 
   useEffect(() => {
@@ -163,8 +212,15 @@ export function GitTab({
     }
   }, [git, focusCommitHash, selectedHash, selectedFile]);
 
+  const commitDiffByFile = useMemo(
+    () => (commitDetail ? splitDiffByFile(commitDetail.diff) : null),
+    [commitDetail],
+  );
+
   useEffect(() => {
-    if (!bridge || !git?.isGit || !selectedHash) return;
+    if (!active || subView !== "graph" || !bridge || !git?.isGit || !selectedHash) return;
+    const commitKey = `${project.id}|${worktreeId ?? ""}|${selectedHash}`;
+    if (loadedCommitRef.current?.git === git && loadedCommitRef.current.key === commitKey) return;
     let cancelled = false;
     setCommitLoading(true);
     setCommitFileDiff(null);
@@ -172,23 +228,24 @@ export function GitTab({
       if (cancelled) return;
       setCommitLoading(false);
       if (reply.ok) {
+        loadedCommitRef.current = { git, key: commitKey };
         setCommitDetail(reply.detail);
         setSelectedCommitFile(reply.detail.files[0]?.path ?? null);
       } else {
+        loadedCommitRef.current = null;
         setCommitDetail(null);
         setSelectedCommitFile(null);
       }
     });
-    return () => { cancelled = true; };
-  }, [bridge, git?.isGit, project.id, selectedHash, worktreeId]);
+    return () => { cancelled = true; setCommitLoading(false); };
+  }, [active, subView, bridge, git, project.id, selectedHash, worktreeId]);
 
   // If the selected file in a commit was truncated or omitted from the whole-commit diff, load its exact diff on demand.
   useEffect(() => {
     setCommitFileDiff(null);
-    if (!bridge || !commitDetail || !selectedCommitFile) return;
-    const perFile = splitDiffByFile(commitDetail.diff);
+    if (!active || subView !== "graph" || !bridge || !commitDetail || !selectedCommitFile) return;
     const key = selectedCommitFile.replaceAll("\\", "/");
-    const slice = perFile.get(key);
+    const slice = commitDiffByFile?.get(key);
     if (slice && slice.includes("@@") && !commitDetail.truncated) return;
     let cancelled = false;
     void bridge.gitDiff(project.id, selectedCommitFile, { worktreeId, commit: commitDetail.hash }).then(reply => {
@@ -198,20 +255,27 @@ export function GitTab({
       }
     });
     return () => { cancelled = true; };
-  }, [bridge, project.id, commitDetail, selectedCommitFile, worktreeId]);
+  }, [active, subView, bridge, project.id, commitDetail, commitDiffByFile, selectedCommitFile, worktreeId]);
 
   useEffect(() => {
-    if (!bridge || !git?.isGit || !selectedFile) return;
+    if (!active || subView !== "changes" || !bridge || !git?.isGit || !selectedFile) return;
+    const diffKey = `${project.id}|${worktreeId ?? ""}|${selectedFile.path}|${selectedFile.staged ? 1 : 0}`;
+    if (loadedDiffRef.current?.git === git && loadedDiffRef.current.key === diffKey) return;
     let cancelled = false;
     setFileDiffLoading(true);
     void bridge.gitDiff(project.id, selectedFile.path, { worktreeId, staged: selectedFile.staged }).then(reply => {
       if (cancelled) return;
       setFileDiffLoading(false);
-      if (reply.ok) setFileDiff(reply.diff);
-      else setFileDiff(null);
+      if (reply.ok) {
+        loadedDiffRef.current = { git, key: diffKey };
+        setFileDiff(reply.diff);
+      } else {
+        loadedDiffRef.current = null;
+        setFileDiff(null);
+      }
     });
-    return () => { cancelled = true; };
-  }, [bridge, git?.isGit, project.id, selectedFile, worktreeId]);
+    return () => { cancelled = true; setFileDiffLoading(false); };
+  }, [active, subView, bridge, git, project.id, selectedFile, worktreeId]);
 
   const activeWorktree = useMemo(
     () => git?.worktrees.find(w => w.id === (worktreeId ?? git.activeWorktreeId)) ?? git?.worktrees[0] ?? null,
@@ -222,6 +286,30 @@ export function GitTab({
     sessionsHost.read(session);
     window.appShell?.navigate("sessions");
   };
+
+  const handoffCtx: ProjectHandoffContext = useMemo(
+    () => ({
+      project,
+      git,
+      worktree: activeWorktree,
+      overview,
+      governance,
+    }),
+    [project, git, activeWorktree, overview, governance],
+  );
+
+  const toConflictRows = (rows: MatrixFileRow[]): ConflictMatrixFileRowInput[] =>
+    rows.map(r => ({
+      file: r.file,
+      severity: r.severity,
+      primaryKind: r.primaryKind,
+      cells: r.cells.map(c => ({
+        wt: c.wt,
+        isUnmerged: c.isUnmerged,
+        isDirty: c.isDirty,
+        isBranchOnly: !c.isUnmerged && !c.isDirty && c.isBranchChanged,
+      })),
+    }));
 
   const openFileInApp = async (appId: string, relPath?: string | null, opts?: { wtId?: string | null; line?: number | null }) => {
     const wt = opts?.wtId ?? worktreeId ?? activeWorktree?.id ?? null;
@@ -496,6 +584,8 @@ export function GitTab({
 
   const totalDirty = git.changes.length;
   const conflictCount = git.conflicts.length;
+  const totalOverlapAlerts = conflictCount + scopeOverlaps.length;
+  const activeSeat = activeWorktree ? seatByWorktreeId.get(activeWorktree.id) ?? null : null;
 
   return (
     <div className="pj-subpage" data-project-git={project.id}>
@@ -506,16 +596,38 @@ export function GitTab({
           onChange={next => onSubViewChange(next as GitSubView)}
           aria-label="Git 功能视图"
           items={[
-            { value: "graph", label: `Commit 树 (${git.commits.length})` },
-            { value: "changes", label: `工作区变更 (${totalDirty})` },
+            { value: "graph", label: "提交图谱", count: git.commits.length },
+            { value: "changes", label: "工作区改动", count: totalDirty },
             {
               value: "worktrees",
-              label: conflictCount > 0
-                ? `Worktree 与冲突 (${git.worktrees.length} · ⚠${conflictCount})`
-                : `Worktree 与冲突 (${git.worktrees.length})`,
+              label: "并行任务与冲突",
+              count: totalOverlapAlerts > 0 ? `${totalOverlapAlerts} 冲突` : git.worktrees.length,
+              countTone: totalOverlapAlerts > 0 ? "danger" : undefined,
             },
           ]}
         />
+        {onOpenTimeline ? (
+          <button
+            type="button"
+            className="pj-inline-link pj-inline-link-muted"
+            data-git-open-timeline
+            onClick={() =>
+              onOpenTimeline({
+                projectId: project.id,
+                projectName: project.name,
+                title: activeSeat?.taskTitle || activeWorktree?.branch || project.name,
+                worktreeId: activeWorktree?.id ?? null,
+                branch: activeWorktree?.branch ?? branchFilter ?? null,
+                prNumber: activeSeat?.prNumber ?? null,
+                prUrl: activeSeat?.prUrl ?? null,
+                primaryAgent: activeSeat?.primaryAgent ?? null,
+              })
+            }
+          >
+            <span>{"时间线与成本归因"}</span>
+            <IconArrowRight size={12} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
       {subView === "graph" ? (
         <SplitPane
@@ -569,6 +681,7 @@ export function GitTab({
                   commits={git.commits}
                   selectedHash={selectedHash}
                   onSelect={hash => setSelectedHash(hash)}
+                  attributions={attributionBySha}
                 />
               </div>
             </div>
@@ -603,6 +716,11 @@ export function GitTab({
                               return false;
                             }}
                           />
+                          <AgentHandoffIconButton
+                            label={`复制提交 ${commitDetail.shortHash} 核查单给 Agent`}
+                            handoffTag="git-commit"
+                            getPack={() => buildGitCommitHandoff(handoffCtx, commitDetail, selectedCommitFile, commitFileDiff)}
+                          />
                         </div>
                         <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
                           {commitDetail.date.slice(0, 16).replace("T", " ")}
@@ -617,6 +735,38 @@ export function GitTab({
                       >
                         {commitDetail.author + " · " + commitDetail.files.length + " 个文件改动"}
                       </span>
+                      {(() => {
+                        const attr = attributionBySha.get(commitDetail.hash);
+                        if (!attr || attr.confidence === "unattributed") return null;
+                        return (
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-micro text-muted-foreground" data-commit-attribution>
+                            <span className="inline-flex items-center gap-1.5 tabular-nums">
+                              {attr.agent ? <AgentMark agent={attr.agent} variant="icon" size={14} /> : null}
+                              <span className="font-medium text-foreground">{`$${attr.costUsd.toFixed(2)}`}</span>
+                              <span>{`${attr.tokens.toLocaleString("zh-CN")} Token`}</span>
+                            </span>
+                            {onOpenTimeline ? (
+                              <button
+                                type="button"
+                                className="pj-inline-link pj-inline-link-muted"
+                                onClick={() =>
+                                  onOpenTimeline({
+                                    projectId: project.id,
+                                    projectName: project.name,
+                                    title: commitDetail.subject,
+                                    worktreeId: attr.worktreeId || activeWorktree?.id || null,
+                                    branch: attr.branch || activeWorktree?.branch || null,
+                                    primaryAgent: attr.agent || null,
+                                  })
+                                }
+                              >
+                                <span>{"时间线"}</span>
+                                <IconArrowRight size={12} aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                       {commitRelatedSessions.length > 0 ? (
                         <div className="mt-1 flex flex-wrap items-center gap-1" data-commit-sessions>
                           <span className="text-micro text-muted-foreground">{"关联会话"}</span>
@@ -634,7 +784,7 @@ export function GitTab({
                                 onClick={() => openSessionInReader(s)}
                               >
                                 <AgentMark agent={s.agent} variant="icon" size={12} />
-                                <span className="max-w-36 truncate">{sTitle}</span>
+                                <span className="max-w-36 truncate tabular-nums">{sTitle}</span>
                               </button>
                             );
                           })}
@@ -671,12 +821,20 @@ export function GitTab({
                       title={selectedCommitFile ?? `${commitDetail.shortHash} · Diff`}
                       truncated={commitFileDiff ? commitFileDiff.truncated : commitDetail.truncated}
                       actions={selectedCommitFile ? (
-                        <OpenWithMenu
-                          targetKind="file"
-                          onOpen={appId => openFileInApp(appId, selectedCommitFile, {
-                            line: firstDiffLine(commitFileDiff ? commitFileDiff.diff : (splitDiffByFile(commitDetail.diff).get(selectedCommitFile.replaceAll("\\", "/")) ?? commitDetail.diff)),
-                          })}
-                        />
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <AgentHandoffIconButton
+                            label={`预览 ${selectedCommitFile} 提交 Diff 核查单`}
+                            mode="preview"
+                            handoffTag="git-commit-diff"
+                            getPack={() => buildGitCommitHandoff(handoffCtx, commitDetail, selectedCommitFile, commitFileDiff)}
+                          />
+                          <OpenWithMenu
+                            targetKind="file"
+                            onOpen={appId => openFileInApp(appId, selectedCommitFile, {
+                              line: firstDiffLine(commitFileDiff ? commitFileDiff.diff : (commitDiffByFile?.get(selectedCommitFile.replaceAll("\\", "/")) ?? commitDetail.diff)),
+                            })}
+                          />
+                        </span>
                       ) : undefined}
                     />
                   </div>
@@ -712,17 +870,41 @@ export function GitTab({
                     { value: "stash", label: `Stash (${git.stashes.length})` },
                   ]}
                 />
+                {changesPaneMode === "changes" && totalDirty > 0 ? (
+                  <AgentHandoffIconButton
+                    label="预览全部未提交改动核查单（可切换精简 / 完整）"
+                    mode="preview"
+                    handoffTag="git-changes-all"
+                    getPack={() => buildGitWorkingChangesHandoff(handoffCtx, git.changes, fileDiff)}
+                  />
+                ) : null}
               </div>
               <div className="pj-pane-scroll p-2">
                 {changesPaneMode === "changes" && governance?.liveViolations?.length ? (
-                  <div className="mb-2">
-                    <Banner
-                      tone="error"
-                      title={`审写分离预警：${governance.liveViolations.length} 处受保护/越界改动`}
-                      action={onOpenGovernance ? <Button variant="secondary" size="compact" onClick={onOpenGovernance}>{"查看治理"}</Button> : undefined}
-                    >
+                  <div className="pj-narrow-violation-card mb-2" data-git-changes-violation>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-caption font-semibold text-foreground">
+                        {`改动越界提醒 (${governance.liveViolations.length})`}
+                      </span>
+                      <span className="pj-pill pj-pill-error shrink-0">{"已拦截"}</span>
+                    </div>
+                    <p className="truncate font-mono text-micro text-muted-foreground" title={governance.liveViolations.map(v => v.path).join("、")}>
                       {governance.liveViolations.slice(0, 3).map(v => v.path).join("、")}
-                    </Banner>
+                    </p>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                      <AgentHandoffButton
+                        variant="ghost"
+                        label="复制越界报告"
+                        copiedLabel="已复制"
+                        handoffTag="git-changes-violations"
+                        getPack={() => buildGovernanceViolationHandoff(handoffCtx)}
+                      />
+                      {onOpenGovernance ? (
+                        <Button variant="secondary" size="compact" onClick={onOpenGovernance}>
+                          {"处理越界"}
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
                 {changesPaneMode === "changes" ? (
@@ -795,10 +977,18 @@ export function GitTab({
                   title={fileDiff.path}
                   truncated={fileDiff.truncated}
                   actions={
-                    <OpenWithMenu
-                      targetKind="file"
-                      onOpen={appId => openFileInApp(appId, fileDiff.path, { line: firstDiffLine(fileDiff.diff) })}
-                    />
+                    <span className="inline-flex shrink-0 items-center gap-1">
+                      <AgentHandoffIconButton
+                        label={`预览 ${fileDiff.path} 改动 Diff 核查单（可切换精简 / 完整）`}
+                        mode="preview"
+                        handoffTag="git-changes-diff"
+                        getPack={() => buildGitWorkingChangesHandoff(handoffCtx, git.changes, fileDiff)}
+                      />
+                      <OpenWithMenu
+                        targetKind="file"
+                        onOpen={appId => openFileInApp(appId, fileDiff.path, { line: firstDiffLine(fileDiff.diff) })}
+                      />
+                    </span>
                   }
                 />
               ) : (
@@ -894,8 +1084,22 @@ export function GitTab({
                     {filteredWorktrees.map(wt => {
                       const wtSessions = matchWorktreeSessions(wt.path, allSessions).slice(0, 3);
                       const dirtyTotal = wt.dirtyFiles.length;
+                      const seat = seatByWorktreeId.get(wt.id) ?? null;
+                      const contract = contractByWorktreeId.get(wt.id) ?? null;
                       const hasConflict = wt.unmergedFiles.length > 0 || git.conflicts.some(c => c.worktreeIds.includes(wt.id) && c.severity === "error");
-                      const statusTone = hasConflict ? "error" : dirtyTotal > 0 ? "warn" : "ok";
+                      const seatTone = seat
+                        ? seat.status === "needs_you"
+                          ? "err"
+                          : seat.status === "in_review"
+                            ? "warn"
+                            : seat.status === "ready" || seat.status === "merged_cleanup"
+                              ? "ok"
+                              : "work"
+                        : hasConflict
+                          ? "err"
+                          : dirtyTotal > 0
+                            ? "warn"
+                            : "ok";
 
                       return (
                         <div
@@ -905,75 +1109,69 @@ export function GitTab({
                           data-worktree-card={wt.id}
                         >
                           <div className="flex min-w-0 items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <span className="pj-status-dot" data-tone={statusTone} aria-hidden="true" />
-                              <Marquee text={wt.name} className="min-w-0 flex-1 text-caption font-semibold text-foreground" />
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <span className="pj-seat-dot" data-tone={seatTone} aria-hidden="true" />
+                              <Marquee text={seat?.taskTitle || contract?.title || wt.name} className="min-w-0 flex-1 text-caption font-semibold text-foreground" />
                               {wt.isMain ? (
                                 <span className="pj-pill pj-pill-head shrink-0">{"主工作树"}</span>
                               ) : null}
+                              {seat?.prNumber ? (
+                                <span className="pj-pill pj-pill-neutral shrink-0 font-mono">{`#${seat.prNumber}`}</span>
+                              ) : null}
                             </div>
-                            <div className="flex shrink-0 items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {seat && seat.estimatedCostUsd > 0 ? (
+                                <span className="font-mono text-micro text-muted-foreground tabular-nums">
+                                  {`$${seat.estimatedCostUsd.toFixed(2)}`}
+                                </span>
+                              ) : null}
                               {governance && wt.id === governance.worktreeId ? (
                                 governance.liveViolations.length > 0 ? (
-                                  <span className="pj-pill pj-pill-error tabular-nums">{`越界 ${governance.liveViolations.length}`}</span>
+                                  <button
+                                    type="button"
+                                    className="pj-pill pj-pill-error shrink-0 cursor-pointer tabular-nums"
+                                    onClick={onOpenGovernance}
+                                    title="前往质量门禁处理越界改动"
+                                  >
+                                    {`越界 ${governance.liveViolations.length}`}
+                                  </button>
                                 ) : governance.latestRun ? (
-                                  <span className={`pj-pill ${statusPillClass(governance.latestRun.overallStatus)}`}>
-                                    {OVERALL_STATUS_LABELS[governance.latestRun.overallStatus]}
-                                  </span>
+                                  <button
+                                    type="button"
+                                    className={`pj-pill ${statusPillClass(governance.latestRun.overallStatus)} shrink-0 cursor-pointer`}
+                                    onClick={onOpenGovernance}
+                                    title="前往质量门禁查看详情"
+                                  >
+                                    {formatWorktreeGatePill(governance.latestRun)}
+                                  </button>
                                 ) : null
                               ) : null}
                               {wt.unmergedFiles.length ? (
-                                <span className="pj-pill pj-pill-error tabular-nums">{wt.unmergedFiles.length + " 冲突"}</span>
+                                <span className="pj-pill pj-pill-error shrink-0 tabular-nums">{wt.unmergedFiles.length + " 冲突"}</span>
                               ) : dirtyTotal ? (
-                                <span className="pj-pill pj-pill-warn tabular-nums">{dirtyTotal + " 处改动"}</span>
+                                <span className="pj-pill pj-pill-warn shrink-0 tabular-nums">{dirtyTotal + " 处改动"}</span>
+                              ) : seat?.cleanupReady ? (
+                                <span className="pj-pill pj-pill-ok shrink-0">{"PR 已合并 · 可清理"}</span>
+                              ) : seat?.statusLabel ? (
+                                <span className="shrink-0 px-1 text-micro text-muted-foreground">{seat.statusLabel}</span>
                               ) : (
-                                <span className="px-1 text-micro text-muted-foreground">{"已同步"}</span>
+                                <span className="shrink-0 px-1 text-micro text-muted-foreground">{"已同步"}</span>
                               )}
-                              <Button
-                                variant="secondary"
-                                size="compact"
-                                onClick={() => {
-                                  onWorktreeChange(wt.id);
-                                  onSubViewChange("changes");
-                                  void onReloadGit({ wtId: wt.id });
-                                }}
-                              >
-                                {"看变更"}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="compact"
-                                onClick={() => {
-                                  onWorktreeChange(wt.id);
-                                  onBranchFilterChange(wt.branch);
-                                  onSubViewChange("graph");
-                                  void onReloadGit({ wtId: wt.id, br: wt.branch });
-                                }}
-                              >
-                                {"提交树"}
-                              </Button>
-                              <OpenWithMenu
-                                iconOnly
-                                targetKind="dir"
-                                title={"打开方式：" + wt.name}
-                                onOpen={appId => openFileInApp(appId, null, { wtId: wt.id })}
-                              />
-                              <IconButton
-                                icon={IconFolder}
-                                label={"打开 " + wt.name + " 目录"}
-                                size="compact"
-                                onClick={() => onOpenFolder(wt.id)}
-                              />
-                              {!wt.isMain ? (
-                                <IconButton
-                                  icon={IconTrash}
-                                  label={"移除工作树 " + wt.name}
-                                  size="compact"
-                                  onClick={() => void handleRemoveWorktree(wt, false)}
-                                />
-                              ) : null}
                             </div>
                           </div>
+
+                          {contract?.allowedPaths.length ? (
+                            <div className="flex flex-wrap items-center gap-1" data-worktree-scope-chips={wt.id}>
+                              {contract.allowedPaths.slice(0, 3).map(pattern => (
+                                <span key={pattern} className="pj-pill pj-pill-neutral font-mono">
+                                  {pattern}
+                                </span>
+                              ))}
+                              {contract.allowedPaths.length > 3 ? (
+                                <span className="text-micro text-muted-foreground">{`+${contract.allowedPaths.length - 3}`}</span>
+                              ) : null}
+                            </div>
+                          ) : null}
 
                           <div className="flex min-w-0 items-center gap-2 text-micro text-muted-foreground">
                             <span className="inline-flex max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-lg bg-card px-2 py-0.5 font-mono text-foreground">
@@ -997,6 +1195,88 @@ export function GitTab({
                                 <span>{formatBytes(storageByWorktreeId[wt.id])}</span>
                               </button>
                             ) : null}
+                          </div>
+
+                          <div className="pj-wt-actions">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Button
+                                variant="secondary"
+                                size="compact"
+                                onClick={() => {
+                                  onWorktreeChange(wt.id);
+                                  onSubViewChange("changes");
+                                  void onReloadGit({ wtId: wt.id });
+                                }}
+                              >
+                                {"看变更"}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="compact"
+                                onClick={() => {
+                                  onWorktreeChange(wt.id);
+                                  onBranchFilterChange(wt.branch);
+                                  onSubViewChange("graph");
+                                  void onReloadGit({ wtId: wt.id, br: wt.branch });
+                                }}
+                              >
+                                {"提交树"}
+                              </Button>
+                              {onOpenTimeline ? (
+                                <button
+                                  type="button"
+                                  className="pj-inline-link pj-inline-link-muted"
+                                  onClick={() =>
+                                    onOpenTimeline({
+                                      projectId: project.id,
+                                      projectName: project.name,
+                                      title: contract?.title || wt.branch || wt.name,
+                                      worktreeId: wt.id,
+                                      branch: wt.branch,
+                                      prNumber: seat?.prNumber ?? null,
+                                      prUrl: seat?.prUrl ?? null,
+                                      primaryAgent: seat?.primaryAgent ?? null,
+                                    })
+                                  }
+                                >
+                                  <span>{"时间线"}</span>
+                                  <IconArrowRight size={12} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                              {seat?.cleanupReady && !wt.isMain ? (
+                                <button
+                                  type="button"
+                                  className="pj-inline-link pj-st-ok"
+                                  data-worktree-cleanup-trigger={wt.id}
+                                  onClick={() => setConfirmRemoveWt(wt)}
+                                >
+                                  <span>{"清理工作树"}</span>
+                                  <IconArrowRight size={12} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <OpenWithMenu
+                                iconOnly
+                                targetKind="dir"
+                                title={"打开方式：" + wt.name}
+                                onOpen={appId => openFileInApp(appId, null, { wtId: wt.id })}
+                              />
+                              <IconButton
+                                icon={IconFolder}
+                                label={"打开 " + wt.name + " 目录"}
+                                size="compact"
+                                onClick={() => onOpenFolder(wt.id)}
+                              />
+                              {!wt.isMain ? (
+                                <IconButton
+                                  icon={IconTrash}
+                                  label={"移除工作树 " + wt.name}
+                                  size="compact"
+                                  onClick={() => setConfirmRemoveWt(wt)}
+                                />
+                              ) : null}
+                            </div>
                           </div>
 
                           {wtSessions.length ? (
@@ -1035,13 +1315,31 @@ export function GitTab({
                     {"文件 × 工作树 × Agent 并发改动拓扑"}
                   </span>
                 </div>
-                <span className="text-micro text-muted-foreground tabular-nums">
-                  {conflictMatrix.fileRows.length
-                    ? `${conflictMatrix.fileRows.length} 个争用文件`
-                    : git.conflicts.length
-                      ? `${git.conflicts.length} 项提醒`
-                      : "工作树隔离正常"}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-micro text-muted-foreground tabular-nums">
+                    {conflictMatrix.fileRows.length
+                      ? `${conflictMatrix.fileRows.length} 个争用文件`
+                      : git.conflicts.length
+                        ? `${git.conflicts.length} 项提醒`
+                        : "工作树隔离正常"}
+                  </span>
+                  {visibleMatrixRows.length > 0 || conflictMatrix.anomalies.length > 0 ? (
+                    <AgentHandoffButton
+                      variant="secondary"
+                      label="复制冲突报告"
+                      copiedLabel="已复制"
+                      withPreview
+                      previewIconOnly
+                      handoffTag="git-conflicts-all"
+                      getPack={() =>
+                        buildGitConflictsHandoff(handoffCtx, {
+                          rows: toConflictRows(visibleMatrixRows),
+                          anomalies: conflictMatrix.anomalies,
+                        })
+                      }
+                    />
+                  ) : null}
+                </div>
               </div>
 
               <div className="pj-matrix-summary" aria-label="冲突检测汇总指标">
@@ -1095,6 +1393,41 @@ export function GitTab({
               ) : null}
 
               <div className="pj-pane-scroll">
+                {scopeOverlaps.length > 0 ? (
+                  <div className="flex flex-col gap-2 px-3 pt-3" data-scope-overlap-section>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-caption font-semibold text-foreground">
+                        {`事前任务目录重叠预警 (${scopeOverlaps.length})`}
+                      </span>
+                      <AgentHandoffButton
+                        variant="ghost"
+                        label="复制重叠事实"
+                        copiedLabel="已复制"
+                        withPreview
+                        previewIconOnly
+                        handoffTag="git-scope-overlaps"
+                        getPack={() => buildScopeOverlapHandoff(handoffCtx, scopeOverlaps)}
+                      />
+                    </div>
+                    {scopeOverlaps.map((ov, idx) => (
+                      <div key={ov.worktreeIds.join("-") + idx} className="pj-overlap-card" data-scope-overlap-row>
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-2 text-caption font-medium text-foreground">
+                            <span className="pj-seat-dot" data-tone="warn" aria-hidden="true" />
+                            <span className="truncate font-mono">{ov.branches.join(" ↔ ")}</span>
+                          </span>
+                          <span className="pj-pill pj-pill-warn shrink-0">{"事前边界交集"}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ov.overlappingPatterns.map(pat => (
+                            <code key={pat} className="pj-pill pj-pill-neutral font-mono">{pat}</code>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
                 {visibleMatrixRows.length || conflictMatrix.anomalies.length ? (
                   <div className="pj-matrix-list">
                     {visibleMatrixRows.map(row => (
@@ -1113,7 +1446,9 @@ export function GitTab({
                             }}
                           >
                             <FileMark path={row.file} size={14} />
-                            <Marquee text={row.file} className="min-w-0 flex-1 font-mono text-caption font-semibold text-foreground" />
+                            <span className="min-w-0 flex-1 truncate font-mono text-caption font-semibold text-foreground" title={row.file}>
+                              {row.file}
+                            </span>
                           </button>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <span className={"pj-pill " + (row.severity === "error" ? "pj-pill-error" : "pj-pill-warn")}>
@@ -1133,6 +1468,16 @@ export function GitTab({
                             >
                               {"对比 Diff"}
                             </Button>
+                            <AgentHandoffIconButton
+                              label={`复制「${row.file}」冲突报告给 Agent`}
+                              handoffTag="git-conflict-file"
+                              getPack={() =>
+                                buildGitConflictsHandoff(handoffCtx, {
+                                  rows: toConflictRows([row]),
+                                  targetFile: row.file,
+                                })
+                              }
+                            />
                           </div>
                         </div>
 
@@ -1151,10 +1496,12 @@ export function GitTab({
                                   data-tone={cell.isUnmerged || cell.isDirty ? "error" : "warn"}
                                   aria-hidden="true"
                                 />
-                                <Marquee
-                                  text={cell.wt.name + (cell.wt.branch ? ` · ${cell.wt.branch}` : "")}
-                                  className="min-w-0 flex-1 text-micro font-medium text-foreground"
-                                />
+                                <span
+                                  className="min-w-0 flex-1 truncate text-micro font-medium text-foreground"
+                                  title={cell.wt.name + (cell.wt.branch ? ` · ${cell.wt.branch}` : "")}
+                                >
+                                  {cell.wt.name + (cell.wt.branch ? ` · ${cell.wt.branch}` : "")}
+                                </span>
                               </div>
                               <div className="flex shrink-0 items-center gap-1">
                                 {cell.agents.map(ag => (
@@ -1188,16 +1535,74 @@ export function GitTab({
                       </div>
                     ))}
                   </div>
-                ) : (
+                ) : scopeOverlaps.length === 0 ? (
                   <div className="p-6">
                     <EmptyState message="各并行 Worktree 修改的文件集合完全正交，未检测到跨工作树文件冲突。" />
                   </div>
-                )}
+                ) : null}
               </div>
             </div>
           }
         />
       ) : null}
+
+      <Sheet
+        open={Boolean(confirmRemoveWt)}
+        onOpenChange={next => {
+          if (!next) setConfirmRemoveWt(null);
+        }}
+        title={confirmRemoveWt ? `确认移除工作树「${confirmRemoveWt.name}」` : "确认移除工作树"}
+        description="仅在人工确认后执行 git worktree remove，不会删除主工作树或远端分支。"
+      >
+        {confirmRemoveWt ? (
+          <div className="flex flex-col gap-3">
+            <div className="rounded-xl bg-surface-1 p-3 text-caption text-foreground">
+              <div className="font-mono text-micro text-muted-foreground">{confirmRemoveWt.path}</div>
+              <div className="pt-1.5">
+                {confirmRemoveWt.dirtyFiles.length > 0
+                  ? `检测到 ${confirmRemoveWt.dirtyFiles.length} 处未提交改动。安全移除会拒绝覆盖未提交文件；如需强制移除请谨慎确认。`
+                  : "工作树当前干净，可以安全移除。"}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {onOpenStorage ? (
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  leadingIcon={IconDatabase}
+                  onClick={() => {
+                    const id = confirmRemoveWt.id;
+                    setConfirmRemoveWt(null);
+                    onOpenStorage(id);
+                  }}
+                >
+                  {"先查看构建产物"}
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="compact" onClick={() => setConfirmRemoveWt(null)}>
+                {"取消"}
+              </Button>
+              <Button
+                variant="primary"
+                size="compact"
+                loading={removingWt}
+                onClick={async () => {
+                  const target = confirmRemoveWt;
+                  setRemovingWt(true);
+                  try {
+                    await handleRemoveWorktree(target, false);
+                  } finally {
+                    setRemovingWt(false);
+                    setConfirmRemoveWt(null);
+                  }
+                }}
+              >
+                {"确认移除工作树"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Sheet>
     </div>
   );
 }

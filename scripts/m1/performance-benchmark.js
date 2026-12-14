@@ -50,7 +50,7 @@ async function run() {
           let profiler;
           if(process.argv.includes('--cpu-profile')){profiler=await page.context().newCDPSession(page);await profiler.send('Profiler.enable');await profiler.send('Profiler.start');}
           page.on('pageerror',e=>errors.push(e.message));
-          await page.waitForURL(/^file:/); await page.waitForLoadState('load'); await isolatePointer(app);
+          await page.waitForURL(/^(?:file|helm):/); await page.waitForLoadState('load'); await isolatePointer(app);
           const shellMs=performance.now()-started;
           // Readiness is checked on the test side, never an async waitForFunction.
           // Return only a predicate, never the ledger through CDP: serializing a

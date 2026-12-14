@@ -12,7 +12,50 @@
 //! enforces the unified `~/.config/tokscale/` location on macOS + Linux,
 //! while keeping the platform default on Windows.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+
+#[derive(Default, Clone)]
+struct ScopedPathOverrides {
+    home_dir: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+    pricing_cache_only: Option<bool>,
+}
+
+thread_local! {
+    static SCOPED_OVERRIDES: RefCell<Option<ScopedPathOverrides>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with thread-local `home_dir`, `config_dir`, and `pricing_cache_only` overrides,
+/// eliminating process-global `std::env::set_var` races and POSIX UB in multithreaded hosts.
+pub fn with_scoped_overrides<T>(
+    home_dir: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+    pricing_cache_only: Option<bool>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset(Option<ScopedPathOverrides>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SCOPED_OVERRIDES.with(|cell| {
+                *cell.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = SCOPED_OVERRIDES.with(|cell| {
+        cell.borrow_mut().replace(ScopedPathOverrides {
+            home_dir,
+            config_dir,
+            pricing_cache_only,
+        })
+    });
+    let _reset = Reset(prev);
+    f()
+}
+
+pub fn scoped_pricing_cache_only() -> Option<bool> {
+    SCOPED_OVERRIDES.with(|cell| cell.borrow().as_ref().and_then(|o| o.pricing_cache_only))
+}
 
 /// Resolve the user's home directory, honoring `$HOME` on every platform.
 ///
@@ -48,6 +91,13 @@ use std::path::PathBuf;
 /// than calling `dirs::home_dir()` directly, otherwise the redirect holds for
 /// some roots and not others and the two disagree about where state lives.
 pub fn home_dir() -> Option<PathBuf> {
+    if let Some(scoped) = SCOPED_OVERRIDES.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|o| o.home_dir.clone())
+    }) {
+        return Some(scoped);
+    }
     #[cfg(windows)]
     {
         if let Some(explicit) = windows_native_home_override() {
@@ -92,6 +142,13 @@ fn windows_native_home_override() -> Option<PathBuf> {
 /// 4. Windows (and any other platform): `dirs::config_dir().join("tokscale")`.
 /// 5. Last-ditch fallback: `./.tokscale` so a missing HOME never panics.
 pub fn get_config_dir() -> PathBuf {
+    if let Some(scoped) = SCOPED_OVERRIDES.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|o| o.config_dir.clone())
+    }) {
+        return scoped;
+    }
     if let Some(custom) = std::env::var_os("TOKSCALE_CONFIG_DIR") {
         if !custom.is_empty() {
             return PathBuf::from(custom);
@@ -130,6 +187,13 @@ pub fn get_cache_dir() -> PathBuf {
 /// the historic `~/.cache/tokscale/` or `~/Library/Caches/tokscale/`
 /// locations defeats that contract.
 pub fn is_config_dir_overridden() -> bool {
+    if SCOPED_OVERRIDES.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|o| o.config_dir.is_some())
+    }) {
+        return true;
+    }
     std::env::var_os("TOKSCALE_CONFIG_DIR").is_some_and(|v| !v.is_empty())
 }
 

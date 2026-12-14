@@ -149,7 +149,7 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
               // parents size against the margin box (8px narrower than the
               // border box), so a plain max-w-full would clamp the list 8px
               // too small and clip the first/last tab's ring.
-              "relative flex items-center select-none overflow-x-auto max-w-[calc(100%_+_8px)] scrollbar-hide -mx-1 px-1 -my-1 py-1",
+              "relative flex items-center select-none overflow-x-auto max-w-[calc(100%_+_8px)] scrollbar-hide -mx-1 px-1 -my-1 py-1 [contain:layout_style]",
               className
             )}
             {...props}
@@ -157,12 +157,12 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
             {/* Selected pill */}
             {selectedRect && (
               <motion.div
-                className={cn("absolute bg-active pointer-events-none", shape.bg)}
+                className={cn("absolute left-0 top-0 bg-active pointer-events-none", shape.bg)}
                 initial={false}
                 animate={{
-                  left: selectedRect.left,
+                  x: selectedRect.left,
+                  y: selectedRect.top,
                   width: selectedRect.width,
-                  top: selectedRect.top,
                   height: selectedRect.height,
                   opacity: isHovering ? 0.8 : 1,
                 }}
@@ -181,37 +181,37 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
             <AnimatePresence>
               {hoverRect && !isHoveringSelected && selectedRect && (
                 <motion.div
-                  className={cn("absolute bg-active pointer-events-none", shape.bg)}
+                  className={cn("absolute left-0 top-0 bg-active pointer-events-none", shape.bg)}
                   initial={
                     reduced
                       ? {
-                          left: hoverRect.left,
+                          x: hoverRect.left,
+                          y: hoverRect.top,
                           width: hoverRect.width,
-                          top: hoverRect.top,
                           height: hoverRect.height,
                           opacity: 0,
                         }
                       : {
-                          left: selectedRect.left,
+                          x: selectedRect.left,
+                          y: selectedRect.top,
                           width: selectedRect.width,
-                          top: selectedRect.top,
                           height: selectedRect.height,
                           opacity: 0,
                         }
                   }
                   animate={{
-                    left: hoverRect.left,
+                    x: hoverRect.left,
+                    y: hoverRect.top,
                     width: hoverRect.width,
-                    top: hoverRect.top,
                     height: hoverRect.height,
                     opacity: 0.4,
                   }}
                   exit={
                     !reduced && !mouseInside && selectedRect
                       ? {
-                          left: selectedRect.left,
+                          x: selectedRect.left,
+                          y: selectedRect.top,
                           width: selectedRect.width,
-                          top: selectedRect.top,
                           height: selectedRect.height,
                           opacity: 0,
                           transition: { ...spring.moderate, opacity: { duration: 0.06 } },
@@ -234,11 +234,11 @@ const TabsSubtle = forwardRef<HTMLDivElement, TabsSubtleProps>(
             <AnimatePresence>
               {focusRect && (
                 <motion.div
-                  className={cn("absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]", shape.focusRing)}
+                  className={cn("absolute left-0 top-0 pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]", shape.focusRing)}
                   initial={false}
                   animate={{
-                    left: focusRect.left - 2,
-                    top: focusRect.top - 2,
+                    x: focusRect.left - 2,
+                    y: focusRect.top - 2,
                     width: focusRect.width + 4,
                     height: focusRect.height + 4,
                   }}

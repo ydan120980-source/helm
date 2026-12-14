@@ -57,7 +57,7 @@ async function run() {
     app = await electron.launch({ executablePath: process.env.QUOTA_PACKAGED_EXE || require('electron'), args: [
       ...(process.env.QUOTA_PACKAGED_EXE ? [] : ['src/quota/main.js']), '--usage-data-dir', usage, '--quota-data-dir', path.join(root, 'quota'), '--m1-fixture-root', home], timeout: 60000 });
     await isolatePointer(app);
-    const page = await app.firstWindow(); await page.waitForURL(/^file:/); await page.waitForLoadState('load');
+    const page = await app.firstWindow(); await page.waitForURL(/^(?:file|helm):/); await page.waitForLoadState('load');
     await until(page, () => window.usageData.ready());
     page.on('pageerror', error => report.errors.push(error.message));
     await page.evaluate(() => window.uiMotion.setPreference('off'));

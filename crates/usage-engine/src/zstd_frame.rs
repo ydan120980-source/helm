@@ -1,6 +1,92 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 const INVALID: &str = "SOURCE_COMPRESSION_INVALID";
+const TOO_LARGE: &str = "ZSTD_PAYLOAD_TOO_LARGE";
+const INITIAL_HINT_CAP: usize = 256 * 1024;
+const STREAM_CHUNK_BYTES: usize = 32 * 1024;
+pub const DEFAULT_ZSTD_WINDOW_LOG_MAX: u32 = 27;
+
+/// Streaming zstd decompression bounded to `max_bytes` reusing a caller-owned `DCtx` and output
+/// buffer without allocating a 128 KiB `BufReader` or doubling capacity past `max_bytes`.
+///
+/// NOTE: `zstd::bulk::decompress(bytes, max_bytes)` without the `experimental` feature always
+/// calls `Vec::with_capacity(max_bytes)` up front and never shrinks it — loading 500+ rows with
+/// a 64 MiB cap commits 32+ GiB of virtual memory and crashes Windows (`STATUS_COMMITMENT_LIMIT`).
+pub fn decompress_bounded_with_dctx(
+    bytes: &[u8],
+    max_bytes: usize,
+    dctx: &mut zstd::zstd_safe::DCtx<'static>,
+    out: &mut Vec<u8>,
+) -> Result<(), &'static str> {
+    out.clear();
+    if bytes.is_empty() {
+        return Err(INVALID);
+    }
+    dctx.reset(zstd::zstd_safe::ResetDirective::SessionAndParameters)
+        .map_err(|_| INVALID)?;
+    let mut decoder = zstd::stream::read::Decoder::with_context(bytes, dctx);
+    decoder
+        .window_log_max(DEFAULT_ZSTD_WINDOW_LOG_MAX)
+        .map_err(|_| INVALID)?;
+    let hint = bytes
+        .len()
+        .saturating_mul(4)
+        .min(max_bytes)
+        .min(INITIAL_HINT_CAP);
+    if out.capacity() < hint {
+        out.reserve_exact(hint - out.len());
+    }
+    let mut chunk = [0u8; STREAM_CHUNK_BYTES];
+    loop {
+        match decoder.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let next_len = match out.len().checked_add(n) {
+                    Some(v) if v <= max_bytes => v,
+                    _ => {
+                        out.clear();
+                        return Err(TOO_LARGE);
+                    }
+                };
+                if next_len > out.capacity() {
+                    let target_cap = out
+                        .capacity()
+                        .saturating_mul(2)
+                        .max(next_len)
+                        .min(max_bytes);
+                    out.reserve_exact(target_cap - out.len());
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                out.clear();
+                return Err(INVALID);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Streaming zstd decompression bounded to `max_bytes` into a caller-supplied output buffer.
+pub fn decompress_bounded_into(
+    bytes: &[u8],
+    max_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), &'static str> {
+    let mut dctx = zstd::zstd_safe::DCtx::create();
+    decompress_bounded_with_dctx(bytes, max_bytes, &mut dctx, out)
+}
+
+/// Allocates a tightly-sized `Vec<u8>` via bounded streaming zstd decompression.
+pub fn decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    decompress_bounded_into(bytes, max_bytes, &mut out)?;
+    if out.capacity() > out.len().saturating_mul(2).max(4096) {
+        out.shrink_to_fit();
+    }
+    Ok(out)
+}
 
 pub fn frame_end(bytes: &[u8], start: usize) -> Result<Option<usize>, &'static str> {
     let magic = [0x28u8, 0xb5, 0x2f, 0xfd];

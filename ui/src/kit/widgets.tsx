@@ -4,6 +4,7 @@ import { IconChevronRight } from "@tabler/icons-react";
 import { data, instant, spring, staggerDelay } from "@ui/design/motion";
 import { useSizeVariant } from "@/lib/size-context";
 import { useKitMotion } from "./motion-mode";
+import { useSettled } from "./settled";
 import { cancelShellDeferred, deferUntilShellSettled } from "./shell-transition";
 import { INTERACTIVE } from "./sortable";
 import { chartTone, hasAgentTone, type ChartTone } from "./charts/tones";
@@ -101,7 +102,7 @@ function DetailLine({ row, open, onToggle }: { row: DetailRow; open: boolean; on
         <div className="flex flex-col gap-2 pb-2 pl-5 pt-1">
           {row.sub!.map(item => <div key={item.key} className="grid items-center gap-x-2 gap-y-1 text-caption text-muted-foreground" style={{ gridTemplateColumns: "minmax(0, 1fr) auto" }}>
             <span className="min-w-0 truncate">{item.name}</span><span className="font-medium tabular-nums text-foreground">{item.value}</span>
-            {item.fraction !== undefined && item.fraction !== null ? <span className="col-span-2 flex h-1 overflow-hidden rounded-full bg-surface-2"><span className={"h-full rounded-full " + chartTone(item.tone ?? "neutral").background} style={{ width: Math.max(0, Math.min(1, item.fraction)) * 100 + "%" }} /></span> : null}
+            {item.fraction !== undefined && item.fraction !== null ? <span data-widget-subbar="" className="col-span-2 flex h-1 overflow-hidden rounded-full bg-surface-2"><span data-widget-subbar-fill="" className={"h-full rounded-full " + chartTone(item.tone ?? "neutral").background} style={{ width: Math.max(0, Math.min(1, item.fraction)) * 100 + "%" }} /></span> : null}
           </div>)}
         </div>
       </motion.div> : null}
@@ -112,8 +113,10 @@ function DetailLine({ row, open, onToggle }: { row: DetailRow; open: boolean; on
 /** Continuous Apple-style rounded-pill precision progress bar: a quota window or share of time. Soft stale capsule when reading is outdated. */
 export function WidgetCells({ count, on, tone, hatched = false, "aria-label": label }: { count: 30 | 40; on: number | null; tone: ChartTone; hatched?: boolean; "aria-label": string }) {
   const { full } = useKitMotion();
+  const settled = useSettled();
   const pct = on === null ? 0 : Math.max(0, Math.min(100, (on / count) * 100));
   const toneBg = chartTone(tone).background;
+  const shiftPct = `${(pct - 100).toFixed(2)}%`;
   return (
     <div
       className={"ff-quota-bar" + (hatched ? " ff-quota-bar-stale" : "")}
@@ -126,8 +129,9 @@ export function WidgetCells({ count, on, tone, hatched = false, "aria-label": la
       ) : pct > 0 ? (
         <motion.span
           className={"ff-quota-bar-fill " + toneBg}
-          initial={full ? { width: "0%" } : false}
-          animate={{ width: `${pct.toFixed(2)}%` }}
+          style={{ width: "100%" }}
+          initial={full && !settled ? { x: "-100%" } : false}
+          animate={{ x: shiftPct }}
           transition={full ? data.update : instant}
         />
       ) : null}
@@ -145,7 +149,7 @@ export function MiniBars({ values, "aria-label": label }: { values: (number | nu
 
 /** Shares side by side with small gaps: kinds of Token, Agents, connection states. tall: the status block. */
 export function WidgetShares({ segments, tall = false, "aria-label": label }: { segments: { key: string; value: number; tone: ChartTone; hatched?: boolean; label: string }[]; tall?: boolean; "aria-label": string }) {
-  const { full } = useKitMotion(), hover = useHoverCard();
+  const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard();
   const positive = segments.filter(segment => segment.value > 0);
   const total = positive.reduce((sum, segment) => sum + segment.value, 0);
   const shown = positive.length > 1 && !tall && total > 0
@@ -154,7 +158,7 @@ export function WidgetShares({ segments, tall = false, "aria-label": label }: { 
   return <div className={"flex gap-1 " + (tall ? "h-16" : "h-2")} role="img" aria-label={label} data-widget-shares>
     {hover.layer}
     {shown.map((segment, index) => <motion.i key={segment.key} {...hover.bind(segment.key, segment.label)} className={"min-w-1 origin-left " + (tall ? "rounded-lg " : "rounded-full ") + (segment.hatched ? "ff-widget-hatch" : chartTone(segment.tone).background)}
-      style={{ flexGrow: segment.value, flexBasis: 0 }} initial={full ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant} />)}
+      style={{ flexGrow: segment.value, flexBasis: 0 }} initial={full && !settled ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant} />)}
   </div>;
 }
 

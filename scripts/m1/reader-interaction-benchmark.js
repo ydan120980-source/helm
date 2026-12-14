@@ -22,7 +22,7 @@ async function run() {
     app = await electron.launch({ executablePath: require('electron'), cwd: source, args: ['src/quota/main.js', '--usage-data-dir', usage, '--quota-data-dir', path.join(root, 'quota'), '--m1-fixture-root', home], timeout: 60000 });
     const page = await app.firstWindow(); await isolatePointer(app);
     await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.show(); win.focus(); });
-    await page.waitForURL(/^file:/); await until(page, () => window.usageData.ready(), 60000);
+    await page.waitForURL(/^(?:file|helm):/); await until(page, () => window.usageData.ready(), 60000);
     page.on('pageerror', error => report.errors.push(error.name + ':' + (error.message.match(/Minified React error #(\d+)/)?.[1] || 'RENDER_ERROR')));
     report.display = await app.evaluate(({ screen, BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0], display = screen.getDisplayMatching(win.getBounds()); let lost = 0; win.on('blur', () => lost++); globalThis.readerFocusLosses = () => lost; return { refresh: display.displayFrequency, scale: display.scaleFactor, bounds: win.getBounds(), focused: win.isFocused() }; });
     await showView(page, 'sessions');

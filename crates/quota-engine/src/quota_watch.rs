@@ -5,7 +5,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use usage_engine::{agent_catalog::builtin_agents, collate, normalize::truthy, store_io::atomic};
+use usage_engine::{
+    agent_catalog::builtin_agents,
+    collate,
+    normalize::truthy,
+    quota_history_db::{QuotaHistoryDb, QuotaLimitReading, QUOTA_HISTORY_DB_FILE},
+    store_io::atomic,
+};
 
 const MINUTE_MS: i64 = 60_000;
 const SOON_MS: i64 = 10 * MINUTE_MS;
@@ -56,6 +62,10 @@ pub struct WindowRow<'a> {
     pub resets_at: Option<&'a str>,
     pub fresh: bool,
     pub fetched_at: Option<&'a str>,
+    #[serde(skip)]
+    pub duration_minutes: i64,
+    #[serde(skip)]
+    pub raw_used_percent: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,6 +169,12 @@ pub fn window_rows(accounts: &[Value]) -> Vec<WindowRow<'_>> {
                 else {
                     continue;
                 };
+                let duration_minutes = item["durationMins"]
+                    .as_f64()
+                    .or_else(|| item["durationMins"].as_str()?.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| v.round() as i64)
+                    .unwrap_or(0);
                 rows.push(WindowRow {
                     key: format!("{id}/{pool_id}/{item_id}"),
                     account: id,
@@ -175,6 +191,8 @@ pub fn window_rows(accounts: &[Value]) -> Vec<WindowRow<'_>> {
                     fetched_at: item["observedAt"]
                         .as_str()
                         .or_else(|| quota["fetchedAt"].as_str()),
+                    duration_minutes,
+                    raw_used_percent: (100.0 - remaining).clamp(0.0, 100.0),
                 });
             }
         }
@@ -298,6 +316,7 @@ pub struct QuotaWatch {
     path: PathBuf,
     settings: Settings,
     marks: Map<String, Value>,
+    history_db: Option<QuotaHistoryDb>,
 }
 
 impl QuotaWatch {
@@ -318,6 +337,7 @@ impl QuotaWatch {
             path,
             settings,
             marks,
+            history_db: None,
         }
     }
 
@@ -340,6 +360,7 @@ impl QuotaWatch {
     }
 
     pub fn check(&mut self, rows: &[WindowRow<'_>], now: i64) -> Vec<Notice> {
+        self.record_history_samples(rows, now);
         let evaluated = evaluate(rows, &self.marks, self.settings, now);
         let moved = !self.marks.iter().eq(evaluated.marks.iter());
         self.marks = evaluated.marks;
@@ -352,6 +373,54 @@ impl QuotaWatch {
             bundled(evaluated.notices)
         } else {
             vec![]
+        }
+    }
+
+    fn record_history_samples(&mut self, rows: &[WindowRow<'_>], now: i64) {
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        let samples: Vec<QuotaLimitReading> = rows
+            .iter()
+            .filter(|row| row.fresh && row.remaining.is_finite())
+            .map(|row| {
+                let window_id = row
+                    .key
+                    .strip_prefix(row.account)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or(&row.key)
+                    .to_owned();
+                let read_at_ms = row
+                    .fetched_at
+                    .and_then(|wire| date_millis(&json!(wire)))
+                    .filter(|ts| *ts > 0)
+                    .unwrap_or(now);
+                let resets_at_ms = row
+                    .resets_at
+                    .and_then(|wire| date_millis(&json!(wire)))
+                    .filter(|ts| *ts > 0);
+                QuotaLimitReading {
+                    account_id: row.account.to_owned(),
+                    provider: row.agent.to_owned(),
+                    window_id,
+                    label: row.window.to_owned(),
+                    duration_minutes: row.duration_minutes,
+                    used_percent: row.raw_used_percent,
+                    resets_at_ms,
+                    read_at_ms,
+                }
+            })
+            .collect();
+        if samples.is_empty() {
+            return;
+        }
+        if self.history_db.is_none() {
+            self.history_db = QuotaHistoryDb::open(&parent.join(QUOTA_HISTORY_DB_FILE)).ok();
+        }
+        if let Some(ref mut db) = self.history_db {
+            if db.record_samples(&samples, now).is_err() {
+                self.history_db = None;
+            }
         }
     }
 }

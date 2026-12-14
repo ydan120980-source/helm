@@ -397,14 +397,21 @@ pub fn files_under(agent: &str, root: &str, _audit: &mut Audit, descend: Option<
 }
 
 pub fn read_bytes(file: &str, audit: &mut Audit) -> Result<Vec<u8>, String> {
+    const MAX_SOURCE_BYTES: usize = 512 * 1024 * 1024;
     let stat = fs::symlink_metadata(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > 512 * 1024 * 1024 {
+    if !stat.is_file() || stat.file_type().is_symlink() || stat.len() > MAX_SOURCE_BYTES as u64 {
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
     let mut handle = fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let mut bytes = Vec::new();
-    handle.read_to_end(&mut bytes).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    (&mut handle)
+        .take((MAX_SOURCE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err("SOURCE_SIZE_OR_LINK".to_string());
+    }
     let after = handle.metadata().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
         return Err("SOURCE_BUSY".to_string());

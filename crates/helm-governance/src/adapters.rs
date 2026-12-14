@@ -1,14 +1,15 @@
 //! Deterministic gate adapters (L2–L6), structured diagnostic parsers,
 //! honest coverage aggregation, and compact fix-prompt synthesis for external Agents.
 
+use crate::approval::evaluate_violations_with_approvals;
 use crate::cycle_scan::scan_circular_dependencies;
 use crate::doctor::{detect_repo_profile, DetectedRepoProfile};
 use crate::models::{
-    CheckRunResult, CoverageSummary, DiagnosticSeverity, GateStatus, GateTier,
+    CheckRunResult, CoverageSummary, DiagnosticSeverity, FileApproval, GateStatus, GateTier,
     GovernanceDiagnostic, GovernanceLayer, OverallStatus, ProtectedPathsPolicy, ProtectedViolation,
     TaskContract, ToolchainDoctorReport, ViolationReason,
 };
-use crate::policy::{evaluate_violations, GitChangeSnapshot};
+use crate::policy::GitChangeSnapshot;
 use crate::runner::{find_executable, run_command, RunSpec};
 use regex::Regex;
 use serde_json::Value;
@@ -20,6 +21,38 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const MAX_DIAGNOSTICS_PER_CHECK: usize = 60;
+const MAX_RAW_OUTPUT_BYTES: usize = 24 * 1024;
+
+fn format_redacted_raw_output(stdout: &str, stderr: &str) -> Option<String> {
+    let mut combined = String::new();
+    let s_out = stdout.trim();
+    let s_err = stderr.trim();
+    if !s_err.is_empty() {
+        combined.push_str(s_err);
+    }
+    if !s_out.is_empty() {
+        if !combined.is_empty() {
+            combined.push_str("\n--- stdout ---\n");
+        }
+        combined.push_str(s_out);
+    }
+    if combined.is_empty() {
+        return None;
+    }
+    let redacted = redact_secret_patterns(&combined);
+    if redacted.len() <= MAX_RAW_OUTPUT_BYTES {
+        return Some(redacted);
+    }
+    let mut end = MAX_RAW_OUTPUT_BYTES;
+    while end > 0 && !redacted.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!(
+        "{}\n... [日志已截断，仅展示前 {} KB]",
+        &redacted[..end],
+        MAX_RAW_OUTPUT_BYTES / 1024
+    ))
+}
 
 fn doctor_says_missing(doctor: &ToolchainDoctorReport, tool_id: &str) -> bool {
     doctor
@@ -55,6 +88,22 @@ static GENERIC_FILE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+):(\d+)(?::(\d+))?\s*[:\-]\s*(.+)$")
         .expect("valid GENERIC_FILE_LINE_RE")
 });
+static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)")
+        .expect("valid PRIVATE_KEY_BLOCK_RE")
+});
+static TOKEN_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:github_pat|ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{12,}\b|\bsk-(?:ant|proj|live|test)?-?[A-Za-z0-9_-]{16,}\b|\bAIzaSy[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{12,}\b")
+        .expect("valid TOKEN_SECRET_RE")
+});
+static BEARER_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b")
+        .expect("valid BEARER_SECRET_RE")
+});
+static ASSIGN_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|private[_-]?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{12,}(["']?)"#)
+        .expect("valid ASSIGN_SECRET_RE")
+});
 
 fn truncate_msg(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim().replace(['\r', '\n'], " ");
@@ -85,33 +134,54 @@ fn not_run_check(
         summary: format!("本机未安装，未执行（不计为通过；安装提示：{install_hint}）"),
         diagnostics: Vec::new(),
         command_preview: None,
+        raw_output: None,
         truncated: false,
     }
 }
 
-fn run_protected_paths_check(
+pub(crate) fn run_protected_paths_check(
+    worktree: &Path,
+    worktree_id: &str,
     changes: &GitChangeSnapshot,
     policy: &ProtectedPathsPolicy,
     contract: Option<&TaskContract>,
+    approvals: &[FileApproval],
 ) -> (CheckRunResult, Vec<ProtectedViolation>) {
     let started = Instant::now();
-    let violations = evaluate_violations(&changes.changed_files, policy, contract);
+    let eval = evaluate_violations_with_approvals(
+        worktree,
+        worktree_id,
+        &changes.changed_files,
+        policy,
+        contract,
+        approvals,
+    );
+    let violations = eval.active;
+    let approved = eval.approved;
     let diagnostics: Vec<GovernanceDiagnostic> = violations
         .iter()
         .take(MAX_DIAGNOSTICS_PER_CHECK)
         .map(|v| {
+            let rule_hint = v
+                .matched_rule
+                .as_deref()
+                .map(|r| format!("，命中规则 `{r}`"))
+                .unwrap_or_default();
             let (rule, msg) = match v.reason {
                 ViolationReason::ProtectedPath => (
                     "protected-path-modified",
-                    format!("改动了受保护治理文件 ({})，必须由人工明确批准后才能放行", v.source),
+                    format!(
+                        "改动了受保护治理文件 ({}{})，必须由人工明确批准后才能放行",
+                        v.source, rule_hint
+                    ),
                 ),
                 ViolationReason::ForbiddenPath => (
                     "contract-forbidden-path",
-                    format!("改动命中任务合同禁止路径 ({})", v.source),
+                    format!("改动命中任务合同禁止路径 ({}{})", v.source, rule_hint),
                 ),
                 ViolationReason::OutsideAllowedPaths => (
                     "contract-out-of-scope",
-                    format!("改动超出任务合同允许路径范围 ({})", v.source),
+                    format!("改动超出任务合同允许路径范围 ({}{})", v.source, rule_hint),
                 ),
             };
             GovernanceDiagnostic {
@@ -127,16 +197,48 @@ fn run_protected_paths_check(
         })
         .collect();
 
+    let mut raw_lines = Vec::new();
+    for v in &violations {
+        let sha_short = v
+            .content_sha256
+            .as_deref()
+            .map(|s| &s[..s.len().min(8)])
+            .unwrap_or("-");
+        let rule = v.matched_rule.as_deref().unwrap_or("-");
+        raw_lines.push(format!(
+            "[BLOCKED] {} | reason={:?} | source={} | rule={} | sha256={}",
+            v.path, v.reason, v.source, rule, sha_short
+        ));
+    }
+    for a in &approved {
+        let sha_short = &a.approval.content_sha256[..a.approval.content_sha256.len().min(8)];
+        raw_lines.push(format!(
+            "[APPROVED] {} | reason={:?} | sha256={} | approved_at={} | note={}",
+            a.path, a.reason, sha_short, a.approval.approved_at, a.approval.note
+        ));
+    }
+    let raw_output = if raw_lines.is_empty() {
+        None
+    } else {
+        Some(raw_lines.join("\n"))
+    };
+
     let (status, summary) = if violations.is_empty() {
         (
             GateStatus::Pass,
-            if changes.is_git {
+            if !changes.is_git {
+                "非 Git 目录，跳过 Diff 越界检查".to_owned()
+            } else if !approved.is_empty() {
+                format!(
+                    "已校验 {} 个变更文件，其中 {} 处受保护改动已人工批准放行，无未处理越界",
+                    changes.changed_files.len(),
+                    approved.len()
+                )
+            } else {
                 format!(
                     "已校验 {} 个变更文件，未触碰受保护路径或合同越界范围",
                     changes.changed_files.len()
                 )
-            } else {
-                "非 Git 目录，跳过 Diff 越界检查".to_owned()
             },
         )
     } else {
@@ -157,6 +259,7 @@ fn run_protected_paths_check(
         summary,
         diagnostics,
         command_preview: Some("helm-governance protected-paths diff".to_owned()),
+        raw_output,
         truncated: violations.len() > MAX_DIAGNOSTICS_PER_CHECK,
     };
     (check, violations)
@@ -166,6 +269,23 @@ fn run_builtin_cycle_check(worktree: &Path) -> CheckRunResult {
     let started = Instant::now();
     let mut diags = scan_circular_dependencies(worktree);
     let total = diags.len();
+    let raw_output = if diags.is_empty() {
+        None
+    } else {
+        Some(
+            diags
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{}: {}",
+                        d.file.as_deref().unwrap_or("<module>"),
+                        d.message
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    };
     let truncated = total > MAX_DIAGNOSTICS_PER_CHECK;
     diags.truncate(MAX_DIAGNOSTICS_PER_CHECK);
 
@@ -184,10 +304,11 @@ fn run_builtin_cycle_check(worktree: &Path) -> CheckRunResult {
         summary: if total == 0 {
             "未发现 TS/JS 或 Rust Crate 内模块循环依赖".to_owned()
         } else {
-            format!("发现 {total} 处模块循环依赖，请按单向分层解耦")
+            format!("发现 {total} 处模块循环依赖")
         },
         diagnostics: diags,
         command_preview: Some("helm-governance builtin-cycle-scan".to_owned()),
+        raw_output,
         truncated,
     }
 }
@@ -266,12 +387,14 @@ fn run_gitleaks(
                 summary: "当前工作区无待检变更文件（全仓扫描请运行合并前全量 Tier 3）".to_owned(),
                 diagnostics: Vec::new(),
                 command_preview: Some("gitleaks dir <changed-files> --redact".to_owned()),
+                raw_output: None,
                 truncated: false,
             };
         }
         if scan_targets.len() <= 30 {
             let started = Instant::now();
             let mut diags = Vec::new();
+            let mut raw_chunks = Vec::new();
             let mut truncated = false;
             let mut any_failed = false;
             let mut last_exit = Some(0);
@@ -288,14 +411,20 @@ fn run_gitleaks(
                         summary: "已被新的体检请求取消".to_owned(),
                         diagnostics: Vec::new(),
                         command_preview: Some("gitleaks dir <changed-files> --redact".to_owned()),
+                        raw_output: None,
                         truncated: false,
                     };
                 }
+                let safe_rel = if rel.starts_with("./") {
+                    rel.clone()
+                } else {
+                    format!("./{rel}")
+                };
                 let mut spec = RunSpec::new(
                     exe.clone(),
                     vec![
                         "dir".to_owned(),
-                        rel.clone(),
+                        safe_rel,
                         "--no-banner".to_owned(),
                         "--redact".to_owned(),
                         "--report-format".to_owned(),
@@ -321,6 +450,7 @@ fn run_gitleaks(
                             summary: format!("Gitleaks 启动失败：{code}"),
                             diagnostics: Vec::new(),
                             command_preview: Some(format!("gitleaks dir {rel} --redact")),
+                            raw_output: None,
                             truncated: false,
                         };
                     }
@@ -341,6 +471,7 @@ fn run_gitleaks(
                                 },
                                 diagnostics: diags,
                                 command_preview: Some(format!("gitleaks dir {rel} --redact")),
+                                raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                                 truncated: out.truncated || truncated,
                             };
                         }
@@ -349,6 +480,9 @@ fn run_gitleaks(
                         if !out.success() {
                             any_failed = true;
                             last_exit = out.exit_code;
+                            if let Some(chunk) = format_redacted_raw_output(&out.stdout, &out.stderr) {
+                                raw_chunks.push(format!("[{rel}]\n{chunk}"));
+                            }
                         }
                     }
                 }
@@ -365,10 +499,11 @@ fn run_gitleaks(
                 summary: if ok {
                     format!("已扫描 {} 个变更文件，未发现硬编码密钥或敏感凭据泄露", scan_targets.len())
                 } else {
-                    format!("在变更文件中检测到 {} 处疑似密钥泄露（值已脱敏），请立即清理", diags.len().max(1))
+                    format!("在变更文件中检测到 {} 处疑似密钥泄露（值已脱敏）", diags.len().max(1))
                 },
                 diagnostics: diags,
                 command_preview: Some(format!("gitleaks dir <{} changed files> --redact", scan_targets.len())),
+                raw_output: if raw_chunks.is_empty() { None } else { format_redacted_raw_output(&raw_chunks.join("\n\n"), "") },
                 truncated,
             };
         }
@@ -404,6 +539,7 @@ fn run_gitleaks(
             summary: format!("Gitleaks 启动失败：{code}"),
             diagnostics: Vec::new(),
             command_preview: Some(preview),
+            raw_output: None,
             truncated: false,
         },
         Ok(out) => {
@@ -423,6 +559,7 @@ fn run_gitleaks(
                     },
                     diagnostics: Vec::new(),
                     command_preview: Some(preview),
+                    raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                     truncated: out.truncated,
                 };
             }
@@ -440,10 +577,11 @@ fn run_gitleaks(
                 summary: if ok {
                     "未发现硬编码密钥或敏感凭据泄露".to_owned()
                 } else {
-                    format!("检测到 {} 处疑似密钥泄露（值已脱敏），请立即清理", diags.len().max(1))
+                    format!("检测到 {} 处疑似密钥泄露（值已脱敏）", diags.len().max(1))
                 },
                 diagnostics: diags,
                 command_preview: Some(preview),
+                raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                 truncated: out.truncated,
             }
         }
@@ -485,6 +623,7 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
             summary: format!("deslop-please 启动失败：{code}"),
             diagnostics: Vec::new(),
             command_preview: Some(preview),
+            raw_output: None,
             truncated: false,
         },
         Ok(out) => {
@@ -504,6 +643,7 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
                     },
                     diagnostics: Vec::new(),
                     command_preview: Some(preview),
+                    raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                     truncated: out.truncated,
                 };
             }
@@ -558,10 +698,11 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
                 summary: if ok {
                     "宏观架构检查通过（无模块纠缠/字段泄露/浅模块违规）".to_owned()
                 } else {
-                    format!("发现 {} 处架构结构违规，建议从抽象层级根因重构", diags.len().max(1))
+                    format!("发现 {} 处架构结构违规", diags.len().max(1))
                 },
                 diagnostics: diags,
                 command_preview: Some(preview),
+                raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                 truncated: out.truncated,
             }
         }
@@ -1259,6 +1400,7 @@ fn run_generic_linter(
             summary: format!("命令启动失败：{code}"),
             diagnostics: Vec::new(),
             command_preview: Some(preview.to_owned()),
+            raw_output: None,
             truncated: false,
         },
         Ok(out) => {
@@ -1278,6 +1420,7 @@ fn run_generic_linter(
                     },
                     diagnostics: Vec::new(),
                     command_preview: Some(preview.to_owned()),
+                    raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                     truncated: out.truncated,
                 };
             }
@@ -1317,6 +1460,7 @@ fn run_generic_linter(
                 summary,
                 diagnostics: diags,
                 command_preview: Some(preview.to_owned()),
+                raw_output: format_redacted_raw_output(&out.stdout, &out.stderr),
                 truncated,
             }
         }
@@ -1846,20 +1990,49 @@ pub struct ExecutionOutcome {
     pub fix_prompt: String,
 }
 
+fn untrusted_workspace_check(
+    id: &str,
+    name: &str,
+    layer: GovernanceLayer,
+    tier: GateTier,
+) -> CheckRunResult {
+    CheckRunResult {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        layer,
+        tier,
+        status: GateStatus::Blocked,
+        exit_code: None,
+        duration_ms: 0,
+        summary: "工作区尚未信任：为防恶意仓库脚本或本地依赖自动执行，请先点击「信任此工作区」后再运行此检查。".to_owned(),
+        diagnostics: Vec::new(),
+        command_preview: None,
+        raw_output: None,
+        truncated: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn execute_tier_checks(
     worktree: &Path,
+    worktree_id: &str,
     tier: GateTier,
     changes: &GitChangeSnapshot,
     policy: &ProtectedPathsPolicy,
     contract: Option<&TaskContract>,
+    approvals: &[FileApproval],
+    ignored_tools: &[String],
     doctor: &ToolchainDoctorReport,
+    trusted: bool,
     is_canceled: &(dyn Fn() -> bool + Sync),
 ) -> ExecutionOutcome {
     let profile = detect_repo_profile(worktree);
+    let is_ignored = |id: &str| ignored_tools.iter().any(|t| t == id);
     let mut checks = Vec::new();
 
     // 1. Always run built-in L6 protected-paths & contract scope check first.
-    let (protected_check, protected_violations) = run_protected_paths_check(changes, policy, contract);
+    let (protected_check, protected_violations) =
+        run_protected_paths_check(worktree, worktree_id, changes, policy, contract, approvals);
     checks.push(protected_check);
 
     // 2. Always run built-in zero-dependency L2 circular dependency scanner.
@@ -1868,66 +2041,127 @@ pub fn execute_tier_checks(
     }
 
     // 3. Tier 1 external static gates (fast, non-compiling).
-    if !is_canceled() {
+    if !is_canceled() && !is_ignored("gitleaks") {
         checks.push(run_gitleaks(worktree, tier, changes, doctor, is_canceled));
     }
-    if !is_canceled() && (profile.has_rust || profile.has_ts_js || profile.has_python) {
-        checks.push(run_deslop_please(worktree, is_canceled));
+    if !is_canceled() && !is_ignored("deslop-please") && (profile.has_rust || profile.has_ts_js || profile.has_python) {
+        if trusted {
+            checks.push(run_deslop_please(worktree, is_canceled));
+        } else {
+            checks.push(untrusted_workspace_check("deslop-please", "deslop-please（宏观架构门禁）", GovernanceLayer::L2, GateTier::Quick));
+        }
     }
-    if !is_canceled() && profile.has_biome_config {
-        checks.push(run_biome(worktree, &profile, doctor, is_canceled));
+    if !is_canceled() && !is_ignored("biome") && profile.has_biome_config {
+        if trusted {
+            checks.push(run_biome(worktree, &profile, doctor, is_canceled));
+        } else {
+            checks.push(untrusted_workspace_check("biome", "Biome（TS/JS 极速静态检查）", GovernanceLayer::L3, GateTier::Quick));
+        }
     }
-    if !is_canceled() && profile.has_eslint_config {
-        checks.push(run_eslint(worktree, &profile, doctor, is_canceled));
+    if !is_canceled() && !is_ignored("eslint") && profile.has_eslint_config {
+        if trusted {
+            checks.push(run_eslint(worktree, &profile, doctor, is_canceled));
+        } else {
+            checks.push(untrusted_workspace_check("eslint", "ESLint（JS/TS 静态检查）", GovernanceLayer::L3, GateTier::Quick));
+        }
     }
-    if !is_canceled() && profile.has_python {
-        checks.push(run_ruff(worktree, doctor, is_canceled));
+    if !is_canceled() && !is_ignored("ruff") && profile.has_python {
+        if trusted {
+            checks.push(run_ruff(worktree, doctor, is_canceled));
+        } else {
+            checks.push(untrusted_workspace_check("ruff", "Ruff（Python 极速静态检查）", GovernanceLayer::L3, GateTier::Quick));
+        }
     }
 
     // 4. Tier 2 gates (typecheck, clippy, independent per-stack project tests — run in PreCommit & Full).
     if tier.is_heavy() {
-        if !is_canceled() {
+        if !is_canceled() && !is_ignored("tsc") {
             if let Some(ref tsconfig) = profile.tsconfig_rel {
-                checks.push(run_tsc(worktree, &profile, tsconfig, doctor, is_canceled));
+                if trusted {
+                    checks.push(run_tsc(worktree, &profile, tsconfig, doctor, is_canceled));
+                } else {
+                    checks.push(untrusted_workspace_check("tsc", "TypeScript 类型检查 (tsc)", GovernanceLayer::L3, GateTier::PreCommit));
+                }
             }
         }
-        if !is_canceled() && profile.has_rust {
-            checks.push(run_clippy(worktree, &profile, doctor, is_canceled));
+        if !is_canceled() && !is_ignored("clippy") && profile.has_rust {
+            if trusted {
+                checks.push(run_clippy(worktree, &profile, doctor, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("clippy", "Cargo Clippy（Rust 静态门禁）", GovernanceLayer::L3, GateTier::PreCommit));
+            }
         }
         if !is_canceled() {
-            if let Some(js_check) = run_js_tests(worktree, &profile, tier, changes, doctor, is_canceled) {
-                checks.push(js_check);
+            if !trusted {
+                if profile.has_vitest && !is_ignored("project-tests-vitest") {
+                    checks.push(untrusted_workspace_check("project-tests-vitest", "Vitest（增量单元测试）", GovernanceLayer::L4, GateTier::PreCommit));
+                } else if profile.test_script_name.is_some() && !is_ignored("project-tests-npm") {
+                    checks.push(untrusted_workspace_check("project-tests-npm", "项目测试套件 (npm)", GovernanceLayer::L4, GateTier::PreCommit));
+                }
+            } else if let Some(js_check) = run_js_tests(worktree, &profile, tier, changes, doctor, is_canceled) {
+                if !is_ignored(&js_check.id) {
+                    checks.push(js_check);
+                }
             }
         }
-        if !is_canceled() && profile.has_rust {
-            checks.push(run_rust_tests(worktree, &profile, doctor, is_canceled));
+        if !is_canceled() && !is_ignored("project-tests-rust") && profile.has_rust {
+            if trusted {
+                checks.push(run_rust_tests(worktree, &profile, doctor, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("project-tests-rust", "Cargo Test（Rust 单元测试）", GovernanceLayer::L4, GateTier::PreCommit));
+            }
         }
-        if !is_canceled() && profile.has_python {
-            checks.push(run_python_tests(worktree, doctor, is_canceled));
+        if !is_canceled() && !is_ignored("project-tests-python") && profile.has_python {
+            if trusted {
+                checks.push(run_python_tests(worktree, doctor, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("project-tests-python", "Pytest / Python Unittest", GovernanceLayer::L4, GateTier::PreCommit));
+            }
         }
     }
 
     // 5. Tier 3 gates (merge-ready full dead-code, supply-chain security & optional E2E).
     if tier == GateTier::Full {
-        if !is_canceled() && profile.has_knip_config {
-            checks.push(run_knip(worktree, &profile, is_canceled));
+        if !is_canceled() && !is_ignored("knip") && profile.has_knip_config {
+            if trusted {
+                checks.push(run_knip(worktree, &profile, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("knip", "Knip（TS/JS 死代码与未用依赖）", GovernanceLayer::L3, GateTier::Full));
+            }
         }
-        if !is_canceled() && profile.has_rust {
-            checks.push(run_cargo_machete(worktree, is_canceled));
+        if !is_canceled() && !is_ignored("cargo-machete") && profile.has_rust {
+            if trusted {
+                checks.push(run_cargo_machete(worktree, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("cargo-machete", "cargo-machete（Rust 冗余依赖扫描）", GovernanceLayer::L3, GateTier::Full));
+            }
         }
-        if !is_canceled() && profile.has_rust {
-            checks.push(run_cargo_deny(worktree, is_canceled));
+        if !is_canceled() && !is_ignored("cargo-deny") && profile.has_rust {
+            if trusted {
+                checks.push(run_cargo_deny(worktree, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("cargo-deny", "cargo-deny（Rust 供应链漏洞与协议审计）", GovernanceLayer::L5, GateTier::Full));
+            }
         }
-        if !is_canceled() {
-            checks.push(run_trivy(worktree, is_canceled));
+        if !is_canceled() && !is_ignored("trivy") {
+            if trusted {
+                checks.push(run_trivy(worktree, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("trivy", "Trivy（全栈依赖漏洞与配置审计）", GovernanceLayer::L5, GateTier::Full));
+            }
         }
-        if !is_canceled() && profile.has_playwright_config {
-            checks.push(run_playwright(worktree, &profile, is_canceled));
+        if !is_canceled() && !is_ignored("playwright") && profile.has_playwright_config {
+            if trusted {
+                checks.push(run_playwright(worktree, &profile, is_canceled));
+            } else {
+                checks.push(untrusted_workspace_check("playwright", "Playwright（端到端界面回归）", GovernanceLayer::L4, GateTier::Full));
+            }
         }
     }
 
     let (coverage, overall_status, verdict_label) = summarize_checks(&checks);
     let fix_prompt = build_agent_fix_prompt(
+        tier,
         changes,
         policy,
         contract,
@@ -1946,6 +2180,96 @@ pub fn execute_tier_checks(
         verdict_label,
         fix_prompt,
     }
+}
+
+pub fn check_tier_for_id(check_id: &str) -> GateTier {
+    match check_id {
+        "protected-paths" | "builtin-cycle-scan" | "gitleaks" | "deslop-please" | "biome" | "eslint" | "ruff" => GateTier::Quick,
+        "tsc" | "clippy" | "project-tests-vitest" | "project-tests-npm" | "project-tests-rust" | "project-tests-python" => GateTier::PreCommit,
+        _ => GateTier::Full,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_single_check(
+    worktree: &Path,
+    worktree_id: &str,
+    check_id: &str,
+    tier: GateTier,
+    changes: &GitChangeSnapshot,
+    policy: &ProtectedPathsPolicy,
+    contract: Option<&TaskContract>,
+    approvals: &[FileApproval],
+    doctor: &ToolchainDoctorReport,
+    trusted: bool,
+    is_canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<(CheckRunResult, Option<Vec<ProtectedViolation>>), String> {
+    if !trusted && !matches!(check_id, "protected-paths" | "builtin-cycle-scan" | "gitleaks") {
+        return Ok((
+            untrusted_workspace_check(check_id, check_id, GovernanceLayer::L6, check_tier_for_id(check_id)),
+            None,
+        ));
+    }
+    let profile = detect_repo_profile(worktree);
+    match check_id {
+        "protected-paths" => {
+            let (check, violations) =
+                run_protected_paths_check(worktree, worktree_id, changes, policy, contract, approvals);
+            Ok((check, Some(violations)))
+        }
+        "builtin-cycle-scan" => Ok((run_builtin_cycle_check(worktree), None)),
+        "gitleaks" => Ok((run_gitleaks(worktree, tier, changes, doctor, is_canceled), None)),
+        "deslop-please" => Ok((run_deslop_please(worktree, is_canceled), None)),
+        "biome" => Ok((run_biome(worktree, &profile, doctor, is_canceled), None)),
+        "eslint" => Ok((run_eslint(worktree, &profile, doctor, is_canceled), None)),
+        "ruff" => Ok((run_ruff(worktree, doctor, is_canceled), None)),
+        "tsc" => {
+            let tsconfig = profile
+                .tsconfig_rel
+                .as_deref()
+                .ok_or_else(|| "GOVERNANCE_CHECK_NOT_APPLICABLE".to_owned())?;
+            Ok((run_tsc(worktree, &profile, tsconfig, doctor, is_canceled), None))
+        }
+        "clippy" => Ok((run_clippy(worktree, &profile, doctor, is_canceled), None)),
+        "project-tests-vitest" | "project-tests-npm" => {
+            let check = run_js_tests(worktree, &profile, tier, changes, doctor, is_canceled)
+                .ok_or_else(|| "GOVERNANCE_CHECK_NOT_APPLICABLE".to_owned())?;
+            Ok((check, None))
+        }
+        "project-tests-rust" => Ok((run_rust_tests(worktree, &profile, doctor, is_canceled), None)),
+        "project-tests-python" => Ok((run_python_tests(worktree, doctor, is_canceled), None)),
+        "knip" => Ok((run_knip(worktree, &profile, is_canceled), None)),
+        "cargo-machete" => Ok((run_cargo_machete(worktree, is_canceled), None)),
+        "cargo-deny" => Ok((run_cargo_deny(worktree, is_canceled), None)),
+        "trivy" => Ok((run_trivy(worktree, is_canceled), None)),
+        "playwright" => Ok((run_playwright(worktree, &profile, is_canceled), None)),
+        _ => Err("GOVERNANCE_CHECK_UNKNOWN".to_owned()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rebuild_outcome_summary(
+    tier: GateTier,
+    changes: &GitChangeSnapshot,
+    policy: &ProtectedPathsPolicy,
+    contract: Option<&TaskContract>,
+    doctor: &ToolchainDoctorReport,
+    checks: &[CheckRunResult],
+    violations: &[ProtectedViolation],
+) -> (CoverageSummary, OverallStatus, String, String) {
+    let (coverage, overall_status, verdict_label) = summarize_checks(checks);
+    let fix_prompt = build_agent_fix_prompt(
+        tier,
+        changes,
+        policy,
+        contract,
+        doctor,
+        checks,
+        violations,
+        &coverage,
+        overall_status,
+    );
+    (coverage, overall_status, verdict_label, fix_prompt)
 }
 
 pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallStatus, String) {
@@ -2008,8 +2332,47 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
     (coverage, overall, label)
 }
 
+fn tier_label_zh(tier: GateTier) -> &'static str {
+    match tier {
+        GateTier::Quick => "快速自检",
+        GateTier::PreCommit => "提交前检查",
+        GateTier::Full => "合并前全量",
+    }
+}
+
+fn overall_label_zh(overall: OverallStatus) -> &'static str {
+    match overall {
+        OverallStatus::Pass => "全部通过",
+        OverallStatus::Partial => "部分覆盖",
+        OverallStatus::Fail => "未通过",
+        OverallStatus::Blocked => "受阻",
+        OverallStatus::NotRun => "未体检",
+    }
+}
+
+fn violation_reason_zh(reason: ViolationReason) -> &'static str {
+    match reason {
+        ViolationReason::ProtectedPath => "受保护治理路径",
+        ViolationReason::ForbiddenPath => "任务合同禁止路径",
+        ViolationReason::OutsideAllowedPaths => "超出任务允许范围",
+    }
+}
+
+fn redact_secret_patterns(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let step1 = PRIVATE_KEY_BLOCK_RE.replace_all(raw, "[REDACTED_PRIVATE_KEY]");
+    let step2 = TOKEN_SECRET_RE.replace_all(&step1, "[REDACTED]");
+    let step3 = BEARER_SECRET_RE.replace_all(&step2, "${1}[REDACTED]");
+    ASSIGN_SECRET_RE
+        .replace_all(&step3, "${1}[REDACTED]${2}")
+        .into_owned()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_agent_fix_prompt(
+    tier: GateTier,
     changes: &GitChangeSnapshot,
     policy: &ProtectedPathsPolicy,
     contract: Option<&TaskContract>,
@@ -2020,60 +2383,93 @@ fn build_agent_fix_prompt(
     overall: OverallStatus,
 ) -> String {
     let mut lines = Vec::new();
+    let tier_label = tier_label_zh(tier);
+    let overall_label = overall_label_zh(overall);
     let sha_short = changes
         .head_sha
         .as_deref()
         .map(|s| &s[..s.len().min(8)])
         .unwrap_or("unborn");
-    lines.push(format!(
-        "【Helm 确定性治理报告】状态：{overall:?} | HEAD: `{sha_short}` | 覆盖：{}/{} 项（未装工具 {} 项）",
-        coverage.executed, coverage.applicable, coverage.missing
-    ));
+    let branch_label = changes.branch.as_deref().unwrap_or("detached/unknown");
 
-    if let Some(c) = contract {
-        lines.push(format!(
-            "当前任务合同：`{}` — {}（摘要 `{}`）",
-            c.task_id,
-            c.title,
-            &c.contract_digest[..c.contract_digest.len().min(12)]
-        ));
-        if !c.allowed_paths.is_empty() {
-            lines.push(format!("允许修改路径：{}", c.allowed_paths.join(", ")));
-        }
+    lines.push(format!("[Helm 检测报告 | 质量门禁·{tier_label}]"));
+    if !doctor.worktree_path.is_empty() {
+        lines.push(format!("工作区路径：`{}`", doctor.worktree_path));
     }
+    lines.push(format!(
+        "分支 / HEAD：`{branch_label}` @ `{sha_short}` | 状态：{overall_label}"
+    ));
+    lines.push(format!(
+        "执行覆盖：{}/{} 项（通过 {} · 失败 {} · 受阻 {} · 缺失工具未检 {}）",
+        coverage.executed,
+        coverage.applicable,
+        coverage.passed,
+        coverage.failed,
+        coverage.blocked,
+        coverage.missing
+    ));
+    lines.push(
+        "说明：以下内容由 Helm 本地确定性检测工具生成，仅陈述观测到的事实、原始定位与生效边界，不包含预设解决方案。"
+            .to_owned(),
+    );
 
     if !violations.is_empty() {
         lines.push(String::new());
-        lines.push("## 审写分离阻断（严禁绕过）".to_owned());
-        lines.push("以下改动触碰了受保护治理文件或超出任务合同范围，请恢复这些文件或先请求人工明确批准：".to_owned());
-        for v in violations.iter().take(12) {
-            lines.push(format!("- `{}` ({:?}, {})", v.path, v.reason, v.source));
+        lines.push("【边界与受保护路径命中事实】".to_owned());
+        for v in violations.iter().take(15) {
+            lines.push(format!(
+                "- `{}`（命中类别：{}；变更来源：{}）",
+                v.path,
+                violation_reason_zh(v.reason),
+                v.source
+            ));
         }
     }
 
     let mut diag_count = 0usize;
     let mut seen = BTreeSet::new();
     let cap = policy.max_diagnostics_in_prompt.clamp(5, 60);
-    let mut diag_lines = Vec::new();
+    let mut issue_lines = Vec::new();
     for check in checks {
         if check.status != GateStatus::Fail && check.status != GateStatus::Blocked {
             continue;
         }
+        let status_label = if check.status == GateStatus::Blocked {
+            "受阻"
+        } else {
+            "失败"
+        };
+        let exit_part = check
+            .exit_code
+            .map(|code| format!("，退出码 {code}"))
+            .unwrap_or_default();
+        issue_lines.push(format!(
+            "- [{:?}] {}（状态：{}{}）",
+            check.layer, check.name, status_label, exit_part
+        ));
+        if let Some(ref cmd) = check.command_preview {
+            issue_lines.push(format!("  执行命令：`{}`", redact_secret_patterns(cmd)));
+        }
         if check.diagnostics.is_empty() {
-            diag_lines.push(format!("- [{:?}][{}] {}", check.layer, check.id, check.summary));
+            issue_lines.push(format!(
+                "  观测摘要：{}",
+                redact_secret_patterns(&check.summary)
+            ));
             diag_count += 1;
         } else {
             for d in &check.diagnostics {
                 if diag_count >= cap {
                     break;
                 }
-                let loc = match (&d.file, d.line) {
-                    (Some(f), Some(l)) => format!("{f}:{l}"),
-                    (Some(f), None) => f.clone(),
+                let loc = match (&d.file, d.line, d.column) {
+                    (Some(f), Some(l), Some(c)) => format!("{f}:{l}:{c}"),
+                    (Some(f), Some(l), None) => format!("{f}:{l}"),
+                    (Some(f), None, _) => f.clone(),
                     _ => check.id.clone(),
                 };
                 let rule = d.rule_id.as_deref().unwrap_or("");
-                let key = format!("{loc}|{rule}|{}", d.message);
+                let msg = redact_secret_patterns(&d.message);
+                let key = format!("{loc}|{rule}|{msg}");
                 if !seen.insert(key) {
                     continue;
                 }
@@ -2082,24 +2478,109 @@ fn build_agent_fix_prompt(
                 } else {
                     format!(" ({rule})")
                 };
-                diag_lines.push(format!("- [{:?}] `{loc}`{rule_part}: {}", d.layer, d.message));
+                issue_lines.push(format!("  - `{loc}`{rule_part}: {msg}"));
                 diag_count += 1;
             }
         }
     }
 
-    if !diag_lines.is_empty() {
+    if !issue_lines.is_empty() {
         lines.push(String::new());
-        lines.push("## 需从根因修复的确定性问题".to_owned());
-        lines.extend(diag_lines);
+        lines.push("【观测到的失败与受阻项】".to_owned());
+        lines.extend(issue_lines);
+    }
+
+    let missing_checks: Vec<&CheckRunResult> = checks
+        .iter()
+        .filter(|c| c.status == GateStatus::NotRun)
+        .collect();
+    if !missing_checks.is_empty() {
+        lines.push(String::new());
+        lines.push("【未覆盖的检测缺口（本机缺失工具）】".to_owned());
+        for check in missing_checks {
+            let tool = doctor.tools.iter().find(|t| t.id == check.id);
+            let reason = tool
+                .map(|t| t.reason.as_str())
+                .filter(|r| !r.is_empty())
+                .unwrap_or("适用当前仓库技术栈");
+            let hint_part = tool
+                .map(|t| t.install_hint.as_str())
+                .filter(|h| !h.is_empty())
+                .map(|h| format!("；环境参考线索：`{h}`"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- [{:?}] {}（探测状态：本机未发现可用可执行文件，未计入通过；适用依据：{}{hint_part}）",
+                check.layer, check.name, reason
+            ));
+        }
     }
 
     lines.push(String::new());
-    lines.push("## 约束要求".to_owned());
-    lines.push("- 禁止通过修改检查规则、放宽白名单、删减测试断言或注释规则来消除报错。".to_owned());
-    if let Some(ref review) = doctor.docs.review_md_path {
-        lines.push(format!("- 修复完成后请按 `{review}` 的评审标准自检并重新运行门禁验证。"));
+    lines.push("【当前生效边界与规范引用】".to_owned());
+    if let Some(c) = contract {
+        lines.push(format!(
+            "- 任务范围：`{}` — {}（摘要 `{}`）",
+            c.task_id,
+            c.title,
+            &c.contract_digest[..c.contract_digest.len().min(12)]
+        ));
+        if !c.goal.trim().is_empty() {
+            lines.push(format!("- 任务目标：{}", redact_secret_patterns(c.goal.trim())));
+        }
+        if !c.allowed_paths.is_empty() {
+            lines.push(format!("- 允许修改路径：{}", c.allowed_paths.join(", ")));
+        }
+        if !c.forbidden_paths.is_empty() {
+            lines.push(format!("- 禁止修改路径：{}", c.forbidden_paths.join(", ")));
+        }
+        let pending_ac: Vec<&str> = c
+            .acceptance
+            .iter()
+            .filter(|a| !a.checked)
+            .map(|a| a.text.as_str())
+            .collect();
+        if !pending_ac.is_empty() {
+            lines.push(format!("- 未完成验收项：{}", pending_ac.join("；")));
+        }
     }
+    if !policy.protected_paths.is_empty() {
+        let mode = if policy.allow_protected_edits {
+            "当前为临时放行状态"
+        } else {
+            "严格拦截中"
+        };
+        let preview: Vec<&str> = policy
+            .protected_paths
+            .iter()
+            .take(10)
+            .map(|s| s.as_str())
+            .collect();
+        let extra = if policy.protected_paths.len() > 10 {
+            format!(" 等共 {} 条", policy.protected_paths.len())
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "- 受保护路径（{}）：{}{}",
+            mode,
+            preview.join(", "),
+            extra
+        ));
+    }
+    if let Some(ref review) = doctor.docs.review_md_path {
+        lines.push(format!("- 评审规范引用：`{review}`"));
+    }
+    if let Some(ref agents) = doctor.docs.agents_md_path {
+        lines.push(format!("- 仓库规范引用：`{agents}`"));
+    }
+
+    lines.push(String::new());
+    lines.push("【复测验收条件】".to_owned());
+    lines.push(format!(
+        "- 重新执行「{tier_label}」后，上述失败与受阻检查项退出码均为 0。"
+    ));
+    lines.push("- 工作区变更不触碰受保护路径且保持在任务允许范围内。".to_owned());
+    lines.push("- 检查规则、白名单与测试断言未被放宽、注释或删减。".to_owned());
 
     lines.join("\n")
 }
@@ -2202,5 +2683,133 @@ mod tests {
             vec!["run", "--changed"]
         );
         assert_eq!(build_vitest_args(GateTier::Full, &committed), vec!["run"]);
+    }
+
+    #[test]
+    fn factual_prompt_reports_observations_missing_tools_and_redacts_secrets_without_solutions() {
+        let changes = GitChangeSnapshot {
+            is_git: true,
+            branch: Some("main".to_owned()),
+            head_sha: Some("1234567890abcdef".to_owned()),
+            ..Default::default()
+        };
+        let policy = ProtectedPathsPolicy {
+            version: 1,
+            protected_paths: vec!["AGENTS.md".to_owned(), "REVIEW.md".to_owned()],
+            allow_protected_edits: false,
+            max_diagnostics_in_prompt: 25,
+        };
+        let doctor = ToolchainDoctorReport {
+            project_id: "p1".to_owned(),
+            worktree_path: "E:/repo/helm".to_owned(),
+            stacks: vec!["typescript".to_owned()],
+            docs: crate::models::DocPresence {
+                has_review_md: true,
+                review_md_path: Some("REVIEW.md".to_owned()),
+                has_agents_md: true,
+                agents_md_path: Some("AGENTS.md".to_owned()),
+                ..Default::default()
+            },
+            tools: vec![crate::models::ToolDoctorEntry {
+                id: "gitleaks".to_owned(),
+                name: "Gitleaks".to_owned(),
+                layer: GovernanceLayer::L5,
+                tier: GateTier::Quick,
+                applicable: true,
+                installed: false,
+                version: None,
+                resolved_path: None,
+                install_hint: "winget install Gitleaks.Gitleaks".to_owned(),
+                reason: "所有仓库默认适用".to_owned(),
+            }],
+            applicable_count: 2,
+            installed_count: 1,
+            scanned_at: "2026-12-08T00:00:00Z".to_owned(),
+        };
+        let checks = vec![
+            CheckRunResult {
+                id: "eslint".to_owned(),
+                name: "ESLint".to_owned(),
+                layer: GovernanceLayer::L3,
+                tier: GateTier::Quick,
+                status: GateStatus::Fail,
+                exit_code: Some(1),
+                duration_ms: 420,
+                summary: "1 error".to_owned(),
+                diagnostics: vec![GovernanceDiagnostic {
+                    tool_id: "eslint".to_owned(),
+                    layer: GovernanceLayer::L3,
+                    severity: DiagnosticSeverity::Error,
+                    rule_id: Some("no-unused-vars".to_owned()),
+                    file: Some("ui/src/app.ts".to_owned()),
+                    line: Some(18),
+                    column: Some(5),
+                    message: "leaked ghp_1234567890abcdefghij token in test".to_owned(),
+                }],
+                command_preview: Some("npm run lint".to_owned()),
+                raw_output: None,
+                truncated: false,
+            },
+            CheckRunResult {
+                id: "gitleaks".to_owned(),
+                name: "Gitleaks".to_owned(),
+                layer: GovernanceLayer::L5,
+                tier: GateTier::Quick,
+                status: GateStatus::NotRun,
+                exit_code: None,
+                duration_ms: 0,
+                summary: "not installed".to_owned(),
+                diagnostics: Vec::new(),
+                command_preview: None,
+                raw_output: None,
+                truncated: false,
+            },
+        ];
+        let violations = vec![ProtectedViolation {
+            path: "AGENTS.md".to_owned(),
+            reason: ViolationReason::ProtectedPath,
+            source: "unstaged".to_owned(),
+            matched_rule: Some("AGENTS.md".to_owned()),
+            content_sha256: None,
+            modified_at: None,
+            added: None,
+            removed: None,
+        }];
+        let (coverage, overall, _) = summarize_checks(&checks);
+        let prompt = build_agent_fix_prompt(
+            GateTier::Quick,
+            &changes,
+            &policy,
+            None,
+            &doctor,
+            &checks,
+            &violations,
+            &coverage,
+            overall,
+        );
+        assert!(prompt.contains("[Helm 检测报告 | 质量门禁·快速自检]"));
+        assert!(prompt.contains("npm run lint"));
+        assert!(prompt.contains("退出码 1"));
+        assert!(prompt.contains("ui/src/app.ts:18:5"));
+        assert!(prompt.contains("【未覆盖的检测缺口（本机缺失工具）】"));
+        assert!(prompt.contains("Gitleaks"));
+        assert!(prompt.contains("AGENTS.md"));
+        assert!(prompt.contains("不包含预设解决方案"));
+        assert!(prompt.contains("[REDACTED]"));
+        assert!(!prompt.contains("ghp_1234567890abcdefghij"));
+        assert!(!prompt.contains("请恢复这些文件"));
+        assert!(!prompt.contains("需从根因修复"));
+
+        // Verify private-key redaction does not drop text before/after key block and catches Bearer/key=value/xoxa
+        let multi = "before ghp_1234567890abcdefghij -----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY----- after Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 api_key=\"secret_value_123456\" xoxa-1234567890abcdef tail-ok";
+        let clean_multi = redact_secret_patterns(multi);
+        assert!(clean_multi.contains("before [REDACTED] [REDACTED_PRIVATE_KEY] after Bearer [REDACTED]"));
+        assert!(clean_multi.contains("api_key=\"[REDACTED]\""));
+        assert!(clean_multi.contains("tail-ok"));
+        assert!(!clean_multi.contains("ghp_123456"));
+        assert!(!clean_multi.contains("MIIEow"));
+        assert!(!clean_multi.contains("eyJhbGci"));
+        assert!(!clean_multi.contains("secret_value_123456"));
+        assert!(!clean_multi.contains("xoxa-123456"));
     }
 }

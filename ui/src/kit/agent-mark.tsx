@@ -22,5 +22,5 @@ export function AgentMark({ agent, variant, size = 20 }: { agent: string; varian
   const icon = meta?.icon ?? "ui/layout-grid";
   const base = win.__HELM_ASSET_BASE__ ?? "";
   return variant === "dot" ? <span className={"inline-flex shrink-0 rounded-full " + marks[size] + " " + (dots[agent] ?? "bg-muted")} role="img" aria-label={meta?.name ?? agent} />
-    : <img width={size} height={size} className={marks[size] + " shrink-0" + (catalog?.markTone?.[agent] ?? "")} src={`${base}assets/${icon}.svg`} alt={meta?.name ?? agent} />;
+    : <img width={size} height={size} className={marks[size] + " shrink-0 object-contain" + (catalog?.markTone?.[agent] ?? "")} src={`${base}assets/${icon}.svg`} alt={meta?.name ?? agent} />;
 }

@@ -6,7 +6,7 @@ const ranges: { value: "all" | "current"; label: string }[] = [{ value: "all", l
 
 // The statistics export opened from settings, the usage page and the native menu. The shell builds
 // the whitelisted snapshot (window.settingsHost.exportStatistics); this sheet only asks and reports.
-export function ExportSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ExportSheet({ open, onOpenChange, returnFocusTo }: { open: boolean; onOpenChange: (open: boolean) => void; returnFocusTo?: HTMLElement | null | (() => HTMLElement | null) }) {
   const host = getSettingsHost();
   const [range, setRange] = useState<"all" | "current">("all"), [sources, setSources] = useState(true);
   const [busy, setBusy] = useState(false), [result, setResult] = useState(""), [json, setJson] = useState<string | null>(null);
@@ -18,7 +18,7 @@ export function ExportSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     try { const outcome = await host.exportStatistics({ range, sources }); setResult(outcome.message); setJson(outcome.kind === "preview" ? outcome.json ?? null : null); }
     finally { setBusy(false); }
   };
-  return <Sheet open={open} onOpenChange={onOpenChange} title="导出统计" description={host.exportHelp} size="lg">
+  return <Sheet open={open} onOpenChange={onOpenChange} title="导出统计" description={host.exportHelp} size="lg" returnFocusTo={returnFocusTo}>
     <div className="flex flex-col gap-3" data-export-sheet>
       <Select value={range} onChange={setRange} options={ranges} aria-label="导出范围" />
       <CheckboxGroup value={sources ? ["sources"] : []} onChange={value => setSources(value.includes("sources"))} items={[{ value: "sources", label: "包含来源状态" }]} />

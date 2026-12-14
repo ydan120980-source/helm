@@ -278,14 +278,16 @@ impl DesktopShell {
     }
 
     pub fn remember_theme(&self, theme: &str) -> Result<(), String> {
-        if !matches!(theme, "light" | "dark") {
-            return Err("WINDOW_ACTION_REJECTED".to_owned());
-        }
+        let next = match theme {
+            "light" | "dark" => Some(theme.to_owned()),
+            "system" => None,
+            _ => return Err("WINDOW_ACTION_REJECTED".to_owned()),
+        };
         let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
-        if prefs.theme.as_deref() == Some(theme) || self.closed.load(Ordering::Acquire) {
+        if prefs.theme == next || self.closed.load(Ordering::Acquire) {
             return Ok(());
         }
-        let previous = prefs.theme.replace(theme.to_owned());
+        let previous = std::mem::replace(&mut prefs.theme, next);
         if self.save_preferences(&prefs).is_err() {
             prefs.theme = previous;
             return Err("SHELL_STORAGE_FAILED".to_owned());
@@ -656,6 +658,10 @@ mod tests {
         assert!(!shell.maximized());
         assert_eq!(shell.theme(), None);
         shell.remember_maximized(true)?;
+        shell.remember_theme("dark")?;
+        assert_eq!(shell.theme().as_deref(), Some("dark"));
+        shell.remember_theme("system")?;
+        assert_eq!(shell.theme(), None);
         shell.remember_theme("dark")?;
         assert_eq!(shell.theme().as_deref(), Some("dark"));
         assert!(shell.remember_theme("invalid").is_err());

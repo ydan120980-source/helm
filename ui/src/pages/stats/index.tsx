@@ -1,15 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { IconDownload, IconRefresh, IconX } from "@tabler/icons-react";
 import { AgentMark, Button, IconButton, PageHeader, Segmented, SubTabs } from "@ui/kit";
 import { useViewActive } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
 import { useUsageHost } from "@ui/data/usage-host";
 import { appShell, useShellSelector, type StatsTab } from "../../app-store";
-import { CostPage } from "../cost";
 import { UsagePage } from "../usage";
-import { RequestLogsPane } from "./request-logs";
 import { monthRange } from "./sync-model";
 import { openDayInCost, openDayInUsage, useStatsSync } from "./sync";
+
+const CostPage = lazy(() => import("../cost").then(m => ({ default: m.CostPage })));
+const RequestLogsPane = lazy(() => import("./request-logs").then(m => ({ default: m.RequestLogsPane })));
 
 const PERIODS = [
   { value: "all", label: "累计" },
@@ -27,45 +28,40 @@ export function StatsPage() {
   const costHost = useCostHost(active);
   useStatsSync(usageHost, costHost);
 
-  const [mountedTabs, setMountedTabs] = useState<Record<StatsTab, boolean>>(() => ({
-    usage: statsTab === "usage",
-    cost: statsTab === "cost",
-    logs: statsTab === "logs",
-  }));
-  if (!mountedTabs[statsTab]) {
-    setMountedTabs(prev => (prev[statsTab] ? prev : { ...prev, [statsTab]: true }));
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<StatsTab, boolean>>>(() => ({ [statsTab]: true }));
+  if (!visitedTabs[statsTab]) {
+    setVisitedTabs(prev => (prev[statsTab] ? prev : { ...prev, [statsTab]: true }));
   }
-  const prevStatsStateRef = useRef<{ active: boolean; tab: StatsTab }>({ active, tab: statsTab });
-  const [paneSwitchTab, setPaneSwitchTab] = useState<StatsTab | null>(null);
-  useLayoutEffect(() => {
-    const prev = prevStatsStateRef.current;
-    prevStatsStateRef.current = { active, tab: statsTab };
-    if (!active) {
-      setPaneSwitchTab(null);
-      return;
-    }
-    if (prev.active && prev.tab !== statsTab) {
-      setPaneSwitchTab(statsTab);
-    }
-  }, [active, statsTab]);
+  const costMounted = statsTab === "cost" || Boolean(visitedTabs.cost);
+  const usageMounted = statsTab === "usage" || Boolean(visitedTabs.usage);
+  const logsMounted = statsTab === "logs" || Boolean(visitedTabs.logs);
   const pendingCostCalls = useRef<(() => void)[]>([]);
   const pendingUsageCalls = useRef<(() => void)[]>([]);
 
+  const costProxyRef = useRef<unknown>(null);
+
   // Lazy forwarding proxies keep cross-page window.costUi / window.usageUi calls working
-  // before the user has visited the corresponding sub-tab.
+  // whenever the corresponding sub-tab is unmounted or still loading its async chunk.
   useEffect(() => {
-    if (mountedTabs.cost) {
-      if (pendingCostCalls.current.length) {
-        const queued = pendingCostCalls.current.splice(0);
-        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
-        return () => cancelAnimationFrame(frame);
-      }
-      return;
+    if (costMounted) {
+      if (!pendingCostCalls.current.length) return;
+      let cancelled = false, frame = 0, attempts = 0;
+      const drain = () => {
+        if (cancelled) return;
+        if (window.costUi && window.costUi !== costProxyRef.current) {
+          const queued = pendingCostCalls.current.splice(0);
+          for (const run of queued) run();
+          return;
+        }
+        if (++attempts < 120) frame = requestAnimationFrame(drain);
+      };
+      frame = requestAnimationFrame(drain);
+      return () => { cancelled = true; cancelAnimationFrame(frame); };
     }
     if (window.costUi) return;
     const queue = (fn: () => void) => {
       pendingCostCalls.current.push(fn);
-      setMountedTabs(prev => (prev.cost ? prev : { ...prev, cost: true }));
+      appShell.setStatsTab("cost");
     };
     const proxy = Object.freeze({
       render: () => window.costHost?.invalidate(),
@@ -76,16 +72,17 @@ export function StatsPage() {
       agent: (id: string) => queue(() => window.costUi?.agent(id)),
     });
     const pageProxy = Object.freeze({ render: proxy.render, state: proxy.state });
+    costProxyRef.current = proxy;
     window.costUi = proxy;
     window.costPage = pageProxy;
     return () => {
       if (window.costUi === proxy) delete window.costUi;
       if (window.costPage === pageProxy) delete window.costPage;
     };
-  }, [mountedTabs.cost]);
+  }, [costMounted]);
 
   useEffect(() => {
-    if (mountedTabs.usage) {
+    if (usageMounted) {
       if (pendingUsageCalls.current.length) {
         const queued = pendingUsageCalls.current.splice(0);
         const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
@@ -99,19 +96,20 @@ export function StatsPage() {
       render: () => window.usageHost?.invalidate(),
       locate: (target: "day" | "calendar" | "trend") => {
         pendingUsageCalls.current.push(() => window.usageUi?.locate(target));
-        setMountedTabs(prev => (prev.usage ? prev : { ...prev, usage: true }));
+        appShell.setStatsTab("usage");
       },
     });
     window.usageUi = proxy;
     return () => {
       if (window.usageUi === proxy) delete window.usageUi;
     };
-  }, [mountedTabs.usage]);
+  }, [usageMounted]);
 
   const usageSnap = usageHost.get();
-  const costSnap = costHost.get();
+  // Read lightweight cost state without triggering full CostModel.build on usage/logs tabs.
+  const cState = costHost.state();
+  const costExporting = statsTab === "cost" ? costHost.get().exporting : false;
   const uState = usageSnap.state;
-  const cState = costSnap.state;
   const uView = usageSnap.view;
 
   const hasCustomSpan = Boolean(cState.custom || cState.month || uState.trendRange);
@@ -239,8 +237,8 @@ export function StatsPage() {
               <IconButton
                 icon={IconDownload}
                 label={statsTab === "cost" ? "导出费用 CSV" : "导出统计"}
-                loading={statsTab === "cost" && costSnap.exporting}
-                disabled={statsTab === "cost" && costSnap.exporting}
+                loading={costExporting}
+                disabled={costExporting}
                 onClick={() => (statsTab === "cost" ? void costHost.export() : usageHost.export())}
               />
             </div>
@@ -304,28 +302,22 @@ export function StatsPage() {
         className="w-full min-w-0"
         hidden={statsTab !== "usage"}
         data-stats-pane="usage"
-        data-pane-switch={paneSwitchTab === "usage" ? "true" : undefined}
-        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "usage" ? null : prev))}
       >
-        {mountedTabs.usage ? <UsagePage embedded /> : null}
+        {usageMounted ? <UsagePage embedded /> : null}
       </div>
       <div
         className="w-full min-w-0"
         hidden={statsTab !== "cost"}
         data-stats-pane="cost"
-        data-pane-switch={paneSwitchTab === "cost" ? "true" : undefined}
-        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "cost" ? null : prev))}
       >
-        {mountedTabs.cost ? <CostPage embedded /> : null}
+        {costMounted ? <Suspense fallback={null}><CostPage embedded /></Suspense> : null}
       </div>
       <div
         className="w-full min-w-0"
         hidden={statsTab !== "logs"}
         data-stats-pane="logs"
-        data-pane-switch={paneSwitchTab === "logs" ? "true" : undefined}
-        onAnimationEnd={() => setPaneSwitchTab(prev => (prev === "logs" ? null : prev))}
       >
-        {mountedTabs.logs ? <RequestLogsPane active={active && statsTab === "logs"} /> : null}
+        {logsMounted ? <Suspense fallback={null}><RequestLogsPane active={active && statsTab === "logs"} /></Suspense> : null}
       </div>
     </div>
   );

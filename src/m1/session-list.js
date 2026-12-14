@@ -99,7 +99,7 @@ function createSelector(catalog=builtin.agents, selectArray=(value,select)=>sele
 }
 function selectSessions(list, catalog=builtin.agents) {
  const sourceTypes=new Set(Object.keys(catalog));
- if(list?.schemaVersion!=='SessionListV1'||!Array.isArray(list.sessions)||list.sessions.length>50000)throw Error('INVALID_SESSION_LIST');
+ if(list?.schemaVersion!=='SessionListV1'||!Array.isArray(list.sessions)||list.sessions.length>250000)throw Error('INVALID_SESSION_LIST');
  const sessions=list.sessions.map(createSelector(catalog));
   // Records without a session identity, per Agent and local day.
   const unattributed = Object.fromEntries(Object.entries(list.unattributed || {}).filter(([agent, days]) => sourceTypes.has(agent) && days && typeof days === 'object').map(([agent, days]) => [agent, Object.fromEntries(Object.entries(days).filter(([date, value]) => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isSafeInteger(value) && value > 0))]));

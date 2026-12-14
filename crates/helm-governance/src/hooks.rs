@@ -3,26 +3,24 @@
 //! Ensures external CLI Agents and terminal commits obey the exact same protected-paths
 //! boundary and installed fast checks as the Helm desktop UI.
 
+use crate::contract::is_workspace_trusted;
 use crate::doctor::detect_repo_profile;
 use crate::models::{HookSyncResult, HookSyncStatus, HookSyncState, ProtectedPathsPolicy};
 use crate::policy::load_policy;
-use crate::runner::{find_executable, run_command, RunSpec};
+use crate::runner::{find_executable, run_command, safe_git_args, RunSpec};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const HELM_MANAGED_MARKER: &str = "# Managed by Helm Governance";
+const HELM_HASH_APPROVAL_MARKER: &str = "helm-approved-hashes.tsv";
 const DEFAULT_LEFTHOOK_FILE: &str = "lefthook.yml";
 
 fn resolve_pre_commit_hook_path(worktree: &Path) -> Option<PathBuf> {
     let git_exe = find_executable(&["git.exe", "git"], &[])?;
     let mut spec = RunSpec::new(
         git_exe,
-        vec![
-            "rev-parse".to_owned(),
-            "--git-path".to_owned(),
-            "hooks/pre-commit".to_owned(),
-        ],
+        safe_git_args(&["rev-parse", "--git-path", "hooks/pre-commit"]),
         worktree.to_path_buf(),
     );
     spec.timeout = Duration::from_secs(4);
@@ -43,8 +41,30 @@ fn resolve_pre_commit_hook_path(worktree: &Path) -> Option<PathBuf> {
 }
 
 fn probe_lefthook_version(worktree: &Path, extra_dirs: &[PathBuf]) -> Option<String> {
-    let exe = find_executable(&["lefthook.exe", "lefthook"], extra_dirs)?;
-    let mut spec = RunSpec::new(exe, vec!["version".to_owned()], worktree.to_path_buf());
+    // Security (P0-1): Never execute untrusted repo-local `node_modules/.bin/lefthook*`
+    // during passive hook inspection. Detect local install statically; only run global PATH binary.
+    for dir in extra_dirs {
+        for name in ["lefthook.exe", "lefthook.cmd", "lefthook"] {
+            if dir.join(name).is_file() {
+                for base in ["node_modules", "ui/node_modules"] {
+                    let pkg_json = worktree.join(base).join("lefthook").join("package.json");
+                    if let Ok(raw) = fs::read_to_string(&pkg_json) {
+                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(ver) = parsed.get("version").and_then(|v| v.as_str()) {
+                                let clean = ver.trim();
+                                if !clean.is_empty() {
+                                    return Some(clean.chars().take(48).collect());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Some("local".to_owned());
+            }
+        }
+    }
+    let exe = find_executable(&["lefthook.exe", "lefthook"], &[])?;
+    let mut spec = RunSpec::new(exe, vec!["version".to_owned()], std::env::temp_dir());
     spec.timeout = Duration::from_secs(4);
     spec.max_output_bytes = 4 * 1024;
     let out = run_command(&spec, &|| false).ok()?;
@@ -178,22 +198,29 @@ pub fn render_lefthook_yaml(worktree: &Path, policy: &ProtectedPathsPolicy) -> S
 
     let mut lines = vec![
         format!("{HELM_MANAGED_MARKER} — 跨终端提交前确定性门禁"),
-        "# 同步来源：.helm/policy.json 与当前仓库技术栈；人工明确批准受保护文件改动时可设 HELM_ALLOW_PROTECTED=1 或在 Helm 策略中临时放行".to_owned(),
+        "# 同步来源：Helm 权威受保护策略与当前仓库技术栈；在 Helm 质量门禁中按单文件哈希批准放行后会自动通过本钩子，也可临时设 HELM_ALLOW_PROTECTED=1".to_owned(),
         "pre-commit:".to_owned(),
         "  parallel: true".to_owned(),
         "  commands:".to_owned(),
         "    helm-protected-paths:".to_owned(),
         "      run: |".to_owned(),
         "        if [ \"${HELM_ALLOW_PROTECTED:-0}\" = \"1\" ]; then exit 0; fi".to_owned(),
-        "        if [ -f .helm/policy.json ] && grep -Eq '\"allowProtectedEdits\"[[:space:]]*:[[:space:]]*true' .helm/policy.json; then exit 0; fi".to_owned(),
+        "        GIT_DIR_PATH=$(git rev-parse --git-dir 2>/dev/null || printf '.git')".to_owned(),
+        "        APPROVAL_FILE=\"$GIT_DIR_PATH/helm-approved-hashes.tsv\"".to_owned(),
+        "        TAB=$(printf '\\t')".to_owned(),
         "        git -c core.quotepath=false diff --cached --name-only --no-renames | while IFS= read -r f; do".to_owned(),
         "          f=$(printf '%s' \"$f\" | tr -d '\\r')".to_owned(),
         "          [ -z \"$f\" ] && continue".to_owned(),
         "          fl=$(printf '%s' \"$f\" | tr '[:upper:]' '[:lower:]')".to_owned(),
         "          case \"$fl\" in".to_owned(),
         format!("            {case_expr})"),
+        "              BLOB_OID=$(git rev-parse --verify \":$f\" 2>/dev/null || printf 'DELETED')".to_owned(),
+        "              if [ -f \"$APPROVAL_FILE\" ] && grep -Fqx \"${BLOB_OID}${TAB}${fl}\" \"$APPROVAL_FILE\"; then".to_owned(),
+        "                echo \"[Helm] 已按单文件人工批准放行受保护文件: $f\"".to_owned(),
+        "                continue".to_owned(),
+        "              fi".to_owned(),
         "              echo \"[Helm] 阻断：禁止未经批准提交受保护治理文件: $f\"".to_owned(),
-        "              echo \"[Helm] 若为人工明确授权变更，请设置 HELM_ALLOW_PROTECTED=1 或在 Helm 中临时放行后重试。\"".to_owned(),
+        "              echo \"[Helm] 请在 Helm「质量门禁」查看 Diff 后批准本次改动放行，或设置 HELM_ALLOW_PROTECTED=1 重试。\"".to_owned(),
         "              exit 1".to_owned(),
         "              ;;".to_owned(),
         "          esac".to_owned(),
@@ -263,6 +290,7 @@ pub fn inspect_hooks_status(worktree: &Path) -> HookSyncStatus {
             config_path: None,
             git_hook_installed: false,
             managed_by_helm: false,
+            supports_hash_approval: false,
             preview_yaml,
             summary: "非 Git 仓库，无需同步提交前钩子".to_owned(),
         };
@@ -272,10 +300,15 @@ pub fn inspect_hooks_status(worktree: &Path) -> HookSyncStatus {
     let lefthook_installed = lefthook_version.is_some();
     let config_path = profile.docs.lefthook_path.clone();
     let config_exists = config_path.is_some();
-    let managed_by_helm = config_path
+    let config_content = config_path
         .as_deref()
-        .and_then(|rel| fs::read_to_string(worktree.join(rel)).ok())
+        .and_then(|rel| fs::read_to_string(worktree.join(rel)).ok());
+    let managed_by_helm = config_content
+        .as_deref()
         .is_some_and(|text| text.contains(HELM_MANAGED_MARKER));
+    let supports_hash_approval = config_content
+        .as_deref()
+        .is_some_and(|text| text.contains(HELM_HASH_APPROVAL_MARKER));
 
     let hook_file = resolve_pre_commit_hook_path(worktree);
     let (git_hook_installed, custom_hook_present) = match hook_file.and_then(|p| fs::read_to_string(p).ok()) {
@@ -328,18 +361,25 @@ pub fn inspect_hooks_status(worktree: &Path) -> HookSyncStatus {
         config_path,
         git_hook_installed,
         managed_by_helm,
+        supports_hash_approval,
         preview_yaml,
         summary,
     }
 }
 
 pub fn sync_hooks(
+    data_root: &Path,
+    project_id: &str,
     worktree: &Path,
     overwrite: bool,
     run_install: bool,
 ) -> Result<HookSyncResult, String> {
     if !worktree.is_dir() {
         return Err("PROJECT_NOT_FOUND".to_owned());
+    }
+    let trusted = is_workspace_trusted(data_root, project_id, worktree);
+    if run_install && !trusted {
+        return Err("GOVERNANCE_WORKSPACE_UNTRUSTED".to_owned());
     }
     let profile = detect_repo_profile(worktree);
     if !profile.has_git {
@@ -447,7 +487,7 @@ mod tests {
         assert!(yaml.contains("'.github/workflows/'*"));
         assert!(yaml.contains("'docs/my rules.md'"));
         assert!(yaml.contains("HELM_ALLOW_PROTECTED"));
-        assert!(yaml.contains("allowProtectedEdits"));
+        assert!(!yaml.contains("allowProtectedEdits"));
     }
 
     fn extract_protected_hook_script(yaml: &str) -> String {
@@ -553,10 +593,11 @@ mod tests {
         run_git(&["mv", "REVIEW.md", "notes.md"]);
         assert_ne!(run_hook(false), 0, "git mv of protected REVIEW.md must be blocked");
 
-        // 5. `.helm/policy.json` with `"allowProtectedEdits": true` must allow commit live!
+        // 5. Working-tree `.helm/policy.json` with `"allowProtectedEdits": true` MUST NOT bypass hook (P1-4)!
         fs::create_dir_all(repo.join(".helm")).unwrap();
         fs::write(repo.join(".helm/policy.json"), "{\"allowProtectedEdits\": true}\n").unwrap();
-        assert_eq!(run_hook(false), 0, "policy.json allowProtectedEdits=true must allow");
+        assert_ne!(run_hook(false), 0, "working-tree policy.json must NOT bypass protected hook");
+        assert_eq!(run_hook(true), 0, "explicit HELM_ALLOW_PROTECTED=1 env override still works");
     }
 
     #[test]
@@ -592,13 +633,18 @@ mod tests {
         assert!(st.success());
 
         // Custom unmanaged lefthook.yml should not be clobbered when overwrite=false.
+        let app_data = tmp.path().join("app-data");
         fs::write(repo.join("lefthook.yml"), "pre-commit:\n  commands:\n    custom:\n      run: echo hi\n").unwrap();
-        let r1 = sync_hooks(&repo, false, false).unwrap();
+        let r1 = sync_hooks(&app_data, "proj1", &repo, false, false).unwrap();
         assert!(!r1.wrote_config);
         assert!(!r1.status.managed_by_helm);
 
-        // With overwrite=true it replaces with Helm-managed config.
-        let r2 = sync_hooks(&repo, true, false).unwrap();
+        // Untrusted repo must be refused when run_install=true (prevents local node_modules/.bin RCE).
+        let err = sync_hooks(&app_data, "proj1", &repo, true, true).unwrap_err();
+        assert_eq!(err, "GOVERNANCE_WORKSPACE_UNTRUSTED");
+
+        // With overwrite=true and run_install=false it replaces with Helm-managed config.
+        let r2 = sync_hooks(&app_data, "proj1", &repo, true, false).unwrap();
         assert!(r2.wrote_config);
         assert!(r2.status.managed_by_helm);
         assert_eq!(r2.status.state, HookSyncState::ConfigOnly);

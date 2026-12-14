@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
+import { Suspense, createElement, lazy, memo, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
 import { Segmented } from "@ui/kit";
@@ -7,20 +7,12 @@ import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
 import { reducedFade, sidebarPopover } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
-import { SettingsPage } from "./pages/settings";
-import { PriceEditorSheet } from "./pages/settings/pricing/editor-sheet";
-import { QuickFixSheet } from "./pages/settings/pricing/quick-fix-sheet";
 import { startPricing, usePricing } from "./pages/settings/pricing/store";
 import { QuotaPage, QuotaAfter } from "./pages/quota";
 import { TitleReadout } from "./pages/widgets";
 import { PageSummary } from "./pages/summary";
-import { ProjectsPage } from "./pages/projects";
-import { StatsPage } from "./pages/stats";
-import { SessionsPage } from "./pages/sessions";
-import { SourcesPage } from "./pages/sources";
-import { QuickSwitch } from "./pages/sessions/quick-switch";
 import { githubActions, useGithub } from "./data/github-host";
-import { projectNavigation, useProjectSelection } from "./data/project-host";
+import { projectNavigation, useProjectSelector } from "./data/project-host";
 import { updateActions, useUpdate } from "./data/update-host";
 import {
   RightUtilityRail,
@@ -31,17 +23,342 @@ import {
 import type { SourceReadStatus, SourcesState } from "./data/sources-host";
 import type { ViewName } from "./data/types";
 
-const Quota = memo(QuotaPage), AfterQuota = memo(QuotaAfter), Stats = memo(StatsPage), Projects = memo(ProjectsPage);
-const Sessions = memo(SessionsPage), Sources = memo(SourcesPage), Settings = memo(SettingsPage);
-const Readout = memo(TitleReadout), Summary = memo(PageSummary);
+function preloadableLazy(loader: () => Promise<{ default: ComponentType }>) {
+  let resolved: ComponentType | null = null;
+  let pending: Promise<{ default: ComponentType }> | null = null;
+  const load = () => (pending ??= loader().then(mod => { resolved = mod.default; return mod; }));
+  const Lazy = lazy(load);
+  const Component = memo(function PreloadableLazy() {
+    return resolved ? createElement(resolved) : createElement(Lazy);
+  });
+  return Object.assign(Component, { preload: load });
+}
+
+const Quota = memo(QuotaPage), AfterQuota = memo(QuotaAfter), Readout = memo(TitleReadout), Summary = memo(PageSummary);
+const Stats = preloadableLazy(() => import("./pages/stats").then(m => ({ default: m.StatsPage })));
+const Projects = preloadableLazy(() => import("./pages/projects").then(m => ({ default: m.ProjectsPage })));
+const Sessions = preloadableLazy(() => import("./pages/sessions").then(m => ({ default: m.SessionsPage })));
+const Sources = preloadableLazy(() => import("./pages/sources").then(m => ({ default: m.SourcesPage })));
+const Settings = preloadableLazy(() => import("./pages/settings").then(m => ({ default: m.SettingsPage })));
+const QuickSwitch = preloadableLazy(() => import("./pages/sessions/quick-switch").then(m => ({ default: m.QuickSwitch })));
+const PriceEditorSheet = preloadableLazy(() => import("./pages/settings/pricing/editor-sheet").then(m => ({ default: m.PriceEditorSheet })));
+const QuickFixSheet = preloadableLazy(() => import("./pages/settings/pricing/quick-fix-sheet").then(m => ({ default: m.QuickFixSheet })));
+
+function drainWhenReady(queueRef: { current: (() => void)[] }, isReady: () => boolean): (() => void) | undefined {
+  if (!queueRef.current.length) return undefined;
+  let cancelled = false, frame = 0, attempts = 0;
+  const tick = () => {
+    if (cancelled) return;
+    if (isReady()) {
+      const queued = queueRef.current.splice(0);
+      for (const run of queued) run();
+      return;
+    }
+    if (++attempts < 180) frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+  return () => { cancelled = true; cancelAnimationFrame(frame); };
+}
+
 const PricingOverlay = memo(function PricingOverlay() {
   const { editor, fixOpen } = usePricing();
   const [everOpened, setEverOpened] = useState(false);
   if ((editor.open || fixOpen) && !everOpened) setEverOpened(true);
   if (!everOpened) return null;
-  return <div data-ui-root="" className="contents"><PriceEditorSheet /><QuickFixSheet /></div>;
+  return <div data-ui-root="" className="contents"><Suspense fallback={null}><PriceEditorSheet /><QuickFixSheet /></Suspense></div>;
 });
 function Image({ name }: { name: string }) { return <img src={"assets/ui/" + name + ".svg"} alt="" />; }
+
+const CollectionStatusButton = memo(function CollectionStatusButton({
+  ready,
+  noticeHidden,
+  onOpenSources,
+}: {
+  ready: boolean;
+  noticeHidden: boolean;
+  onOpenSources: () => void;
+}) {
+  const collection = useCollection(ready);
+  const status = !collection ? null : !collection.enabled ? ["paused", "采集已暂停", "历史统计保留；在 Agent 管理或设置中恢复采集"] : collection.collecting ?
+    ["busy", "正在采集…", "正在读取本机的用量记录"] : collection.checkedAt ?
+      ["ok", "已采集 · " + ago(collection.checkedAt), "最近一次采集完成于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
+      ["idle", "尚未采集", "还没有完成过一次采集"];
+  return <button id="collectionStatus" className="titlebar-status" hidden={!status || !noticeHidden} data-tone={status?.[0]}
+    title={status ? status[2] + " · 打开Agent 管理" : undefined} aria-label={status ? "采集状态：" + status[1] : undefined} onClick={onOpenSources}><i aria-hidden="true" /><span>{status?.[1]}</span></button>;
+});
+
+const RightUtilityRailWithCollection = memo(function RightUtilityRailWithCollection({
+  ready,
+  visible,
+  currentView,
+  summaryOffered,
+  summaryOpen,
+  summaryDocked,
+  activeLens,
+  attentionCount,
+  sourcesBadge,
+  onSelectLens,
+  onNavigate,
+  onRefresh,
+  onExport,
+}: {
+  ready: boolean;
+  visible: boolean;
+  currentView: ViewName;
+  summaryOffered: boolean;
+  summaryOpen: boolean;
+  summaryDocked: boolean;
+  activeLens: SummaryLens;
+  attentionCount: number;
+  sourcesBadge: number;
+  onSelectLens: (lens: SummaryLens, targetView: ViewName) => void;
+  onNavigate: (next: ViewName) => void;
+  onRefresh: () => void;
+  onExport: () => void;
+}) {
+  const collection = useCollection(ready);
+  return <RightUtilityRail
+    visible={visible}
+    currentView={currentView}
+    summaryOffered={summaryOffered}
+    summaryOpen={summaryOpen}
+    summaryDocked={summaryDocked}
+    activeLens={activeLens}
+    attentionCount={attentionCount}
+    sourcesBadge={sourcesBadge}
+    collectionBusy={Boolean(collection?.collecting)}
+    collectionCheckedAt={collection?.checkedAt ?? null}
+    onSelectLens={onSelectLens}
+    onNavigate={onNavigate}
+    onRefresh={onRefresh}
+    onExport={onExport}
+  />;
+});
+
+const SummaryAside = memo(function SummaryAside({
+  ready,
+  summaryOpen,
+  wide,
+  summaryMounted,
+  summaryView,
+  summaryAnimateSwitch,
+}: {
+  ready: boolean;
+  summaryOpen: boolean;
+  wide: boolean;
+  summaryMounted: boolean;
+  summaryView: ViewName | SummaryLens;
+  summaryAnimateSwitch: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrolledRef = useRef(false);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    if (scrolledRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+      scrolledRef.current = false;
+      setScrolled(false);
+    }
+  }, [summaryView]);
+  return <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen}>
+    <div ref={scrollRef} className="summary-panel-scroll" onScroll={event => { const next = event.currentTarget.scrollTop > 0; scrolledRef.current = next; setScrolled(prev => (prev === next ? prev : next)); }}>
+      <div className="relative w-full min-w-0" data-ui-root="" data-page-root="widgets">{ready && summaryMounted ? <Summary view={summaryView} animateSwitch={summaryAnimateSwitch} /> : null}</div>
+    </div>
+  </aside>;
+});
+
+const SidebarAccountHub = memo(function SidebarAccountHub({
+  ready,
+  view,
+  dark,
+  integrated,
+  rawProfile,
+  historyStart,
+  updated,
+  badge,
+  theme,
+  onNavigate,
+}: {
+  ready: boolean;
+  view: ViewName;
+  dark: boolean;
+  integrated: boolean;
+  rawProfile: ReturnType<typeof useShell>["profile"];
+  historyStart: string;
+  updated: string;
+  badge: ReactNode;
+  theme: ReactNode;
+  onNavigate: (next: ViewName) => void;
+}) {
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  useEffect(() => {
+    setAccountMenuOpen(prev => (prev ? false : prev));
+  }, [view]);
+  const collection = useCollection(ready && accountMenuOpen);
+  const githubState = useGithub().state;
+  const github = githubState.connection, ghSync = githubState.sync;
+  const bound = github.status === "connected" || github.status === "expired";
+  const updateState = useUpdate().state;
+  const hasCustomName = Boolean(rawProfile.name && rawProfile.name.trim() && rawProfile.name.trim() !== "本机用户");
+  const profile = bound
+    ? {
+        ...rawProfile,
+        name: hasCustomName ? rawProfile.name : (github.name || github.login || rawProfile.name),
+        photo: rawProfile.photo ?? github.avatar ?? null,
+      }
+    : rawProfile;
+  const { full } = useKitMotion();
+  const [pulse, setPulse] = useState<TodayPulse>(() => readTodayPulse());
+  const [themePref, setThemePref] = useState<string>(() => window.settingsHost?.theme.get() ?? "system");
+  const accountAnchorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const syncPulse = () => setPulse(readTodayPulse());
+    syncPulse();
+    setThemePref(window.settingsHost?.theme.get() ?? (dark ? "dark" : "light"));
+    window.addEventListener("usage-host-change", syncPulse);
+    return () => window.removeEventListener("usage-host-change", syncPulse);
+  }, [accountMenuOpen, dark]);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!accountAnchorRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); setAccountMenuOpen(false); }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => { document.removeEventListener("pointerdown", onPointerDown); window.removeEventListener("keydown", onKeyDown, true); };
+  }, [accountMenuOpen]);
+  const editProfile = () => window.settingsUi?.openProfile();
+  const openAccountSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("account"); };
+  const openAboutSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("about"); };
+  const setTheme = (next: "light" | "dark" | "system") => {
+    window.settingsHost?.theme.set(next);
+    setThemePref(next);
+  };
+  const updateHasNotice = updateState.status === "available" || updateState.status === "downloaded";
+  const updateLabel = updateState.status === "downloaded"
+    ? "重启并更新 " + (updateState.latest?.version ?? "")
+    : updateState.status === "available"
+      ? "发现新版本 " + (updateState.latest?.version ?? "")
+      : updateState.status === "checking"
+        ? "正在检查更新…"
+        : updateState.status === "downloading"
+          ? `下载更新 ${Math.round(updateState.progress?.percent ?? 0)}%`
+          : updateState.status === "latest"
+            ? "已是最新版本"
+            : "检查应用更新";
+  const sidebarSub = bound && github.login
+    ? "@" + github.login + (github.status === "expired" ? " · 需重新授权" : "")
+    : "本地账户";
+
+  return <div className="top-actions" ref={accountAnchorRef}>
+    <AnimatePresence>
+      {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
+        initial={full ? { opacity: 0, y: 4 } : false}
+        animate={{ opacity: 1, y: 0 }}
+        exit={full ? { opacity: 0, y: 3 } : undefined}
+        transition={full ? sidebarPopover : reducedFade}>
+        <div className="sidebar-hub-header">
+          <span className="profile-avatar sidebar-avatar" data-tone={profile.tone}>
+            {profile.photo ? <img src={profile.photo} alt="" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
+          </span>
+          <span className="sidebar-account-meta">
+            <strong>{profile.name}</strong>
+            <span data-warn={bound && github.status === "expired" ? "true" : undefined} title={sidebarSub}>
+              {sidebarSub}
+            </span>
+          </span>
+          <button type="button" className="sidebar-hub-link" onClick={openAccountSettings}>
+            {bound ? "账号 ›" : "连接 ›"}
+          </button>
+        </div>
+        <button type="button" className="sidebar-hub-summary" onClick={() => { setAccountMenuOpen(false); onNavigate("stats"); }}>
+          <span className="sidebar-hub-metric">
+            <span>今日 Token</span>
+            <strong>{pulse.tokens}</strong>
+          </span>
+          <span className="sidebar-hub-sep" aria-hidden="true" />
+          <span className="sidebar-hub-metric">
+            <span>今日估算</span>
+            <strong>{pulse.cost}</strong>
+          </span>
+        </button>
+        <div className="sidebar-hub-actions">
+          <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
+            <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
+            <span className="sidebar-account-label">刷新本地采集</span>
+            <span className="sidebar-account-count">{collection?.collecting ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
+          </button>
+          {bound && ghSync.enabled && ghSync.repository ? (
+            <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
+              <span className="sidebar-account-icon" aria-hidden="true"><IconCloudUpload size={15} stroke={1.75} /></span>
+              <span className="sidebar-account-label">{ghSync.status === "syncing" ? "正在同步…" : "同步到私有仓库"}</span>
+              <span className="sidebar-account-count">{ghSync.status === "ok" ? "已同步" : ghSync.status === "error" ? "失败" : ""}</span>
+            </button>
+          ) : null}
+          <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+            setAccountMenuOpen(false);
+            if (bound) {
+              projectNavigation.setTab("github");
+              onNavigate("projects");
+            } else {
+              openAccountSettings();
+            }
+          }}>
+            <span className="sidebar-account-icon" aria-hidden="true"><IconBrandGithub size={15} stroke={1.75} /></span>
+            <span className="sidebar-account-label">{bound ? "GitHub 仓库维护" : "连接 GitHub 账号"}</span>
+            {bound && githubState.repoCatalog ? <span className="sidebar-account-count">{githubState.repoCatalog.length + " 仓库"}</span> : null}
+          </button>
+          <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
+            if (updateState.status === "downloaded") { setAccountMenuOpen(false); void updateActions.install(); }
+            else if (updateState.status === "available") { openAboutSettings(); }
+            else { openAboutSettings(); void updateActions.check(); }
+          }}>
+            <span className="sidebar-account-icon" aria-hidden="true"><IconDownload size={15} stroke={1.75} /></span>
+            <span className="sidebar-account-label">{updateLabel}</span>
+            {updateHasNotice ? <span className="sidebar-account-count" data-warn="true">新版本</span> : <span className="sidebar-account-shortcut">{updateState.current ?? ""}</span>}
+          </button>
+          <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); editProfile(); }}>
+            <span className="sidebar-account-icon" aria-hidden="true"><IconPencil size={15} stroke={1.75} /></span>
+            <span className="sidebar-account-label">自定义资料</span>
+          </button>
+        </div>
+        <div className="sidebar-account-divider" role="separator" />
+        <div className="sidebar-hub-theme-wrap" data-ui-root="">
+          <Segmented
+            size="compact"
+            value={themePref}
+            onChange={next => setTheme(next as "light" | "dark" | "system")}
+            aria-label="外观主题"
+            items={[
+              { value: "light", label: "浅色" },
+              { value: "dark", label: "深色" },
+              { value: "system", label: "自动" },
+            ]}
+          />
+        </div>
+      </motion.div> : null}
+    </AnimatePresence>
+    <div className="sidebar-profile" data-open={accountMenuOpen ? "true" : undefined} onClick={() => setAccountMenuOpen(open => !open)}>
+      <button id="profileAvatar" className="profile-avatar sidebar-avatar" aria-label="账户与快捷中心" aria-expanded={accountMenuOpen} data-tone={profile.tone} onClick={event => { event.stopPropagation(); setAccountMenuOpen(open => !open); }}>
+        {profile.photo ? <img src={profile.photo} alt="个人头像" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
+        {updateHasNotice ? <i className="sidebar-avatar-dot" aria-hidden="true" /> : null}
+      </button>
+      <div className="sidebar-identity">
+        <strong id="profileName" title={profile.name}>{profile.name}</strong>
+        <p id="profileBio" hidden>{profile.bio}</p>
+        <p className="profile-meta" hidden>历史覆盖 <span id="historyStart">{historyStart}</span><span>·</span><span id="updated">{updated}</span></p>
+      </div>
+      <span className="sidebar-profile-dots" aria-hidden="true"><IconDots size={15} stroke={1.75} /></span>
+      <button id="editProfile" className="icon-button profile-edit" aria-label="编辑资料" title="自定义资料" onClick={event => { event.stopPropagation(); setAccountMenuOpen(false); editProfile(); }}><Image name="pencil" /></button>
+    </div>
+    {!integrated ? <>{badge}{theme}</> : null}
+    <span className="local-badge" hidden><Image name="shield-lock" />仅本地</span>
+  </div>;
+});
 
 type TodayPulse = { tokens: string; cost: string; activeAgents: number };
 function readTodayPulse(): TodayPulse {
@@ -69,42 +386,76 @@ function Brand() {
 /** One production root. Existing data hosts publish facts; React owns the shell
  * and directly composes the pages. data-ui-root below is a CSS scope only. */
 export function App() {
-  const state = useShell(), shell = useShellBehavior(state.view, state.ready, state.dark), collection = useCollection(state.ready);
-  const projectSel = useProjectSelection();
-  const [mountedViews, setMountedViews] = useState<Partial<Record<ViewName, boolean>>>({});
-  if (state.ready && !mountedViews[state.view]) {
-    setMountedViews(prev => (prev[state.view] ? prev : { ...prev, [state.view]: true }));
+  const state = useShell(), shell = useShellBehavior(state.view, state.ready, state.dark);
+  const activeProjectName = useProjectSelector(sel => sel.projects.find(p => p.id === sel.selectedId)?.name ?? null);
+  // Lazy-mount each top-level view on first visit (or cross-page modal proxy wake) and keep it warm
+  // inside its CSS-hidden <section> so menu switches never tear down DOM, flash empty frames, or replay charts.
+  const [visitedViews, setVisitedViews] = useState<Partial<Record<ViewName, boolean>>>(() => (state.ready ? { [state.view]: true } : {}));
+  if (state.ready && !visitedViews[state.view]) {
+    setVisitedViews(prev => (prev[state.view] ? prev : { ...prev, [state.view]: true }));
   }
+  const isMounted = (view: ViewName) => state.view === view || Boolean(visitedViews[view]);
+  const mountedSettings = isMounted("settings");
+  const mountedSources = isMounted("sources");
+  const mountedStats = isMounted("stats");
+  const prefetchView = useCallback((view: ViewName) => {
+    if (view === "stats") void Stats.preload();
+    else if (view === "projects") void Projects.preload();
+    else if (view === "sessions") void Sessions.preload();
+    else if (view === "sources") void Sources.preload();
+    else if (view === "settings") void Settings.preload();
+  }, []);
   useEffect(() => {
     if (state.ready) startPricing();
+    if (!state.ready) return;
+    // Warm route chunks only after cold boot settles so startup network/parse stays completely unobstructed,
+    // while hover prefetch + delayed idle warm keeps subsequent tab switches synchronous.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const warm = () => {
+      if (cancelled) return;
+      void Stats.preload();
+      void Sources.preload();
+      void Sessions.preload();
+      void Settings.preload();
+      void Projects.preload();
+      void QuickSwitch.preload();
+    };
+    const schedule = () => {
+      if (cancelled) return;
+      timer = setTimeout(warm, 900);
+    };
+    if (document.readyState === "complete") {
+      schedule();
+    } else {
+      window.addEventListener("load", schedule, { once: true });
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener("load", schedule);
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [state.ready]);
   const [summaryLens, setSummaryLens] = useState<SummaryLens | null>(null);
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const navigateRef = useRef(shell.navigate);
   navigateRef.current = shell.navigate;
   const navigateAndReset = useCallback((next: ViewName) => {
     setSummaryLens(null);
-    setAccountMenuOpen(false);
     navigateRef.current(next);
   }, []);
+  const openSources = useCallback(() => navigateRef.current("sources"), []);
   useEffect(() => {
     setSummaryLens(prev => (prev === null ? prev : null));
-    setAccountMenuOpen(prev => (prev ? false : prev));
   }, [state.view]);
   const lastSummaryView = useRef(state.view);
   if (state.view !== "settings" && state.view !== "projects") lastSummaryView.current = state.view;
   const baseSummaryView = (state.view === "settings" || state.view === "projects") ? lastSummaryView.current : state.view;
   const activeSummaryView = summaryLens ?? baseSummaryView;
-  // The sidebar and page commit immediately. Keep previous summary content visible until the
-  // next view finishes preparing so switching views never flashes an empty panel.
-  const deferredSummaryView = useDeferredValue(activeSummaryView);
   const summaryOpen = shell.dock || shell.float;
   const [summaryMounted, setSummaryMounted] = useState(summaryOpen);
+  if (summaryOpen && !summaryMounted) setSummaryMounted(true);
   useEffect(() => {
-    if (summaryOpen) {
-      setSummaryMounted(true);
-      return;
-    }
+    if (summaryOpen) return;
     if (document.body.dataset.motion === "off") {
       setSummaryMounted(false);
       return;
@@ -112,47 +463,29 @@ export function App() {
     const timer = setTimeout(() => setSummaryMounted(false), 260);
     return () => clearTimeout(timer);
   }, [summaryOpen]);
-  const sidebarOpen = !shell.collapsed;
-  const [sidebarWorkspaceOpen, setSidebarWorkspaceOpen] = useState(sidebarOpen);
-  useEffect(() => {
-    if (sidebarOpen) {
-      setSidebarWorkspaceOpen(true);
-      return;
-    }
-    if (document.body.dataset.motion === "off") {
-      setSidebarWorkspaceOpen(false);
-      return;
-    }
-    const timer = setTimeout(() => setSidebarWorkspaceOpen(false), 260);
-    return () => clearTimeout(timer);
-  }, [sidebarOpen]);
   const wasSummaryOpen = useRef(summaryOpen);
-  const summaryView = wasSummaryOpen.current ? deferredSummaryView : activeSummaryView;
+  const summaryView = activeSummaryView;
   const summaryAnimateSwitch = wasSummaryOpen.current && summaryOpen;
   useEffect(() => { wasSummaryOpen.current = summaryOpen; }, [summaryOpen]);
-  const summaryScrollRef = useRef<HTMLDivElement>(null);
   const activeRailLens = summaryLens ?? defaultLensForView(state.view);
-  const activeProjectName = projectSel.projects.find(p => p.id === projectSel.selectedId)?.name ?? null;
 
   // Lazy global UI proxies keep window.settingsUi, window.sourcesUi, window.costUi,
-  // window.costPage, and window.usageUi callable before first page visit.
+  // window.costPage, and window.usageUi callable whenever the target page is not mounted or loading.
   const pendingSettings = useRef<(() => void)[]>([]);
   const pendingSources = useRef<(() => void)[]>([]);
   const pendingStats = useRef<(() => void)[]>([]);
+  const settingsProxyRef = useRef<unknown>(null);
+  const sourcesProxyRef = useRef<unknown>(null);
+  const statsProxyRef = useRef<{ cost: unknown; usage: unknown }>({ cost: null, usage: null });
   useEffect(() => {
     if (!state.ready) return;
-    if (mountedViews.settings) {
-      if (pendingSettings.current.length) {
-        const queued = pendingSettings.current.splice(0);
-        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
-        return () => cancelAnimationFrame(frame);
-      }
-      return;
+    if (mountedSettings) {
+      return drainWhenReady(pendingSettings, () => Boolean(window.settingsUi && window.settingsUi !== settingsProxyRef.current));
     }
     if (window.settingsUi) return;
     const wake = (fn: () => void) => {
       pendingSettings.current.push(fn);
-      setMountedViews(prev => (prev.settings ? prev : { ...prev, settings: true }));
+      setVisitedViews(prev => (prev.settings ? prev : { ...prev, settings: true }));
     };
     const proxy = Object.freeze({
       openProfile: () => wake(() => window.settingsUi?.openProfile()),
@@ -162,26 +495,22 @@ export function App() {
         wake(() => window.settingsUi?.openSection(section));
       },
     });
+    settingsProxyRef.current = proxy;
     window.settingsUi = proxy;
     return () => {
       if (window.settingsUi === proxy) delete window.settingsUi;
     };
-  }, [state.ready, mountedViews.settings]);
+  }, [state.ready, mountedSettings]);
 
   useEffect(() => {
     if (!state.ready) return;
-    if (mountedViews.sources) {
-      if (pendingSources.current.length) {
-        const queued = pendingSources.current.splice(0);
-        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
-        return () => cancelAnimationFrame(frame);
-      }
-      return;
+    if (mountedSources) {
+      return drainWhenReady(pendingSources, () => Boolean(window.sourcesUi && window.sourcesUi !== sourcesProxyRef.current));
     }
     if (window.sourcesUi) return;
     const wake = (fn: () => void) => {
       pendingSources.current.push(fn);
-      setMountedViews(prev => (prev.sources ? prev : { ...prev, sources: true }));
+      setVisitedViews(prev => (prev.sources ? prev : { ...prev, sources: true }));
     };
     const sourcesProxy = Object.freeze({
       focus: (agent: string) => wake(() => window.sourcesUi?.focus(agent)),
@@ -204,6 +533,7 @@ export function App() {
     const setupProxy = Object.freeze({
       open: (agent: string) => wake(() => window.agentSetupUi?.open(agent)),
     });
+    sourcesProxyRef.current = sourcesProxy;
     window.sourcesUi = sourcesProxy;
     if (!window.sourceConnectionsUi) window.sourceConnectionsUi = connProxy;
     if (!window.agentSetupUi) window.agentSetupUi = setupProxy;
@@ -212,21 +542,19 @@ export function App() {
       if (window.sourceConnectionsUi === connProxy) delete window.sourceConnectionsUi;
       if (window.agentSetupUi === setupProxy) delete window.agentSetupUi;
     };
-  }, [state.ready, mountedViews.sources]);
+  }, [state.ready, mountedSources]);
 
   useEffect(() => {
     if (!state.ready) return;
-    if (mountedViews.stats) {
-      if (pendingStats.current.length) {
-        const queued = pendingStats.current.splice(0);
-        const frame = requestAnimationFrame(() => { for (const run of queued) run(); });
-        return () => cancelAnimationFrame(frame);
-      }
-      return;
+    if (mountedStats) {
+      return drainWhenReady(pendingStats, () => Boolean(
+        (window.costUi && window.costUi !== statsProxyRef.current.cost) ||
+        (window.usageUi && window.usageUi !== statsProxyRef.current.usage),
+      ));
     }
     const wake = (fn: () => void) => {
       pendingStats.current.push(fn);
-      setMountedViews(prev => (prev.stats ? prev : { ...prev, stats: true }));
+      setVisitedViews(prev => (prev.stats ? prev : { ...prev, stats: true }));
     };
     const costProxy = Object.freeze({
       render: () => window.costHost?.invalidate(),
@@ -242,6 +570,7 @@ export function App() {
       render: () => window.usageHost?.invalidate(),
       locate: (target: "day" | "calendar" | "trend") => wake(() => window.usageUi?.locate(target)),
     });
+    statsProxyRef.current = { cost: costProxy, usage: usageProxy };
     if (!window.costUi) window.costUi = costProxy;
     if (!window.costPage) window.costPage = costPageProxy;
     if (!window.usageUi) window.usageUi = usageProxy;
@@ -250,7 +579,7 @@ export function App() {
       if (window.costPage === costPageProxy) delete window.costPage;
       if (window.usageUi === usageProxy) delete window.usageUi;
     };
-  }, [state.ready, mountedViews.stats]);
+  }, [state.ready, mountedStats]);
 
   const railStateRef = useRef({
     view: state.view,
@@ -303,73 +632,6 @@ export function App() {
       document.querySelector<HTMLElement>('#summaryPanel button, #summaryPanel [href], #summaryPanel [tabindex]:not([tabindex="-1"])')?.focus();
     }
   }, [shell.float, shell.summaryOffered, summaryView, activeSummaryView]);
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    if (summaryScrollRef.current) summaryScrollRef.current.scrollTop = 0;
-    setScrolled(false);
-  }, [summaryView]);
-  const githubState = useGithub().state;
-  const github = githubState.connection, ghSync = githubState.sync;
-  const bound = github.status === "connected" || github.status === "expired";
-  const updateState = useUpdate().state;
-  const hasCustomName = Boolean(state.profile.name && state.profile.name.trim() && state.profile.name.trim() !== "本机用户");
-  const profile = bound
-    ? {
-        ...state.profile,
-        name: hasCustomName ? state.profile.name : (github.name || github.login || state.profile.name),
-        photo: state.profile.photo ?? github.avatar ?? null,
-      }
-    : state.profile;
-  const { full } = useKitMotion();
-  const [pulse, setPulse] = useState<TodayPulse>(() => readTodayPulse());
-  const [themePref, setThemePref] = useState<string>(() => window.settingsHost?.theme.get() ?? "system");
-  const accountAnchorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const syncPulse = () => setPulse(readTodayPulse());
-    syncPulse();
-    setThemePref(window.settingsHost?.theme.get() ?? (state.dark ? "dark" : "light"));
-    window.addEventListener("usage-host-change", syncPulse);
-    return () => window.removeEventListener("usage-host-change", syncPulse);
-  }, [accountMenuOpen, state.dark]);
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!accountAnchorRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); setAccountMenuOpen(false); }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => { document.removeEventListener("pointerdown", onPointerDown); window.removeEventListener("keydown", onKeyDown, true); };
-  }, [accountMenuOpen]);
-  const status = !collection ? null : !collection.enabled ? ["paused", "采集已暂停", "历史统计保留；在 Agent 管理或设置中恢复采集"] : collection.collecting ?
-    ["busy", "正在采集…", "正在读取本机的用量记录"] : collection.checkedAt ?
-      ["ok", "已采集 · " + ago(collection.checkedAt), "最近一次采集完成于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
-      ["idle", "尚未采集", "还没有完成过一次采集"];
-  const editProfile = () => window.settingsUi?.openProfile();
-  const openAccountSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("account"); };
-  const openAboutSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("about"); };
-  const setTheme = (next: "light" | "dark" | "system") => {
-    window.settingsHost?.theme.set(next);
-    setThemePref(next);
-  };
-  const updateHasNotice = updateState.status === "available" || updateState.status === "downloaded";
-  const updateLabel = updateState.status === "downloaded"
-    ? "重启并更新 " + (updateState.latest?.version ?? "")
-    : updateState.status === "available"
-      ? "发现新版本 " + (updateState.latest?.version ?? "")
-      : updateState.status === "checking"
-        ? "正在检查更新…"
-        : updateState.status === "downloading"
-          ? `下载更新 ${Math.round(updateState.progress?.percent ?? 0)}%`
-          : updateState.status === "latest"
-            ? "已是最新版本"
-            : "检查应用更新";
-  const sidebarSub = bound && github.login
-    ? "@" + github.login + (github.status === "expired" ? " · 需重新授权" : "")
-    : "本地账户";
 
   const theme = <button id="theme" className={shell.integrated ? "icon-button window-icon" : "icon-button"} aria-label={state.dark ? "切换浅色外观" : "切换深色外观"}
     onClick={() => window.settingsHost?.theme.set(state.dark ? "light" : "dark")}><Image name={state.dark ? "moon" : "sun"} /></button>;
@@ -377,7 +639,7 @@ export function App() {
     data-message={state.notice.attention ? state.notice.text : undefined}>{state.notice.attention ? <><span>{state.notice.text}</span><button type="button" className="text-button" data-attention-open="sources" onClick={event => { event.stopPropagation(); window.sourcesUi?.openAttention?.("sources"); }}>查看原因</button></> : state.notice.text}</span>;
   return <>
     <a className="skip" href="#main">跳至内容</a>
-    {state.ready ? <QuickSwitch /> : null}
+    {state.ready ? <Suspense fallback={null}><QuickSwitch /></Suspense> : null}
     <header id="appTitlebar" className="app-titlebar" hidden={!shell.integrated} aria-label="应用工具栏"><div className="app-titlebar-inner">
       <button id="windowSidebar" className="window-icon" aria-label="显示或隐藏侧栏" aria-expanded={!shell.collapsed}
         title={shell.collapsed ? "展开侧栏 (Ctrl+B)" : "收起侧栏 (Ctrl+B)"} onClick={shell.toggleSidebar}><Image name="layout-sidebar" /></button>
@@ -388,8 +650,7 @@ export function App() {
       <div className="titlebar-tools">
         <span className="titlebar-readout" data-ui-root="" data-page-root="title-readout">{state.ready ? <Readout /> : null}</span>
         {shell.integrated ? badge : null}
-        <button id="collectionStatus" className="titlebar-status" hidden={!status || !state.notice.hidden} data-tone={status?.[0]}
-          title={status ? status[2] + " · 打开Agent 管理" : undefined} aria-label={status ? "采集状态：" + status[1] : undefined} onClick={() => shell.navigate("sources")}><i aria-hidden="true" /><span>{status?.[1]}</span></button>
+        <CollectionStatusButton ready={state.ready} noticeHidden={state.notice.hidden} onOpenSources={openSources} />
         {shell.integrated ? theme : null}
         <button id="windowQuick" className="window-icon" aria-label="快速切换" title="快速切换 (Ctrl+K)" onClick={() => window.dispatchEvent(new Event("quick-switch"))}><Image name="search" /></button>
         <button id="windowMenu" className="window-icon" aria-label="更多操作" title="更多操作" onClick={() => { void window.windowBridge?.menu("app").catch(() => {}); }}><Image name="dots" /></button>
@@ -402,112 +663,20 @@ export function App() {
     </div></header>
     <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
       <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
-      <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={navigateAndReset} />
-      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={!sidebarWorkspaceOpen} onNavigate={navigateAndReset} /> : null}
-      <div className="top-actions" ref={accountAnchorRef}>
-        <AnimatePresence>
-          {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
-            initial={full ? { opacity: 0, y: 4 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            exit={full ? { opacity: 0, y: 3 } : undefined}
-            transition={full ? sidebarPopover : reducedFade}>
-            <div className="sidebar-hub-header">
-              <span className="profile-avatar sidebar-avatar" data-tone={profile.tone}>
-                {profile.photo ? <img src={profile.photo} alt="" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
-              </span>
-              <span className="sidebar-account-meta">
-                <strong>{profile.name}</strong>
-                <span data-warn={bound && github.status === "expired" ? "true" : undefined} title={sidebarSub}>
-                  {sidebarSub}
-                </span>
-              </span>
-              <button type="button" className="sidebar-hub-link" onClick={openAccountSettings}>
-                {bound ? "账号 ›" : "连接 ›"}
-              </button>
-            </div>
-            <button type="button" className="sidebar-hub-summary" onClick={() => { setAccountMenuOpen(false); shell.navigate("stats"); }}>
-              <span className="sidebar-hub-metric">
-                <span>今日 Token</span>
-                <strong>{pulse.tokens}</strong>
-              </span>
-              <span className="sidebar-hub-sep" aria-hidden="true" />
-              <span className="sidebar-hub-metric">
-                <span>今日估算</span>
-                <strong>{pulse.cost}</strong>
-              </span>
-            </button>
-            <div className="sidebar-hub-actions">
-              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
-                <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
-                <span className="sidebar-account-label">刷新本地采集</span>
-                <span className="sidebar-account-count">{status?.[0] === "busy" ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
-              </button>
-              {bound && ghSync.enabled && ghSync.repository ? (
-                <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
-                  <span className="sidebar-account-icon" aria-hidden="true"><IconCloudUpload size={15} stroke={1.75} /></span>
-                  <span className="sidebar-account-label">{ghSync.status === "syncing" ? "正在同步…" : "同步到私有仓库"}</span>
-                  <span className="sidebar-account-count">{ghSync.status === "ok" ? "已同步" : ghSync.status === "error" ? "失败" : ""}</span>
-                </button>
-              ) : null}
-              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
-                setAccountMenuOpen(false);
-                if (bound) {
-                  projectNavigation.setTab("github");
-                  shell.navigate("projects");
-                } else {
-                  openAccountSettings();
-                }
-              }}>
-                <span className="sidebar-account-icon" aria-hidden="true"><IconBrandGithub size={15} stroke={1.75} /></span>
-                <span className="sidebar-account-label">{bound ? "GitHub 仓库维护" : "连接 GitHub 账号"}</span>
-                {bound && githubState.repoCatalog ? <span className="sidebar-account-count">{githubState.repoCatalog.length + " 仓库"}</span> : null}
-              </button>
-              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => {
-                if (updateState.status === "downloaded") { setAccountMenuOpen(false); void updateActions.install(); }
-                else if (updateState.status === "available") { openAboutSettings(); }
-                else { openAboutSettings(); void updateActions.check(); }
-              }}>
-                <span className="sidebar-account-icon" aria-hidden="true"><IconDownload size={15} stroke={1.75} /></span>
-                <span className="sidebar-account-label">{updateLabel}</span>
-                {updateHasNotice ? <span className="sidebar-account-count" data-warn="true">新版本</span> : <span className="sidebar-account-shortcut">{updateState.current ?? ""}</span>}
-              </button>
-              <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); editProfile(); }}>
-                <span className="sidebar-account-icon" aria-hidden="true"><IconPencil size={15} stroke={1.75} /></span>
-                <span className="sidebar-account-label">自定义资料</span>
-              </button>
-            </div>
-            <div className="sidebar-account-divider" role="separator" />
-            <div className="sidebar-hub-theme-wrap" data-ui-root="">
-              <Segmented
-                size="compact"
-                value={themePref}
-                onChange={next => setTheme(next as "light" | "dark" | "system")}
-                aria-label="外观主题"
-                items={[
-                  { value: "light", label: "浅色" },
-                  { value: "dark", label: "深色" },
-                  { value: "system", label: "自动" },
-                ]}
-              />
-            </div>
-          </motion.div> : null}
-        </AnimatePresence>
-        <div className="sidebar-profile" data-open={accountMenuOpen ? "true" : undefined} onClick={() => setAccountMenuOpen(open => !open)}>
-          <button id="profileAvatar" className="profile-avatar sidebar-avatar" aria-label="账户与快捷中心" aria-expanded={accountMenuOpen} data-tone={profile.tone} onClick={event => { event.stopPropagation(); setAccountMenuOpen(open => !open); }}>
-            {profile.photo ? <img src={profile.photo} alt="个人头像" /> : <span>{window.profileModel?.initials(profile.name) ?? "本"}</span>}
-            {updateHasNotice ? <i className="sidebar-avatar-dot" aria-hidden="true" /> : null}
-          </button>
-          <div className="sidebar-identity">
-            <strong id="profileName" title={profile.name}>{profile.name}</strong>
-            <p id="profileBio" hidden>{profile.bio}</p>
-            <p className="profile-meta" hidden>历史覆盖 <span id="historyStart">{state.historyStart}</span><span>·</span><span id="updated">{state.updated}</span></p>
-          </div>
-          <span className="sidebar-profile-dots" aria-hidden="true"><IconDots size={15} stroke={1.75} /></span>
-          <button id="editProfile" className="icon-button profile-edit" aria-label="编辑资料" title="自定义资料" onClick={event => { event.stopPropagation(); setAccountMenuOpen(false); editProfile(); }}><Image name="pencil" /></button>
-        </div>
-        {!shell.integrated ? <>{badge}{theme}</> : null}
-        <span className="local-badge" hidden><Image name="shield-lock" />仅本地</span>
-      </div>
+      <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={navigateAndReset} onPrefetch={prefetchView} />
+      {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={navigateAndReset} /> : null}
+      <SidebarAccountHub
+        ready={state.ready}
+        view={state.view}
+        dark={state.dark}
+        integrated={shell.integrated}
+        rawProfile={state.profile}
+        historyStart={state.historyStart}
+        updated={state.updated}
+        badge={badge}
+        theme={theme}
+        onNavigate={navigateAndReset}
+      />
     </div></header>
     <main id="main" tabIndex={-1} data-current-view={state.view}>
       <section id="quota" hidden={state.view !== "quota"} data-motion-surface="page">
@@ -517,16 +686,23 @@ export function App() {
         <p id="quotaHiddenLine" className="quota-hidden-line" hidden />
         <div data-ui-root="" data-page-root="quota-after">{state.ready ? <AfterQuota /> : null}</div>
       </section>
-      <section id="stats" hidden={state.view !== "stats"} data-motion-surface="page"><div data-ui-root="" data-page-root="stats">{state.ready && mountedViews.stats ? <Stats /> : null}</div></section>
-      <section id="projects" hidden={state.view !== "projects"} data-motion-surface="page"><div data-ui-root="" data-page-root="projects">{state.ready && mountedViews.projects ? <Projects /> : null}</div></section>
-      <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready && mountedViews.sessions ? <Sessions /> : null}</div></section>
-      <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready && mountedViews.sources ? <Sources /> : null}</div></section>
-      <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready && mountedViews.settings ? <Settings /> : null}</div></section>
+      <section id="stats" hidden={state.view !== "stats"} data-motion-surface="page"><div data-ui-root="" data-page-root="stats">{state.ready && mountedStats ? <Suspense fallback={null}><Stats /></Suspense> : null}</div></section>
+      <section id="projects" hidden={state.view !== "projects"} data-motion-surface="page"><div data-ui-root="" data-page-root="projects">{state.ready && isMounted("projects") ? <Suspense fallback={null}><Projects /></Suspense> : null}</div></section>
+      <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready && isMounted("sessions") ? <Suspense fallback={null}><Sessions /></Suspense> : null}</div></section>
+      <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready && mountedSources ? <Suspense fallback={null}><Sources /></Suspense> : null}</div></section>
+      <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready && mountedSettings ? <Suspense fallback={null}><Settings /></Suspense> : null}</div></section>
       <footer hidden><span>Helm · 本地 AI Agent 工作台</span><span id="collectionState">{state.collectionState}</span></footer>
     </main>
     <div id="panelFrame" className="panel-frame" aria-hidden="true" />
-    <aside id="summaryPanel" className={"summary-panel" + (scrolled ? " is-scrolled" : "")} aria-label="概要" data-summary-views="quota stats sessions sources" data-open={summaryOpen ? "true" : "false"} data-summary-mode={shell.wide ? "dock" : "float"} aria-hidden={!summaryOpen} inert={!summaryOpen}><div ref={summaryScrollRef} className="summary-panel-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}><div className="relative w-full min-w-0" data-ui-root="" data-page-root="widgets">{state.ready && summaryMounted ? <Summary view={summaryView} animateSwitch={summaryAnimateSwitch} /> : null}</div></div></aside>
-    {state.ready ? <RightUtilityRail visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} collectionBusy={Boolean(collection?.collecting)} collectionCheckedAt={collection?.checkedAt ?? null} onSelectLens={handleSelectLens} onNavigate={navigateAndReset} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
+    <SummaryAside
+      ready={state.ready}
+      summaryOpen={summaryOpen}
+      wide={shell.wide}
+      summaryMounted={summaryMounted}
+      summaryView={summaryView}
+      summaryAnimateSwitch={summaryAnimateSwitch}
+    />
+    {state.ready ? <RightUtilityRailWithCollection ready={state.ready} visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} onSelectLens={handleSelectLens} onNavigate={navigateAndReset} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
     {state.ready ? <PricingOverlay /> : null}
     <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
   </>;

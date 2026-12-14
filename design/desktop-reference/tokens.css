@@ -114,9 +114,9 @@
   --heat3: #6d747d;
   --heat4: #333a43;
 
-  /* Type: system UI stack, fixed scale. Smallest step is 11px. */
-  --ui-font: Inter, 'Noto Sans SC', system-ui, 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
-  --mono-font: 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  /* Type: cross-platform system UI, CJK & color emoji stack, fixed scale. Smallest step is 11px. */
+  --ui-font: Inter, 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+  --mono-font: 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Consolas, 'DejaVu Sans Mono', monospace;
   --text-caption2: 11px;
   --text-caption: 12px;
   --text-footnote: 13px;
@@ -519,3 +519,129 @@ body[data-heat-palette='green'] { --heat1: #bcd5c3; --heat2: #8cb498; --heat3: #
 body.dark[data-heat-palette='green'] { --heat1: #386349; --heat2: #5c8e6c; --heat3: #8cb498; --heat4: #bcd5c3; }
 body[data-heat-palette='mono'] { --heat1: #dadcde; --heat2: #a8adb2; --heat3: #6d747d; --heat4: #333a43; }
 body.dark[data-heat-palette='mono'] { --heat1: #2c2d35; --heat2: #545764; --heat3: #9297a6; --heat4: #eceef2; }
+
+/* html:has(body.integrated-titlebar) reserves the scrollbar gutter via scrollbar-gutter: stable;
+   neutralize react-remove-scroll's margin-right compensation on body[data-scroll-locked] so
+   opening dialogs/sheets causes zero horizontal shift on background cards. */
+html:has(body.integrated-titlebar) body[data-scroll-locked] {
+  margin-right: 0 !important;
+}
+
+/* Windows High Contrast / Forced Colors accessibility fallback */
+@media (forced-colors: active) {
+  :root,
+  body,
+  body.dark {
+    --bg: Canvas;
+    --panel: Canvas;
+    --card: Canvas;
+    --sidebar: Canvas;
+    --soft: Canvas;
+    --line: ButtonBorder;
+    --hairline: ButtonBorder;
+    --text: CanvasText;
+    --muted: GrayText;
+    --blue: Highlight;
+    --accent: Highlight;
+    --accent-text: LinkText;
+    --ff-background: Canvas;
+    --ff-card: Canvas;
+    --ff-popover: Canvas;
+    --ff-muted: Canvas;
+    --ff-foreground: CanvasText;
+    --ff-muted-foreground: GrayText;
+    --ff-border: ButtonBorder;
+    --ff-focus-ring: Highlight;
+  }
+
+  /* Primary buttons use inverted foreground/background tokens; paint directly with system Highlight
+     and hide the decorative inner surface layer so labels are never white-on-white. */
+  [data-btn-variant="primary"] {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border: 1px solid Highlight !important;
+  }
+  [data-btn-variant="primary"] > [data-btn-bg] {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  [data-btn-variant="secondary"],
+  [data-btn-variant="tertiary"] {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+  }
+  [data-btn-variant="secondary"] > [data-btn-bg],
+  [data-btn-variant="tertiary"] > [data-btn-bg],
+  [data-btn-variant="ghost"] > [data-btn-bg] {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  /* Keep pure CSS StackBar, Quota cards, WidgetCells, WidgetShares, Meter, MiniBars, lang & mini-window bars clearly visible under forced colors. */
+  [data-stack-bar],
+  .quota-segments,
+  [data-widget-cells],
+  [data-widget-shares],
+  [data-meter],
+  [data-widget-subbar],
+  .pj-lang-bar,
+  .mini-qbar-track {
+    border: 1px solid ButtonBorder !important;
+    background-color: Canvas !important;
+  }
+  .quota-segments .quota-track i {
+    background-color: transparent !important;
+  }
+  .quota-segments .quota-fill::after {
+    display: none !important;
+  }
+  [data-stack-bar] [data-stack-key],
+  [data-widget-shares] > i,
+  [data-meter-segment],
+  .pj-lang-seg {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+    border-right: 1px solid Canvas;
+  }
+  .quota-segments .quota-fill i,
+  [data-widget-cells] .ff-quota-bar-fill,
+  [data-widget-cells] .ff-quota-bar-stale-fill,
+  [data-widget-subbar-fill],
+  [data-mini-bars] [data-mini-bar="day"],
+  .mini-qbar-fill,
+  .mini-cost-bar-fill[data-level="1"],
+  .mini-cost-bar-fill[data-level="2"],
+  .mini-cost-bar-fill[data-level="3"],
+  .mini-hm-cell[data-level="1"],
+  .mini-hm-cell[data-level="2"],
+  .mini-hm-cell[data-level="3"],
+  .mini-hm-cell[data-level="4"] {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+  }
+  .quota-segments.is-stale .quota-fill i,
+  [data-widget-cells] .ff-quota-bar-stale-fill {
+    opacity: 0.55;
+  }
+  [data-mini-bars] [data-mini-bar="none"],
+  .mini-hm-cell {
+    border: 1px solid ButtonBorder !important;
+  }
+  [data-mini-bars] [data-mini-bar="none"] {
+    forced-color-adjust: none;
+    background-color: ButtonBorder !important;
+  }
+
+  /* Preserve visible card & panel outlines once box-shadows are stripped by forced colors. */
+  .quota-card,
+  .pj-gov-panel,
+  .pj-worktree-card,
+  [data-ui-root] .bg-card,
+  [data-ui-root] .shadow-card,
+  [data-ui-root] .shadow-surface-1,
+  [data-ui-root] .shadow-surface-2 {
+    border: 1px solid ButtonBorder !important;
+  }
+}
