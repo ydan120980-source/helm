@@ -66,7 +66,13 @@ export function usePlot(dataKey?: string, measureWidth = true, deferOffscreen = 
   const ref = useRef<HTMLDivElement>(null), { full, mode } = useKitMotion(), settled = useSettled();
   const [width, setWidth] = useState(0), [phase, setPhase] = useState({ key: dataKey, entered: settled, complete: settled });
   const entries = useRef(0);
-  if (phase.key !== dataKey) setPhase({ key: dataKey, entered: false, complete: false });
+  if (phase.key !== dataKey) {
+    // When switching dataKey on an already-visible chart (e.g. "最近一年" <-> "2026 年"),
+    // start entering immediately instead of hiding for a blank frame waiting on IntersectionObserver.
+    const alreadyVisible = phase.entered && (!measureWidth || width > 0);
+    if (alreadyVisible) entries.current++;
+    setPhase({ key: dataKey, entered: alreadyVisible, complete: false });
+  }
   useLayoutEffect(() => {
     const root = ref.current; if (!root) return;
     // Native resize delivery follows layout. Publish the real width before paint

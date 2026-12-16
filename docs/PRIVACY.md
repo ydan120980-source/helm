@@ -14,7 +14,7 @@ Codex、Claude Code、OpenCode、WorkBuddy、MiMo Code、Gemini CLI、Cursor、Z
 
 **会话页另外在本机保存两个字段**：原始会话 ID 和会话的工作目录（绝对路径），每个会话一份，用于本机显示、分组和已支持来源的"复制恢复命令"。Codex、Claude Code、OpenCode、Gemini CLI、DeepSeek Harness、WorkBuddy、MiMo Code、ZCode、Antigravity 在已有合同规定字段可用时保存；没有目录依据的记录归入"未知项目"。Cursor 和自定义来源不从目录名或会话 ID 猜测项目。Gemini CLI 的 `.project_root`、各来源会话表和 Antigravity 配对元数据仍按既有白名单读取；本轮工作台不增加来源读取。规则见 [会话合同](m2/SESSIONS-LAYER1-20261012.md)及[来源合同](m2/AGENT-INTEGRATION-CONTRACT-20261005.md)。
 
-**会话阅读视图（2026-11-01）**：你点开一个会话的“阅读对话”时，应用才读取这个会话自己的记录（Codex、Claude Code、OpenCode、MiMo Code、Gemini CLI、DeepSeek Harness、Antigravity），在窗口里显示完整对话和工具调用（Markdown 只转成界面元素；只显示记录里自带的图片，不读取远程图片）。你点对话里的 http、https 链接时，它会在系统默认浏览器里打开；你点“复制这一轮”或“导出 Markdown”时，对话内容才会进入剪贴板或你选定位置的文件。在会话页点“搜对话内容”时，应用现读当前范围内这些会话的记录查找这个词，只把匹配的会话和几段上下文显示出来，不建索引。内容不写入统计库、统计导出、查询接口或日志，不缓存，关闭即丢弃；文件不会被修改或删除。见 [SESSIONS-READER-20261101.md](m2/SESSIONS-READER-20261101.md)。
+**会话阅读视图（2026-11-01 起持续扩展）**：你点开一个会话的“阅读对话”时，应用才读取这个会话自己的记录（已覆盖全部 18 个内置 Agent 来源；其中部分新增来源仅经合成样本验收，真实记录格式持续补齐），在窗口里显示完整对话和工具调用（Markdown 只转成界面元素；只显示记录里自带的图片，不读取远程图片）。你点对话里的 http、https 链接时，它会在系统默认浏览器里打开；你点“复制这一轮”或“导出 Markdown”时，对话内容才会进入剪贴板或你选定位置的文件。在会话页点“搜对话内容”时，应用现读当前范围内这些会话的记录查找这个词，只把匹配的会话和几段上下文显示出来，不建索引。内容不写入统计库、统计导出、查询接口或日志，不缓存，关闭即丢弃；文件不会被修改或删除。见 [SESSIONS-READER-20261101.md](m2/SESSIONS-READER-20261101.md)。
 
 **2026-11-01 起会话页还保存两样东西**：Agent 自己保存的会话标题（与会话 ID、工作目录同一规则，只在本机会话页显示），以及你给会话起的名称和置顶，后者保存在应用自己的 `session-labels.json`，按哈希后的会话键记录，不写入任何 Agent 的文件。两者都不进入统计快照、统计导出和查询接口。
 

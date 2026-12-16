@@ -87,7 +87,10 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
         height={cellHeight}
         rx={cellRx}
         className={fillOf(cell) + " kit-heat-cell outline-none focus-visible:stroke-ring"}
-        style={cell.level !== null ? undefined : { fillOpacity: cell.disabled ? .32 : .72 }}
+        style={{
+          ["--c" as string]: cell.col,
+          fillOpacity: cell.level !== null ? undefined : cell.disabled ? .32 : .72,
+        }}
       />
     ));
   }, [plot.width, cells, id, selected, entry, gridLeft, gridTop, cellWidth, cellHeight, gap, cellRx, marking]);
@@ -114,8 +117,8 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
   return <div ref={plot.ref} role="group" aria-label={label} tabIndex={enabled.length ? undefined : 0} data-chart="heatmap" data-variant={variant} data-sizing={sizing} data-col-labels-position={colLabelsPosition} data-active={active ?? ""} data-selected={selected ?? ""} data-ready={plot.ready} data-enter-count={plot.entries} className="min-w-0 overflow-x-auto outline-none focus-visible:ring-1 focus-visible:ring-ring" onKeyDown={keyDown} onPointerLeave={close} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}>
     {/* As the old Token 活动 calendar did (owner 2026-10-29): the first view and each new range sweep in column by
         column (theme/fluid-helpers.css .kit-heat-cell), a palette change cross-fades, and the hovered cell takes a
-        thin ring outside a card-coloured gap; it never grows. */}
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} data-heat-sweep={plot.full && plot.entered && plot.initial ? "" : undefined}>
+        thin ring outside a card-coloured gap; it never grows. Keyed by dataKey so range toggles replay the full wave. */}
+    <svg key={dataKey ?? "heatmap"} width={width} height={height} viewBox={`0 0 ${width} ${height}`} data-heat-sweep={plot.full && plot.entered && plot.initial ? "" : undefined}>
       {hasEdgeFade ? <defs>
         <linearGradient id={fadeGradId} x1="0" y1="0" x2={width} y2="0" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="white" stopOpacity="0.16" />

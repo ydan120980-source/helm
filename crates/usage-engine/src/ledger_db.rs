@@ -245,10 +245,10 @@ fn configure_wal_pragmas(conn: &Connection, path: &Path) -> rusqlite::Result<()>
     }
     conn.execute_batch(
         "PRAGMA synchronous = NORMAL;
-         PRAGMA cache_size = -4000;
+         PRAGMA cache_size = -32000;
          PRAGMA temp_store = MEMORY;
          PRAGMA mmap_size = 0;
-         PRAGMA wal_autocheckpoint = 1000;
+         PRAGMA wal_autocheckpoint = 2000;
          PRAGMA journal_size_limit = 33554432;",
     )
 }

@@ -2,7 +2,6 @@
 // Presentation only: aria and the quota contract always expose the confirmed value.
 (() => {
   const bars = new Map();
-  const replayAfter = 60000;
   // Keep smooth rounded pill ends while filling; thick solid bars use --radius-s.
   const clip = (value, solid) => 'inset(0 ' + (100 - value) + '% 0 0 round ' + (solid ? 'var(--radius-s)' : '999px') + ')';
   function settle(bar, state) {
@@ -23,11 +22,12 @@
     for (const entry of entries) {
       const state = bars.get(entry.target);
       if (!state) continue;
-      if (!entry.isIntersecting) { state.visible = false; settle(entry.target,state); continue; }
+      if (!entry.isIntersecting) { state.visible = false; settle(entry.target, state); continue; }
       if (state.visible) continue;
       state.visible = true;
-      if (state.target === null || state.entered && Date.now() - state.lastAnimatedAt < replayAfter) continue;
-      state.entered = true; move(entry.target, state, 0);
+      // Keep settled bars painted at their confirmed value when scrolling into view
+      // instead of resetting already-populated bars to 0%.
+      if (!state.animation) settle(entry.target, state);
     }
   }, { threshold: .5 });
   function set(bar, value) {

@@ -84,3 +84,19 @@ test('layouts: copy on add, rename, keep the last one, cap the count, reset keep
   assert.equal(m.activeLayout(state).name, '改名');
   assert.deepEqual(types(state), ['quota.windows', 'usage.today', 'cost.daily', 'usage.week']);
 });
+
+test('catalog covers all 23 widget types and 4 presets apply cleanly without mutating input', () => {
+  const allTypes = Object.keys(m.TYPES);
+  assert.equal(allTypes.length, 23);
+  for (const type of ['projects.board', 'projects.governance', 'projects.github', 'projects.storage', 'perf.rate', 'usage.models', 'quota.wallets', 'cost.budgets', 'agents.health']) {
+    assert.ok(allTypes.includes(type), `missing new widget type ${type}`);
+  }
+  assert.equal(m.PRESETS.length, 4);
+  const start = m.defaults(), frozen = JSON.stringify(start);
+  for (const preset of m.PRESETS) {
+    const next = m.applyPreset(start, preset.id);
+    assert.equal(JSON.stringify(start), frozen);
+    assert.deepEqual(types(next), preset.widgets.map(([type]) => type));
+  }
+  assert.equal(m.applyPreset(start, 'unknown-preset'), start);
+});

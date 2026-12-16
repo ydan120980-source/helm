@@ -5,6 +5,15 @@
 * {
   box-sizing: border-box;
 }
+html {
+  background: var(--bg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+html:has(body.dark) {
+  background: var(--bg);
+  color-scheme: dark;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -14,46 +23,52 @@ body {
   font-feature-settings: "cv05" 1, "cv11" 1;
   -webkit-font-smoothing: auto;
   text-rendering: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+input, textarea, [contenteditable="true"], [contenteditable=""] {
+  user-select: text;
+  -webkit-user-select: text;
 }
 body.dark {
   -webkit-font-smoothing: antialiased;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h1:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h2:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h3:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h4:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) p:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h1:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h2:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h3:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h4:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) p:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   margin: 0;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h1:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h1:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   font-size: 28px;
   line-height: 1.35;
   font-weight: 650;
   letter-spacing: -.6px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h2:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h2:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   font-weight: 650;
   letter-spacing: -.3px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h3:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h3:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   font-size: 16px;
   font-weight: 600;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) h4:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) h4:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   color: var(--muted);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) p:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) p:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
   margin-top: 5px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   font: inherit;
   color: var(--text);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   border: 1px solid var(--line);
   background: var(--card);
   cursor: pointer;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -64,23 +79,23 @@ body.dark {
   min-height: 36px;
   border-radius: 9px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:hover:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:hover:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:hover:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:hover:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   background: var(--soft);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:disabled:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:disabled:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   opacity: .6;
   cursor: default;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button img:not(:where([data-ui-root] *, [data-ui-portal] *)), .local-badge img {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button img:not(:where([data-ui-root] *, [data-ui-portal] *)), .local-badge img {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) a:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) summary:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) a:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) summary:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   outline: 2px solid var(--accent-text);
   outline-offset: 3px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   padding: 5px 25px 5px 8px;
   max-width: 240px;
   font-size: 13px;
@@ -158,7 +173,7 @@ body.dark img[src*='/ui/'] {
   border-radius: 10px;
   gap: 3px;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   display: flex;
   justify-content: space-between;
   color: var(--muted);
@@ -342,7 +357,7 @@ body:has([data-sheet-placement="left"]) #toast {
   overflow-wrap: anywhere;
 }
 /* Current selectors retained from nowdex.css at e67aaa9; retired page rules removed. */
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) textarea:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) textarea:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   font-family: var(--ui-font);
 }
 .topbar {
@@ -491,7 +506,7 @@ body.dark .range-tabs {
   border-color: transparent;
   box-shadow: var(--ff-thumb-shadow);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   border-top: 0;
   margin-top: 42px;
   padding: 24px 0;
@@ -566,7 +581,7 @@ body.dark .range-tabs {
     padding: 6px 9px;
     font-size: 11px;
   }
-  :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+  :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) footer:not(:where([data-ui-root] *, [data-ui-portal] *)) {
     flex-wrap: wrap;
   }
 }
@@ -1023,14 +1038,14 @@ body[data-motion='off'] .summary-panel {
   }
 }
 /* Current selectors retained from motion.css at e67aaa9; retired page rules removed. */
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) a:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) a:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transition: background-color 120ms var(--motion-ease), color 120ms var(--motion-ease), opacity var(--motion-feedback) var(--motion-ease), transform var(--motion-feedback) var(--motion-ease);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:active:not(:disabled):not([data-date]):not(.cost-value):not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:active:not(:disabled):not([data-date]):not(.cost-value):not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transform: scale(.98);
   transition-duration: 0ms;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) summary:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) summary:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   outline-offset: 3px;
 }
 .motion-group {
@@ -1060,31 +1075,31 @@ body[data-motion='full'] .motion-indicator[data-animated='true'] {
   box-shadow: none !important;
 }
 @supports (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
-  :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details:not(:where([data-ui-root] *, [data-ui-portal] *))::details-content {
+  :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details:not(:where([data-ui-root] *, [data-ui-portal] *))::details-content {
     interpolate-size: allow-keywords;
     height: 0;
     opacity: 0;
     overflow: clip;
     transition: height var(--motion-disclosure) var(--motion-expand), opacity 200ms var(--motion-ease), content-visibility var(--motion-disclosure) allow-discrete;
   }
-  :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details[open]:not(:where([data-ui-root] *, [data-ui-portal] *))::details-content {
+  :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details[open]:not(:where([data-ui-root] *, [data-ui-portal] *))::details-content {
     height: auto;
     opacity: 1;
   }
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary img[src*='chevron']:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary img[src*='chevron']:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transition: transform var(--motion-disclosure) var(--motion-expand);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details[open] > summary img[src*='chevron']:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details[open] > summary img[src*='chevron']:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transform: rotate(180deg);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:where([data-ui-root] *, [data-ui-portal] *))::marker {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:where([data-ui-root] *, [data-ui-portal] *))::marker {
   content: '';
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:where([data-ui-root] *, [data-ui-portal] *))::-webkit-details-marker {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:where([data-ui-root] *, [data-ui-portal] *))::-webkit-details-marker {
   display: none;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:has(img[src*='chevron'])):not(:where([data-ui-root] *, [data-ui-portal] *))::after {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details > summary:not(:has(img[src*='chevron'])):not(:where([data-ui-root] *, [data-ui-portal] *))::after {
   content: '';
   display: inline-block;
   width: 5px;
@@ -1095,13 +1110,13 @@ body[data-motion='full'] .motion-indicator[data-animated='true'] {
   transform: rotate(45deg);
   transition: transform var(--motion-disclosure) var(--motion-expand);
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) details[open] > summary:not(:has(img[src*='chevron'])):not(:where([data-ui-root] *, [data-ui-portal] *))::after {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) details[open] > summary:not(:has(img[src*='chevron'])):not(:where([data-ui-root] *, [data-ui-portal] *))::after {
   transform: rotate(225deg);
 }
-body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transition-property: background-color, color, border-color, opacity, transform;
 }
-body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   transition: background-color var(--motion-theme) var(--motion-ease), color var(--motion-theme) var(--motion-ease), border-color var(--motion-theme) var(--motion-ease);
 }
 #toast {
@@ -1114,7 +1129,7 @@ body[data-page-hidden] [data-busy] img[src*='refresh'] {
   animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  :where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) button:active:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+  :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:active:not(:where([data-ui-root] *, [data-ui-portal] *)) {
     transform: none !important;
   }
 }
@@ -1158,7 +1173,7 @@ html:has(body.dark)::-webkit-scrollbar-thumb {
 html:has(body.dark)::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover) padding-box;
 }
-:where(.topbar, .app-titlebar, #quotaCards, #quotaCardsBar, #quotaHiddenLine, #toast) input:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
+:where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:focus-visible:not(:where([data-ui-root] *, [data-ui-portal] *)) {
   outline-offset: 0;
 }
 .text-button {
@@ -1259,8 +1274,9 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
 }
 .quota-cards-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   margin-top: var(--space-6);
 }
 .quota-cards-bar[hidden] {
@@ -1305,6 +1321,7 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
   padding: var(--space-5) var(--space-5) var(--space-3);
   border-radius: var(--radius-sheet);
   overflow: hidden;
+  box-shadow: var(--card-edge), inset 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent);
 }
 #quotaCards {
   position: relative;
@@ -1341,20 +1358,30 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
    arithmetic), `absolute` once released (grid space, so the page scroll moves it with the document
    instead of leaving it pinned to the screen). A `position: fixed !important` here would silently
    override the second one. */
-#quotaCards .quota-card.is-flying {
+.quota-drag-portal {
+  display: contents;
+}
+:is(#quotaCards, .quota-drag-portal) .quota-card.is-flying {
   z-index: 9999 !important;
   pointer-events: none !important;
   margin: 0 !important;
   box-shadow: var(--drag-lift);
   border-radius: var(--radius-sheet);
+  overflow: clip;
+  user-select: none;
   transform-origin: center center;
   will-change: transform, box-shadow;
   transition: box-shadow var(--drag-lift-time) var(--drag-ease);
 }
-#quotaCards .quota-card.is-flying[data-settling="true"] {
+:is(#quotaCards, .quota-drag-portal) .quota-card.is-flying[data-settling="true"] {
   box-shadow: var(--drag-land);
 }
+#quotaCards .quota-card.is-reordering {
+  box-shadow: var(--drag-hover);
+}
 #quotaCards .quota-card.ff-drag-placeholder {
+  position: relative;
+  z-index: 0;
   border-radius: var(--radius-sheet);
   aspect-ratio: 1;
 }
@@ -1956,7 +1983,8 @@ body.dark .quota-facts dt img {
   gap: var(--space-3);
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border-radius: var(--radius-m);
-  background: var(--fill);
+  background: color-mix(in srgb, var(--warn) 9%, var(--fill));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 18%, transparent);
 }
 .quota-problem > div {
   display: grid;
@@ -2015,20 +2043,25 @@ body.dark .quota-card {
   --pocket: var(--card);
 }
 .quota-card-body:has(.quota-wallet.is-pocket) {
-  justify-content: safe flex-end;
+  justify-content: safe center;
   overflow: visible;
-  padding-bottom: 0;
 }
 .quota-card-body:has(.quota-wallet.is-pocket) ~ .quota-card-foot {
   position: relative;
   z-index: 1;
 }
 .quota-wallet.is-pocket {
-  justify-content: safe flex-end;
-  gap: 0;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: center;
+  gap: 12px;
 }
 .quota-tickets {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding-top: var(--space-2);
+  border-top: var(--hairline-width) solid var(--hairline);
 }
 .quota-ticket {
   display: flex;
@@ -2037,69 +2070,71 @@ body.dark .quota-card {
   justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
-  margin: 0 var(--space-2);
-  padding: 4px var(--space-3) 14px;
-  border-radius: var(--radius-l) var(--radius-l) 0 0;
+  margin: 0;
+  padding: 5px 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
   font-size: var(--app-leaf-caption);
+  line-height: 1.35;
 }
 .quota-ticket + .quota-ticket {
-  margin: -12px 0 0;
-  box-shadow: 0 -2px 6px var(--ticket-shade);
+  margin: 0;
+  border-top: var(--hairline-width) solid color-mix(in srgb, var(--hairline) 65%, transparent);
+  box-shadow: none;
 }
-.quota-ticket.is-first {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--agent) 74%, var(--on-agent)), color-mix(in srgb, var(--agent) 62%, var(--on-agent)));
-  color: var(--on-category);
-}
-.quota-ticket.is-second {
-  background: linear-gradient(180deg, var(--card), color-mix(in srgb, var(--text) 6%, var(--card)));
-  color: var(--text);
-}
+.quota-ticket.is-first,
+.quota-ticket.is-second,
 body.dark .quota-ticket.is-second {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--text) 94%, var(--card)), color-mix(in srgb, var(--text) 80%, var(--card)));
-  color: var(--on-agent);
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
 }
 .quota-ticket span {
   flex: 1 1 auto;
   display: flex;
   align-items: baseline;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
 }
 .quota-ticket em {
   font-style: normal;
-  font-weight: 650;
+  font-weight: 400;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.quota-ticket.is-first.is-soon em {
+  color: var(--warn-text);
 }
 .quota-ticket small {
   flex: none;
   font-size: var(--text-caption2);
-  opacity: .72;
+  color: var(--muted);
 }
 .quota-ticket.is-first.is-soon small {
-  opacity: .92;
+  color: var(--warn-text);
 }
 .quota-ticket b {
   flex: none;
-  max-width: 70%;
+  max-width: 55%;
   margin-left: auto;
   overflow-wrap: anywhere;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  font-size: var(--app-leaf-body);
+  font-size: var(--app-leaf-caption);
+  color: var(--text);
+  text-align: right;
 }
 .quota-wallet-total.quota-pocket {
   position: relative;
-  margin: -14px calc(-1 * var(--space-5)) calc(-1 * (28px + var(--space-3)));
-  padding: 22px var(--space-5) calc(28px + var(--space-3) + 6px);
-  background: linear-gradient(180deg, transparent 19px, var(--pocket) 19px);
-  filter: drop-shadow(0 -3px 8px var(--ticket-shade));
+  margin: 0;
+  padding: 0;
+  background: none;
+  filter: none;
 }
 .quota-pocket-lip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 20px;
-  fill: var(--pocket);
+  display: none;
 }
 .quota-pocket-head {
   display: flex;
@@ -2123,27 +2158,19 @@ body.dark .quota-ticket.is-second {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
-  height: 18px;
-  padding: 0 8px 0 7px;
-  border-radius: var(--radius-pill);
-  background: var(--fill-strong);
-  color: var(--text);
+  color: var(--muted);
   font-size: var(--text-caption2);
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
 }
-.quota-badge.is-warn::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warn);
+.quota-badge.is-warn {
+  color: var(--warn-text);
+  font-weight: 600;
 }
 .quota-wallet-total.quota-pocket strong {
   margin-top: 2px;
   font-size: var(--text-large);
-  font-weight: 700;
+  font-weight: 600;
 }
 .quota-wallet-total.quota-pocket strong[data-long] {
   font-size: var(--text-title1);
@@ -2171,34 +2198,52 @@ body.dark .quota-ticket.is-second {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
-  color: var(--muted);
+  color: var(--warn-text);
   font-size: var(--text-caption2);
   font-style: normal;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-.quota-pocket-bar em::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-.quota-ladder {
-  margin-top: 6px;
 }
 .quota-ladder {
   display: flex;
   flex: 0 0 100%;
   gap: 2px;
-  height: 6px;
+  height: 7px;
   margin-top: 6px;
   overflow: hidden;
   border-radius: var(--radius-pill);
+  background: var(--ff-track);
 }
 .quota-ladder i {
   display: block;
   min-width: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--agent, var(--blue));
+}
+.quota-ladder i.is-0 {
+  background: var(--warn);
+}
+.quota-ladder i.is-1 {
+  background: var(--agent, var(--blue));
+}
+.quota-ladder i.is-2 {
+  background: color-mix(in srgb, var(--agent, var(--blue)) 68%, transparent);
+}
+.quota-ladder i.is-3 {
+  background: color-mix(in srgb, var(--agent, var(--blue)) 44%, transparent);
+}
+.quota-ladder i.is-spent {
+  min-width: 0;
+  background: transparent;
+}
+.quota-ladder.is-parts i.is-part-0 {
+  background: var(--agent, var(--blue));
+}
+.quota-ladder.is-parts i.is-part-1 {
+  background: color-mix(in srgb, var(--agent, var(--blue)) 50%, transparent);
+}
+.quota-ladder.is-parts i.is-part-2 {
+  background: color-mix(in srgb, var(--agent, var(--blue)) 28%, transparent);
 }
 .quota-wallet-total > .quota-ladder ~ span:last-child {
   margin-top: 3px;
@@ -2207,20 +2252,34 @@ body.dark .quota-ticket.is-second {
 }
 .quota-subrows {
   display: grid;
-  gap: var(--space-1);
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: var(--space-2);
+  border-top: var(--hairline-width) solid var(--hairline);
 }
 .quota-subrow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(40px, 72px) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(28px, 38px) minmax(34px, auto);
   align-items: center;
-  gap: var(--space-2);
-  font-size: var(--app-leaf-caption);
+  column-gap: 6px;
+  font-size: var(--text-caption2);
+  line-height: 1.35;
 }
 .quota-subrow > span {
-  font-weight: 600;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text);
+}
+.quota-subrow-cadence {
+  color: var(--muted);
+  font-weight: 400;
+  white-space: nowrap;
 }
 .quota-subrow b {
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 .quota-rings {
   align-items: flex-start;
@@ -2360,10 +2419,10 @@ body.dark .quota-ticket.is-second {
   font-size: inherit;
 }
 .quota-card-foot.is-quiet {
-  position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-1);
+  min-height: 24px;
+  justify-content: flex-end;
   opacity: 0;
+  transition: opacity 140ms ease;
 }
 .quota-card-foot.is-quiet .quota-status {
   display: none;

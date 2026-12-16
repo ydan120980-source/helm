@@ -195,7 +195,7 @@ async fn refresh_once(
     }
     if !host
         .accounts
-        .codex_refresh_due(id, now_ms())
+        .codex_refresh_due_with_options(id, now_ms(), !automatic)
         .map_err(|error| error.to_string())?
     {
         return Ok(Some(RefreshOutcome::Skipped));

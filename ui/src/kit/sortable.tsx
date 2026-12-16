@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue } from "motion/react";
-import { dragSettle, dragSpring, reducedFade, spring, velocityTracker } from "@ui/design/motion";
+import { dragSettle, dragSpring, reducedFade, velocityTracker } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
 import { isComposing } from "./ime";
+import { ForceSettled } from "./settled";
 
 export interface SortableProps {
   items: { key: string; node: ReactNode; label: string }[];
@@ -31,12 +33,16 @@ type Hold = {
   pointer: number;
   startX: number;
   startY: number;
+  startScrollX: number;
+  startScrollY: number;
   dx: number;
   dy: number;
   live: boolean;
   original: string[];
   preview: string[];
   slots: Slot[];
+  docSlots: Slot[];
+  lastSwapAt: number;
   originalIndex: number;
   initialRect: { left: number; top: number; width: number; height: number };
 };
@@ -56,6 +62,8 @@ export function Sortable({
   const suppressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const suppress = useRef(false);
   const pendingReorder = useRef<{ cancel: boolean; keys: string[]; changed: boolean } | null>(null);
+  const dragActiveRef = useRef(false);
+  const stopLandingRef = useRef<(() => void) | null>(null);
   const { full, fade } = useKitMotion();
   // The latest `onReorder`, held in a ref. Callers pass an inline arrow, so its identity changes on
   // every parent render; keeping it in the dependency array of the landing effect made an unrelated
@@ -85,6 +93,9 @@ export function Sortable({
   const [heldSlot, setHeldSlot] = useState<Slot | null>(null);
   const [release, setRelease] = useState(0);
   const [settling, setSettling] = useState(false);
+  // Cards that have ever been dragged skip initial opacity/y enter animations when remounting
+  // into the drag portal or back into the column list, preventing pickup invisibility and drop white flashes.
+  const settledKeysRef = useRef<Set<string>>(new Set());
 
   const byKey = new Map(items.map(item => [item.key, item]));
   const order = preview?.length === items.length && preview.every(key => byKey.has(key))
@@ -112,6 +123,10 @@ export function Sortable({
   };
 
   const startDrag = (held: Hold) => {
+    const sx = window.scrollX;
+    const sy = window.scrollY;
+    held.startScrollX = sx;
+    held.startScrollY = sy;
     held.slots = nodes().map(item => {
       const b = item.getBoundingClientRect();
       return {
@@ -123,7 +138,17 @@ export function Sortable({
         cy: b.top + b.height / 2,
       };
     });
+    held.docSlots = held.slots.map(s => ({
+      left: s.left + sx,
+      top: s.top + sy,
+      width: s.width,
+      height: s.height,
+      cx: s.cx + sx,
+      cy: s.cy + sy,
+    }));
     held.live = true;
+    dragActiveRef.current = true;
+    settledKeysRef.current.add(held.key);
     x.set(held.dx);
     y.set(held.dy);
     tiltSmooth.current = 0;
@@ -148,11 +173,6 @@ export function Sortable({
     };
     setHeldSlot(originSlot);
     setPreview([...held.original]);
-    try {
-      root.current?.setPointerCapture(held.pointer);
-    } catch {
-      // Pointer already left
-    }
     document.body.classList.add("is-sorting");
   };
 
@@ -203,6 +223,7 @@ export function Sortable({
       if (fade && dropped) animate(dropped, { opacity: [0.4, 1] }, reducedFade);
       const pending = pendingReorder.current;
       pendingReorder.current = null;
+      dragActiveRef.current = false;
       if (pending?.changed) reorder.current(pending.keys);
       setPicked(null);
       setPreview(null);
@@ -231,8 +252,18 @@ export function Sortable({
     const animS = animate(scale, 1, dragSettle);
 
     let cancelled = false;
+    const stopAll = () => {
+      cancelled = true;
+      animX.stop();
+      animY.stop();
+      animR.stop();
+      animS.stop();
+    };
+    stopLandingRef.current = stopAll;
     void Promise.all([animX, animY, animR, animS]).then(() => {
       if (cancelled) return;
+      if (stopLandingRef.current === stopAll) stopLandingRef.current = null;
+      dragActiveRef.current = false;
       const pending = pendingReorder.current;
       pendingReorder.current = null;
       if (pending?.changed) {
@@ -253,11 +284,8 @@ export function Sortable({
       // `onReorder` is out too, through the ref: an unrelated parent render must not interrupt a
       // landing in flight. `settling` is left alone for the effect that replaces this one; the
       // promise above is cancelled so a stopped animation cannot settle the state underneath it.
-      cancelled = true;
-      animX.stop();
-      animY.stop();
-      animR.stop();
-      animS.stop();
+      if (stopLandingRef.current === stopAll) stopLandingRef.current = null;
+      stopAll();
     };
   }, [release, full, fade]);
 
@@ -289,10 +317,150 @@ export function Sortable({
     }
   }, [items]);
 
-  // Escape while a card is in hand. The list's own onKeyDown handles the usual case, but the picked
-  // node is replaced by the placeholder, focus drops to <body>, and the event stops reaching the
-  // list at all. This bubble-phase listener runs after React's root, so a focused-card Escape is
-  // still handled (and stopped) there and never arrives here twice.
+  // Track pointermove/pointerup/pointercancel on `window` so `display: contents` on the list
+  // root never drops pointer capture across column gutters, sidebars, or portalled drag layers.
+  const abortImmediately = () => {
+    clearTimeout(timer.current);
+    const held = hold.current;
+    hold.current = null;
+    if (!dragActiveRef.current && !pendingReorder.current && !stopLandingRef.current) return;
+    clearTimeout(suppressTimer.current);
+    suppress.current = false;
+    document.body.classList.remove("is-sorting");
+    const stopLanding = stopLandingRef.current;
+    stopLandingRef.current = null;
+    stopLanding?.();
+    const pending = pendingReorder.current;
+    pendingReorder.current = null;
+    dragActiveRef.current = false;
+    thrown.current = { x: 0, y: 0 };
+    tiltSmooth.current = 0;
+    x.stop();
+    y.stop();
+    rotate.stop();
+    scale.stop();
+    x.set(0);
+    y.set(0);
+    rotate.set(0);
+    scale.set(1);
+    if (!held?.live && pending?.changed && !pending.cancel) {
+      reorder.current(pending.keys);
+    }
+    setPicked(null);
+    setPreview(null);
+    setHeldSlot(null);
+    setLanding(null);
+    setSettling(false);
+  };
+
+  const dragActionsRef = useRef({
+    move: (_e: PointerEvent) => {},
+    up: (_e: PointerEvent) => {},
+    cancel: (_e: PointerEvent) => {},
+    abort: () => {},
+  });
+  dragActionsRef.current.abort = abortImmediately;
+  dragActionsRef.current.move = (event: PointerEvent) => {
+    const held = hold.current;
+    if (!held || held.pointer !== event.pointerId) return;
+
+    held.dx = event.clientX - held.startX;
+    held.dy = event.clientY - held.startY;
+
+    if (!held.live) {
+      const dist = Math.hypot(held.dx, held.dy);
+      if (immediate || eager) {
+        if (dist >= DRAG_SLOP) {
+          clearTimeout(timer.current);
+          startDrag(held);
+        }
+      } else if (dist > 6) {
+        clearTimeout(timer.current);
+        hold.current = null;
+      }
+      return;
+    }
+
+    event.preventDefault();
+    track.current.x.add(event.clientX, event.timeStamp);
+    track.current.y.add(event.clientY, event.timeStamp);
+
+    const vx = track.current.x.velocity();
+    const targetTilt = full ? Math.max(-5, Math.min(5, (vx / 1000) * 14)) : 0;
+    tiltSmooth.current += (targetTilt - tiltSmooth.current) * 0.25;
+    rotate.set(full ? tiltSmooth.current : 0);
+
+    x.set(held.dx);
+    y.set(held.dy);
+
+    const origin = held.slots[held.originalIndex] || held.initialRect;
+    const floatingCenterX = origin.left + origin.width / 2 + held.dx + window.scrollX;
+    const floatingCenterY = origin.top + origin.height / 2 + held.dy + window.scrollY;
+    const activeSlots = held.docSlots.length ? held.docSlots : held.slots;
+
+    const distances = activeSlots.map(slot => {
+      const scx = slot.cx ?? (slot.left + slot.width / 2);
+      const scy = slot.cy ?? (slot.top + slot.height / 2);
+      return (floatingCenterX - scx) ** 2 + (floatingCenterY - scy) ** 2;
+    });
+    const to = distances.indexOf(Math.min(...distances));
+
+    if (to !== -1) {
+      const currentPos = held.preview.indexOf(held.key);
+      if (to !== currentPos) {
+        const curDist = currentPos >= 0 ? distances[currentPos] : Infinity;
+        const targetSlot = activeSlots[to];
+        const insideTarget = Boolean(
+          targetSlot &&
+          floatingCenterX >= targetSlot.left &&
+          floatingCenterX <= targetSlot.left + targetSlot.width &&
+          floatingCenterY >= targetSlot.top &&
+          floatingCenterY <= targetSlot.top + targetSlot.height,
+        );
+        const now = performance.now();
+        if ((insideTarget || distances[to] < curDist * 0.78) && now - held.lastSwapAt >= 40) {
+          held.lastSwapAt = now;
+          const next = held.preview.filter(k => k !== held.key);
+          next.splice(to, 0, held.key);
+          held.preview = next;
+          setPreview([...next]);
+        }
+      }
+    }
+  };
+  dragActionsRef.current.up = (event: PointerEvent) => {
+    const held = hold.current;
+    if (!held || held.pointer !== event.pointerId) return;
+    finish(false);
+  };
+  dragActionsRef.current.cancel = (event: PointerEvent) => {
+    const held = hold.current;
+    if (!held || held.pointer !== event.pointerId) return;
+    finish(true);
+  };
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => dragActionsRef.current.move(e);
+    const onUp = (e: PointerEvent) => dragActionsRef.current.up(e);
+    const onCancel = (e: PointerEvent) => dragActionsRef.current.cancel(e);
+    const onAbort = () => dragActionsRef.current.abort();
+    const onVisibility = () => { if (document.hidden) dragActionsRef.current.abort(); };
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("ui-view-leave", onAbort);
+    window.addEventListener("blur", onAbort);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("ui-view-leave", onAbort);
+      window.removeEventListener("blur", onAbort);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || !hold.current) return;
@@ -339,12 +507,16 @@ export function Sortable({
           pointer: event.pointerId,
           startX: event.clientX,
           startY: event.clientY,
+          startScrollX: window.scrollX,
+          startScrollY: window.scrollY,
           dx: 0,
           dy: 0,
           live: false,
           original,
           preview: original,
           slots: [],
+          docSlots: [],
+          lastSwapAt: 0,
           originalIndex,
           initialRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
         };
@@ -357,90 +529,6 @@ export function Sortable({
             if (hold.current === held) startDrag(held);
           }, delay);
         }
-      }}
-      onPointerMove={event => {
-        const held = hold.current;
-        if (!held || held.pointer !== event.pointerId) return;
-
-        held.dx = event.clientX - held.startX;
-        held.dy = event.clientY - held.startY;
-
-        if (!held.live) {
-          const dist = Math.hypot(held.dx, held.dy);
-          if (immediate) {
-            // A widget is also a click target, so a couple of pixels of hand shake must not turn a
-            // click into a drag: DRAG_SLOP keeps a tap a tap.
-            if (dist >= DRAG_SLOP) {
-              clearTimeout(timer.current);
-              startDrag(held);
-            }
-          } else if (eager) {
-            // Eager items are click targets too, so the same slop applies: either habit picks up
-            // (the hold above, once `delay` passes, or a deliberate move), and a tap shorter than
-            // `delay` still ends as a click.
-            if (dist >= DRAG_SLOP) {
-              clearTimeout(timer.current);
-              startDrag(held);
-            }
-          } else {
-            if (dist > 6) {
-              clearTimeout(timer.current);
-              hold.current = null;
-            }
-          }
-          return;
-        }
-
-        track.current.x.add(event.clientX, event.timeStamp);
-        track.current.y.add(event.clientY, event.timeStamp);
-
-        const vx = track.current.x.velocity();
-        // Tilt and lift are decoration, so reduced motion keeps the card upright: the native card
-        // grid's `still()` folds `reduced` in with `off` for exactly this reason.
-        const targetTilt = full ? Math.max(-5, Math.min(5, (vx / 1000) * 14)) : 0;
-        // Same easing on the tilt as the native card grid: the card leans towards the pointer's own
-        // velocity instead of snapping to it, so a fast flick and a slow drift both read as weight.
-        tiltSmooth.current += (targetTilt - tiltSmooth.current) * 0.25;
-        rotate.set(full ? tiltSmooth.current : 0);
-
-        x.set(held.dx);
-        y.set(held.dy);
-
-        const origin = held.slots[held.originalIndex] || held.initialRect;
-        const floatingCenterX = origin.left + origin.width / 2 + held.dx;
-        const floatingCenterY = origin.top + origin.height / 2 + held.dy;
-
-        const distances = held.slots.map(slot => {
-          const scx = slot.cx ?? (slot.left + slot.width / 2);
-          const scy = slot.cy ?? (slot.top + slot.height / 2);
-          return (floatingCenterX - scx) ** 2 + (floatingCenterY - scy) ** 2;
-        });
-        const to = distances.indexOf(Math.min(...distances));
-
-        if (to !== -1) {
-          const currentPos = held.preview.indexOf(held.key);
-          if (to !== currentPos) {
-            const next = held.preview.filter(k => k !== held.key);
-            next.splice(to, 0, held.key);
-            held.preview = next;
-            setPreview([...next]);
-          }
-        }
-      }}
-      onPointerUp={event => {
-        finish(false);
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      }}
-      onPointerCancel={event => {
-        finish(true);
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      }}
-      onLostPointerCapture={() => {
-        if (hold.current?.live) finish(true);
       }}
       onKeyDown={event => {
         if (isComposing(event)) return;
@@ -469,13 +557,11 @@ export function Sortable({
         if (!item) return null;
         if (picked === key) {
           return (
-            <motion.div
+            <div
               key={key}
               data-sort-key={key}
               data-sort-placeholder=""
               role="listitem"
-              layout={full}
-              transition={dragSettle}
               className="ff-drag-placeholder mb-4 flex min-w-0 break-inside-avoid flex-col"
               style={{
                 width: heldSlot?.width ? `${heldSlot.width}px` : undefined,
@@ -485,6 +571,9 @@ export function Sortable({
             />
           );
         }
+        const nodeContent = settledKeysRef.current.has(key)
+          ? <ForceSettled>{item.node}</ForceSettled>
+          : item.node;
         return (
           <motion.div
             key={key}
@@ -497,33 +586,38 @@ export function Sortable({
             layout={full && !settling}
             transition={dragSettle}
           >
-            {item.node}
+            {nodeContent}
           </motion.div>
         );
       })}
 
-      {picked && heldSlot && byKey.has(picked) ? (
-        <motion.div
-          data-sort-flying=""
-          data-settling={settling ? "true" : undefined}
-          className={landing ? "pointer-events-none absolute" : "pointer-events-none fixed"}
-          style={{
-            zIndex: 9999,
-            left: landing ? landing.left : heldSlot.left,
-            top: landing ? landing.top : heldSlot.top,
-            width: heldSlot.width,
-            height: heldSlot.height,
-            x,
-            y,
-            rotate,
-            scale,
-          }}
-        >
-          <div className="ff-drag-flying h-full w-full" data-settling={settling ? "true" : undefined}>
-            {byKey.get(picked)!.node}
-          </div>
-        </motion.div>
-      ) : null}
+      {picked && heldSlot && byKey.has(picked) && typeof document !== "undefined"
+        ? createPortal(
+            <div data-ui-root="" data-ui-portal="" className="contents">
+              <motion.div
+                data-sort-flying=""
+                data-settling={settling ? "true" : undefined}
+                className={landing ? "pointer-events-none absolute" : "pointer-events-none fixed"}
+                style={{
+                  zIndex: 9999,
+                  left: landing ? landing.left : heldSlot.left,
+                  top: landing ? landing.top : heldSlot.top,
+                  width: heldSlot.width,
+                  height: heldSlot.height,
+                  x,
+                  y,
+                  rotate,
+                  scale,
+                }}
+              >
+                <div className="ff-drag-flying h-full w-full" data-settling={settling ? "true" : undefined}>
+                  <ForceSettled>{byKey.get(picked)!.node}</ForceSettled>
+                </div>
+              </motion.div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

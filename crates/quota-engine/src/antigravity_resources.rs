@@ -119,7 +119,43 @@ fn model_turn(value: &Value) -> bool {
             .is_some_and(|usage| usage.values().any(positive))
 }
 
-fn meter(id: &str, label: Option<&str>, duration: Option<u64>, value: &Value) -> Value {
+const MIN_VALID_RESET_MS: i64 = 1_577_836_800_000; // 2020-01-01T00:00:00Z
+
+fn clean_reset_time(raw: &Value, remaining_fraction: Option<f64>, fetched_ms: Option<i64>) -> Value {
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let Some(iso) = raw.as_str().map(str::trim) else {
+        // Preserve non-string non-null values so `resource_contract::time_issues` flags INVALID_TIME.
+        return raw.clone();
+    };
+    if iso.is_empty() {
+        return Value::Null;
+    }
+    let Some(ms) = usage_engine::time::parse_iso(iso) else {
+        // Preserve malformed non-empty strings so `resource_contract::time_issues` flags INVALID_TIME.
+        return raw.clone();
+    };
+    if ms < MIN_VALID_RESET_MS {
+        return Value::Null;
+    }
+    // Unused full-quota buckets (e.g. Claude & GPT 3p-weekly/5h at 100% remaining) often carry
+    // a historical past reset timestamp from a prior cycle; drop it so it never poisons freshness.
+    if remaining_fraction.is_some_and(|f| f >= 0.999_999)
+        && fetched_ms.is_some_and(|now| ms <= now)
+    {
+        return Value::Null;
+    }
+    raw.clone()
+}
+
+fn meter(
+    id: &str,
+    label: Option<&str>,
+    duration: Option<u64>,
+    value: &Value,
+    fetched_ms: Option<i64>,
+) -> Value {
     let fraction = &value["remaining_fraction"];
     let valid = fraction
         .as_f64()
@@ -129,9 +165,10 @@ fn meter(id: &str, label: Option<&str>, duration: Option<u64>, value: &Value) ->
     } else {
         &[]
     };
+    let resets_at = clean_reset_time(&value["reset_time"], valid, fetched_ms);
     json!({"id":id, "label":label, "unit":"percent", "role":"other", "cadence":"unknown",
         "durationMins":duration, "usedPercent":valid.map(|value| (1.0 - value) * 100.0),
-        "resetsAt":value["reset_time"], "availability":if value["disabled"] == true { "disabled" } else { "unknown" },
+        "resetsAt":resets_at, "availability":if value["disabled"] == true { "disabled" } else { "unknown" },
         "requiresEntitlement":true, "issues":issues})
 }
 
@@ -153,7 +190,8 @@ pub fn from_antigravity(
 ) -> Result<Value, CliError> {
     use CliError::*;
     let version = reviewed(cli_version).ok_or(VersionUnsupported)?;
-    instant(fetched_at).ok_or(ProtocolInvalid)?;
+    let fetched_iso = instant(fetched_at).ok_or(ProtocolInvalid)?;
+    let fetched_ms = usage_engine::time::parse_iso(&fetched_iso);
     let records = envelopes(stdout)?;
     if records.iter().any(model_turn) {
         return Err(ModelTurnDetected);
@@ -234,6 +272,7 @@ pub fn from_antigravity(
                 text(&bucket["name"]).or_else(|| text(&bucket["window"])),
                 duration,
                 bucket,
+                fetched_ms,
             ));
             group_ids.push(id);
         }
@@ -258,8 +297,9 @@ fn partial(value: &Value) -> bool {
 /// Project an explicit passive statusline observation without retaining model IDs.
 pub fn from_statusline(raw: &Value, observed_at: &Value) -> Result<Value, AdapterError> {
     use AdapterError::{InvalidResponse, OutputLimit};
+    let observed_iso = instant(observed_at).ok_or(InvalidResponse)?;
+    let observed_ms = usage_engine::time::parse_iso(&observed_iso);
     if raw["product"] != "antigravity"
-        || instant(observed_at).is_none()
         || (!raw["quota"].is_null() && !raw["quota"].is_object())
     {
         return Err(InvalidResponse);
@@ -278,7 +318,7 @@ pub fn from_statusline(raw: &Value, observed_at: &Value) -> Result<Value, Adapte
             }
             let id = format!("bucket:{:x}", Sha256::digest(key));
             let label = format!("额度约束 {}", index + 1);
-            let mut view = meter(&id, Some(&label), None, value);
+            let mut view = meter(&id, Some(&label), None, value, observed_ms);
             view["availability"] = json!("unknown");
             Ok(view)
         })
@@ -296,4 +336,38 @@ pub fn from_statusline(raw: &Value, observed_at: &Value) -> Result<Value, Adapte
         .map(|(version, _)| version);
     project_resources(&json!({"schemaVersion":"AccountQuotaV2", "provider":"antigravity", "fetchedAt":observed_at,
         "incomplete":true, "provenance":{"kind":"passive", "version":version}, "entitlement":{}, "pools":pools})).ok_or(InvalidResponse)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn full_bucket_with_past_or_epoch_reset_time_clears_resets_at_so_card_stays_fresh() {
+        let fetched_at = json!("2026-12-15T15:00:00.000Z");
+        let payload = json!({
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "conversation_id": "",
+            "usage": { "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0 },
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [{
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            { "id": "b1", "name": "5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": "2026-12-10T00:00:00Z" },
+                            { "id": "b2", "name": "weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z" },
+                            { "id": "b3", "name": "active", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-15T19:00:00Z" }
+                        ]
+                    }]
+                }
+            }
+        });
+        let projected = from_antigravity(&payload.to_string(), &fetched_at, "1.2.11").expect("valid antigravity payload");
+        let windows = projected["pools"][0]["windows"].as_array().expect("windows");
+        assert_eq!(windows[0]["resetsAt"], Value::Null, "full bucket with past reset_time must clear resetsAt");
+        assert_eq!(windows[1]["resetsAt"], Value::Null, "epoch reset_time must clear resetsAt");
+        assert_eq!(windows[2]["resetsAt"], json!("2026-12-15T19:00:00.000Z"));
+    }
 }

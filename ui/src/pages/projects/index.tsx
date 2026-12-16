@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   IconAlertTriangle,
   IconChartBar,
@@ -34,6 +34,7 @@ import {
   TextArea,
   TextField,
   formatBytes,
+  playSurfaceReveal,
   toast,
 } from "@ui/kit";
 import {
@@ -176,6 +177,19 @@ export function ProjectsPage() {
   const allSessions = (sessionsHost.get().all ?? sessionsHost.get().list)?.sessions ?? [];
 
   const [viewMode, setViewMode] = useState<"workbench" | "board">(() => savedProjectsUi.viewMode);
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const prevProjectsPaneRef = useRef<{ mode: "workbench" | "board"; tab: string }>({ mode: viewMode, tab: sel.tab });
+  useLayoutEffect(() => {
+    const prev = prevProjectsPaneRef.current;
+    if (prev.mode === viewMode && prev.tab === sel.tab) return;
+    const modeChanged = prev.mode !== viewMode;
+    prevProjectsPaneRef.current = { mode: viewMode, tab: sel.tab };
+    if (!active || !workbenchRef.current) return;
+    const selector = modeChanged
+      ? (viewMode === "board" ? "[data-board-stage]" : "[data-workbench-stage]")
+      : `[data-project-tab-pane="${CSS.escape(sel.tab)}"]`;
+    playSurfaceReveal(workbenchRef.current.querySelector<HTMLElement>(selector), "pane");
+  }, [active, viewMode, sel.tab]);
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<typeof sel.tab, boolean>>>(() => ({ [sel.tab]: true }));
   if (viewMode === "workbench" && !visitedTabs[sel.tab]) {
     setVisitedTabs(prev => (prev[sel.tab] ? prev : { ...prev, [sel.tab]: true }));
@@ -1386,7 +1400,7 @@ export function ProjectsPage() {
     : `全部项目 (${sel.projects.length})`;
 
   return (
-      <div className="pj-workbench" data-projects-page data-view-mode={viewMode}>
+      <div ref={workbenchRef} className="pj-workbench" data-projects-page data-view-mode={viewMode}>
         <header className="pj-topbar" aria-label="项目工作台工具栏" data-unified-topbar>
           <div className="pj-topbar-l">
             <div

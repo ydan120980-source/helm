@@ -50,11 +50,19 @@ async function launchBrowser() {
   throw new Error('No Chromium/Edge/Chrome browser available');
 }
 
+function localDateStr(offsetDays = 0) {
+  const dt = new Date(Date.now() - offsetDays * 86400000);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function buildPackedFixture() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateStr(0);
   const daily = [];
   for (let i = 0; i < 14; i++) {
-    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    const d = localDateStr(i);
     daily.push({
       date: d,
       agent: 'codex',
@@ -102,6 +110,10 @@ function buildPackedFixture() {
       window.localStorage.setItem('agentusage.summary.v1', 'closed');
       window.localStorage.setItem('agentusage.motion.v1', 'full');
       window.localStorage.removeItem('agentusage.sidebar.v1');
+      const localToday = (() => {
+        const dt = new Date();
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      })();
       let sessionCount = 1;
       let sourceStatusCount = 56;
       window.__bumpMockBackends = () => {
@@ -156,7 +168,7 @@ function buildPackedFixture() {
             models: ['gpt-4.1'],
             start: new Date(Date.now() - 3600000).toISOString(),
             end: new Date().toISOString(),
-            days: [{ date: new Date().toISOString().slice(0, 10), totalTokens: 12000, inputUncached: 8000, output: 4000, cacheRead: 0, cacheWrite: 0, estimatedCostUsd: 0.08, estimatedCostUpperUsd: 0.08, pricedTokens: 12000 }],
+            days: [{ date: localToday, totalTokens: 12000, inputUncached: 8000, output: 4000, cacheRead: 0, cacheWrite: 0, estimatedCostUsd: 0.08, estimatedCostUpperUsd: 0.08, pricedTokens: 12000 }],
           })),
         }),
         sessionLabels: async () => ({}),

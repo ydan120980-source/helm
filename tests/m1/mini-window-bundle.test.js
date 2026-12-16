@@ -91,13 +91,15 @@ test('tray/card.html enforces strict CSP and loads only shared pure models + min
   assert.equal(fs.existsSync(path.join(TRAY, 'card.css')), false);
 });
 
-test('every tray_open show-* command in Rust is handled by ui/src/app-shell.ts', () => {
+test('every tray_open show-* command in Rust is handled by ui/src/app-shell.ts and src/quota/desktop-shell.js', () => {
   const trayCard = fs.readFileSync(path.join(ROOT, 'src-tauri/src/tray_card.rs'), 'utf8');
   const appShell = fs.readFileSync(path.join(ROOT, 'ui/src/app-shell.ts'), 'utf8');
+  const desktopShell = fs.readFileSync(path.join(ROOT, 'src/quota/desktop-shell.js'), 'utf8');
   const commands = [...new Set([...trayCard.matchAll(/"(show-[a-z-]+)"/g)].map(m => m[1]))].sort();
-  assert.ok(commands.length >= 7, 'Expected all 7 show-* commands in tray_card.rs');
+  assert.ok(commands.length >= 8, 'Expected all 8 show-* commands in tray_card.rs');
   for (const cmd of commands) {
     assert.ok(appShell.includes(`"${cmd}"`), `ui/src/app-shell.ts must handle tray_open command "${cmd}"`);
+    assert.ok(desktopShell.includes(`'${cmd}'`), `src/quota/desktop-shell.js must allow tray:open command '${cmd}'`);
   }
 });
 

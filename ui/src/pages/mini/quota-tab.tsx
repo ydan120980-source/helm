@@ -20,6 +20,7 @@ import {
   isCreditOrBalanceRow,
   localizeWindowLabel,
   localTodayIso,
+  pickAccountPercentRows,
   shiftIsoDate,
 } from "./format";
 
@@ -28,18 +29,19 @@ interface OverviewPercentAccount {
   agent: string;
   agentName: string;
   alias: string | null;
-  primary: MiniQuotaRow;
-  secondary: MiniQuotaRow | null;
+  percentRows: MiniQuotaRow[];
 }
 
 /** Clean typographic card for credit/balance agents (WorkBuddy / Qoder / DeepSeek) — zero progress bars, zero 剩余 xx%. */
 export function CreditBalanceRowView({
   row,
   measure,
+  disambiguate = false,
   onOpenAgent,
 }: {
   row: MiniQuotaRow;
   measure: "remaining" | "used";
+  disambiguate?: boolean;
   onOpenAgent: (agent: string, accountId?: string) => void;
 }) {
   const hasCap = row.totalAmount != null && Number.isFinite(row.totalAmount) && row.totalAmount > 0;
@@ -52,10 +54,15 @@ export function CreditBalanceRowView({
   const totalStr = hasCap ? formatAmount(row.totalAmount ?? 0, row.unit, row.currency) : null;
   const low = row.fresh && hasCap && row.remaining < 20;
   const cleanAlias = cleanGroupAlias(row.agent, row.agentName, row.alias);
+  const poolTitle = row.poolLabel?.trim() || localizeWindowLabel(row.window) || "";
+  const headerSub = cleanAlias || (disambiguate && poolTitle && poolTitle !== row.agentName ? poolTitle : "");
 
-  const metaNote = row.unit === "currency"
+  const rawMetaNote = row.unit === "currency"
     ? (row.poolLabel || localizeWindowLabel(row.window) || "账户余额")
     : (formatExpiryDate(row.expiresAt) || row.poolLabel || localizeWindowLabel(row.window) || "");
+  const metaNote = rawMetaNote && rawMetaNote === headerSub
+    ? (formatExpiryDate(row.expiresAt) || (row.unit === "currency" ? "账户余额" : ""))
+    : rawMetaNote;
 
   return (
     <MiniInteractiveRow
@@ -68,7 +75,7 @@ export function CreditBalanceRowView({
         <span className="mini-a1-credit-agent">
           <AgentMark agent={row.agent} variant="icon" size={14} />
           <span>{row.agentName}</span>
-          {cleanAlias ? <span className="mini-a1-credit-alias">{cleanAlias}</span> : null}
+          {headerSub ? <span className="mini-a1-credit-alias">{headerSub}</span> : null}
         </span>
         {row.packCount && row.packCount > 1 ? (
           <span className="mini-a1-credit-tag">{row.packCount} 个包</span>
@@ -106,6 +113,8 @@ export function QuotaTab({
   onSelectAgent,
   onOpenStats,
   onOpenConnect,
+  onOpenSessions,
+  onOpenProjects,
 }: {
   rows: MiniQuotaRow[];
   usage: MiniUsageSummary | null;
@@ -117,6 +126,8 @@ export function QuotaTab({
   onSelectAgent: (agent: string, accountId?: string) => void;
   onOpenStats: () => void;
   onOpenConnect: () => void;
+  onOpenSessions?: () => void;
+  onOpenProjects?: () => void;
 }) {
   const { percentAccounts, creditRows } = useMemo(() => {
     const pMap = new Map<string, OverviewPercentAccount>();
@@ -134,11 +145,10 @@ export function QuotaTab({
           agent: row.agent,
           agentName: row.agentName,
           alias: cleanGroupAlias(row.agent, row.agentName, row.alias),
-          primary: row,
-          secondary: null,
+          percentRows: [row],
         });
-      } else if (!existing.secondary) {
-        existing.secondary = row;
+      } else {
+        existing.percentRows.push(row);
       }
     }
     return { percentAccounts: [...pMap.values()], creditRows: credits };
@@ -166,6 +176,35 @@ export function QuotaTab({
     }
     return { todayTokens, todayCost, d30Cost };
   }, [usage, nowMs]);
+
+  const recentActivity = useMemo(() => {
+    const list = usage?.recentSessions ?? [];
+    const projects = new Map<string, number>();
+    for (const s of list) {
+      const name = (s.project || "").trim();
+      if (name && name !== "未知项目") projects.set(name, (projects.get(name) ?? 0) + 1);
+    }
+    const maxRows = creditRows.length > 0 ? 2 : 3;
+    const items = list.slice(0, maxRows).map(s => {
+      const tokens = s.days.reduce((sum, d) => sum + (d.totalTokens ?? 0), 0);
+      const mins = Math.max(0, Math.round((nowMs - Date.parse(s.end)) / 60000));
+      const ago = !Number.isFinite(mins) ? "" : mins < 1 ? "刚刚" : mins < 60 ? `${mins} 分钟前` : mins < 1440 ? `${Math.floor(mins / 60)} 小时前` : `${Math.floor(mins / 1440)} 天前`;
+      return {
+        key: s.key,
+        agent: s.agent,
+        title: (s.title || s.project || "未命名会话").trim(),
+        project: s.project || "",
+        tokens,
+        ago,
+      };
+    });
+    return {
+      items,
+      projectNames: [...projects.keys()].slice(0, 3),
+      projectCount: projects.size,
+      todaySessions: usage?.todaySessions ?? 0,
+    };
+  }, [usage, nowMs, creditRows.length]);
 
   const pctValue = (row: MiniQuotaRow) => {
     const rem = Math.max(0, Math.min(100, Math.round(row.remaining)));
@@ -228,12 +267,12 @@ export function QuotaTab({
 
           <div className="mini-a1-ov-list">
             {percentAccounts.map(item => {
-              const p = item.primary;
-              const s = item.secondary;
+              const { primary: p, secondary: s, secondaryLabel } = pickAccountPercentRows(item.percentRows);
+              if (!p) return null;
               const low = p.fresh && p.remaining < 20;
               const pinned = dockPins.includes(p.key);
               const subNote = s
-                ? `${localizeWindowLabel(s.window)} ${s.fresh ? pctValue(s) + "%" : "待刷新"}`
+                ? `${secondaryLabel} ${s.fresh ? pctValue(s) + "%" : "待刷新"}`
                 : p.resetsAt
                   ? formatShortResetText(p.resetsAt, nowMs)
                   : "";
@@ -249,9 +288,20 @@ export function QuotaTab({
                     <span className="mini-a1-ov-agent">
                       <AgentMark agent={item.agent} variant="icon" size={16} />
                       <span className="mini-a1-ov-name">{item.agentName}</span>
-                      <span className="mini-a1-ov-meta">
-                        {[item.alias, localizeWindowLabel(p.window)].filter(Boolean).join(" · ")}
-                      </span>
+                      {(() => {
+                        const raw = [item.alias, localizeWindowLabel(p.window)].filter(Boolean).join(" · ");
+                        const sep = raw.lastIndexOf(" · ");
+                        const tail = sep > 0 ? raw.slice(sep + 3) : "";
+                        if (sep > 0 && tail.length > 0 && tail.length <= 10) {
+                          return (
+                            <>
+                              <span className="mini-a1-ov-meta">{raw.slice(0, sep)}</span>
+                              <span className="mini-a1-ov-cadence">· {tail}</span>
+                            </>
+                          );
+                        }
+                        return <span className="mini-a1-ov-meta">{raw}</span>;
+                      })()}
                     </span>
                     <span className="mini-a1-ov-right">
                       <span className="mini-a1-ov-pct" data-low={low ? "true" : undefined}>
@@ -260,6 +310,7 @@ export function QuotaTab({
                       {subNote ? <span className="mini-a1-ov-sub">· {subNote}</span> : null}
                       <MiniEyeToggle
                         pinned={pinned}
+                        tipAlign="end"
                         label={pinned ? "取消悬浮胶囊显示" : "固定到桌面悬浮胶囊"}
                         onClick={() => onToggleDockPin(p.key)}
                       />
@@ -284,14 +335,18 @@ export function QuotaTab({
         <section className="mini-a1-ov-section" aria-label="积分与余额" data-mini-credits-section="">
           <span className="mini-a1-section-label">积分与余额</span>
           <div className="mini-a1-credit-grid" data-cols={creditRows.length === 1 ? "1" : "2"}>
-            {creditRows.map(row => (
-              <CreditBalanceRowView
-                key={row.key}
-                row={row}
-                measure={measure}
-                onOpenAgent={onSelectAgent}
-              />
-            ))}
+            {creditRows.map(row => {
+              const dupAgent = creditRows.filter(other => other.agent === row.agent).length > 1;
+              return (
+                <CreditBalanceRowView
+                  key={row.key}
+                  row={row}
+                  measure={measure}
+                  disambiguate={dupAgent}
+                  onOpenAgent={onSelectAgent}
+                />
+              );
+            })}
           </div>
         </section>
       ) : null}
@@ -319,6 +374,46 @@ export function QuotaTab({
           </span>
         </div>
       </MiniInteractiveRow>
+
+      {/* Compact Recent Sessions & Active Projects Quick Pulse */}
+      {recentActivity.items.length > 0 ? (
+        <section className="mini-a1-ov-section" aria-label="最近会话与活跃项目" data-mini-recent-section="">
+          <div className="mini-a1-ov-head">
+            <span className="mini-a1-section-label">
+              最近会话
+              {recentActivity.todaySessions > 0 ? ` · 今日 ${recentActivity.todaySessions} 个` : ""}
+            </span>
+            {recentActivity.projectCount > 0 && onOpenProjects ? (
+              <button
+                type="button"
+                className="mini-a1-link-chip"
+                onClick={onOpenProjects}
+                aria-label="打开活跃项目工作台"
+              >
+                {recentActivity.projectCount} 个活跃项目
+              </button>
+            ) : null}
+          </div>
+          <div className="mini-a1-recent-list">
+            {recentActivity.items.map(item => (
+              <MiniInteractiveRow
+                key={item.key}
+                className="mini-a1-recent-row"
+                data-mini-row={`session-${item.key}`}
+                ariaLabel={`打开会话 ${item.title}`}
+                onClick={() => onOpenSessions?.()}
+              >
+                <AgentMark agent={item.agent} variant="icon" size={14} />
+                <span className="mini-a1-recent-title">{item.title}</span>
+                <span className="mini-a1-recent-meta">
+                  {item.tokens > 0 ? formatMiniTokens(item.tokens) : ""}
+                  {item.ago ? (item.tokens > 0 ? ` · ${item.ago}` : item.ago) : ""}
+                </span>
+              </MiniInteractiveRow>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

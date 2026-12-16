@@ -25,6 +25,7 @@ import {
   isCreditOrBalanceRow,
   localizeWindowLabel,
   localTodayIso,
+  pickAccountPercentRows,
   shiftIsoDate,
 } from "./format";
 
@@ -200,9 +201,10 @@ export function AgentCockpit({
     };
   }, [usage, agent, nowMs]);
 
-  // Quota display breakdown for the active account
-  const primaryPercent = activeAccount?.percentRows[0] ?? null;
-  const secondaryPercent = activeAccount?.percentRows[1] ?? null;
+  // Quota display breakdown for the active account (shared dedup helper matches QuotaTab overview)
+  const { primary: primaryPercent, secondary: secondaryPercent, secondaryLabel } = pickAccountPercentRows(
+    activeAccount?.percentRows ?? [],
+  );
   const primaryCredit = activeAccount?.creditRows[0] ?? null;
 
   const pctValue = (row: MiniQuotaRow) => {
@@ -298,7 +300,7 @@ export function AgentCockpit({
                 {secondaryPercent ? (
                   <span className="mini-a1-secondary-wrap">
                     <span className="mini-a1-secondary-stat">
-                      {localizeWindowLabel(secondaryPercent.window)}{" "}
+                      {secondaryLabel}{" "}
                       <b className="mini-a1-secondary-val" data-low={secondaryLow ? "true" : undefined}>
                         {secondaryPercent.fresh ? `${pctValue(secondaryPercent)}%` : "待刷新"}
                       </b>
@@ -306,8 +308,8 @@ export function AgentCockpit({
                     <MiniEyeToggle
                       pinned={isSecondaryPinned}
                       label={isSecondaryPinned
-                        ? `取消固定 ${localizeWindowLabel(secondaryPercent.window)} 到悬浮胶囊`
-                        : `固定 ${localizeWindowLabel(secondaryPercent.window)} 到悬浮胶囊`}
+                        ? `取消固定 ${secondaryLabel} 到悬浮胶囊`
+                        : `固定 ${secondaryLabel} 到悬浮胶囊`}
                       onClick={() => onToggleDockPin(secondaryPercent.key)}
                     />
                   </span>
@@ -409,6 +411,7 @@ export function AgentCockpit({
                 {pinTargetRow ? (
                   <MiniEyeToggle
                     pinned={isPinnedToDock}
+                    tipAlign="end"
                     label={isPinnedToDock
                       ? `取消固定 ${localizeWindowLabel(pinTargetRow.window)} 到悬浮胶囊`
                       : `固定 ${localizeWindowLabel(pinTargetRow.window)} 到桌面悬浮胶囊`}
@@ -477,28 +480,38 @@ export function AgentCockpit({
         </aside>
       </div>
 
-      {/* Middle Band (Borderless): 30-Day Cost + Monochrome Sparkline Bars + 1-Day Cost */}
-      <section className="mini-a1-cost-band" data-mini-cost-band="" aria-label={costSectionTitle}>
-        <div className="mini-a1-cost-col">
+      {/* Middle Band (Borderless): Header + Inline Hover Readout above 30-Day Cost, Sparkline Bars & 1-Day Cost */}
+      <section className="mini-a1-cost-section" data-mini-cost-band="" aria-label={costSectionTitle}>
+        <div className="mini-a1-cost-head">
           <span className="mini-a1-cost-label">{costSectionTitle}</span>
-          <span className="mini-a1-cost-fig" data-muted={d30CostMuted ? "true" : undefined}>
-            <MiniFigure text={d30CostText} />
-          </span>
-          <span className="mini-a1-cost-sub">{hoveredCost ?? costDefaultSub}</span>
+          {hoveredCost ? (
+            <span className="mini-a1-cost-readout" data-mini-cost-readout="">
+              {hoveredCost}
+            </span>
+          ) : (
+            <span className="mini-a1-cost-label">近 1 天</span>
+          )}
         </div>
+        <div className="mini-a1-cost-band">
+          <div className="mini-a1-cost-col">
+            <span className="mini-a1-cost-fig" data-muted={d30CostMuted ? "true" : undefined}>
+              <MiniFigure text={d30CostText} />
+            </span>
+            <span className="mini-a1-cost-sub">{costDefaultSub}</span>
+          </div>
 
-        <MiniCostBars
-          bars={stats.bars}
-          ariaLabel={`${displayName} 近 24 天用量与费用趋势`}
-          onHoverChange={setHoveredCost}
-        />
+          <MiniCostBars
+            bars={stats.bars}
+            ariaLabel={`${displayName} 近 24 天用量与费用趋势`}
+            onHoverChange={setHoveredCost}
+          />
 
-        <div className="mini-a1-cost-col is-right">
-          <span className="mini-a1-cost-label">近 1 天</span>
-          <span className="mini-a1-cost-fig" data-muted={todayCostMuted ? "true" : undefined}>
-            <MiniFigure text={todayCostText} />
-          </span>
-          <span className="mini-a1-cost-sub">{stats.todayTokens === 0 ? "无记录" : "估算值"}</span>
+          <div className="mini-a1-cost-col is-right">
+            <span className="mini-a1-cost-fig" data-muted={todayCostMuted ? "true" : undefined}>
+              <MiniFigure text={todayCostText} />
+            </span>
+            <span className="mini-a1-cost-sub">{stats.todayTokens === 0 ? "无记录" : "估算值"}</span>
+          </div>
         </div>
       </section>
 

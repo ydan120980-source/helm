@@ -8,19 +8,57 @@ use tauri::{
 
 #[cfg(windows)]
 mod native_frame {
+    use std::mem::size_of;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE},
+            Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC},
+        },
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                IsIconic, IsZoomed, SetWindowPos, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
-                WM_NCDESTROY,
+                GetClientRect, IsIconic, IsZoomed, SetWindowPos, NCCALCSIZE_PARAMS,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY,
             },
         },
     };
 
     const FRAME: usize = 1;
+    static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+    fn bg_colorref(dark: bool) -> COLORREF {
+        // COLORREF is 0x00BBGGRR matching tokens.css --bg (#08080a dark, #ececee light).
+        if dark {
+            COLORREF(0x000a_0808)
+        } else {
+            COLORREF(0x00ee_ecec)
+        }
+    }
+
+    pub(super) fn apply_chrome(window: HWND, dark: bool) {
+        DARK_MODE.store(dark, Ordering::Release);
+        let dark_flag: u32 = u32::from(dark);
+        // Whisper-quiet DWM hairline border matching tokens.css --line (#23232a dark, #e5e5e7 light) in 0x00BBGGRR.
+        let border_color: u32 = if dark { 0x002a_2323 } else { 0x00e7_e5e5 };
+        // SAFETY: `window` is the live top-level main HWND; attribute sizes match Win32 ABI.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                std::ptr::from_ref(&dark_flag).cast(),
+                size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_BORDER_COLOR,
+                std::ptr::from_ref(&border_color).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
 
     struct Registration(Option<HWND>);
 
@@ -62,17 +100,31 @@ mod native_frame {
             let client = unsafe { &mut *rect };
             let top_inset = client.top.saturating_sub(proposed_top);
             if result.0 == 0 && (1..=2).contains(&top_inset) {
-                // Preserve the client size while aligning its first row with the overlay title bar.
+                // Align the client's first row with the overlay title bar without shrinking
+                // `client.bottom` (shrinking bottom exposed a 1-2px white non-client strip).
                 client.top = proposed_top;
-                client.bottom = client.bottom.saturating_sub(top_inset);
             }
             return result;
+        }
+        if message == WM_ERASEBKGND {
+            let hdc = HDC(wparam.0 as *mut _);
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(window, &mut rect) }.is_ok() {
+                let brush =
+                    unsafe { CreateSolidBrush(bg_colorref(DARK_MODE.load(Ordering::Acquire))) };
+                if !brush.is_invalid() {
+                    let _ = unsafe { FillRect(hdc, &rect, brush) };
+                    let _ = unsafe { DeleteObject(brush.into()) };
+                    return LRESULT(1);
+                }
+            }
         }
         // SAFETY: Forward the unchanged parameters along the registered window's subclass chain.
         unsafe { DefSubclassProc(window, message, wparam, lparam) }
     }
 
-    pub(super) fn install(window: HWND) -> bool {
+    pub(super) fn install(window: HWND, dark: bool) -> bool {
+        apply_chrome(window, dark);
         // SAFETY: The caller runs on the window's UI thread and owns the live HWND.
         // The callback removes itself at WM_NCDESTROY. It carries no borrowed data.
         if !unsafe { SetWindowSubclass(window, Some(frame), FRAME, 0) }.as_bool() {
@@ -95,7 +147,8 @@ mod native_frame {
 pub(crate) fn show_main(window: &WebviewWindow) -> tauri::Result<()> {
     let owned = window.clone();
     window.run_on_main_thread(move || {
-        if !owned.hwnd().is_ok_and(native_frame::install) {
+        let dark_now = crate::tray_card::current_dark_theme(owned.app_handle());
+        if !owned.hwnd().is_ok_and(|hwnd| native_frame::install(hwnd, dark_now)) {
             eprintln!("WINDOW_FRAME_SETUP_FAILED");
         }
         if matches!(owned.is_maximized(), Ok(false)) {
@@ -199,6 +252,9 @@ pub fn desktop_theme(window: WebviewWindow, value: String) -> Result<bool, Strin
             _ => crate::tray_card::current_dark_theme(window.app_handle()),
         };
         let _ = window.set_background_color(Some(crate::tray_card::theme_background(dark_now)));
+        if let Ok(hwnd) = window.hwnd() {
+            native_frame::apply_chrome(hwnd, dark_now);
+        }
     }
     #[cfg(windows)]
     if matches!(value.as_str(), "light" | "dark" | "system") {

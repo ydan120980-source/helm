@@ -161,11 +161,6 @@ pub(super) fn deepseek_api(raw: &Value) -> Parsed<'_> {
     if entries.is_empty() {
         return Err(InvalidResponse);
     }
-    let availability = if available {
-        "available"
-    } else {
-        "unavailable"
-    };
     let mut pools = Vec::new();
     let mut currencies = BTreeSet::new();
     for entry in entries {
@@ -173,6 +168,20 @@ pub(super) fn deepseek_api(raw: &Value) -> Parsed<'_> {
         if !currencies.insert(currency) || amount(&entry["total_balance"]).is_none() {
             return Err(InvalidResponse);
         }
+        // DeepSeek returns `is_available: false` when balance is 0.00 (meaning no funds to call API),
+        // NOT because the service is down. Leave availability as "unknown" when total_balance == 0 so
+        // resource_state classifies it as "exhausted" (余额已用尽) rather than "unavailable" (服务不可用).
+        let zero_total = amount(&entry["total_balance"])
+            .as_deref()
+            .and_then(|val| usage_engine::amount::compare(val, "0"))
+            == Some(0);
+        let availability = if available {
+            "available"
+        } else if zero_total {
+            "unknown"
+        } else {
+            "unavailable"
+        };
         let mut balances = Vec::new();
         for (id, label, key, kind) in [
             ("total", "总可用余额", "total_balance", "unknown"),

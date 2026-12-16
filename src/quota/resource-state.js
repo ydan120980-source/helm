@@ -23,7 +23,7 @@ function itemView(item, window, account, entitlement, now) {
   if (expired) state = 'expired';
   else if (notYetValid) state = 'not-yet-valid';
   else if (item.requiresEntitlement && entitlement.state === 'expired') state = 'unavailable';
-  if (window && item.resetsAt !== null && Date.parse(item.resetsAt) <= now && freshness.state !== 'missing') freshness = { state: 'stale', reason: 'reset-passed' };
+  if (window && item.resetsAt !== null && Date.parse(item.resetsAt) <= now && freshness.state !== 'missing' && !(item.unit === 'percent' && item.usedPercent === 0)) freshness = { state: 'stale', reason: 'reset-passed' };
   if (item.requiresEntitlement && entitlement.verificationRequired && freshness.state !== 'missing') freshness = { state: 'stale', reason: 'entitlement-ended' };
   if (item.requiresEntitlement && entitlement.issues.length && freshness.state !== 'missing') freshness = { state: 'cached', reason: 'entitlement-invalid' };
   let currentlyUsable = null;

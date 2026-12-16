@@ -12,6 +12,7 @@ pub struct ProtocolDefaults {
     pub zcode_fallback_version: String,
     pub gemini_web_query_signature: String,
     pub quota_user_agent: String,
+    pub cursor_web_user_agent: String,
 }
 
 pub fn defaults() -> &'static ProtocolDefaults {

@@ -89,6 +89,7 @@ const Tabs = forwardRef<HTMLDivElement, TabsProps>(
       onSelect,
       defaultValue,
       size,
+      className,
       children,
       ...props
     },
@@ -162,6 +163,9 @@ const Tabs = forwardRef<HTMLDivElement, TabsProps>(
           // Arrow keys move focus and select in one step, so the pill follows
           // the keyboard the same way it follows a click.
           activationMode="automatic"
+          // Flex container prevents inline-flex TabsList from acquiring a block-level
+          // text baseline descender gap (~4-5px) that pushes Segmented controls upward in toolbars.
+          className={cn("inline-flex flex-col align-middle", className)}
           {...props}
         >
           {children}

@@ -139,59 +139,105 @@ pub fn cursor(objects: &[Value], salt: &str) -> Parsed {
 }
 
 fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
-    let chars: Vec<char> = text.chars().collect();
+    // ASCII CSV delimiters (`"`, `,`, `\r`, `\n`) never appear inside multi-byte UTF-8
+    // sequences, so scanning raw bytes avoids a 4x Vec<char> allocation and per-char re-encoding.
+    let bytes = text.as_bytes();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut value = String::new();
     let mut quoted = false;
     let mut closed = false;
     let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
+    let mut seg_start = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
         if quoted {
-            if c == '"' {
-                if chars.get(i + 1) == Some(&'"') {
+            if b == b'"' {
+                if value.len().saturating_add(i.saturating_sub(seg_start)) > 1024 * 1024 {
+                    return Err("SOURCE_LIMIT".to_string());
+                }
+                if seg_start < i {
+                    value.push_str(&text[seg_start..i]);
+                }
+                if bytes.get(i + 1) == Some(&b'"') {
+                    if value.len() >= 1024 * 1024 {
+                        return Err("SOURCE_LIMIT".to_string());
+                    }
                     value.push('"');
-                    i += 1;
+                    i += 2;
+                    seg_start = i;
                 } else {
                     quoted = false;
                     closed = true;
-                }
-            } else {
-                value.push(c);
-            }
-        } else if c == '"' && value.is_empty() && !closed {
-            quoted = true;
-        } else if c == ',' || c == '\n' || c == '\r' {
-            row.push(std::mem::take(&mut value));
-            closed = false;
-            if c != ',' {
-                if c == '\r' && chars.get(i + 1) == Some(&'\n') {
                     i += 1;
+                    seg_start = i;
                 }
-                if row.iter().any(|v| !v.is_empty()) {
-                    rows.push(std::mem::take(&mut row));
-                } else {
-                    row.clear();
+                continue;
+            }
+            if value.len().saturating_add(i.saturating_sub(seg_start)) > 1024 * 1024 {
+                return Err("SOURCE_LIMIT".to_string());
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' if value.is_empty() && seg_start == i && !closed => {
+                quoted = true;
+                i += 1;
+                seg_start = i;
+            }
+            b',' | b'\n' | b'\r' => {
+                if seg_start < i {
+                    value.push_str(&text[seg_start..i]);
                 }
+                if value.len() > 1024 * 1024 {
+                    return Err("SOURCE_LIMIT".to_string());
+                }
+                row.push(std::mem::take(&mut value));
+                closed = false;
+                if b != b',' {
+                    if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                    if row.iter().any(|v| !v.is_empty()) {
+                        rows.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                    if rows.len() > 1_000_000 {
+                        return Err("SOURCE_LIMIT".to_string());
+                    }
+                }
+                i += 1;
+                seg_start = i;
             }
-        } else {
-            if closed || c == '"' {
-                return Err("CURSOR_CSV_INVALID".to_string());
+            b'"' => return Err("CURSOR_CSV_INVALID".to_string()),
+            _ => {
+                if closed {
+                    return Err("CURSOR_CSV_INVALID".to_string());
+                }
+                if i - seg_start + value.len() > 1024 * 1024 {
+                    return Err("SOURCE_LIMIT".to_string());
+                }
+                i += 1;
             }
-            value.push(c);
         }
-        if rows.len() > 1000000 || value.len() > 1024 * 1024 {
-            return Err("SOURCE_LIMIT".to_string());
-        }
-        i += 1;
     }
     if quoted {
         return Err("CURSOR_CSV_INVALID".to_string());
     }
+    if seg_start < bytes.len() {
+        value.push_str(&text[seg_start..]);
+    }
+    if value.len() > 1024 * 1024 {
+        return Err("SOURCE_LIMIT".to_string());
+    }
     if !row.is_empty() || !value.is_empty() {
         row.push(value);
         rows.push(row);
+    }
+    if rows.len() > 1_000_000 {
+        return Err("SOURCE_LIMIT".to_string());
     }
     Ok(rows)
 }
@@ -700,5 +746,11 @@ mod cursor_csv_tests {
         let parsed2 = cursor_csv(canonical, "salt").expect("canonical cursor csv");
         assert_eq!(parsed2.records.len(), 1);
         assert_eq!(parsed2.records[0]["totalTokens"], json!(110505));
+    }
+
+    #[test]
+    fn csv_rows_rejects_oversized_quoted_field_incrementally() {
+        let huge = format!("\"{}\"", "a".repeat(1024 * 1024 + 16));
+        assert_eq!(csv_rows(&huge).unwrap_err(), "SOURCE_LIMIT");
     }
 }

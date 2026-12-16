@@ -410,7 +410,14 @@ async fn observe_with_cache(
                     &mut c_xai,
                 ),
             );
-            let mut summary = sum_res?;
+            // Do not let a WAF 403 or transient error on `cursor.com/api/usage-summary` discard
+            // valid `api2.cursor.sh` Connect-RPC quota responses (`planInfo`/`periodUsage`/`prepaid`).
+            let (mut summary, sum_err) = match sum_res {
+                Ok(val) => (val, None),
+                Err(ProviderHttpError::Canceled) => return Err(ProviderHttpError::Canceled.into()),
+                Err(err) => (json!({}), Some(err)),
+            };
+            let mut rpc_hits = 0usize;
             if let Some(map) = summary.as_object_mut() {
                 let mut xai_cred: Option<(String, String)> = None;
                 for (part, key, outcome) in [
@@ -430,6 +437,11 @@ async fn observe_with_cache(
                                 }
                             } else if value.is_object() {
                                 map.insert(key.to_owned(), value);
+                                // Only quota-bearing fallback RPCs establish valid fallback coverage;
+                                // metadata-only `_planInfo` must not mask a usage-summary error with empty pools.
+                                if part != "planInfo" {
+                                    rpc_hits += 1;
+                                }
                             }
                         }
                         Err(ProviderHttpError::Canceled) => {
@@ -459,6 +471,7 @@ async fn observe_with_cache(
                     {
                         Ok(value) if value.is_object() => {
                             map.insert("_grokCredits".to_owned(), value);
+                            rpc_hits += 1;
                         }
                         Err(ProviderHttpError::Canceled) => {
                             return Err(ProviderHttpError::Canceled.into());
@@ -469,6 +482,11 @@ async fn observe_with_cache(
                             }
                         }
                     }
+                }
+            }
+            if let Some(err) = sum_err {
+                if rpc_hits == 0 {
+                    return Err(err.into());
                 }
             }
             summary
@@ -629,7 +647,9 @@ async fn read_packages(
         }) {
             return Err(AdapterError::InvalidResponse.into());
         }
-        complete = items.is_empty();
+        // Stop immediately when the server reports TotalCount reached (or an empty page),
+        // eliminating the redundant trailing empty page HTTP round-trip on every WorkBuddy refresh.
+        complete = items.is_empty() || total.is_some_and(|t| remaining as u64 >= t);
         let mut raw = raw;
         let items = raw["data"]["Response"]["Data"]["Accounts"].take();
         if let Value::Array(items) = items {
@@ -836,7 +856,8 @@ mod tests {
                 .len(),
             2
         );
-        assert_eq!(complete.calls.borrow()[2].3, Some(3));
+        assert_eq!(complete.calls.borrow().len(), 2);
+        assert_eq!(complete.calls.borrow()[1].3, Some(2));
         assert!(complete
             .calls
             .borrow()
@@ -976,5 +997,42 @@ mod tests {
         assert_eq!(fake.calls.borrow()[5].0.as_deref(), Some("grokCredits"));
         assert_eq!(res.resources["provider"], "cursor");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cursor_web_falls_back_to_connect_rpc_when_usage_summary_returns_403(
+    ) -> Result<(), ObservationError> {
+        let (_owner, mut cancel) = watch::channel(false);
+        let fake = Fake::new([
+            Err(ProviderHttpError::AccessDenied),
+            Ok(json!({ "planInfo": { "planName": "Pro" } })),
+            Ok(json!({
+                "billingCycleEnd": "1798675200000",
+                "planUsage": { "totalSpend": 500, "limit": 2000, "remaining": 1500, "totalPercentUsed": 25.0 }
+            })),
+            Ok(json!({ "remainingBalanceCents": "500" })),
+            Err(ProviderHttpError::RequestFailed),
+        ]);
+        let res = observe(&fake, "cursor-web", "WorkosCursorSessionToken=u%3A%3Aa.b.c", None, &mut cancel, || AT).await?;
+        assert_eq!(res.resources["provider"], "cursor");
+        assert!(!res.resources["pools"].as_array().expect("pools").is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cursor_web_403_with_plan_info_only_does_not_publish_empty_pools() {
+        let (_owner, mut cancel) = watch::channel(false);
+        let fake = Fake::new([
+            Err(ProviderHttpError::AccessDenied),
+            Ok(json!({ "planInfo": { "planName": "Pro" } })),
+            Err(ProviderHttpError::AccessDenied),
+            Err(ProviderHttpError::AccessDenied),
+            Err(ProviderHttpError::AccessDenied),
+        ]);
+        let err = match observe(&fake, "cursor-web", "WorkosCursorSessionToken=u%3A%3Aa.b.c", None, &mut cancel, || AT).await {
+            Err(err) => err,
+            Ok(_) => panic!("metadata-only planInfo must not mask 403 as empty pools"),
+        };
+        assert_eq!(err.to_string(), "PROVIDER_ACCESS_DENIED");
     }
 }

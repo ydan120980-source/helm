@@ -111,7 +111,7 @@ class DesktopShell {
     });
     ipcMain.handle('tray:open', (event, command) => {
       fromCard(event);
-      if (command !== null && !['show-quota', 'show-connect', 'show-usage', 'show-cost', 'show-sessions', 'show-overview', 'show-settings'].includes(command)) throw new Error('IPC_SENDER_REJECTED');
+      if (command !== null && !['show-quota', 'show-connect', 'show-usage', 'show-cost', 'show-sessions', 'show-projects', 'show-overview', 'show-settings'].includes(command)) throw new Error('IPC_SENDER_REJECTED');
       this.closeCard(); this.showWindow(command); return true;
     });
     ipcMain.handle('tray:quit', event => { fromCard(event); this.closeCard(); this.quit(); return true; });

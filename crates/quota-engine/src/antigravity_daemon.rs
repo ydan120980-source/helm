@@ -339,19 +339,35 @@ pub async fn probe_local_daemon(home: &Path, fetched_at: &Value) -> Option<Daemo
     None
 }
 
-fn normalize_reset(value: &Value) -> Value {
-    if let Some(n) = value.as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+const MIN_VALID_RESET_MS: i64 = 1_577_836_800_000; // 2020-01-01T00:00:00Z
+
+fn normalize_reset(value: &Value, remaining_fraction: Option<f64>) -> Value {
+    let parsed_ms = if let Some(n) = value.as_f64().filter(|v| v.is_finite() && *v > 0.0) {
         let ms = if n > 1e12 { n } else { n * 1000.0 };
-        if (0.0..=8_640_000_000_000_000.0).contains(&ms) {
-            return Value::String(javascript_iso(ms as i64));
-        }
+        (ms >= MIN_VALID_RESET_MS as f64 && ms <= 8_640_000_000_000_000.0).then_some(ms as i64)
+    } else if let Some(s) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        usage_engine::time::parse_iso(s).filter(|ms| *ms >= MIN_VALID_RESET_MS)
+    } else {
+        None
+    };
+    let Some(ms) = parsed_ms else {
+        return Value::Null;
+    };
+    if remaining_fraction.is_some_and(|f| f >= 0.999_999) && ms <= usage_engine::time::now_ms() {
+        return Value::Null;
     }
-    if let Some(s) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(ms) = usage_engine::time::parse_iso(s) {
-            return Value::String(javascript_iso(ms));
-        }
+    Value::String(javascript_iso(ms))
+}
+
+fn infer_duration_mins(raw_id: &str, label: &str) -> Option<u64> {
+    let lower = format!("{} {}", raw_id.to_ascii_lowercase(), label.to_ascii_lowercase());
+    if lower.contains("weekly") || lower.contains("week") || lower.contains("每周") || lower.contains("7d") {
+        Some(10080)
+    } else if lower.contains("5h") || lower.contains("5-hour") || lower.contains("5 小时") {
+        Some(300)
+    } else {
+        None
     }
-    Value::Null
 }
 
 pub fn extract_model_labels(status_body: &Value) -> BTreeMap<String, String> {
@@ -411,16 +427,19 @@ pub fn decode_summary_pools(summary_body: &Value) -> Vec<Value> {
             }
             ids.push(id.clone());
             let reset = if !bucket["resetTime"].is_null() {
-                normalize_reset(&bucket["resetTime"])
+                normalize_reset(&bucket["resetTime"], Some(frac))
             } else {
-                normalize_reset(&bucket["remaining"]["resetTime"])
+                normalize_reset(&bucket["remaining"]["resetTime"], Some(frac))
             };
+            let label = clean_text(&bucket["displayName"]).unwrap_or_else(|| raw_id.clone());
+            let duration_mins = infer_duration_mins(&raw_id, &label);
             windows.push(json!({
                 "id": id,
-                "label": clean_text(&bucket["displayName"]).unwrap_or(raw_id),
+                "label": label,
                 "unit": "percent",
                 "role": "other",
                 "cadence": "unknown",
+                "durationMins": duration_mins,
                 "usedPercent": ((1.0 - frac) * 100.0).clamp(0.0, 100.0),
                 "resetsAt": reset,
                 "requiresEntitlement": true,
@@ -475,7 +494,7 @@ pub fn decode_status_pools(status_body: &Value) -> Vec<Value> {
             "role": "other",
             "cadence": "unknown",
             "usedPercent": ((1.0 - frac) * 100.0).clamp(0.0, 100.0),
-            "resetsAt": normalize_reset(&cfg["quotaInfo"]["resetTime"]),
+            "resetsAt": normalize_reset(&cfg["quotaInfo"]["resetTime"], Some(frac)),
             "requiresEntitlement": true,
         }));
     }

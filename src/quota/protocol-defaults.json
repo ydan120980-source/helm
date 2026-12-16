@@ -3,5 +3,6 @@
   "claudeOAuthBetaHeader": "oauth-2025-04-20",
   "zcodeFallbackVersion": "3.14.3",
   "geminiWebQuerySignature": "2/dWbCvkVB0X16r9NPnxifeOAAqdCqMf0xeWvau9yPy7g=",
-  "quotaUserAgent": "AgentUsage-Quota/1"
+  "quotaUserAgent": "AgentUsage-Quota/1",
+  "cursorWebUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 }

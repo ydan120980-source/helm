@@ -1,5 +1,5 @@
 import { startTransition } from "react";
-import { shellGlide } from "@ui/design/motion";
+import { pageTransition, shellGlide } from "@ui/design/motion";
 
 export interface ShellRect {
   left: number;
@@ -399,4 +399,42 @@ export function glideShellTransition(
   primary.oncancel = () => { settled = true; };
   // Safety guard if WebView pauses or skips WAAPI finish callback.
   releaseTimer = setTimeout(done, shellGlide.durationMs + 160);
+}
+
+const activeReveals = new WeakMap<HTMLElement, Animation>();
+
+/** Claude-desktop style performance-first GPU compositor reveal for warm-pooled view & summary switches.
+ *  Zero React remount, zero layout reflow, interruptible on rapid clicks, and releases its GPU layer on finish. */
+export function playSurfaceReveal(el: HTMLElement | null, tier: "main" | "summary" | "pane" = "main"): void {
+  if (!el || typeof el.animate !== "function" || document.hidden) return;
+  const prev = activeReveals.get(el);
+  if (prev) {
+    try { prev.cancel(); } catch { /* Already finished. */ }
+    activeReveals.delete(el);
+  }
+  const mode = document.body.dataset.motion;
+  if (mode === "off") return;
+  const osReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const reduced = mode === "reduced" || Boolean(osReduced);
+  if (mode !== "full" && !reduced) return;
+
+  const spec = pageTransition[tier];
+  const anim = reduced
+    ? el.animate(
+        [{ opacity: 0.35 }, { opacity: 1 }],
+        { duration: pageTransition.reduced.durationMs, easing: pageTransition.reduced.easing, fill: "none" },
+      )
+    : el.animate(
+        [
+          { opacity: 0.01, transform: `translate3d(0, ${spec.offsetY}px, 0)` },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        { duration: spec.durationMs, easing: spec.easing, fill: "none" },
+      );
+  activeReveals.set(el, anim);
+  const cleanup = () => {
+    if (activeReveals.get(el) === anim) activeReveals.delete(el);
+  };
+  anim.onfinish = cleanup;
+  anim.oncancel = cleanup;
 }

@@ -14,16 +14,32 @@
   const MAX_LAYOUTS = 6, MAX_WIDGETS = 16, NAME_MAX = 12;
   // One entry per widget type: its gallery group and name, and the time ranges its scope offers
   // (the first is the default). A type without periods has no time scope.
-  const CATEGORIES = Object.freeze([['quota', '额度'], ['cost', '费用'], ['usage', '用量'], ['sessions', '会话'], ['agents', 'Agent']]);
+  const CATEGORIES = Object.freeze([
+    ['quota', '额度'],
+    ['projects', '项目'],
+    ['perf', '性能'],
+    ['cost', '费用'],
+    ['usage', '用量'],
+    ['sessions', '会话'],
+    ['agents', 'Agent'],
+  ]);
   const TYPES = Object.freeze({
     'quota.windows': { category: 'quota', name: '额度窗口', periods: [], readout: true },
+    'quota.wallets': { category: 'quota', name: '积分与余额', periods: [] },
     'quota.next': { category: 'quota', name: '下一次恢复', periods: [] },
     'quota.upcoming': { category: 'quota', name: '接下来', periods: ['24h', '7d'] },
     'quota.status': { category: 'quota', name: '连接状态', periods: [] },
+    'projects.board': { category: 'projects', name: '工作区看板', periods: [] },
+    'projects.governance': { category: 'projects', name: '治理与门禁', periods: [] },
+    'projects.github': { category: 'projects', name: 'GitHub 同步', periods: [] },
+    'projects.storage': { category: 'projects', name: '产物与缓存', periods: [] },
+    'perf.rate': { category: 'perf', name: '生成速度与延迟', periods: ['7', '14', '30'] },
     'cost.month': { category: 'cost', name: '本月至今', periods: [] },
     'cost.daily': { category: 'cost', name: '每天花费', periods: ['14', '30', '7'] },
     'cost.where': { category: 'cost', name: '花在哪', periods: ['month', '30', '7'] },
+    'cost.budgets': { category: 'cost', name: '预算与待处理', periods: [] },
     'usage.today': { category: 'usage', name: '今天', periods: [] },
+    'usage.models': { category: 'usage', name: '模型用量排行', periods: ['30', '14', '7'] },
     'usage.heatmap': { category: 'usage', name: '用量日历', periods: [] },
     'usage.week': { category: 'usage', name: '近 7 天', periods: ['tokens', 'cost'] },
     // The snapshot keeps hours, not minutes, so the live widget reads the last 24 hours.
@@ -32,8 +48,15 @@
     // Sessions inside each Agent's current quota window (SESSIONS-NEXT-20261101.md items 2 and 3).
     'sessions.window': { category: 'sessions', name: '当前窗口里的会话', periods: [] },
     'agents.graph': { category: 'agents', name: 'Agent 图', periods: [] },
+    'agents.health': { category: 'agents', name: 'Agent 健康与更新', periods: [] },
   });
   const DEFAULT_WIDGETS = Object.freeze([['quota.windows', 'm'], ['usage.today', 'm'], ['cost.daily', 'm'], ['usage.week', 'm']]);
+  const PRESETS = Object.freeze([
+    { id: 'daily', name: '日常经典', description: '额度、今日用量与近 7 天趋势', widgets: [['quota.windows', 'm'], ['usage.today', 'm'], ['cost.daily', 'm'], ['usage.week', 'm']] },
+    { id: 'engineering', name: '工程全景', description: '工作区、门禁、速度与模型排行', widgets: [['projects.board', 'm'], ['projects.governance', 'm'], ['perf.rate', 'm'], ['usage.models', 'm'], ['quota.windows', 'm'], ['agents.health', 'm']] },
+    { id: 'perf-models', name: '性能与模型', description: '生成速度、模型占比、预算与热力图', widgets: [['perf.rate', 'm'], ['usage.models', 'm'], ['cost.budgets', 'm'], ['usage.heatmap', 'm'], ['usage.live', 'm']] },
+    { id: 'quota-assets', name: '额度与资产', description: '额度窗口、积分余额、预算与构建缓存', widgets: [['quota.windows', 'm'], ['quota.wallets', 'm'], ['cost.budgets', 'm'], ['projects.storage', 'm'], ['projects.github', 'm']] },
+  ]);
 
   function widget(type, key, size) {
     return { key, type, size: SIZES.includes(size) ? size : 'm', color: 'agent', background: 'plain', agent: 'all', period: TYPES[type].periods[0] || null, readout: false };
@@ -147,6 +170,12 @@
   function activate(state, id) { return state.layouts.some(layout => layout.id === id) ? { ...state, active: id } : state; }
   /** Puts the default widgets back into the active layout; its name stays. */
   function reset(state) { return withActive(state, () => defaultLayout().widgets); }
+  /** Applies a curated preset into the active layout; unchanged when presetId is unknown. */
+  function applyPreset(state, presetId) {
+    const preset = PRESETS.find(item => item.id === presetId);
+    if (!preset) return state;
+    return withActive(state, () => preset.widgets.map(([type, size], index) => widget(type, 'w' + (index + 1), size)));
+  }
 
-  return { KEY, SIZES, COLORS, BACKGROUNDS, CATEGORIES, TYPES, MAX_LAYOUTS, MAX_WIDGETS, NAME_MAX, defaults, parse, serialize, activeLayout, add, remove, reorder, move, update, readout, addLayout, renameLayout, removeLayout, activate, reset };
+  return { KEY, SIZES, COLORS, BACKGROUNDS, CATEGORIES, TYPES, PRESETS, MAX_LAYOUTS, MAX_WIDGETS, NAME_MAX, defaults, parse, serialize, activeLayout, add, remove, reorder, move, update, readout, addLayout, renameLayout, removeLayout, activate, reset, applyPreset };
 });

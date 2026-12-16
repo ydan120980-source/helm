@@ -20,7 +20,7 @@
     const windows=Array.isArray(quota.pools)?quota.pools.flatMap(pool=>pool.windows||[]):quota.windows;
     const balances=Array.isArray(quota.pools)?quota.pools.flatMap(pool=>pool.balances||[]):[];
     if((!Array.isArray(windows)||!windows.length)&&!balances.length)return {state:'missing',reason:'no-windows',fetchedAt};
-    if((windows||[]).some(w=>typeof w.resetsAt==='string'&&Number.isFinite(Date.parse(w.resetsAt))&&Date.parse(w.resetsAt)<=now))return {state:'stale',reason:'reset-passed',fetchedAt};
+    if((windows||[]).some(w=>(w.usedPercent===undefined||w.usedPercent===null||w.usedPercent>0)&&typeof w.resetsAt==='string'&&Number.isFinite(Date.parse(w.resetsAt))&&Date.parse(w.resetsAt)<=now))return {state:'stale',reason:'reset-passed',fetchedAt};
     if(quota.coverage?.stale)return {state:'stale',reason:'resource-stale',fetchedAt};
     if(now-Date.parse(fetchedAt)>FRESH_MS)return {state:'stale',reason:'age',fetchedAt};
     if(account.status!=='ready'||account.errorCode||account.busy)return {state:'cached',reason:'verification-required',fetchedAt};

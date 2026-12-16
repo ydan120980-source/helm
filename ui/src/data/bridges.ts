@@ -81,6 +81,7 @@ export interface UsageBridge {
   reprice(): Promise<{ recalculated: true; records: number; sequence: number; priceBasis: T.PriceBasis }>;
   exportProjects(selection?: T.WorkbenchSelection): Promise<T.SavedFile>;
   onUpdate: T.Subscribe;
+  onCollectionState?: (callback: (state: { collecting: boolean; checkedAt?: string | null; error?: string | null; diagnostic?: unknown; collectionSeq?: number }) => void) => T.Unsubscribe;
 }
 export interface QuotaBridge {
   providerExperimental(value: boolean): Promise<T.QuotaReply<T.ProviderState>>;
@@ -133,8 +134,8 @@ function installTauriReader(api: TauriApi) {
   const activeListeners = new Map<string, number>();
   const readBeforeSubscribe = new Set<string>();
   const READ_EVENT_MAP: Record<string, string[]> = {
-    usage_get: ["usage:update"],
-    usage_refresh: ["usage:update"],
+    usage_get: ["usage:update", "usage:collectionState"],
+    usage_refresh: ["usage:update", "usage:collectionState"],
     usage_connections: ["usage:update"],
     usage_connections_v2: ["usage:update"],
     usage_installers: ["usage:installUpdate"],
@@ -318,6 +319,20 @@ function installTauriReader(api: TauriApi) {
     transcriptFileHistory: (request: Parameters<UsageBridge["transcriptFileHistory"]>[0]) =>
       invoke<Awaited<ReturnType<UsageBridge["transcriptFileHistory"]>>>("usage_transcript_file_history", { request }),
     onUpdate: (callback: () => void) => listen("usage:update", callback, undefined, callback),
+    onCollectionState: (callback: (state: { collecting: boolean; checkedAt?: string | null; error?: string | null; diagnostic?: unknown; collectionSeq?: number }) => void) =>
+      listen("usage:collectionState", callback, undefined, () => {
+        void invoke<T.UsageState & { collectionSeq?: number }>("usage_get", { sinceRevision: null }).then(state => {
+          if (state && typeof state === "object") {
+            callback({
+              collecting: Boolean(state.collecting),
+              checkedAt: state.checkedAt ?? null,
+              error: state.error ?? null,
+              diagnostic: state.diagnostic ?? null,
+              collectionSeq: state.collectionSeq,
+            });
+          }
+        }).catch(() => {});
+      }),
     exportStatistics: (payload: T.UsageSnapshot) => invoke<T.SavedFile>("usage_export_statistics", { payload }),
     exportCost: (request: Parameters<UsageBridge["exportCost"]>[0]) => invoke<T.SavedFile>("usage_export_cost", { request }),
     exportProjects: (selection?: T.WorkbenchSelection) => invoke<T.SavedFile>("usage_export_projects", { selection }),

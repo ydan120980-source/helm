@@ -12,7 +12,7 @@ let coverageStart = realData ? localSnapshot.coverageStart || today : window.usa
 const agents = window.agentCatalog.agents;
 let templates = [];
 let enabled = true, sequence = realData ? localSnapshot.sequence : 1;
-let usageStatus = { collecting: false, error: null }, usageRevision = null, lastCollectionKey = '';
+let usageStatus = { collecting: false, error: null }, usageRevision = null, lastCollectionKey = '', lastCollectionSeq = 0;
 let refreshing = false, hostReadError = null, revision = 0, hostSnapshot = null;
 const hiddenKey = 'agentusage.trendHidden.v1';
 const state = { period: 'all', metric: 'tokens', agent: 'all', source: 'all', model: 'all', mode: 'flow',
@@ -292,7 +292,7 @@ async function refreshPreview() {
   finally { refreshing = false; invalidate(); }
 }
 async function refreshUsage() {
-  if (refreshing || usageStatus.collecting) return;
+  if (refreshing) return;
   window.uiDetail.cancelScroll();
   if (!usageBridge) return refreshPreview();
   refreshing = true; invalidate();
@@ -346,6 +346,20 @@ function publishAgentUsage() {
 }
 function applyUsageState(next) {
   if(Number.isSafeInteger(next.snapshotRevision)&&Number.isSafeInteger(usageRevision)&&next.snapshotRevision<usageRevision)return;
+  if (Number.isSafeInteger(next.collectionSeq)) {
+    if (next.collectionSeq < lastCollectionSeq) {
+      next = {
+        ...next,
+        collecting: usageStatus.collecting,
+        checkedAt: usageStatus.checkedAt ?? next.checkedAt ?? null,
+        error: usageStatus.error,
+        diagnostic: usageStatus.diagnostic,
+        collectionSeq: lastCollectionSeq,
+      };
+    } else {
+      lastCollectionSeq = next.collectionSeq;
+    }
+  }
   const hydrationStart = performance.now();
   if (!next.snapshot) next = { ...next, snapshot: localSnapshot };
   const previousDay = today;
@@ -408,6 +422,29 @@ if (usageBridge) {
       invalidate(); toast('读取统计失败，历史数据已保留。'); }
     finally { reading = false; }
   }
-  const unsubscribe = usageBridge.onUpdate(loadUsage); window.addEventListener('pagehide', unsubscribe); void loadUsage();
+  const unsubscribe = usageBridge.onUpdate(loadUsage); window.addEventListener('pagehide', unsubscribe);
+  if (typeof usageBridge.onCollectionState === 'function') {
+    const unsubState = usageBridge.onCollectionState(patch => {
+      if (!patch || typeof patch !== 'object') return;
+      if (Number.isSafeInteger(patch.collectionSeq)) {
+        if (patch.collectionSeq < lastCollectionSeq) return;
+        lastCollectionSeq = patch.collectionSeq;
+      }
+      const nextCollecting = Boolean(patch.collecting);
+      const nextChecked = patch.checkedAt ?? usageStatus.checkedAt ?? null;
+      const nextError = patch.error === undefined ? usageStatus.error : patch.error;
+      const nextDiag = patch.diagnostic === undefined ? usageStatus.diagnostic : patch.diagnostic;
+      usageStatus = { ...usageStatus, collecting: nextCollecting, checkedAt: nextChecked, error: nextError, diagnostic: nextDiag };
+      const collectionKey = JSON.stringify([nextError || null, nextDiag || null, nextCollecting, usageStatus.enabled !== false, nextChecked || null]);
+      if (collectionKey !== lastCollectionKey) {
+        lastCollectionKey = collectionKey;
+        window.dispatchEvent(new Event('usage-collection'));
+        window.sourcesHost?.collection(usageStatus);
+        invalidate();
+      }
+    });
+    window.addEventListener('pagehide', unsubState);
+  }
+  void loadUsage();
 }
 })();

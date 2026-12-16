@@ -8,7 +8,8 @@ function parse(raw) {
   for (const entry of raw.balance_infos) {
     if (!record(entry) || !['CNY', 'USD'].includes(entry.currency) || currencies.has(entry.currency) || amount(entry.total_balance) === null) fail();
     currencies.add(entry.currency);
-    const availability = raw.is_available ? 'available' : 'unavailable';
+    const totalZero = /^0+(?:\.0+)?$/.test(String(entry.total_balance).trim());
+    const availability = raw.is_available ? 'available' : totalZero ? 'unknown' : 'unavailable';
     // Total and components overlap. They are separate labelled observations,
     // never amounts to sum into a second balance.
     const balances = [['total', '总可用余额', entry.total_balance, 'unknown'], ['granted', '未到期赠送余额（总额组成）', entry.granted_balance, 'promotional'], ['topup', '充值余额（总额组成）', entry.topped_up_balance, 'purchased']].filter(([, , value]) => value !== undefined).map(([id, label, value, kind]) => {

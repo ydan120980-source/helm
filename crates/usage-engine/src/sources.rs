@@ -1605,7 +1605,17 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
     }
     let ws_root = path::join(&[&app_data, "Cursor", "User", "workspaceStorage"]);
     if let Ok(entries) = std::fs::read_dir(&ws_root) {
+        struct WsTask {
+            ws_key: String,
+            combined_stamp: String,
+            ws_json_path: std::path::PathBuf,
+            ws_db: std::path::PathBuf,
+            ws_db_str: String,
+        }
         let mut live_ws_keys = HashSet::new();
+        let mut cached_all: Vec<Vec<(String, ComposerEntry)>> = Vec::new();
+        let mut pending: Vec<WsTask> = Vec::new();
+        let cache_snapshot = cache.lock().ok();
         for entry in entries.flatten().take(512) {
             let ws_dir = entry.path();
             let Ok(meta) = std::fs::symlink_metadata(&ws_dir) else { continue };
@@ -1621,28 +1631,53 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
             let ws_key = ws_dir.to_string_lossy().to_string();
             live_ws_keys.insert(ws_key.clone());
 
-            let cached_rows = cache.lock().ok().and_then(|g| {
+            if let Some(rows) = cache_snapshot.as_ref().and_then(|g| {
                 g.workspaces
                     .get(&ws_key)
                     .filter(|(st, _)| st == &combined_stamp)
                     .map(|(_, rows)| rows.clone())
-            });
-            let ws_rows = if let Some(rows) = cached_rows {
-                rows
+            }) {
+                cached_all.push(rows);
             } else {
-                let Ok(ws_text) = std::fs::read_to_string(&ws_json_path) else { continue };
-                let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) else { continue };
-                let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) else {
-                    continue;
+                pending.push(WsTask {
+                    ws_key,
+                    combined_stamp,
+                    ws_json_path,
+                    ws_db,
+                    ws_db_str,
+                });
+            }
+        }
+        drop(cache_snapshot);
+
+        // Parse uncached Cursor workspace DBs in parallel across available cores.
+        let mut fresh_ws: Vec<(String, String, Vec<(String, ComposerEntry)>)> = Vec::new();
+        if !pending.is_empty() {
+            let parse_one = |task: &WsTask| -> (u64, Option<(String, String, Vec<(String, ComposerEntry)>)>) {
+                let mut local_audit = Audit::new();
+                let Ok(ws_text) = std::fs::read_to_string(&task.ws_json_path) else {
+                    return (0, None);
                 };
-                let Ok(local_path) = antigravity::file_url_to_path(uri) else { continue };
-                let Some(ws_cwd) = sessions::directory(Some(&json!(local_path))) else { continue };
-                let Ok(db_meta) = std::fs::symlink_metadata(&ws_db) else { continue };
+                let Ok(ws_val) = serde_json::from_str::<Value>(&ws_text) else {
+                    return (0, None);
+                };
+                let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()).filter(|s| s.starts_with("file:")) else {
+                    return (0, None);
+                };
+                let Ok(local_path) = antigravity::file_url_to_path(uri) else {
+                    return (0, None);
+                };
+                let Some(ws_cwd) = sessions::directory(Some(&json!(local_path))) else {
+                    return (0, None);
+                };
+                let Ok(db_meta) = std::fs::symlink_metadata(&task.ws_db) else {
+                    return (0, None);
+                };
                 if !db_meta.is_file() || db_meta.file_type().is_symlink() || db_meta.len() > 64 * 1024 * 1024 {
-                    continue;
+                    return (0, None);
                 }
                 let mut extracted: Vec<(String, ComposerEntry)> = Vec::new();
-                let ws_ok = read_database(&ws_db_str, audit, &mut |db| {
+                let ws_ok = read_database(&task.ws_db_str, &mut local_audit, &mut |db| {
                     let rows = query(db, "SELECT value FROM ItemTable WHERE key = 'composer.composerData'")?;
                     for row in rows {
                         let Some(raw) = row.get("value").and_then(|v| v.as_str()) else { continue };
@@ -1665,12 +1700,67 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
                 })
                 .is_ok();
                 if ws_ok {
-                    if let Ok(mut g) = cache.lock() {
-                        g.workspaces.insert(ws_key, (combined_stamp, extracted.clone()));
+                    (local_audit.reads, Some((task.ws_key.clone(), task.combined_stamp.clone(), extracted)))
+                } else {
+                    (local_audit.reads, None)
+                }
+            };
+
+            if pending.len() <= 2 {
+                for task in &pending {
+                    let (reads, res) = parse_one(task);
+                    audit.reads += reads;
+                    if let Some(entry) = res {
+                        fresh_ws.push(entry);
                     }
                 }
-                extracted
-            };
+            } else {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                let cursor = AtomicUsize::new(0);
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(2)
+                    .clamp(2, 8)
+                    .min(pending.len());
+                let slots: Vec<Mutex<Option<(u64, Option<(String, String, Vec<(String, ComposerEntry)>)>)>>> =
+                    (0..pending.len()).map(|_| Mutex::new(None)).collect();
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        let cursor = &cursor;
+                        let pending = &pending;
+                        let slots = &slots;
+                        let parse_one = &parse_one;
+                        scope.spawn(move || loop {
+                            let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                            if idx >= pending.len() {
+                                break;
+                            }
+                            let res = parse_one(&pending[idx]);
+                            if let Ok(mut slot) = slots[idx].lock() {
+                                *slot = Some(res);
+                            }
+                        });
+                    }
+                });
+                for slot in slots {
+                    if let Some((reads, res)) = slot.into_inner().ok().flatten() {
+                        audit.reads += reads;
+                        if let Some(entry) = res {
+                            fresh_ws.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut g) = cache.lock() {
+            for (ws_key, combined_stamp, extracted) in &fresh_ws {
+                g.workspaces.insert(ws_key.clone(), (combined_stamp.clone(), extracted.clone()));
+            }
+            g.workspaces.retain(|k, _| live_ws_keys.contains(k));
+        }
+
+        for ws_rows in cached_all.into_iter().chain(fresh_ws.into_iter().map(|(_, _, rows)| rows)) {
             for (cid, (title, at, cwd)) in ws_rows {
                 let slot = by_id.entry(cid).or_insert((None, None, None));
                 if slot.0.is_none() && title.is_some() {
@@ -1683,9 +1773,6 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
                     slot.2 = cwd;
                 }
             }
-        }
-        if let Ok(mut g) = cache.lock() {
-            g.workspaces.retain(|k, _| live_ws_keys.contains(k));
         }
     }
     by_id
@@ -1809,7 +1896,12 @@ fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedF
             if std::fs::metadata(root).is_ok() {
                 detected = true;
             }
-            match policy::files_under(agent, root, audit, None) {
+            let descend_fn: Option<&dyn Fn(&str, &str) -> bool> = if agent == "antigravity" {
+                Some(&antigravity_descend_filter)
+            } else {
+                None
+            };
+            match policy::files_under(agent, root, audit, descend_fn) {
                 Ok(listed) => {
                     for file in listed.files {
                         if seen_files.insert(file.clone()) {
@@ -1894,7 +1986,7 @@ pub fn survey_agents(
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
-        .clamp(2, 4)
+        .clamp(2, 12)
         .min(target_agents.len());
     let slots: Vec<std::sync::Mutex<Option<(u64, SurveyEntry)>>> = (0..target_agents.len())
         .map(|_| std::sync::Mutex::new(None))
@@ -1992,6 +2084,72 @@ fn head_hash_16(file: &mut std::fs::File, limit: u64) -> Result<[u8; 16], String
     Ok(out)
 }
 
+pub(crate) fn antigravity_descend_filter(directory: &str, name: &str) -> bool {
+    let dir_base = path::basename(directory);
+    if dir_base == "brain" {
+        return !name.starts_with('.');
+    }
+    if dir_base == ".system_generated" {
+        return name == "logs";
+    }
+    if dir_base == "logs" {
+        return false;
+    }
+    // Inside `brain/<conv-id>/`, ONLY `.system_generated` holds transcript logs.
+    if let Some(parent) = std::path::Path::new(directory).parent().and_then(|p| p.to_str()) {
+        if path::basename(parent) == "brain" {
+            return name == ".system_generated";
+        }
+    }
+    // Above `brain/` (e.g. user-added `~/.gemini/antigravity` or backup root): allow `brain`,
+    // `conversations`, and custom layouts while pruning known media/cache noise directories.
+    !matches!(
+        name,
+        "browser_recordings"
+            | "implicit"
+            | "code_tracker"
+            | "annotations"
+            | "knowledge"
+            | "context_state"
+            | "user_settings"
+            | "scratch"
+            | "browser_evidence"
+            | ".user_uploaded"
+            | "node_modules"
+            | ".git"
+    )
+}
+
+/// Validates that a streaming JSONL read was not corrupted by concurrent truncation or overwrite.
+/// Pure append-only growth (`after.len() >= stat.len()` with identical prefix `head_hash`) is safe
+/// because the reader is bounded to `stat.len()` bytes, eliminating false `SOURCE_BUSY` cache busts
+/// while an AI agent is actively writing to its transcript.
+fn verify_append_safe_after_read(
+    check_handle: &mut std::fs::File,
+    stat: &std::fs::Metadata,
+    head_hash: Option<[u8; 16]>,
+    head_len: u16,
+    compressed: bool,
+) -> Result<bool, String> {
+    let after = check_handle.metadata().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    if stat.len() == after.len() && mtime_ms(stat) == mtime_ms(&after) {
+        return Ok(false);
+    }
+    if compressed || after.len() < stat.len() {
+        return Err("SOURCE_BUSY".to_string());
+    }
+    if let Some(expected_hh) = head_hash {
+        if head_len >= 64 {
+            let current_hh = head_hash_16(check_handle, head_len as u64)
+                .map_err(|_| "SOURCE_BUSY".to_string())?;
+            if current_hh == expected_hh {
+                return Ok(true);
+            }
+        }
+    }
+    Err("SOURCE_BUSY".to_string())
+}
+
 #[inline]
 fn codex_needs_full_object(line: &[u8]) -> bool {
     const NEEDLES: [&[u8]; 9] = [
@@ -2038,7 +2196,7 @@ fn parse_codex_file(
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
     let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let compressed = file.ends_with(".zst") || file.ends_with(".zstd");
 
@@ -2099,34 +2257,20 @@ fn parse_codex_file(
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         Box::new(BufReader::with_capacity(256 * 1024, decoder.take(MAX_RAW_CODEX + 1)))
     } else {
-        Box::new(BufReader::with_capacity(256 * 1024, handle))
+        let snap_budget = stat.len().saturating_sub(resumed_offset);
+        Box::new(BufReader::with_capacity(256 * 1024, handle.take(snap_budget)))
     };
     let mut line_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut pending_tail: Vec<u8> = Vec::new();
     let mut total_read: u64 = resumed_offset;
     let mut complete_offset: u64 = resumed_offset;
     let mut saw_unterminated_tail = false;
-    loop {
-        line_buf.clear();
-        let read_len = reader
-            .read_until(b'\n', &mut line_buf)
-            .map_err(|_| if compressed { "SOURCE_COMPRESSION_INVALID" } else { "SOURCE_SIZE_OR_LINK" }.to_string())?;
-        if read_len == 0 {
-            break;
-        }
-        total_read = total_read.saturating_add(read_len as u64);
-        if line_buf.last() == Some(&b'\n') {
-            complete_offset = total_read;
-        } else {
-            saw_unterminated_tail = true;
-        }
-        if compressed && total_read > MAX_RAW_CODEX {
-            return Err("SOURCE_COMPRESSION_INVALID".to_string());
-        }
-        let start = line_buf.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(line_buf.len());
-        let end = line_buf[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
-        let trimmed = &line_buf[start..end];
+    let feed_codex_line = |raw_line: &[u8], parser: &mut CodexParser, outcome: &mut Outcome| {
+        let start = raw_line.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(raw_line.len());
+        let end = raw_line[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
+        let trimmed = &raw_line[start..end];
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         if codex_needs_full_object(trimmed) {
             match serde_json::from_slice::<Value>(trimmed) {
@@ -2150,16 +2294,41 @@ fn parse_codex_file(
                     outcome.skipped += 1;
                 }
             }
-        } else if serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_err() {
-            outcome.partial = true;
-            outcome.skipped += 1;
+        } else if !(trimmed.first() == Some(&b'{') && trimmed.last() == Some(&b'}')) {
+            if serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_err() {
+                outcome.partial = true;
+                outcome.skipped += 1;
+            }
+        }
+    };
+    loop {
+        line_buf.clear();
+        let read_len = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|_| if compressed { "SOURCE_COMPRESSION_INVALID" } else { "SOURCE_SIZE_OR_LINK" }.to_string())?;
+        if read_len == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(read_len as u64);
+        if compressed && total_read > MAX_RAW_CODEX {
+            return Err("SOURCE_COMPRESSION_INVALID".to_string());
+        }
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+            feed_codex_line(&line_buf, &mut parser, outcome);
+        } else {
+            saw_unterminated_tail = true;
+            pending_tail = std::mem::take(&mut line_buf);
+            break;
         }
     }
-    let after = check_handle.metadata().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
-        return Err("SOURCE_BUSY".to_string());
+    let appended = verify_append_safe_after_read(&mut check_handle, &stat, head_hash_val, next_head_len, compressed)?;
+    // Only fold an unterminated trailing line when the file did NOT grow concurrently.
+    // On an actively appended file, leave it untouched so `TailCheckpoint` matches `complete_offset` exactly.
+    if !appended && !pending_tail.is_empty() {
+        feed_codex_line(&pending_tail, &mut parser, outcome);
     }
-    if !compressed && !saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64 {
+    if !compressed && (!saw_unterminated_tail || appended) && complete_offset >= 64 && complete_offset >= next_head_len as u64 {
         if let Some(hh) = head_hash_val {
             let (parsed, tail_state) = parser.finish_with_tail();
             let cp = TailCheckpoint {
@@ -2189,7 +2358,7 @@ fn parse_antigravity_file(
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
     let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let located = antigravity::locate(file);
 
@@ -2236,28 +2405,19 @@ fn parse_antigravity_file(
         .seek(SeekFrom::Start(resumed_offset))
         .map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
 
-    let mut reader = BufReader::with_capacity(256 * 1024, handle);
+    let snap_budget = stat.len().saturating_sub(resumed_offset);
+    let mut reader = BufReader::with_capacity(256 * 1024, std::io::Read::take(handle, snap_budget));
     let mut line_buf: Vec<u8> = Vec::with_capacity(32 * 1024);
     let mut total_read = resumed_offset;
     let mut complete_offset = resumed_offset;
     let mut saw_unterminated_tail = false;
-    loop {
-        line_buf.clear();
-        let read_len = reader.read_until(b'\n', &mut line_buf).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-        if read_len == 0 {
-            break;
-        }
-        total_read = total_read.saturating_add(read_len as u64);
-        if line_buf.last() == Some(&b'\n') {
-            complete_offset = total_read;
-        } else {
-            saw_unterminated_tail = true;
-        }
-        let start = line_buf.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(line_buf.len());
-        let end = line_buf[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
-        let trimmed = &line_buf[start..end];
+    let mut pending_tail: Vec<u8> = Vec::new();
+    let feed_ag_line = |raw_line: &[u8], state: &mut crate::antigravity::AntigravityTailState, outcome: &mut Outcome| {
+        let start = raw_line.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(raw_line.len());
+        let end = raw_line[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
+        let trimmed = &raw_line[start..end];
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         if contains_bytes(trimmed, b"PLANNER_RESPONSE")
             || (contains_bytes(trimmed, b"SYSTEM_MESSAGE") && contains_bytes(trimmed, b"sender="))
@@ -2278,13 +2438,29 @@ fn parse_antigravity_file(
                 outcome.skipped += 1;
             }
         }
+    };
+    loop {
+        line_buf.clear();
+        let read_len = reader.read_until(b'\n', &mut line_buf).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+        if read_len == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(read_len as u64);
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+            feed_ag_line(&line_buf, &mut state, outcome);
+        } else {
+            saw_unterminated_tail = true;
+            pending_tail = std::mem::take(&mut line_buf);
+            break;
+        }
     }
-    let after = check_handle.metadata().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
-        return Err("SOURCE_BUSY".to_string());
+    let appended = verify_append_safe_after_read(&mut check_handle, &stat, head_hash_val, next_head_len, false)?;
+    if !appended && !pending_tail.is_empty() {
+        feed_ag_line(&pending_tail, &mut state, outcome);
     }
     let parsed = state.materialize(file, salt, audit);
-    let checkpoint = (!saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64)
+    let checkpoint = ((!saw_unterminated_tail || appended) && complete_offset >= 64 && complete_offset >= next_head_len as u64)
         .then(|| {
             head_hash_val.map(|hh| TailCheckpoint {
                 offset: complete_offset,
@@ -2324,7 +2500,7 @@ fn parse_claude_file(
         return Err("SOURCE_SIZE_OR_LINK".to_string());
     }
     let mut handle = std::fs::File::open(file).map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    let check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
+    let mut check_handle = handle.try_clone().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
     audit.reads += 1;
     let compressed = file.ends_with(".zst") || file.ends_with(".zstd");
     let fallback_session = path::basename(file);
@@ -2388,44 +2564,34 @@ fn parse_claude_file(
             .map_err(|_| "SOURCE_COMPRESSION_INVALID".to_string())?;
         Box::new(BufReader::with_capacity(256 * 1024, decoder.take(MAX_RAW_CLAUDE + 1)))
     } else {
-        Box::new(BufReader::with_capacity(256 * 1024, handle))
+        let snap_budget = stat.len().saturating_sub(resumed_offset);
+        Box::new(BufReader::with_capacity(256 * 1024, handle.take(snap_budget)))
     };
     let mut line_buf: Vec<u8> = Vec::with_capacity(32 * 1024);
+    let mut pending_tail: Vec<u8> = Vec::new();
     let mut total_read: u64 = resumed_offset;
     let mut complete_offset: u64 = resumed_offset;
     let mut saw_unterminated_tail = false;
-    loop {
-        line_buf.clear();
-        let read_len = reader
-            .read_until(b'\n', &mut line_buf)
-            .map_err(|_| if compressed { "SOURCE_COMPRESSION_INVALID" } else { "SOURCE_SIZE_OR_LINK" }.to_string())?;
-        if read_len == 0 {
-            break;
-        }
-        total_read = total_read.saturating_add(read_len as u64);
-        if line_buf.last() == Some(&b'\n') {
-            complete_offset = total_read;
-        } else {
-            saw_unterminated_tail = true;
-        }
-        if compressed && total_read > MAX_RAW_CLAUDE {
-            return Err("SOURCE_COMPRESSION_INVALID".to_string());
-        }
-        let start = line_buf.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(line_buf.len());
-        let end = line_buf[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
-        let trimmed = &line_buf[start..end];
+    let feed_claude_line = |raw_line: &[u8], state: &mut ClaudeTailState, records: &mut Vec<Value>, outcome: &mut Outcome| {
+        let start = raw_line.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(raw_line.len());
+        let end = raw_line[start..].iter().rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).map(|i| start + i + 1).unwrap_or(start);
+        let trimmed = &raw_line[start..end];
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         if contains_bytes(trimmed, b"\"usage\"") || contains_bytes(trimmed, b"custom-title") || contains_bytes(trimmed, b"\"summary\"") {
             match serde_json::from_slice::<Value>(trimmed) {
-                Ok(obj) => state.push_object(&obj, salt, &fallback_session, &mut records),
+                Ok(obj) => state.push_object(&obj, salt, &fallback_session, records),
                 Err(_) => {
                     outcome.partial = true;
                     outcome.skipped += 1;
                 }
             }
-        } else {
+        } else if contains_bytes(trimmed, b"\"sessionId\"")
+            || contains_bytes(trimmed, b"\"cwd\"")
+            || contains_bytes(trimmed, b"\"timestamp\"")
+            || contains_bytes(trimmed, b"\"type\"")
+        {
             match serde_json::from_slice::<ClaudeLineProbe>(trimmed) {
                 Ok(probe) => {
                     let mut slim = Map::new();
@@ -2441,21 +2607,47 @@ fn parse_claude_file(
                     if let Some(ts) = probe.timestamp {
                         slim.insert("timestamp".to_string(), ts);
                     }
-                    state.push_object(&Value::Object(slim), salt, &fallback_session, &mut records);
+                    state.push_object(&Value::Object(slim), salt, &fallback_session, records);
                 }
                 Err(_) => {
                     outcome.partial = true;
                     outcome.skipped += 1;
                 }
             }
+        } else if !(trimmed.first() == Some(&b'{') && trimmed.last() == Some(&b'}')) {
+            if serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_err() {
+                outcome.partial = true;
+                outcome.skipped += 1;
+            }
+        }
+    };
+    loop {
+        line_buf.clear();
+        let read_len = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|_| if compressed { "SOURCE_COMPRESSION_INVALID" } else { "SOURCE_SIZE_OR_LINK" }.to_string())?;
+        if read_len == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(read_len as u64);
+        if compressed && total_read > MAX_RAW_CLAUDE {
+            return Err("SOURCE_COMPRESSION_INVALID".to_string());
+        }
+        if line_buf.last() == Some(&b'\n') {
+            complete_offset = total_read;
+            feed_claude_line(&line_buf, &mut state, &mut records, outcome);
+        } else {
+            saw_unterminated_tail = true;
+            pending_tail = std::mem::take(&mut line_buf);
+            break;
         }
     }
-    let after = check_handle.metadata().map_err(|_| "SOURCE_SIZE_OR_LINK".to_string())?;
-    if stat.len() != after.len() || mtime_ms(&stat) != mtime_ms(&after) {
-        return Err("SOURCE_BUSY".to_string());
+    let appended = verify_append_safe_after_read(&mut check_handle, &stat, head_hash_val, next_head_len, compressed)?;
+    if !appended && !pending_tail.is_empty() {
+        feed_claude_line(&pending_tail, &mut state, &mut records, outcome);
     }
     let parsed = state.materialize(records);
-    let checkpoint = (!compressed && !saw_unterminated_tail && complete_offset >= 64 && complete_offset >= next_head_len as u64)
+    let checkpoint = (!compressed && (!saw_unterminated_tail || appended) && complete_offset >= 64 && complete_offset >= next_head_len as u64)
         .then(|| {
             head_hash_val.map(|hh| TailCheckpoint {
                 offset: complete_offset,
@@ -3409,6 +3601,8 @@ pub fn scan_sources_incremental(
     let mut physical: HashSet<String> = HashSet::new();
     // shared key -> (owner agent, owner id, owner record)
     let mut shared: HashMap<String, (String, String, Value)> = HashMap::new();
+    // O(1) index into `result[agent].records` by `(agent, record_id)` for cross-agent sharedKey updates.
+    let mut record_positions: HashMap<(String, String), usize> = HashMap::new();
     let owned;
     let walk = match prepared {
         Some(walk) => walk,
@@ -3548,14 +3742,26 @@ pub fn scan_sources_incremental(
             .and_then(|c| c.agent_index_stamps.get(&agent))
             .is_none_or(|prev| prev != &entry.index);
 
-        // Parse ONLY cache misses (in parallel when >=2 misses), resuming JSONL tails where valid.
+        // Parse ONLY cache misses (in parallel when >=2 misses), largest files first to eliminate tail stalls.
         let mut agent_timed_out = false;
         let mut fresh_outcomes: HashMap<usize, Outcome> = HashMap::with_capacity(misses.len());
         if misses.len() >= 2 {
+            // Schedule largest files first (estimated from stamp prefix "<len>:<mtime>") so no huge file sits at tail.
+            misses.sort_by(|&a, &b| {
+                let len_of = |idx: usize| -> u64 {
+                    eligible_files[idx]
+                        .1
+                        .as_deref()
+                        .and_then(|st| st.split(':').next())
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .unwrap_or(0)
+                };
+                len_of(b).cmp(&len_of(a))
+            });
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(2)
-                .clamp(1, 4)
+                .clamp(2, 12)
                 .min(misses.len());
             let cursor = AtomicUsize::new(0);
             let timed_out = AtomicBool::new(false);
@@ -3947,9 +4153,15 @@ pub fn scan_sources_incremental(
                             let choice = select_usage_snapshot(Some(&owner), &record);
                             let snapshot = keep_identity(&owner, &choice.record);
                             if let Some(previous) = result.get_mut(&owner_agent) {
-                                for row in previous.records.iter_mut() {
-                                    if row.get("id").and_then(|v| v.as_str()) == Some(owner_id.as_str()) {
+                                if let Some(&pos) = record_positions.get(&(owner_agent.clone(), owner_id.clone())) {
+                                    if let Some(row) = previous.records.get_mut(pos) {
                                         *row = snapshot.clone();
+                                    }
+                                } else {
+                                    for row in previous.records.iter_mut() {
+                                        if row.get("id").and_then(|v| v.as_str()) == Some(owner_id.as_str()) {
+                                            *row = snapshot.clone();
+                                        }
                                     }
                                 }
                             }
@@ -4119,6 +4331,11 @@ pub fn scan_sources_incremental(
             } else {
                 sessions_out.push(entry);
                 added_listed += 1;
+            }
+        }
+        for (pos, rec) in retained.iter().enumerate() {
+            if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
+                record_positions.insert((agent.clone(), id.to_owned()), pos);
             }
         }
         result.insert(
@@ -4690,5 +4907,17 @@ mod scan_cache_tests {
         let reloaded5 = ScanCache::load_from_dir(&cache_dir, "salt-unpersisted");
         assert_eq!(reloaded5.committed_sequence(), Some(14));
         assert_eq!(reloaded5.files.len(), 3);
+    }
+
+    #[test]
+    fn antigravity_descend_filter_supports_parent_root_and_prunes_noise() {
+        assert!(antigravity_descend_filter("X:/home/.gemini/antigravity", "brain"));
+        assert!(!antigravity_descend_filter("X:/home/.gemini/antigravity", "browser_recordings"));
+        assert!(antigravity_descend_filter("X:/home/.gemini/antigravity/brain", "conv-123"));
+        assert!(!antigravity_descend_filter("X:/home/.gemini/antigravity/brain", ".hidden"));
+        assert!(antigravity_descend_filter("X:/home/.gemini/antigravity/brain/conv-123", ".system_generated"));
+        assert!(!antigravity_descend_filter("X:/home/.gemini/antigravity/brain/conv-123", "browser_evidence"));
+        assert!(antigravity_descend_filter("X:/home/.gemini/antigravity/brain/conv-123/.system_generated", "logs"));
+        assert!(!antigravity_descend_filter("X:/home/.gemini/antigravity/brain/conv-123/.system_generated/logs", "sub"));
     }
 }

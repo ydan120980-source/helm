@@ -533,8 +533,6 @@ impl ScanCacheDb {
         }
         let mut skipped_keys: Vec<String> = Vec::new();
         if !keys.is_empty() {
-            let mut compressor = zstd::bulk::Compressor::new(1)
-                .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
             let mut ins_stmt = tx
                 .prepare_cached(
                     "INSERT OR REPLACE INTO file_cache(cache_key, stamp, payload, light_payload) VALUES(?1, ?2, ?3, ?4)",
@@ -543,66 +541,171 @@ impl ScanCacheDb {
             let mut del_stmt = tx
                 .prepare_cached("DELETE FROM file_cache WHERE cache_key = ?1")
                 .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
-            let mut json_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
-            let mut light_buf = Vec::with_capacity(4096);
-            let mut comp_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
-            let mut comp_light_buf = Vec::with_capacity(4096);
-            for key in keys {
-                json_buf.clear();
-                light_buf.clear();
-                let Some(encoded) = encode_row(key, &mut json_buf, &mut light_buf) else {
-                    continue;
-                };
-                let Ok(stamp) = encoded else {
-                    skipped_keys.push(key.clone());
-                    if !reset {
-                        del_stmt
-                            .execute([key])
+
+            // Batch-encode and compress in parallel across cores when flushing >= 16 keys,
+            // bounded by both row count (128) and raw byte budget (24 MiB) to cap peak RAM.
+            const CHUNK: usize = 128;
+            const MAX_BATCH_RAW_BYTES: usize = 24 * 1024 * 1024;
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 8);
+            if keys.len() >= 16 {
+                let mut raw_batch: Vec<(String, String, Vec<u8>, Vec<u8>)> = Vec::with_capacity(CHUNK);
+                let mut batch_bytes: usize = 0;
+                let flush_raw_batch = |raw_batch: &mut Vec<(String, String, Vec<u8>, Vec<u8>)>,
+                                       ins_stmt: &mut rusqlite::CachedStatement<'_>|
+                 -> Result<(), String> {
+                    if raw_batch.is_empty() {
+                        return Ok(());
+                    }
+                    use std::sync::atomic::{AtomicUsize, Ordering};
+                    let cursor = AtomicUsize::new(0);
+                    let slots: Vec<std::sync::Mutex<Option<Result<(String, String, Vec<u8>, Option<Vec<u8>>), String>>>> =
+                        (0..raw_batch.len()).map(|_| std::sync::Mutex::new(None)).collect();
+                    let active_workers = workers.min(raw_batch.len());
+                    std::thread::scope(|scope| {
+                        for _ in 0..active_workers {
+                            let cursor = &cursor;
+                            let batch_ref = raw_batch.as_slice();
+                            let slots = &slots;
+                            scope.spawn(move || {
+                                let mut compressor = match zstd::bulk::Compressor::new(1) {
+                                    Ok(c) => c,
+                                    Err(_) => return,
+                                };
+                                loop {
+                                    let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                                    if idx >= batch_ref.len() {
+                                        break;
+                                    }
+                                    let (ref key, ref stamp, ref json_buf, ref light_buf) = batch_ref[idx];
+                                    let comp_res = compressor.compress(json_buf).and_then(|comp_full| {
+                                        let comp_light = if !light_buf.is_empty() {
+                                            Some(compressor.compress(light_buf)?)
+                                        } else {
+                                            None
+                                        };
+                                        Ok((key.clone(), stamp.clone(), comp_full, comp_light))
+                                    }).map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned());
+                                    if let Ok(mut slot) = slots[idx].lock() {
+                                        *slot = Some(comp_res);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    raw_batch.clear();
+                    for slot in slots {
+                        let entry = slot
+                            .into_inner()
+                            .ok()
+                            .flatten()
+                            .ok_or_else(|| "SCAN_CACHE_COMPRESS_FAILED".to_owned())??;
+                        let (key, stamp, comp_buf, comp_light) = entry;
+                        ins_stmt
+                            .execute(params![key, stamp, comp_buf.as_slice(), comp_light.as_deref()])
                             .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
                     }
-                    continue;
+                    Ok(())
                 };
-                if json_buf.len() > max_row_bytes {
-                    skipped_keys.push(key.clone());
-                    if !reset {
-                        del_stmt
-                            .execute([key])
-                            .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
+                for key in keys {
+                    let mut json_buf = Vec::with_capacity(4096);
+                    let mut light_buf = Vec::with_capacity(1024);
+                    let Some(encoded) = encode_row(key, &mut json_buf, &mut light_buf) else {
+                        continue;
+                    };
+                    let Ok(stamp) = encoded else {
+                        skipped_keys.push(key.clone());
+                        if !reset {
+                            del_stmt
+                                .execute([key])
+                                .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
+                        }
+                        continue;
+                    };
+                    if json_buf.len() > max_row_bytes {
+                        skipped_keys.push(key.clone());
+                        if !reset {
+                            del_stmt
+                                .execute([key])
+                                .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
+                        }
+                        continue;
                     }
+                    let row_bytes = json_buf.len().saturating_add(light_buf.len());
+                    if !raw_batch.is_empty() && (raw_batch.len() >= CHUNK || batch_bytes.saturating_add(row_bytes) > MAX_BATCH_RAW_BYTES) {
+                        flush_raw_batch(&mut raw_batch, &mut ins_stmt)?;
+                        batch_bytes = 0;
+                    }
+                    batch_bytes = batch_bytes.saturating_add(row_bytes);
+                    raw_batch.push((key.clone(), stamp, json_buf, light_buf));
+                }
+                flush_raw_batch(&mut raw_batch, &mut ins_stmt)?;
+            } else {
+                let mut compressor = zstd::bulk::Compressor::new(1)
+                    .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
+                let mut json_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
+                let mut light_buf = Vec::with_capacity(4096);
+                let mut comp_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
+                let mut comp_light_buf = Vec::with_capacity(4096);
+                for key in keys {
+                    json_buf.clear();
+                    light_buf.clear();
+                    let Some(encoded) = encode_row(key, &mut json_buf, &mut light_buf) else {
+                        continue;
+                    };
+                    let Ok(stamp) = encoded else {
+                        skipped_keys.push(key.clone());
+                        if !reset {
+                            del_stmt
+                                .execute([key])
+                                .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
+                        }
+                        continue;
+                    };
+                    if json_buf.len() > max_row_bytes {
+                        skipped_keys.push(key.clone());
+                        if !reset {
+                            del_stmt
+                                .execute([key])
+                                .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
+                        }
+                        if json_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+                            json_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
+                        }
+                        continue;
+                    }
+                    let bound = zstd::zstd_safe::compress_bound(json_buf.len());
+                    comp_buf.clear();
+                    if comp_buf.capacity() < bound {
+                        comp_buf.reserve_exact(bound - comp_buf.len());
+                    }
+                    compressor
+                        .compress_to_buffer(&json_buf, &mut comp_buf)
+                        .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
+                    let light_param: Option<&[u8]> = if !light_buf.is_empty() {
+                        let lbound = zstd::zstd_safe::compress_bound(light_buf.len());
+                        comp_light_buf.clear();
+                        if comp_light_buf.capacity() < lbound {
+                            comp_light_buf.reserve_exact(lbound - comp_light_buf.len());
+                        }
+                        compressor
+                            .compress_to_buffer(&light_buf, &mut comp_light_buf)
+                            .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
+                        Some(comp_light_buf.as_slice())
+                    } else {
+                        None
+                    };
+                    ins_stmt
+                        .execute(params![key, stamp, comp_buf.as_slice(), light_param])
+                        .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
                     if json_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
                         json_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
                     }
-                    continue;
-                }
-                let bound = zstd::zstd_safe::compress_bound(json_buf.len());
-                comp_buf.clear();
-                if comp_buf.capacity() < bound {
-                    comp_buf.reserve_exact(bound - comp_buf.len());
-                }
-                compressor
-                    .compress_to_buffer(&json_buf, &mut comp_buf)
-                    .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
-                let light_param: Option<&[u8]> = if !light_buf.is_empty() {
-                    let lbound = zstd::zstd_safe::compress_bound(light_buf.len());
-                    comp_light_buf.clear();
-                    if comp_light_buf.capacity() < lbound {
-                        comp_light_buf.reserve_exact(lbound - comp_light_buf.len());
+                    if comp_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+                        comp_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
                     }
-                    compressor
-                        .compress_to_buffer(&light_buf, &mut comp_light_buf)
-                        .map_err(|_| "SCAN_CACHE_COMPRESS_FAILED".to_owned())?;
-                    Some(comp_light_buf.as_slice())
-                } else {
-                    None
-                };
-                ins_stmt
-                    .execute(params![key, stamp, comp_buf.as_slice(), light_param])
-                    .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
-                if json_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
-                    json_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
-                }
-                if comp_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
-                    comp_buf = Vec::with_capacity(SCRATCH_INITIAL_CAP);
                 }
             }
         }

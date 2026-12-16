@@ -44,6 +44,16 @@ function Gallery({ open, onClose }: { open: boolean; onClose: () => void }) {
   const model = widgetModel(), [category, setCategory] = useState<string>("all"), state = useWidgetState(), layout = model.activeLayout(state);
   const types = (Object.keys(model.TYPES) as WidgetType[]).filter(type => category === "all" || model.TYPES[type].category === category), full = layout.widgets.length >= model.MAX_WIDGETS;
   return <Sheet open={open} onOpenChange={value => { if (!value) onClose(); }} title="添加小组件" placement="right" size="lg" scrollable>
+    {model.PRESETS?.length ? <div className="flex flex-col gap-2 pb-2" data-widget-presets>
+      <span className="text-caption font-medium text-muted-foreground">一键切换场景组合</span>
+      <div className="grid grid-cols-2 gap-2">
+        {model.PRESETS.map(preset => (
+          <Button key={preset.id} variant="secondary" size="compact" onClick={() => changeWidgets((m, s) => m.applyPreset ? m.applyPreset(s, preset.id) : s)}>
+            {preset.name}
+          </Button>
+        ))}
+      </div>
+    </div> : null}
     <Segmented value={category} onChange={setCategory} aria-label="小组件分类" items={[{ value: "all", label: "全部" }, ...model.CATEGORIES.map(([value, label]) => ({ value, label }))]} />
     <div className="flex flex-col gap-6 pt-2" data-widget-gallery>
       {types.map(type => {
@@ -67,7 +77,7 @@ function Gallery({ open, onClose }: { open: boolean; onClose: () => void }) {
 // settings, remove, the library) beside the grip. A tap still opens the page a widget summarizes; only a
 // real drag suppresses that click.
 // A widget opens the page it summarizes; the quota widgets, already on 概览, bring the Agent cards into view.
-const PAGE_OF: Record<string, string> = { cost: "cost", usage: "usage", sessions: "sessions", agents: "sources" };
+const PAGE_OF: Record<string, string> = { cost: "cost", usage: "usage", perf: "usage", projects: "projects", sessions: "sessions", agents: "sources" };
 function openFor(type: WidgetType) {
   const page = PAGE_OF[widgetModel().TYPES[type].category];
   if (page) showView(page as Parameters<typeof showView>[0]);
@@ -94,6 +104,7 @@ export function WidgetBoard() {
       <h2 className="text-subtitle font-semibold text-foreground">小组件</h2>
       {state.layouts.length > 1 ? <Select size="compact" value={state.active} onChange={id => changeWidgets((m, s) => m.activate(s, id))} aria-label="小组件布局" options={state.layouts.map(item => ({ value: item.id, label: item.name }))} /> : <span className="text-caption text-muted-foreground">{layout.name}</span>}
       <span className="flex-1" />
+      {editing ? <Button variant="secondary" size="compact" leadingIcon={IconPlus} onClick={() => setGallery(true)}>小组件库</Button> : null}
       <Button variant={editing ? "primary" : "secondary"} size="compact" onClick={() => setEditing(!editing)}>{editing ? "完成" : "编辑"}</Button>
     </header>
     <div className="ff-home-columns">

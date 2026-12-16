@@ -40,12 +40,16 @@ body.integrated-titlebar {
   z-index: 1;
   isolation: isolate;
 }
+/* Keep style containment on visible sections without layout containment: `contain: layout`
+   traps `position: fixed` descendants (tooltips, drag overlays) inside <section> coordinates.
+   Hidden views still take full `contain: strict` + `content-visibility: hidden`. */
 .integrated-titlebar main > section,
 [data-stats-pane] {
-  contain: layout style;
+  contain: style;
 }
 .integrated-titlebar main > section[hidden],
-[data-stats-pane][hidden] {
+[data-stats-pane][hidden],
+[data-summary-pane][hidden] {
   display: none;
   content-visibility: hidden;
   contain: strict;
@@ -935,19 +939,90 @@ body[data-motion='reduced'] .right-rail-indicator[data-animated='true'] {
 
 /* Preserve the existing narrow-window strip. Unlayered M9 column rules must
    yield to the same <=800px layout the shell already offered before M9. */
+/* Wide-screen Overview container: allow #quota to expand cleanly up to 4 columns on 1920px+ displays
+   and let @container quota rules override unlayered fluid-helpers defaults cleanly. */
+.integrated-titlebar main > #quota {
+  max-width: min(100%, 1480px);
+}
+@container quota (max-width: 579px) {
+  #quota .ff-home-columns { columns: 1; }
+  #quota .quota-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #quota .quota-card { padding: var(--space-4) var(--space-4) var(--space-3); }
+}
+@container quota (min-width: 580px) and (max-width: 883px) {
+  #quota .ff-home-columns { columns: 2; }
+  #quota .quota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container quota (min-width: 884px) and (max-width: 1179px) {
+  #quota .ff-home-columns { columns: 3; }
+  #quota .quota-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container quota (min-width: 1180px) {
+  #quota .ff-home-columns { columns: 4; }
+  #quota .quota-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
 @media (max-width: 800px) {
   .integrated-titlebar .topbar,
   .integrated-titlebar.sidebar-collapsed .topbar {
     background: var(--bg);
     box-shadow: inset 0 -1px 0 var(--hairline);
   }
-  .topbar .brand { margin-bottom: 0; }
-  .topbar nav { flex-direction: row; gap: 5px; }
+  .integrated-titlebar .topbar-inner,
+  .integrated-titlebar.sidebar-collapsed .topbar-inner {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .topbar .brand {
+    flex: none;
+    padding: 4px 8px;
+    margin-bottom: 0;
+  }
+  .topbar nav {
+    order: 0;
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: row;
+    gap: 3px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .topbar nav::-webkit-scrollbar { display: none; }
   .topbar nav .nav-caption { display: none; }
-  .topbar nav button { justify-content: center; padding: 7px 8px; }
-  .topbar .top-actions { flex-direction: row; align-items: center; padding: 0; border-top: 0; }
+  .topbar nav button {
+    flex: 0 0 auto;
+    width: auto;
+    justify-content: center;
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  .topbar .top-actions {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    margin-top: 0;
+    padding: 0;
+    border-top: 0;
+  }
+  .topbar .sidebar-profile {
+    width: auto;
+    min-height: 32px;
+    padding: 4px;
+    gap: 0;
+  }
+  .topbar .sidebar-profile :is(.sidebar-identity, .sidebar-profile-dots, .profile-edit) {
+    display: none;
+  }
   .sidebar-workspace,
   .right-rail { display: none; }
+  .integrated-titlebar:not(.sidebar-collapsed) main {
+    padding-top: 64px;
+  }
   .integrated-titlebar main,
   .integrated-titlebar.summary-docked:not(.session-reading):not(.projects-workbench) main,
   .integrated-titlebar.summary-docked.session-reading main,
@@ -959,6 +1034,14 @@ body[data-motion='reduced'] .right-rail-indicator[data-animated='true'] {
   .integrated-titlebar .summary-panel,
   .integrated-titlebar .summary-panel[data-summary-mode='float'],
   .integrated-titlebar.summary-floating .summary-panel { right: calc(2 * var(--panel-inset)); }
+  .usage-clients-grid {
+    column-gap: 6px;
+    grid-template-columns: minmax(96px, 1.5fr) minmax(46px, 0.52fr) minmax(38px, 0.44fr) minmax(80px, 0.9fr) minmax(56px, 0.65fr) minmax(46px, 0.52fr) minmax(56px, 0.68fr);
+  }
+  .cost-detail-grid {
+    column-gap: 6px;
+    grid-template-columns: minmax(0, 1.8fr) minmax(60px, 0.72fr) minmax(92px, 1.05fr) minmax(68px, 0.78fr) minmax(44px, 0.55fr) 26px;
+  }
 }
 
 /* During a 240ms GPU compositor shell glide, #panelFrame holds the union rounded backdrop

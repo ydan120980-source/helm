@@ -286,7 +286,7 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   const dataDisplayTsx = read('ui/src/kit/data-display.tsx');
   assert.ok(!dataDisplayTsx.includes('initial={{ width: 0 }}') && dataDisplayTsx.includes('animate={{ scaleX: 1 }}'), 'Meter must animate GPU scaleX instead of layout-thrashing CSS width');
   const fluidHelpersCss = read('ui/src/theme/fluid-helpers.css');
-  assert.ok(!fluidHelpersCss.includes('[data-heat-sweep] .kit-heat-cell'), 'Heatmap entry must animate a single GPU [data-heat-sweep] layer instead of 365 individual SVG rect keyframes');
+  assert.ok(fluidHelpersCss.includes('[data-heat-sweep] .kit-heat-cell') && fluidHelpersCss.includes('animation-delay: calc(var(--c, 0) * 5ms)'), 'Heatmap entry/range toggle must animate the original column-by-column left-to-right wave sweep');
   assert.ok(!shellExtras.includes('.localeCompare(a.end)'), 'SidebarWorkspace must use O(N) plain string comparison instead of O(N log N) localeCompare sorting');
   const appNavTsx = read('ui/src/app-navigation.tsx');
   assert.ok(!appNavTsx.includes('<motion.span') && appNavTsx.includes('translate3d('), 'SelectionIndicator must run on GPU CSS transform instead of per-frame JS style mutations');
@@ -299,7 +299,8 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   const costIndexTsx = read('ui/src/pages/cost/index.tsx');
   assert.ok(!usageIndexTsx.includes('ReactActivity') && !costIndexTsx.includes('ReactActivity'), 'UsagePage and CostPage must stay warm inside CSS-contained hidden panes without ReactActivity effect teardown/remount flashes');
   const heatmapCheck = read('ui/src/kit/charts/heatmap.tsx');
-  assert.ok(!heatmapCheck.includes('["--c" as string]'), 'Heatmap cells must not attach dead per-cell --c inline CSS custom properties across 365 SVG rects');
+  const fluidCssCheck = read('ui/src/theme/fluid-helpers.css');
+  assert.ok(heatmapCheck.includes('["--c" as string]') && heatmapCheck.includes('key={dataKey ?? "heatmap"}') && fluidCssCheck.includes('[data-heat-sweep] .kit-heat-cell'), 'Heatmap must preserve original per-column left-to-right wave sweep on dataKey toggles (e.g. 最近一年 <-> 2026 年)');
   const extControlsTsx = read('ui/src/kit/extended-controls.tsx');
   assert.ok(extControlsTsx.includes('chosen.offsetWidth === 0 && chosen.offsetHeight === 0'), 'AgentFilter must ignore 0x0 hidden ResizeObserver boxes so revisiting a page never collapses or re-springs the active pill');
   // Round-1 review-loop-frontend guards (R1-01..R1-10)
@@ -339,5 +340,97 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && tokensCss.includes('.pj-lang-seg')
     && tokensCss.includes('.mini-qbar-fill'),
     'tokens.css forced-colors must keep Quota card segments, WidgetCells, WidgetShares, Meter, lang & mini-window bars visible'
+  );
+
+  // Desktop polish & video-defect regression guards (2026-12-14)
+  const windowShellCheck = read('src-tauri/src/window_shell.rs');
+  assert.ok(
+    !windowShellCheck.includes('client.bottom = client.bottom.saturating_sub(top_inset)')
+    && windowShellCheck.includes('WM_ERASEBKGND')
+    && windowShellCheck.includes('DWMWA_BORDER_COLOR'),
+    'window_shell.rs must not shrink client.bottom in WM_NCCALCSIZE (prevents dark bottom white line) and must sync WM_ERASEBKGND + DWMWA_BORDER_COLOR'
+  );
+  assert.ok(
+    !shellCss.includes('main > section,\n[data-stats-pane] {\n  contain: layout'),
+    'Visible main > section must not set contain: layout (traps position: fixed drag overlays and tooltips inside <section>)'
+  );
+  const appLayoutCss = read('ui/src/theme/app-layout.css');
+  assert.ok(
+    appLayoutCss.includes('user-select: none;')
+    && appLayoutCss.includes('input, textarea, [contenteditable="true"]'),
+    'app-layout.css must disable page text selection globally while keeping inputs editable'
+  );
+  const sortableTsx = read('ui/src/kit/sortable.tsx');
+  const quotaGridJs = read('design/desktop-reference/quota-card-grid.js');
+  assert.ok(
+    sortableTsx.includes('createPortal(') && sortableTsx.includes('ForceSettled')
+    && quotaGridJs.includes('quota-drag-portal') && quotaGridJs.includes('not([data-sort-placeholder])'),
+    'Sortable and quota-card-grid must portal lifted cards to document.body, suppress remount flashes, and exclude placeholders from neighbor FLIP springs'
+  );
+  const tabsTsx = read('ui/src/vendor/fluid/components/tabs.tsx');
+  assert.ok(
+    tabsTsx.includes('inline-flex flex-col align-middle'),
+    'TabsPrimitive.Root must use inline-flex flex-col so inline-flex TabsList has zero baseline descender vertical offset'
+  );
+  const miniShellCheck = read('ui/src/kit/mini-shell.tsx');
+  const miniCssCheck = read('ui/src/theme/mini.css');
+  assert.ok(
+    !miniShellCheck.includes('data-dimmed') && !miniCssCheck.includes('data-dimmed'),
+    'Mini trend and cost bar charts must highlight hovered bars without dimming sibling bars'
+  );
+  const motionCheck = read('ui/src/design/motion.ts');
+  const summaryCheck = read('ui/src/pages/summary/index.tsx');
+  assert.ok(
+    motionCheck.includes('export const pageTransition')
+    && shellTransCheck.includes('export function playSurfaceReveal')
+    && summaryCheck.includes('data-summary-pane={key}'),
+    'Main views and right summary panel must use warm-pooled GPU playSurfaceReveal transitions from design/motion.ts'
+  );
+
+  // Round-1 review-loop-frontend regression guards (2026-12-15: R1-01..R1-09)
+  assert.ok(
+    miniShellCheck.includes('mini-eye-portal-tip')
+    && miniShellCheck.includes('createPortal(')
+    && miniShellCheck.includes('[data-mini-account-card]')
+    && miniCssCheck.includes('.mini-eye-portal-tip')
+    && !miniCssCheck.includes('.mini-eye-toggle::after'),
+    'MiniEyeToggle tooltip must render in a viewport/account-card-clamped document.body portal instead of clipped ::after'
+  );
+  assert.ok(
+    miniIndex.includes('data-fade-top') && miniIndex.includes('data-fade-bottom')
+    && miniCssCheck.includes('.mini-body.mini-scroll[data-fade-top="true"]')
+    && !miniCssCheck.includes('animation-timeline: scroll()'),
+    'Mini .mini-body scroll fades must be driven by real scrollTop/scrollHeight state so non-scrollable tabs never clip the top header'
+  );
+  const miniFormatCheck = read('ui/src/pages/mini/format.ts');
+  assert.ok(
+    miniFormatCheck.includes('export function pickAccountPercentRows')
+    && miniCockpit.includes('pickAccountPercentRows(')
+    && miniQuota.includes('pickAccountPercentRows('),
+    'Mini overview and agent cockpit must share pickAccountPercentRows so stale duplicate windows never leak into either tab'
+  );
+  assert.ok(
+    quotaGridJs.includes("window.addEventListener('ui-view-leave', cancelActiveDrag)")
+    && quotaGridJs.includes("window.addEventListener('blur', cancelActiveDrag)")
+    && quotaGridJs.includes('initialKeys: [...initialKeys]')
+    && quotaGridJs.includes('drag || landing ||'),
+    'quota-card-grid.js must restore initialKeys on Escape/cancel, guard pointerdown during landing, and abort portalled drags on view-leave/blur/hidden'
+  );
+  assert.ok(
+    sortableTsx.includes('window.addEventListener("ui-view-leave", onAbort)')
+    && sortableTsx.includes('window.addEventListener("blur", onAbort)')
+    && !sortableTsx.includes('data-sort-placeholder=""\n              role="listitem"\n              layout={full}'),
+    'Sortable must abort portalled drags on view-leave/blur/hidden and render a static non-layout placeholder so drop measurement is never poisoned'
+  );
+  assert.ok(
+    summaryCheck.includes('function StatsSummary({ active = true }: { active?: boolean })')
+    && summaryCheck.includes('enabled: active && Boolean(bridge)')
+    && summaryCheck.includes('<Page active={active} />'),
+    'Warm-pooled StatsSummary must pause pricingCoverage and requestLogs IPC fetches while hidden and resync on return'
+  );
+  assert.ok(
+    windowShellCheck.includes('0x00e7_e5e5') && !windowShellCheck.includes('0x00e2_e2e5')
+    && trayCard.includes('0x00e7_e5e5') && !trayCard.includes('0x00e2_e2e5'),
+    'Win32 DWM light border_color COLORREF must match tokens.css --line #e5e5e7 (0x00e7_e5e5 in 0x00BBGGRR)'
   );
 });

@@ -582,6 +582,7 @@ test('Electron preload IPC channels match src/quota handlers and Tauri-only brid
       'projectBridge.storageInspect',
       'projectBridge.timeline',
       'projectBridge.worktreeCreateWithTask',
+      'usageTransport.onCollectionState',
       'usageTransport.openWith',
       'usageTransport.requestLogs',
       'windowBridge.toggleMini',

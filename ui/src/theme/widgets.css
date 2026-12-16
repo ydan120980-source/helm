@@ -79,3 +79,113 @@ body[data-motion='off'] [data-widget-bg] { transition: none; }
 
 /* The home widget board flows down columns; a widget being reordered never splits across two. */
 [data-widget-board] [data-sort-key] { break-inside: avoid; }
+
+/* Apple Control Center / Reminders metric tiles inside widgets */
+.ff-widget-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ff-widget-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-l);
+  background: var(--surface-2);
+  box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.ff-widget-tile.is-warn {
+  background: color-mix(in srgb, var(--warn) 11%, var(--surface-2));
+}
+.ff-widget-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ff-widget-tile-val {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Activity-ring hero row */
+.ff-widget-ring-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Apple Screen-Time proportional soft-filled rank bars */
+.ff-rank-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.ff-rank-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  opacity: 0.16;
+  border-radius: inherit;
+  transform-origin: left center;
+  pointer-events: none;
+}
+.ff-rank-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Budget / storage track with pace marker */
+.ff-budget-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--ff-track);
+  overflow: visible;
+}
+.ff-budget-fill {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: var(--radius-pill);
+  transform-origin: left center;
+}
+.ff-budget-pace {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  border-radius: 99px;
+  background: var(--foreground);
+  opacity: 0.72;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* Pulse / health status matrix */
+.ff-dot-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16px, 1fr));
+  gap: 5px;
+}
+.ff-matrix-cell {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--foreground) 8%, transparent);
+}

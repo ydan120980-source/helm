@@ -260,3 +260,103 @@ async fn debounced_refresh_persists_on_close_and_delta_view_matches_contract(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn client_account_change_retains_credential_manual_bypasses_cooldown_and_zero_deepseek_is_exhausted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let at = json!(iso_from_ms(now_ms()));
+    let zero_ds = from_provider(
+        "deepseek-api",
+        &json!({
+            "is_available": false,
+            "balance_infos": [{
+                "currency": "CNY",
+                "total_balance": "0.00",
+                "granted_balance": "0.00",
+                "topped_up_balance": "0.00"
+            }]
+        }),
+        &at,
+        AdapterOptions::default(),
+    )?;
+    assert_eq!(
+        zero_ds["pools"][0]["balances"][0]["availability"],
+        json!("unknown"),
+        "zero DeepSeek balance must not force unavailable in adapter"
+    );
+    let projected_ds = quota_engine::resource_state::resource_view(zero_ds, &json!({}), now_ms());
+    assert_eq!(
+        projected_ds["pools"][0]["balances"][0]["state"],
+        json!("exhausted"),
+        "zero DeepSeek balance must classify as exhausted, not unavailable"
+    );
+
+    let root = tempfile::tempdir()?;
+    let service = AccountService::open(root.path())?;
+    let initial = from_provider(
+        "deepseek-api",
+        &json!({
+            "is_available": true,
+            "balance_infos": [{"currency":"USD","total_balance":"12.00","granted_balance":"0.00","topped_up_balance":"12.00"}]
+        }),
+        &at,
+        AdapterOptions::default(),
+    )?;
+    service
+        .connect(manual(true), |_| async {
+            Ok(ReadResult {
+                observation: Observation {
+                    resources: initial,
+                    identity_context: None,
+                },
+                renewed: None,
+            })
+        })
+        .await?;
+    let id = service.provider_state(now_ms())?["accounts"][0]["id"]
+        .as_str()
+        .expect("account ID")
+        .to_owned();
+
+    // PROVIDER_CLIENT_ACCOUNT_CHANGED must preserve stored credential for auto self-heal.
+    let _outcome = service
+        .refresh(&id, |_| async {
+            Err(ProviderHttpError::ClientAccountChanged.into())
+        })
+        .await?;
+    let state = service.provider_state(now_ms())?;
+    assert_eq!(state["accounts"][0]["credentialReady"], json!(true));
+    assert_eq!(state["accounts"][0]["errorCode"], json!("PROVIDER_CLIENT_ACCOUNT_CHANGED"));
+    assert_eq!(state["accounts"][0]["identityStatus"], json!("unknown"));
+
+    // Manual refresh (bypass_cooldown = true) must immediately bypass the 60s failure cooldown.
+    let recovered = from_provider(
+        "deepseek-api",
+        &json!({
+            "is_available": true,
+            "balance_infos": [{"currency":"USD","total_balance":"11.00","granted_balance":"0.00","topped_up_balance":"11.00"}]
+        }),
+        &at,
+        AdapterOptions::default(),
+    )?;
+    service
+        .refresh_with_options(&id, true, |_| async {
+            Ok(ReadResult {
+                observation: Observation {
+                    resources: recovered,
+                    identity_context: None,
+                },
+                renewed: None,
+            })
+        })
+        .await?;
+    let after = service.provider_state(now_ms())?;
+    assert_eq!(after["accounts"][0]["errorCode"], Value::Null);
+    assert_eq!(
+        after["accounts"][0]["quota"]["pools"][0]["balances"][0]["remaining"],
+        json!("11")
+    );
+    assert!(service.is_healthy_for_quiet(&id));
+    service.close().await?;
+    Ok(())
+}

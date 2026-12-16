@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   IconChevronUp,
   IconExternalLink,
@@ -36,9 +36,39 @@ export function MiniApp() {
     setSelectedAccountId(accountId ?? null);
   };
 
+  const rows = snapshot?.rows ?? [];
+  const usage = snapshot?.usage ?? null;
   const pinned = Boolean(snapshot?.pinned);
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const prevViewRef = useRef<string>(view);
+  const [bodyFade, setBodyFade] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false });
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    if (prevViewRef.current !== view) {
+      prevViewRef.current = view;
+      el.scrollTop = 0;
+    }
+    const syncFade = () => {
+      const top = el.scrollTop > 2;
+      const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 2;
+      setBodyFade(prev => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
+    };
+    const ro = new ResizeObserver(syncFade);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    el.addEventListener("scroll", syncFade, { passive: true });
+    syncFade();
+    const raf = requestAnimationFrame(syncFade);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener("scroll", syncFade);
+    };
+  }, [view, selectedAccountId, rows.length]);
 
   useEffect(() => {
     void miniStore.init();
@@ -76,9 +106,6 @@ export function MiniApp() {
       window.removeEventListener("focus", onFocus);
     };
   }, []);
-
-  const rows = snapshot?.rows ?? [];
-  const usage = snapshot?.usage ?? null;
 
   // Build ordered Agent pills: 「总览」 + quota-connected Agents (urgent first) + usage-only Agents (including >260d allTime)
   const pillItems = useMemo<MiniAgentPillItem[]>(() => {
@@ -180,7 +207,13 @@ export function MiniApp() {
 
       <MiniAgentPillBar items={pillItems} activeId={view} onChange={next => selectView(next)} />
 
-      <div className="mini-body mini-scroll" data-mini-panel="main">
+      <div
+        ref={bodyRef}
+        className="mini-body mini-scroll"
+        data-mini-panel="main"
+        data-fade-top={bodyFade.top ? "true" : undefined}
+        data-fade-bottom={bodyFade.bottom ? "true" : undefined}
+      >
         <MiniTabPanel tabKey={view}>
           {view === "overview" ? (
             <QuotaTab
@@ -197,6 +230,12 @@ export function MiniApp() {
               onOpenStats={() => selectView("stats")}
               onOpenConnect={() => {
                 void store.openMain("show-connect");
+              }}
+              onOpenSessions={() => {
+                void store.openMain("show-sessions");
+              }}
+              onOpenProjects={() => {
+                void store.openMain("show-projects");
               }}
             />
           ) : view === "stats" ? (

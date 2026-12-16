@@ -363,6 +363,56 @@ mod win_impl {
         }
     }
 
+    pub(super) fn is_relevant_watch_path(agent: &str, full_str: &str) -> bool {
+        if crate::policy::allowed_file(agent, full_str) {
+            return true;
+        }
+        let lower = full_str.to_ascii_lowercase();
+        let file_name = std::path::Path::new(&lower)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if file_name.is_empty() {
+            return false;
+        }
+        // Reject obvious high-churn non-usage artifacts (screenshots, media, scratch, caches, locks).
+        const IGNORED_EXTS: [&str; 17] = [
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".mp4", ".webm",
+            ".html", ".css", ".js", ".ts", ".md", ".txt", ".log", ".lock",
+        ];
+        if IGNORED_EXTS.iter().any(|ext| file_name.ends_with(ext)) {
+            return false;
+        }
+        if agent == "antigravity" {
+            // Only wake for transcript logs or conversation metadata files (never browser_evidence/artifacts).
+            return file_name == "transcript.jsonl"
+                || file_name == "transcript_full.jsonl"
+                || file_name.starts_with("conversation_summaries.db")
+                || (lower.contains("\\conversations\\") || lower.contains("/conversations/"))
+                    && (file_name.ends_with(".pb")
+                        || file_name.ends_with(".db")
+                        || file_name.ends_with(".db-wal")
+                        || file_name.ends_with(".db-shm"));
+        }
+        if file_name.ends_with(".jsonl")
+            || file_name.ends_with(".ndjson")
+            || file_name.ends_with(".jsonl.zst")
+            || file_name.ends_with(".jsonl.zstd")
+            || file_name.ends_with(".json")
+            || file_name.ends_with(".csv")
+            || file_name.ends_with(".db")
+            || file_name.ends_with(".sqlite")
+            || file_name.ends_with("-wal")
+            || file_name.ends_with("-shm")
+            || file_name.ends_with(".vscdb")
+            || file_name.ends_with(".vscdb-wal")
+        {
+            return true;
+        }
+        // Directory create/rename events have no extension; allow them only if not inside known noise folders.
+        !file_name.contains('.') && !lower.contains("\\.git\\") && !lower.contains("\\node_modules\\")
+    }
+
     fn normalize_dir_key(path: &Path) -> String {
         path.to_string_lossy().to_ascii_lowercase()
     }
@@ -467,13 +517,20 @@ mod win_impl {
                             let agent = watches[idx].agent.clone();
                             match watches[idx].consume() {
                                 Ok(paths) => {
-                                    pending_agents.insert(agent);
+                                    let mut relevant_any = false;
                                     for p in paths {
+                                        if !is_relevant_watch_path(&agent, &p) {
+                                            continue;
+                                        }
+                                        relevant_any = true;
                                         if pending_paths.len() < 512 {
                                             pending_paths.insert(p);
                                         } else {
                                             pending_overflow = true;
                                         }
+                                    }
+                                    if relevant_any {
+                                        pending_agents.insert(agent);
                                     }
                                     if !watches[idx].arm() {
                                         watches.remove(idx);
@@ -490,7 +547,7 @@ mod win_impl {
                                     }
                                 }
                             }
-                            if debounce_deadline.is_none() {
+                            if debounce_deadline.is_none() && (!pending_agents.is_empty() || pending_overflow) {
                                 debounce_deadline =
                                     Some(Instant::now() + Duration::from_millis(DEBOUNCE_MS));
                             }
@@ -621,5 +678,15 @@ mod tests {
         assert!(notified, "newly created agent root should be watched after update_roots");
         let batch = watcher.drain_dirty().expect("dirty batch should exist");
         assert!(batch.dirty_agents.contains("continue"));
+    }
+
+    #[test]
+    fn relevant_watch_path_filters_media_and_antigravity_non_transcript_noise() {
+        assert!(!win_impl::is_relevant_watch_path("antigravity", r"X:\synthetic\.gemini\antigravity\brain\abc\browser_evidence\step.png"));
+        assert!(!win_impl::is_relevant_watch_path("antigravity", r"X:\synthetic\.gemini\antigravity\brain\abc\implementation_plan.md"));
+        assert!(win_impl::is_relevant_watch_path("antigravity", r"X:\synthetic\.gemini\antigravity\brain\abc\.system_generated\logs\transcript.jsonl"));
+        assert!(win_impl::is_relevant_watch_path("antigravity", r"X:\synthetic\.gemini\antigravity\conversations\123.pb"));
+        assert!(!win_impl::is_relevant_watch_path("codex", r"X:\synthetic\.codex\tmp\capture.webp"));
+        assert!(win_impl::is_relevant_watch_path("codex", r"X:\synthetic\.codex\sessions\2026\rollout.jsonl"));
     }
 }

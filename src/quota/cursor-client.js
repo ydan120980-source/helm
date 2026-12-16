@@ -66,7 +66,7 @@ async function readCursor(environment, signal, options = {}) {
       if (!fs.existsSync(target)) { if (target === file) throw Error(); continue; }
       assertRegularLocalFile(target, 64 * 1024 * 1024);
     }
-    const raw = await readDatabase(file, { reads: 0 }, db => query(db, "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken' LIMIT 1")[0]?.value);
+    const raw = await readDatabase(file, { reads: 0 }, db => query(db, "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken' LIMIT 1")[0]?.value ?? query(db, "SELECT value FROM ItemTable WHERE key = 'cursorAuth/cachedAccessToken' LIMIT 1")[0]?.value);
     if (signal.aborted) throw Error('PROVIDER_CANCELED');
     return cursorCredential(raw, Date.now(), { localStatePath, ...options });
   } catch (error) { throw Error(['PROVIDER_AUTH_REQUIRED', 'PROVIDER_CANCELED', 'PROVIDER_CREDENTIAL_UNSUPPORTED'].includes(error.message) ? error.message : 'PROVIDER_CLIENT_CREDENTIAL_MISSING', { cause: error }); }

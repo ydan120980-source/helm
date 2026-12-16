@@ -129,7 +129,10 @@ fn classify(
     } else if requires_entitlement && entitlement["state"] == "expired" {
         state = "unavailable";
     }
-    if window && date_millis(&item["resetsAt"]).is_some_and(|time| time <= now) {
+    if window
+        && date_millis(&item["resetsAt"]).is_some_and(|time| time <= now)
+        && item["usedPercent"].as_f64().is_none_or(|used| used > 0.0)
+    {
         freshness.set(State::Stale, "reset-passed");
     }
     if requires_entitlement && entitlement["verificationRequired"] == true {

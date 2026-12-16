@@ -4,6 +4,10 @@ import { AnimatePresence } from "motion/react";
 const SettledContext = createContext(false);
 /** Whether this subtree is a page coming back into view: charts start settled instead of entering again. */
 export function useSettled() { return useContext(SettledContext); }
+/** Forces descendants (e.g. dragged/dropped Sortable cards) to skip initial entrance motion. */
+export function ForceSettled({ children }: { children: ReactNode }) {
+  return <SettledContext.Provider value={true}>{children}</SettledContext.Provider>;
+}
 
 /**
  * Mounts page content lazily on first visit and keeps it warm inside its hidden <section>

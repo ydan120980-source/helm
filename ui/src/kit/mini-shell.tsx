@@ -1,4 +1,5 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
 import { IconChartBar, IconEye, IconEyeOff, IconLayoutGrid } from "@tabler/icons-react";
 import { data, instant, reducedFade, spring, staggerDelay } from "@ui/design/motion";
@@ -299,7 +300,11 @@ export function MiniAgentPillBar({
         className={cn("mini-pill", pinned && "mini-pill-overview")}
         whileTap={full ? { scale: 0.965 } : undefined}
         transition={spring.fast}
-        onClick={() => onChange(item.id)}
+        onClick={event => {
+          onChange(item.id);
+          // Avoid WebView2 leaving a sticky :focus-visible ring after mouse clicks while keeping keyboard focus intact.
+          if (event.detail > 0) event.currentTarget.blur();
+        }}
       >
         {active ? (
           <motion.span
@@ -435,14 +440,11 @@ export function MiniCostBars({
         const scale = ratio > 0 ? Math.max(0.11, Math.min(1, ratio)) : 0.06;
         const level = ratio <= 0 ? 0 : ratio > 0.72 ? 3 : ratio > 0.38 ? 2 : 1;
         const active = hoveredKey === bar.key;
-        const dimmed = hoveredKey !== null && !active;
         return (
           <div
             key={bar.key}
             className="mini-cost-bar-slot"
             data-active={active ? "true" : undefined}
-            data-dimmed={dimmed ? "true" : undefined}
-            title={bar.detail}
             onMouseEnter={() => {
               setHoveredKey(bar.key);
               onHoverChange?.(bar.detail);
@@ -486,8 +488,16 @@ function formatUtcIso(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function quantizeLevel(value: number, maxValue: number): 0 | 1 | 2 | 3 | 4 {
+function quantizeLevel(value: number, maxValue: number, linear = false): 0 | 1 | 2 | 3 | 4 {
   if (value <= 0 || maxValue <= 0) return 0;
+  if (linear) {
+    // Cumulative curves grow monotonically; linear quartiles prevent the right half from saturating solid black.
+    const ratio = Math.max(0, value) / maxValue;
+    if (ratio >= 0.90) return 4;
+    if (ratio >= 0.65) return 3;
+    if (ratio >= 0.38) return 2;
+    return 1;
+  }
   // Tight peak stop (norm >= 0.90 => value >= 81% of peak) so only genuine peak days hit stop 4
   // while mid-activity days spread silkily across stops 1..3 (zero QR-code overexposure).
   const norm = Math.sqrt(Math.max(0, value) / maxValue);
@@ -593,9 +603,10 @@ export function MiniActivityHeatmap({
     }
 
     const maxColorVal = Math.max(...colorValues, 0);
+    const linearRamp = mode === "cumulative";
     const cells: HeatmapCellData[] = rawDates.map((d, idx) => {
       const wIdx = Math.floor(idx / 7);
-      const level = d.future ? 0 : quantizeLevel(colorValues[idx], maxColorVal);
+      const level = d.future ? 0 : quantizeLevel(colorValues[idx], maxColorVal, linearRamp);
       let label: string;
       if (d.future) {
         label = `${d.month} 月 ${d.day} 日`;
@@ -696,34 +707,119 @@ export function MiniActivityHeatmap({
 }
 
 /** Per-window eye toggle for pinning up to 2 quota windows onto the Windows taskbar Dock bar. */
+/** Per-window eye toggle for pinning up to 2 quota windows onto the Windows taskbar Dock bar.
+ *  Renders its tooltip via a body portal so `.mini-body` overflow/mask never clips it and it stays
+ *  clear of viewport edges and the adjacent Account Switcher card. */
 export function MiniEyeToggle({
   pinned,
   label,
+  tipAlign = "center",
   onClick,
 }: {
   pinned: boolean;
   label: string;
+  tipAlign?: "center" | "end";
   onClick: () => void;
 }) {
   const { full } = useKitMotion();
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const tipRef = useRef<HTMLSpanElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("pointerdown", close, true);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("pointerdown", close, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const btn = btnRef.current;
+    const tip = tipRef.current;
+    if (!btn || !tip) return;
+    const br = btn.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const tipW = tr.width || 140;
+    const tipH = tr.height || 24;
+    const margin = 8;
+    const gap = 6;
+
+    // Prefer above the button; flip below only if above would clip past viewport top.
+    const aboveTop = br.top - tipH - gap;
+    const top = aboveTop >= margin
+      ? aboveTop
+      : Math.min(window.innerHeight - tipH - margin, br.bottom + gap);
+
+    // Compute horizontal bounds; if button sits in left column beside [data-mini-account-card],
+    // clamp right edge clear of the account card so the tooltip never overlaps account controls.
+    let maxRight = window.innerWidth - margin;
+    const acctCard = document.querySelector<HTMLElement>("[data-mini-account-card]");
+    if (acctCard && !acctCard.contains(btn)) {
+      const cr = acctCard.getBoundingClientRect();
+      if (cr.width > 0 && br.right <= cr.left + 4) {
+        maxRight = Math.min(maxRight, cr.left - 8);
+      }
+    }
+    const rawLeft = tipAlign === "end"
+      ? br.right - tipW
+      : br.left + br.width / 2 - tipW / 2;
+    const left = Math.max(margin, Math.min(maxRight - tipW, rawLeft));
+    setPos({ left: Math.round(left), top: Math.round(top) });
+  }, [open, label, tipAlign]);
+
   return (
-    <motion.button
-      type="button"
-      className="mini-eye-btn"
-      data-dock-eye=""
-      data-active={pinned ? "true" : "false"}
-      aria-label={label}
-      aria-pressed={pinned}
-      title={label}
-      whileTap={full ? { scale: 0.9 } : undefined}
-      transition={spring.fast}
-      onClick={event => {
-        event.stopPropagation();
-        onClick();
-      }}
-    >
-      {pinned ? <IconEye size={14} aria-hidden="true" /> : <IconEyeOff size={14} aria-hidden="true" />}
-    </motion.button>
+    <>
+      <motion.button
+        ref={btnRef}
+        type="button"
+        className="mini-eye-btn"
+        data-dock-eye=""
+        data-active={pinned ? "true" : "false"}
+        aria-label={label}
+        aria-pressed={pinned}
+        whileTap={full ? { scale: 0.9 } : undefined}
+        transition={spring.fast}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        onFocus={event => {
+          if (event.currentTarget.matches(":focus-visible")) setOpen(true);
+        }}
+        onBlur={() => setOpen(false)}
+        onClick={event => {
+          event.stopPropagation();
+          setOpen(false);
+          onClick();
+          if (event.detail > 0) event.currentTarget.blur();
+        }}
+      >
+        {pinned ? <IconEye size={14} aria-hidden="true" /> : <IconEyeOff size={14} aria-hidden="true" />}
+      </motion.button>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              ref={tipRef}
+              role="tooltip"
+              className="mini-eye-portal-tip"
+              data-ready={pos ? "true" : undefined}
+              style={pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : { left: "-9999px", top: "-9999px" }}
+            >
+              {label}
+            </span>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }
 
@@ -834,15 +930,12 @@ export function MiniStackedBars({
           const ratio = max > 0 ? col.total / max : 0;
           const heightPct = ratio > 0 ? Math.max(8, Math.min(100, ratio * 100)) : 3.5;
           const active = hoveredKey === col.key;
-          const dimmed = hoveredKey !== null && !active;
           const segs = col.segments.filter(s => s.value > 0);
           return (
             <div
               key={col.key}
               className="mini-st-bar-slot"
               data-active={active ? "true" : undefined}
-              data-dimmed={dimmed ? "true" : undefined}
-              title={col.detail}
               onMouseEnter={() => {
                 setHoveredKey(col.key);
                 onHoverChange?.(col.detail);

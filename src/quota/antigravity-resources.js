@@ -43,6 +43,19 @@ function fromAntigravity(stdout, fetchedAt, cliVersion) {
   if (!record(data) || !Array.isArray(data.groups) || data.groups.length > 100 || data.partial === true || data.has_more === true || Object.hasOwn(data, 'next_page_token') && data.next_page_token !== null && data.next_page_token !== '') fail('AGY_PROTOCOL_INVALID');
   const ids = new Set(), pools = [];
   let count = 0;
+  const fetchedMs = Date.parse(fetchedAt);
+  const MIN_VALID_RESET_MS = 1577836800000; // 2020-01-01T00:00:00Z
+  const cleanResetTime = (raw, validFraction) => {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw !== 'string') return raw;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms) || !instant(trimmed)) return raw;
+    if (ms < MIN_VALID_RESET_MS) return null;
+    if (validFraction !== null && validFraction >= 0.999999 && Number.isFinite(fetchedMs) && ms <= fetchedMs) return null;
+    return raw;
+  };
   for (const group of data.groups) {
     if (!record(group) || !text(group.name) || group.partial === true || group.has_more === true || !Array.isArray(group.buckets) || !group.buckets.length || (count += group.buckets.length) > 200) fail('AGY_PROTOCOL_INVALID');
     const windows = group.buckets.map(bucket => {
@@ -53,7 +66,7 @@ function fromAntigravity(stdout, fetchedAt, cliVersion) {
       const issues = fraction !== undefined && fraction !== null && !valid ? ['INVALID_PERCENT'] : [];
       return { id: bucket.id, label: text(bucket.name) || text(bucket.window), unit: 'percent', role: 'other', cadence: 'unknown',
         durationMins: bucket.window === 'weekly' ? 10080 : bucket.window === '5h' ? 300 : null,
-        usedPercent: valid ? (1 - fraction) * 100 : null, resetsAt: bucket.reset_time,
+        usedPercent: valid ? (1 - fraction) * 100 : null, resetsAt: cleanResetTime(bucket.reset_time, valid ? fraction : null),
         availability: bucket.disabled === true ? 'disabled' : 'unknown', requiresEntitlement: true, issues };
     });
     // The protocol has bucket IDs but no stable group ID. Use the bucket set;

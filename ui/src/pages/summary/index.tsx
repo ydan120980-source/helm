@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconCloudUpload, IconDownload, IconFolder, IconRefresh, IconSearch, IconSettings, IconX } from "@tabler/icons-react";
-import { AgentMark, BarChart, Button, Figure, Segmented, StackBar, SummaryReveal, widgetTone, type ChartTone } from "@ui/kit";
+import { AgentMark, BarChart, Button, Figure, Segmented, StackBar, playSurfaceReveal, widgetTone, type ChartTone } from "@ui/kit";
 import { getGlobals, getUsageBridge, showView, useBridge, useProjectSelection, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
 import { githubActions, useGithub } from "@ui/data/github-host";
@@ -170,7 +170,7 @@ function formatLogCost(row: RequestLogRow): string {
 }
 
 /** Unified, Today-first Stats summary rail shared across 用量 / 费用 / 请求日志 with full bidirectional linkage. */
-function StatsSummary() {
+function StatsSummary({ active = true }: { active?: boolean }) {
   const shell = useShell();
   const activeTab = shell.statsTab;
   const usage = useUsage();
@@ -178,28 +178,50 @@ function StatsSummary() {
   const costHost = useCostHost();
   const uState = usageHost.get().state;
   const bridge = window.usageBridge;
-  const { data: active } = useBridge(() => getUsageBridge().pricingCoverage(), { enabled: Boolean(bridge), subscribe: bridge?.onUpdate });
+  const { data: coverage } = useBridge(() => getUsageBridge().pricingCoverage(), { enabled: active && Boolean(bridge), subscribe: bridge?.onUpdate });
 
   const [scopeMode, setScopeMode] = useState<"today" | "all">("today");
   const [trendMetric, setTrendMetric] = useState<"tokens" | "cost">("tokens");
   const [trendActiveDay, setTrendActiveDay] = useState<string | null>(null);
   const [logPulse, setLogPulse] = useState<RequestLogsPage | null>(null);
   const [tick, setTick] = useState(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const dirtyRef = useRef(false);
+  const lastLogQueryRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const onUpdate = () => setTick(t => t + 1);
+    const onUpdate = () => {
+      if (activeRef.current) {
+        lastLogQueryRef.current = null;
+        setTick(t => t + 1);
+      } else {
+        dirtyRef.current = true;
+      }
+    };
     window.addEventListener("usage-data-change", onUpdate);
     return () => window.removeEventListener("usage-data-change", onUpdate);
   }, []);
 
+  useEffect(() => {
+    if (active && dirtyRef.current) {
+      dirtyRef.current = false;
+      lastLogQueryRef.current = null;
+      setTick(t => t + 1);
+    }
+  }, [active]);
+
   const effectiveLogPeriod = uState.selectedDay ? undefined : scopeMode === "today" ? "today" : "all";
 
   useEffect(() => {
+    if (!active) return;
     const fn = window.usageBridge?.requestLogs;
     if (!fn) {
       setLogPulse(null);
       return;
     }
+    const queryKey = JSON.stringify([uState.agent, uState.model, uState.selectedDay ?? null, effectiveLogPeriod ?? null, tick]);
+    if (lastLogQueryRef.current === queryKey) return;
     let cancelled = false;
     void fn({
       agent: uState.agent,
@@ -209,10 +231,15 @@ function StatsSummary() {
       page: 1,
       pageSize: 4,
     })
-      .then(result => { if (!cancelled) setLogPulse(result); })
+      .then(result => {
+        if (!cancelled) {
+          lastLogQueryRef.current = queryKey;
+          setLogPulse(result);
+        }
+      })
       .catch(() => { if (!cancelled) setLogPulse(null); });
     return () => { cancelled = true; };
-  }, [uState.agent, uState.model, uState.selectedDay, effectiveLogPeriod, tick]);
+  }, [active, uState.agent, uState.model, uState.selectedDay, effectiveLogPeriod, tick]);
 
   const view = useMemo(() => {
     if (!usage?.today) return null;
@@ -516,8 +543,8 @@ function StatsSummary() {
 
       {/* Concise Pricing Notices */}
       {view.missing ? <Note>{short(view.missing) + " Token 未计价，未计入金额"}</Note> : null}
-      {active?.fallbackTokens ? <Note>{"全部历史中有 " + money(active.fallbackUsd) + " 为保底估算"}</Note> : null}
-      {active?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(active.floorUsd) + " 仅按已报告字段估算"}</p> : null}
+      {coverage?.fallbackTokens ? <Note>{"全部历史中有 " + money(coverage.fallbackUsd) + " 为保底估算"}</Note> : null}
+      {coverage?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(coverage.floorUsd) + " 仅按已报告字段估算"}</p> : null}
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3.5 pb-2" data-summary-dock-actions>
         <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); }}>
@@ -820,21 +847,60 @@ function ProjectsSummary() {
   </Frame>;
 }
 
-const PAGES: Record<string, () => ReactNode> = {
+type SummaryBucket = "quota" | "stats" | "projects" | "sessions" | "sources";
+const BUCKET_OF: Record<string, SummaryBucket> = {
+  quota: "quota",
+  stats: "stats",
+  usage: "stats",
+  cost: "stats",
+  logs: "stats",
+  projects: "projects",
+  sessions: "sessions",
+  sources: "sources",
+};
+const BUCKET_PAGES: Record<SummaryBucket, (props: { active: boolean }) => ReactNode> = {
   quota: QuotaSummary,
   stats: StatsSummary,
-  usage: StatsSummary,
-  cost: StatsSummary,
-  logs: StatsSummary,
   projects: ProjectsSummary,
   sessions: SessionsSummary,
   sources: SourcesSummary,
 };
 export function PageSummary({ view, animateSwitch = true }: { view: string; animateSwitch?: boolean }) {
-  const Page = PAGES[view];
-  return Page ? (
-    <SummaryReveal viewKey={view} animate={animateSwitch}>
-      <div className="flex min-h-full w-full min-w-0 flex-1 flex-col" data-page-summary={view} data-fill=""><Page /></div>
-    </SummaryReveal>
-  ) : null;
+  const bucket = BUCKET_OF[view];
+  const [visited, setVisited] = useState<Partial<Record<SummaryBucket, boolean>>>(() => (bucket ? { [bucket]: true } : {}));
+  if (bucket && !visited[bucket]) {
+    setVisited(prev => (prev[bucket] ? prev : { ...prev, [bucket]: true }));
+  }
+  const paneRefs = useRef<Partial<Record<SummaryBucket, HTMLDivElement | null>>>({});
+  const prevBucketRef = useRef<SummaryBucket | undefined>(bucket);
+  useLayoutEffect(() => {
+    if (!bucket) return;
+    const changed = prevBucketRef.current !== undefined && prevBucketRef.current !== bucket;
+    prevBucketRef.current = bucket;
+    if (changed && animateSwitch) {
+      playSurfaceReveal(paneRefs.current[bucket] ?? null, "summary");
+    }
+  }, [bucket, animateSwitch]);
+
+  if (!bucket) return null;
+  const buckets = Object.keys(visited) as SummaryBucket[];
+  return (
+    <div className="flex min-h-full w-full min-w-0 flex-1 flex-col" data-page-summary={view} data-fill="">
+      {buckets.map(key => {
+        const Page = BUCKET_PAGES[key];
+        const active = key === bucket;
+        return (
+          <div
+            key={key}
+            ref={node => { paneRefs.current[key] = node; }}
+            hidden={!active}
+            data-summary-pane={key}
+            className="flex min-h-full w-full min-w-0 flex-1 flex-col"
+          >
+            <Page active={active} />
+          </div>
+        );
+      })}
+    </div>
+  );
 }

@@ -16,7 +16,7 @@ const logo = agent => 'assets/' + (window.agentCatalog.agents[agent]?.icon || 'u
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const at = value => value && Number.isFinite(Date.parse(value)) ? dateFormat.format(new Date(value)) : '未提供';
-const LIFECYCLE = { available: '可用', exhausted: '已耗尽', unknown: '状态未知', disabled: '已禁用', unlimited: '服务明确无限', unavailable: '服务不可用', expired: '已到期', 'not-yet-valid': '尚未生效' };
+const LIFECYCLE = { available: '可用', exhausted: '已用尽', unknown: '状态未知', disabled: '已禁用', unlimited: '服务明确无限', unavailable: '暂不可用', expired: '已到期', 'not-yet-valid': '尚未生效' };
 const FRESHNESS = { fresh: '新鲜观测', stale: '已过重置时间 · 需刷新', cached: '缓存 · 待核验', missing: '观测未知' };
 const BLOCKING = new Set(['exhausted', 'disabled', 'unavailable', 'expired', 'not-yet-valid']);
 const UNITS = { credits: '积分', requests: '次请求', tokens: 'Token' };
@@ -34,7 +34,7 @@ const remainingText = item => item.state === 'unlimited' ? '无限' : known(item
 const short = label => String(label ?? '').split(/ · |（|\(/)[0].trim();
 const itemName = item => short(item.label) || NAMES[item.id] || KINDS[item.kind] || item.id;
 const ROLE = { primary: 0, secondary: 1 };
-const isStale = item => item.freshness?.state === 'stale' || Boolean(item.resetsAt) && Date.parse(item.resetsAt) <= Date.now();
+const isStale = item => item.freshness?.state === 'stale' || (item.usedPercent === undefined || item.usedPercent === null || item.usedPercent > 0) && Boolean(item.resetsAt) && Date.parse(item.resetsAt) <= Date.now();
 const SPENDABLE = item => item.unit === 'credits' && !['expired', 'disabled', 'not-yet-valid', 'unavailable'].includes(item.state) && item.availability !== 'unavailable' && item.id !== 'frozen';
 const expiryOf = entry => Number.isFinite(Date.parse(entry.item.expiresAt)) ? Date.parse(entry.item.expiresAt) : Infinity;
 const usable = entry => !BLOCKING.has(entry.item.state) && entry.item.availability !== 'unavailable';
@@ -107,7 +107,7 @@ function percentOf(item) {
   }
 function windowNote(item) {
     if (isStale(item)) return '待刷新';
-    if (item.state === 'exhausted' && item.resetsAt) return '已耗尽 · ' + clock(item.resetsAt) + ' 恢复';
+    if (item.state === 'exhausted' && item.resetsAt) return '已用尽 · ' + clock(item.resetsAt) + ' 恢复';
     if (BLOCKING.has(item.state)) return LIFECYCLE[item.state];
     return item.resetsAt ? window.displayValues.reset(item.resetsAt) : '';
   }
@@ -178,7 +178,7 @@ function accounts() {
     const codex = [...new Set([...v1.keys(), ...v2.keys()])].map(id => { const row = { ...v2.get(id), ...v1.get(id) }, status = quota.accountStatus(row); return { agent: 'codex', id, alias: row.alias, plan: row.plan, row, quota: v2.get(id)?.quota || fromV1(row.quota, row.plan), status: { text: status, warn: Boolean(row.errorCode) || ['login-required', 'login-failed'].includes(row.status), title: row.errorCode ? status : null }, busy: Boolean(row.busy),
       refresh: { disabled: quota.disabledRefresh(row) } }; });
     const others = (window.providerQuotaUi?.state()?.accounts || []).map(row => ({ agent: row.provider, id: row.id, alias: row.alias, plan: row.quota?.entitlement?.plan, row, quota: row.quota, status: providerStatus(row), busy: Boolean(row.busy),
-      refresh: { disabled: row.busy || !row.credentialReady && !row.credentialRetryable || Date.parse(row.nextRefreshAt) > Date.now() } }));
+      refresh: { disabled: row.busy || !row.credentialReady && !row.credentialRetryable || (row.errorCode === 'PROVIDER_RATE_LIMITED' && Date.parse(row.nextRefreshAt) > Date.now()) } }));
     return [...codex, ...others];
   }
 function cardsOf(list) {
@@ -306,7 +306,7 @@ function heroModel(caps, shown) {
       if (lane.kind === 'stale') return base;
       if (lane.kind === 'expiry') return { ...base, sub: '积分到期', figure: lane.sum ? withUnit(decimal(lane.sum.item.remaining), lane.unit) : null, marks: lane.marks.map(mark => ({ at: mark.at, text: withUnit(mark.text, mark.value ? mark.unit : ''), after: mark.after === null ? null : withUnit(decimal(mark.after), mark.unit) })) };
       if (lane.kind === 'amount') return { ...base, at: lane.at, value: remainingText(lane.entry.item), after: known(lane.entry.item.total) ? withUnit(decimal(lane.entry.item.total, lane.entry.item.unit === 'currency'), unitOf(lane.entry.item)) : '已重置' };
-      return { ...base, at: lane.at, value: lane.kind === 'out' ? '已耗尽' : lane.value.unknown ? '未知' : lane.value.text + '%', after: full };
+      return { ...base, at: lane.at, value: lane.kind === 'out' ? '已用尽' : lane.value.unknown ? '未知' : lane.value.text + '%', after: full };
     };
     const nextSlide = lanes.length ? { span: RANGES[context.prefs.range].span, ticks: ticksOf(context.prefs.range), ranges: Object.entries(RANGES).map(([key, range]) => ({ key, label: range.label, pressed: key === context.prefs.range })),
       lanes: visible.flatMap(group => group.lanes.map((lane, i) => heroLane(lane, i === 0))), silent: silent.map(who),
@@ -412,7 +412,7 @@ const errors = { LOGIN_REQUIRED: '需要重新登录', CODEX_REQUEST_TIMEOUT: '�
 function accountStatus(account) {
     return account.errorCode ? errors[account.errorCode] || '操作未完成' : account.duplicateKnown ? '重复连接 · 额度不可叠加' : ['ready', 'cached'].includes(account.status) ? window.connectionState.quotaLabel(window.connectionState.quotaFreshness(account)) : statuses[account.status] || '待连接';
   }
-function disabledRefresh(account) { return !bridge || example || account.busy || Date.parse(account.nextRefreshAt) > Date.now() || account.status === 'connecting'; }
+function disabledRefresh(account) { return !bridge || example || account.busy || (account.errorCode === 'RATE_LIMITED' && Date.parse(account.nextRefreshAt) > Date.now()) || account.status === 'connecting'; }
 return Object.freeze({accountStatus,disabledRefresh});}
 return Object.freeze({create,parsePrefs,createControls});
 });

@@ -212,11 +212,16 @@ pub fn read_secret(canceled: impl Fn() -> bool) -> Result<Secret, AccountError> 
         .to_str()
         .ok_or(AccountError::ClientCredentialMissing)?;
     let mut audit = Audit::new();
-    let raw = Zeroizing::new(
-        read_item_table_value(path, &mut audit, "cursorAuth/accessToken")
-            .map_err(|_| AccountError::ClientCredentialMissing)?
-            .ok_or(AccountError::ClientCredentialMissing)?,
-    );
+    let raw_bytes = read_item_table_value(path, &mut audit, "cursorAuth/accessToken")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            read_item_table_value(path, &mut audit, "cursorAuth/cachedAccessToken")
+                .ok()
+                .flatten()
+        })
+        .ok_or(AccountError::ClientCredentialMissing)?;
+    let raw = Zeroizing::new(raw_bytes);
     if canceled() {
         return Err(AccountError::Canceled);
     }

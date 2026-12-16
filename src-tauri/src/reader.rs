@@ -373,6 +373,9 @@ struct Reader {
     store: Mutex<Option<Store>>,
     statistics: Mutex<StatisticsMetrics>,
     collection_wake: tokio::sync::Notify,
+    collection_done: std::sync::Arc<tokio::sync::Notify>,
+    collecting: AtomicBool,
+    collection_seq: std::sync::atomic::AtomicU64,
     collection: Mutex<()>,
     opening: Mutex<()>,
     pending_command: Mutex<Option<String>>,
@@ -501,15 +504,46 @@ fn custom_has_read_error(custom: &Value) -> bool {
         })
 }
 
+struct CollectionLease<'a> {
+    guard: Option<std::sync::MutexGuard<'a, ()>>,
+    reader: &'a Reader,
+}
+
+impl<'a> CollectionLease<'a> {
+    fn from_guard(reader: &'a Reader, guard: std::sync::MutexGuard<'a, ()>) -> Self {
+        reader.collecting.store(true, Ordering::Release);
+        reader.collection_seq.fetch_add(1, Ordering::AcqRel);
+        Self {
+            guard: Some(guard),
+            reader,
+        }
+    }
+}
+
+impl Drop for CollectionLease<'_> {
+    fn drop(&mut self) {
+        // Release the collection mutex FIRST so any woken waiter sees an unlocked mutex
+        // and `collecting == false` paired with a strictly newer `collection_seq`.
+        let _ = self.guard.take();
+        self.reader.collecting.store(false, Ordering::Release);
+        self.reader.collection_seq.fetch_add(1, Ordering::AcqRel);
+        self.reader.collection_done.notify_waiters();
+    }
+}
+
 impl Reader {
     fn populate_mini_cache_from_store(&self, store: &mut Store) {
+        let collecting = self.collecting.load(Ordering::Acquire);
+        self.populate_mini_cache_from_store_with_collecting(store, collecting);
+    }
+
+    fn populate_mini_cache_from_store_with_collecting(&self, store: &mut Store, collecting: bool) {
         let checked_at = self
             .collection_status
             .lock()
             .ok()
             .and_then(|s| s.checked_at.clone());
         let enabled = store.settings["enabled"] != false;
-        let collecting = self.collection.try_lock().is_err();
         let store_seq = store.state["sequence"].as_i64().unwrap_or(0);
         if let Ok((selected, fingerprint)) = store.snapshot_with_fingerprint_arc() {
             if self.mini_cache.try_patch_live_meta(
@@ -531,6 +565,48 @@ impl Reader {
                 collecting,
                 checked_at.as_deref(),
             );
+        }
+    }
+
+    fn is_collecting(&self) -> bool {
+        self.collecting.load(Ordering::Acquire) || self.collection.try_lock().is_err()
+    }
+
+    fn collection_state_payload(&self) -> Value {
+        let seq = self.collection_seq.load(Ordering::Acquire);
+        let collecting = self.is_collecting();
+        let status = self.collection_status.lock().ok();
+        let checked_at = status.as_ref().and_then(|s| s.checked_at.clone());
+        let error = status.as_ref().and_then(|s| {
+            s.failure
+                .as_ref()
+                .map(|failure| failure.error)
+                .or_else(|| s.partial_error.then_some("部分来源读取失败，保留历史数据"))
+        });
+        let diagnostic = status
+            .as_ref()
+            .and_then(|s| s.failure.as_ref().and_then(|f| serde_json::to_value(&f.diagnostic).ok()));
+        json!({
+            "collecting": collecting,
+            "collectionSeq": seq,
+            "checkedAt": checked_at,
+            "error": error,
+            "diagnostic": diagnostic
+        })
+    }
+
+    fn flush_scan_cache_outside_store(&self, persist_scan_cache: Option<Option<i64>>) {
+        let Some(committed_seq) = persist_scan_cache else {
+            return;
+        };
+        if let Ok(mut guard) = self.scan_cache.lock() {
+            if let Some(cache) = guard.as_mut() {
+                if let Some(seq) = committed_seq {
+                    cache.commit_and_save(&self.usage_dir, seq);
+                } else {
+                    cache.save_to_dir(&self.usage_dir);
+                }
+            }
         }
     }
 
@@ -689,7 +765,9 @@ impl Reader {
 
     #[cfg(test)]
     fn commit_scan(&self, store: &mut Store, stamp: String, scan: Option<&Scan>) -> Result<(), String> {
-        self.commit_scan_with_delta(store, stamp, scan, None)
+        let pending = self.commit_scan_with_delta(store, stamp, scan, None)?;
+        self.flush_scan_cache_outside_store(pending);
+        Ok(())
     }
 
     fn commit_scan_with_delta(
@@ -698,7 +776,7 @@ impl Reader {
         stamp: String,
         scan: Option<&Scan>,
         delta: Option<&ScanDeltaInfo>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Option<i64>>, String> {
         let custom = custom_sources::collect(store, &self.custom_protected);
         // An unavailable custom grant must not discard a valid built-in scan.
         let ingested = store.ingest_collection_with_delta(scan, delta, &Value::Null, custom.as_ref().ok());
@@ -738,20 +816,7 @@ impl Reader {
                 collection_diagnostic::failure(&json!({"message": error}), stage, "COLLECTION_FAILED")
             });
         }
-        if let Some(committed_seq) = persist_scan_cache {
-            if let Ok(mut guard) = self.scan_cache.lock() {
-                if let Some(cache) = guard.as_mut() {
-                    if let Some(seq) = committed_seq {
-                        cache.commit_and_save(&self.usage_dir, seq);
-                    } else {
-                        // Persist parsed good files without committed_sequence so the next run
-                        // safely reconciles via full fold instead of skipping uncommitted rows.
-                        cache.save_to_dir(&self.usage_dir);
-                    }
-                }
-            }
-        }
-        Ok(())
+        Ok(persist_scan_cache)
     }
 
     fn collect_data(&self, require_enabled: bool, interval: Option<u64>) -> Result<bool, String> {
@@ -765,13 +830,14 @@ impl Reader {
         interval: Option<u64>,
         dirty_agents: Option<&std::collections::HashSet<String>>,
     ) -> Result<CollectOutcome, String> {
-        let _collection = match interval {
+        let collection_guard = match interval {
             Some(_) => match self.collection.try_lock() {
                 Ok(guard) => guard,
                 Err(_) => return Ok(CollectOutcome::Busy),
             },
             None => self.collection.lock().map_err(|_| "READER_STORAGE_FAILED")?,
         };
+        let _lease = CollectionLease::from_guard(self, collection_guard);
         if self.shutdown_pending.load(Ordering::Acquire) {
             return Ok(CollectOutcome::Unchanged);
         }
@@ -850,12 +916,15 @@ impl Reader {
             Some((s, d)) => (Some(s), Some(d)),
             None => (None, None),
         };
-        self.collection_store(allow_tray, |store| {
+        let mut pending_cache_flush: Option<Option<i64>> = None;
+        let result = self.collection_store(allow_tray, |store| {
             if !eligible(store) || store.state["salt"] != salt || store.source_roots() != roots {
                 return Ok(false);
             }
-            self.commit_scan_with_delta(store, stamp, scan_ref, delta_ref)?;
-            self.populate_mini_cache_from_store(store);
+            pending_cache_flush = self.commit_scan_with_delta(store, stamp, scan_ref, delta_ref)?;
+            // Collection for this pass is complete; write `collecting: false` into MiniCache so
+            // the mini window / "最近 24 小时" widget never gets poisoned with a sticky collecting badge.
+            self.populate_mini_cache_from_store_with_collecting(store, false);
             Ok(true)
         }).map(|updated| {
             if updated.unwrap_or(false) {
@@ -863,7 +932,10 @@ impl Reader {
             } else {
                 CollectOutcome::Unchanged
             }
-        })
+        });
+        // Flush `scan-cache-v2.db` AFTER releasing `self.store` mutex so UI IPC calls never stall on disk I/O.
+        self.flush_scan_cache_outside_store(pending_cache_flush);
+        result
     }
 
     fn collection_store<T>(
@@ -1005,7 +1077,7 @@ impl Reader {
             "enabled": store.settings["enabled"] != false,
             "refreshIntervalMs": store.refresh_interval_ms(),
             "subscriptions": store.subscriptions(),
-            "collecting": self.collection.try_lock().is_err(),
+            "collecting": self.is_collecting(),
             "error": error,
             "diagnostic": status.failure.as_ref().map(|failure| &failure.diagnostic),
             "audit": null
@@ -1082,6 +1154,7 @@ impl Reader {
             }
             encoded
         };
+        let collection_seq = self.collection_seq.load(Ordering::Acquire);
         Ok(json!({
             "snapshotRevision": revision,
             "checkedAt": checked_at,
@@ -1089,7 +1162,8 @@ impl Reader {
             "enabled": store.settings["enabled"] != false,
             "refreshIntervalMs": store.refresh_interval_ms(),
             "subscriptions": store.subscriptions(),
-            "collecting": self.collection.try_lock().is_err(),
+            "collecting": self.is_collecting(),
+            "collectionSeq": collection_seq,
             "error": error,
             "diagnostic": status.failure.as_ref().map(|failure| &failure.diagnostic),
             "audit": null
@@ -1191,6 +1265,13 @@ pub(crate) async fn github_sync_body(
     }).await
 }
 
+fn emit_collection_state(app: &AppHandle) {
+    if app.get_webview_window(MAIN).is_some() {
+        let payload = app.state::<Reader>().collection_state_payload();
+        let _ = app.emit_to(MAIN, "usage:collectionState", payload);
+    }
+}
+
 fn start_collection_timer(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -1210,6 +1291,18 @@ fn start_collection_timer(app: &AppHandle) {
                 _ = watcher_wake => true,
                 _ = tokio::time::sleep(Duration::from_millis(delay)) => false,
             };
+            if triggered_by_watcher {
+                // Prevent error loops from bypassing backoff via continuous watcher events.
+                let retry = reader
+                    .collection_status
+                    .lock()
+                    .map(|s| s.retry)
+                    .unwrap_or(0);
+                if retry > 0 {
+                    let watcher_backoff_ms = [3_000u64, 8_000, 20_000][(retry as usize - 1).min(2)];
+                    tokio::time::sleep(Duration::from_millis(watcher_backoff_ms)).await;
+                }
+            }
             let collected = if triggered_by_watcher {
                 let batch = reader
                     .source_watcher
@@ -1219,16 +1312,25 @@ fn start_collection_timer(app: &AppHandle) {
                 match batch {
                     Some(b) => {
                         let retry_batch = b.clone();
+                        // Arm the notification BEFORE attempting acquisition so a concurrent
+                        // `CollectionLease::drop` cannot cause a lost wakeup on `Busy`.
+                        let done_wait = reader.collection_done.notified();
+                        tokio::pin!(done_wait);
+                        done_wait.as_mut().enable();
                         match blocking(app.clone(), move |r| r.collect_scheduled_batch(interval, &b)).await {
                             Ok(CollectOutcome::Updated) => Ok(true),
                             Ok(CollectOutcome::Unchanged) => Ok(false),
                             Ok(CollectOutcome::Busy) => {
+                                let _ = tokio::time::timeout(
+                                    Duration::from_millis(1500),
+                                    done_wait,
+                                )
+                                .await;
                                 if let Ok(guard) = reader.source_watcher.lock() {
                                     if let Some(ref watcher) = *guard {
                                         watcher.requeue_dirty(retry_batch);
                                     }
                                 }
-                                tokio::time::sleep(Duration::from_millis(250)).await;
                                 Ok(false)
                             }
                             Err(err) => Err(err),
@@ -1252,6 +1354,10 @@ fn start_collection_timer(app: &AppHandle) {
                 if app.get_webview_window(crate::app_bus::TRAY_CARD_WINDOW).is_some() {
                     let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
                 }
+            } else {
+                // Always broadcast lightweight completion state on Unchanged/Err so the UI never
+                // stays stuck showing "正在采集…" if `usage_get` raced with this background pass.
+                emit_collection_state(&app);
             }
         }
     });
@@ -1260,8 +1366,21 @@ fn start_collection_timer(app: &AppHandle) {
 fn schedule_collection(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if blocking(app.clone(), |reader| reader.collect_data(true, None)).await.is_ok() {
-            let _ = app.emit_to(MAIN, "usage:update", ());
+        // Yield briefly so the main window's initial `usage_get` serves the cached snapshot
+        // in <20ms without contending on `self.store` during cold startup.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        match blocking(app.clone(), |reader| reader.collect_data(true, None)).await {
+            Ok(true) => {
+                let _ = app.emit_to(MAIN, "usage:update", ());
+                emit_collection_state(&app);
+                #[cfg(windows)]
+                if app.get_webview_window(crate::app_bus::TRAY_CARD_WINDOW).is_some() {
+                    let _ = app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
+                }
+            }
+            _ => {
+                emit_collection_state(&app);
+            }
         }
     });
 }
@@ -2152,7 +2271,11 @@ pub(crate) fn prepare_shutdown(app: &AppHandle, _close_update: bool) -> Result<(
     }
     reader.collection_wake.notify_one();
     let result = (|| {
+        // Respect global lock order (`collection` -> `store` -> `scan_cache`) so any in-flight
+        // scan and out-of-store SQLite cache flush drain completely before exit.
+        drop(reader.collection.lock().map_err(|_| "READER_STORAGE_FAILED")?);
         drop(reader.store.lock().map_err(|_| "READER_STORAGE_FAILED")?);
+        drop(reader.scan_cache.lock().map_err(|_| "READER_STORAGE_FAILED")?);
         #[cfg(windows)]
         if _close_update {
             tauri::async_runtime::block_on(app.state::<crate::update_host::UpdateHost>().close());
@@ -2349,8 +2472,12 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
                                 let _ = bg_app.emit_to(MAIN, "usage:update", ());
                                 #[cfg(windows)]
                                 let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
+                            } else {
+                                emit_collection_state(&bg_app);
                             }
-                        } else if let Ok(_collection) = reader.collection.try_lock() {
+                        } else if let Ok(collection_guard) = reader.collection.try_lock() {
+                            let _lease = CollectionLease::from_guard(&reader, collection_guard);
+                            let mut pending_cache_flush: Option<Option<i64>> = None;
                             if let Ok(dir) = reader.directory_name() {
                                 if let Ok(mut temp_store) = Store::new(dir, &reader.roots) {
                                     let salt = temp_store.state["salt"].as_str().map(str::to_owned);
@@ -2361,17 +2488,20 @@ fn setup(app: &mut tauri::App, _quota_dir: &Path) -> Result<(), Box<dyn Error>> 
                                             reader.scan(&roots, &salt, false, Some(seq), None)
                                         {
                                             if let Some((scan, delta)) = scan_bundle {
-                                                let _ = reader.commit_scan_with_delta(
+                                                if let Ok(pending) = reader.commit_scan_with_delta(
                                                     &mut temp_store,
                                                     stamp,
                                                     Some(&scan),
                                                     Some(&delta),
-                                                );
+                                                ) {
+                                                    pending_cache_flush = pending;
+                                                }
                                             }
                                         }
                                     }
-                                    populate_mini_cache(&bg_app, &mut temp_store);
+                                    reader.populate_mini_cache_from_store_with_collecting(&mut temp_store, false);
                                     drop(temp_store);
+                                    reader.flush_scan_cache_outside_store(pending_cache_flush);
                                     crate::mini_cache::reclaim_process_memory();
                                     #[cfg(windows)]
                                     let _ = bg_app.emit_to(crate::app_bus::TRAY_CARD_WINDOW, "tray:update", ());
@@ -2736,6 +2866,9 @@ pub fn run() -> Result<(), String> {
                 store: Mutex::new(None),
                 statistics: Mutex::default(),
                 collection_wake: tokio::sync::Notify::new(),
+                collection_done: std::sync::Arc::new(tokio::sync::Notify::new()),
+                collecting: AtomicBool::new(false),
+                collection_seq: std::sync::atomic::AtomicU64::new(0),
                 collection: Mutex::new(()),
                 opening: Mutex::new(()),
                 pending_command: Mutex::new(None),
@@ -3114,6 +3247,9 @@ mod tests {
             store: Mutex::new(None),
             statistics: Mutex::default(),
             collection_wake: tokio::sync::Notify::new(),
+            collection_done: std::sync::Arc::new(tokio::sync::Notify::new()),
+            collecting: AtomicBool::new(false),
+            collection_seq: std::sync::atomic::AtomicU64::new(0),
             collection: Mutex::new(()),
             opening: Mutex::new(()),
             pending_command: Mutex::new(None),

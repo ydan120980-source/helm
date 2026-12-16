@@ -39,7 +39,12 @@ fn describe(agent: &str, root: &str, origin: &str, state: &str, home: Option<&st
     } else {
         "file"
     });
-    match policy::files_under(agent, root, &mut policy::Audit::new(), None) {
+    let descend_fn: Option<&dyn Fn(&str, &str) -> bool> = if agent == "antigravity" {
+        Some(&crate::sources::antigravity_descend_filter)
+    } else {
+        None
+    };
+    match policy::files_under(agent, root, &mut policy::Audit::new(), descend_fn) {
         Ok(listed) => {
             let latest = listed
                 .files

@@ -200,7 +200,8 @@ class ProviderQuotaService {
   async refreshAll({ automatic = false } = {}) {
     const batch = { success: 0, failed: 0, skipped: 0 };
     await Promise.all([...this.rows].map(async row => {
-      if (this.closed || this.pendingWebsite?.id === row.id || this.busy.has(row.id) || Date.parse(row.nextRefreshAt) > this.now() || !this.secrets.has(row.id) && routes[row.adapter].kind !== 'passive' || automatic && routes[row.adapter].kind === 'local-report' && this.now() - Date.parse(row.lastAttempt) < PROGRAM_EVERY - 5000) { batch.skipped++; return; }
+      const cooled = (automatic || row.errorCode === 'PROVIDER_RATE_LIMITED') && Date.parse(row.nextRefreshAt) > this.now();
+      if (this.closed || this.pendingWebsite?.id === row.id || this.busy.has(row.id) || cooled || !this.secrets.has(row.id) && routes[row.adapter].kind !== 'passive' || automatic && routes[row.adapter].kind === 'local-report' && this.now() - Date.parse(row.lastAttempt) < PROGRAM_EVERY - 5000) { batch.skipped++; return; }
       try {
         await this.refresh(row.id, { automatic });
         if (automatic && row.tryAgain && !this.closed) { row.tryAgain = false; await new Promise(resolve => { setTimeout(resolve, this.retryDelay); }); if (!this.closed && this.rows.includes(row)) await this.refresh(row.id, { automatic, again: true }); }
@@ -212,7 +213,8 @@ class ProviderQuotaService {
   refresh(id, { automatic = false, again = false } = {}) {
     const row = this.account(id);
     const passive = routes[row.adapter].kind === 'passive';
-    if (this.closed || this.cacheError || this.pendingWebsite?.id === id || this.busy.has(id) || !passive && Date.parse(row.nextRefreshAt) > this.now()) { this.metrics.count('skipped'); return Promise.resolve(this.state()); }
+    const cooled = (automatic || row.errorCode === 'PROVIDER_RATE_LIMITED') && Date.parse(row.nextRefreshAt) > this.now();
+    if (this.closed || this.cacheError || this.pendingWebsite?.id === id || this.busy.has(id) || !passive && cooled) { this.metrics.count('skipped'); return Promise.resolve(this.state()); }
     if (this.remembered.get(id) && Date.parse(this.remembered.get(id)) <= this.now() && !this.contexts.get(id)?.oauth && !this.contexts.get(id)?.desktop && !this.contexts.get(id)?.cursor) { this.invalidateCredential(row); row.status = 'login-required'; row.errorCode = 'PROVIDER_AUTH_REQUIRED'; this.notify(); }
     if (!passive && !this.secrets.has(id) && !automatic) {
       try { this.restoreCredential(row); } catch (error) { row.errorCode = safeCode(error); row.credentialRestoreFailure = ['read', 'decrypt', 'record'].includes(error.stage) ? error.stage : null; this.notify(); throw error; }

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { appShell, ownNavigation, showShellView, views } from "./app-store";
 import type { ViewName } from "./data/types";
 import { attachSidebarResize } from "./sidebar-resize";
-import { cancelShellTransition, flushShellDeferred, glideShellTransition, measureShellMain } from "./kit/shell-transition";
+import { cancelShellTransition, flushShellDeferred, glideShellTransition, measureShellMain, playSurfaceReveal } from "./kit/shell-transition";
 import { subscribeAgeTick } from "./data/age-tick";
 
 // Current shared presentation policy. Source, account and credential capabilities
@@ -24,11 +24,11 @@ function useMedia(query: string) {
   return matches;
 }
 export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) {
-  const integrated = Boolean(window.windowBridge), narrow = useMedia("(max-width: 800px)"), wide = useMedia("(min-width: 1360px)");
+  const integrated = Boolean(window.windowBridge), narrow = useMedia("(max-width: 800px)"), compact = useMedia("(min-width: 801px) and (max-width: 1120px)"), wide = useMedia("(min-width: 1360px)");
   const [savedCollapsed, setCollapsed] = useState(() => saved("agentusage.sidebar.v1", false, "collapsed"));
-  // While a conversation or the Projects workbench is open the menu folds to its rail; Ctrl+B opens it for this visit only.
+  // While a conversation, Projects workbench, or compact split-screen window is active the menu folds to its rail; Ctrl+B opens it for this visit only.
   const [reading, setReading] = useState(false), [peek, setPeek] = useState(false);
-  const autoRail = reading || view === "projects", collapsed = autoRail ? !peek : savedCollapsed;
+  const autoRail = reading || view === "projects" || compact, collapsed = autoRail ? !peek : savedCollapsed;
   const [docked, setDocked] = useState(() => !saved("agentusage.summary.v1", false, "closed"));
   const [floating, setFloating] = useState(false), [inactive, setInactive] = useState(false), [attention, setAttention] = useState({ count: 0, label: "" });
   const history = useRef<ViewName[]>([view]), index = useRef(0), positions = useRef(new Map<ViewName, number>());
@@ -66,8 +66,12 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
   useLayoutEffect(() => ownNavigation(navigate));
   useLayoutEffect(() => {
     if (!ready || previous.current === view) return;
+    const isRealSwitch = previous.current !== null;
     previous.current = view;
     window.dispatchEvent(new CustomEvent("ui-view-change", { detail: view }));
+    if (isRealSwitch) {
+      playSurfaceReveal(document.getElementById(view), "main");
+    }
     cancelAnimationFrame(restoreFrame.current);
     const top = pendingTop.current;
     // A top-to-top switch has no scroll to restore. Reading scrollY again
@@ -89,19 +93,20 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
     }
     return () => cancelAnimationFrame(restoreFrame.current);
   }, [ready, view]);
-  const prevGeometryRef = useRef<{ view: ViewName; collapsed: boolean; dock: boolean; projects: boolean; reading: boolean } | null>(null);
+  const prevGeometryRef = useRef<{ view: ViewName; collapsed: boolean; dock: boolean; projects: boolean; reading: boolean; compact: boolean; wide: boolean; narrow: boolean } | null>(null);
   useLayoutEffect(() => {
     const isProjects = view === "projects";
     const prev = prevGeometryRef.current;
     const viewChanged = prev !== null && prev.view !== view;
+    const mediaChanged = prev !== null && (prev.compact !== compact || prev.wide !== wide || prev.narrow !== narrow);
     const sidebarChanged = prev !== null && prev.collapsed !== collapsed;
     const dockChanged = prev !== null && prev.dock !== dock;
     const geometryChanged = prev !== null && (sidebarChanged || dockChanged);
-    const beforeRect = geometryChanged && integrated && prev
+    const beforeRect = geometryChanged && !mediaChanged && integrated && prev
       ? measureShellMain({ collapsed: prev.collapsed, dock: prev.dock, projects: prev.projects, reading: prev.reading })
       : null;
     const nextGeom = { collapsed, dock, projects: isProjects, reading };
-    prevGeometryRef.current = { view, ...nextGeom };
+    prevGeometryRef.current = { view, ...nextGeom, compact, wide, narrow };
 
     document.body.classList.toggle("projects-workbench", isProjects);
     document.body.classList.toggle("integrated-titlebar", integrated);
@@ -114,10 +119,10 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
 
     if (geometryChanged && beforeRect) {
       glideShellTransition(beforeRect, sidebarChanged, { viewChanged, afterGeom: nextGeom });
-    } else if (viewChanged) {
+    } else if (viewChanged || mediaChanged) {
       cancelShellTransition();
     }
-  }, [integrated, collapsed, dock, float, inactive, dark, view, reading]);
+  }, [integrated, collapsed, dock, float, inactive, dark, view, reading, compact, wide, narrow]);
   useEffect(() => { setFloating(false); }, [wide]);
   const collapseSidebarRef = useRef(() => {});
   collapseSidebarRef.current = () => {
@@ -168,6 +173,7 @@ export function useShellBehavior(view: ViewName, ready: boolean, dark: boolean) 
       if (action === "show-usage") { appShell.setStatsTab("usage"); h.navigate("stats"); }
       if (action === "show-cost") { appShell.setStatsTab("cost"); h.navigate("stats"); }
       if (action === "show-sessions") h.navigate("sessions");
+      if (action === "show-projects") h.navigate("projects");
       if (action.startsWith("motion-")) presentation.uiMotion.setPreference(action.slice(7));
       if (action.startsWith("theme-")) window.settingsHost?.theme.set(action.slice(6) as "system" | "light" | "dark");
       if (action === "export") { appShell.setStatsTab("usage"); h.navigate("stats"); window.settingsUi?.openExport(); }

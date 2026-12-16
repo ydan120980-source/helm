@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use usage_engine::{js_json::stringify, time::now_ms};
 use zeroize::Zeroizing;
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_BODY: usize = 512 * 1024;
 
@@ -55,7 +55,7 @@ impl fmt::Display for ProviderHttpError {
 impl std::error::Error for ProviderHttpError {}
 use ProviderHttpError::*;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ReadOptions<'a> {
     pub project: Option<&'a Value>,
     pub part: Option<&'a str>,
@@ -64,6 +64,7 @@ pub struct ReadOptions<'a> {
     pub workbuddy_at: Option<i64>,
 }
 
+#[derive(Clone)]
 pub struct ProviderHttp {
     pub(crate) client: Client,
 }
@@ -86,6 +87,8 @@ impl ProviderHttp {
     }
 
     /// A true cancellation value or a dropped cancellation owner stops the read.
+    /// Automatically retries transient network/5xx/408/timeout errors up to 2 times with jittered backoff.
+    /// Deterministic 4xx client errors fail fast without retrying.
     pub async fn read(
         &self,
         adapter: &str,
@@ -93,12 +96,34 @@ impl ProviderHttp {
         options: ReadOptions<'_>,
         cancellation: &mut watch::Receiver<bool>,
     ) -> Result<Value, ProviderHttpError> {
-        let request = prepare(adapter, credential, options)?;
-        tokio::select! {
-            biased;
-            _ = cancellation.wait_for(|canceled| *canceled) => Err(Canceled),
-            result = execute(&self.client, adapter, request) => result,
+        const RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+        let mut last_err = RequestFailed;
+        for attempt in 0..=RETRY_DELAYS_MS.len() {
+            let request = prepare(adapter, credential, options)?;
+            if *cancellation.borrow() {
+                return Err(Canceled);
+            }
+            let outcome = tokio::select! {
+                biased;
+                _ = cancellation.wait_for(|canceled| *canceled) => Err((Canceled, false)),
+                result = execute(&self.client, adapter, request) => result,
+            };
+            match outcome {
+                Ok(value) => return Ok(value),
+                Err((err, true)) if attempt < RETRY_DELAYS_MS.len() => {
+                    last_err = err;
+                    let jitter = now_ms().unsigned_abs() % 150;
+                    let delay = Duration::from_millis(RETRY_DELAYS_MS[attempt] + jitter);
+                    tokio::select! {
+                        biased;
+                        _ = cancellation.wait_for(|canceled| *canceled) => return Err(Canceled),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+                Err((err, _)) => return Err(err),
+            }
         }
+        Err(last_err)
     }
 }
 
@@ -252,6 +277,7 @@ fn prepare(
             dynamic_ua = crate::protocol_defaults::claude_oauth_user_agent();
             dynamic_ua.as_str()
         }
+        "cursor-web" if !cursor_rpc => crate::protocol_defaults::defaults().cursor_web_user_agent.as_str(),
         _ => crate::protocol_defaults::defaults().quota_user_agent.as_str(),
     };
     headers.insert(
@@ -326,9 +352,12 @@ fn prepare(
             &crate::protocol_defaults::defaults().claude_oauth_beta_header,
         )?,
         "deepseek-web" => insert(&mut headers, "x-client-platform", "web")?,
-        "cursor-web" if cursor_events => {
+        "cursor-web" if !cursor_rpc => {
             insert(&mut headers, "origin", "https://cursor.com")?;
             insert(&mut headers, "referer", "https://cursor.com/dashboard")?;
+            insert(&mut headers, "sec-fetch-site", "same-origin")?;
+            insert(&mut headers, "sec-fetch-mode", "cors")?;
+            insert(&mut headers, "sec-fetch-dest", "empty")?;
         }
         "gemini-web" => insert(&mut headers, "referer", "https://gemini.google.com/usage")?,
         "qoder-web" => insert(&mut headers, "referer", "https://qoder.com/account/usage")?,
@@ -465,7 +494,7 @@ async fn execute(
     client: &Client,
     adapter: &str,
     mut request: Request,
-) -> Result<Value, ProviderHttpError> {
+) -> Result<Value, (ProviderHttpError, bool)> {
     #[cfg(windows)]
     {
         let wants_grpc = request
@@ -479,14 +508,19 @@ async fn execute(
                 .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         }
     }
-    let mut response = client.execute(request).await.map_err(request_failure)?;
+    let mut response = client
+        .execute(request)
+        .await
+        .map_err(|err| (request_failure(err), true))?;
     match response.status().as_u16() {
         200 => {}
-        401 => return Err(AuthRequired),
-        403 => return Err(AccessDenied),
-        429 => return Err(RateLimited),
-        300..=399 => return Err(RedirectRejected),
-        _ => return Err(RequestFailed),
+        401 => return Err((AuthRequired, false)),
+        403 => return Err((AccessDenied, false)),
+        408 => return Err((Timeout, true)),
+        429 => return Err((RateLimited, false)),
+        300..=399 => return Err((RedirectRejected, false)),
+        500..=599 => return Err((RequestFailed, true)),
+        _ => return Err((RequestFailed, false)),
     }
     let is_grpc_web = response
         .headers()
@@ -507,17 +541,22 @@ async fn execute(
         .content_length()
         .is_some_and(|length| length > MAX_BODY as u64)
     {
-        return Err(OutputLimit);
+        return Err((OutputLimit, false));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(request_failure)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| (request_failure(err), true))?
+    {
         if chunk.len() > MAX_BODY - body.len() {
-            return Err(OutputLimit);
+            return Err((OutputLimit, false));
         }
         body.extend_from_slice(&chunk);
     }
     if is_grpc_web {
-        return decode_grok_credits_grpc_web(&body, grpc_status_header.as_deref());
+        return decode_grok_credits_grpc_web(&body, grpc_status_header.as_deref())
+            .map_err(|err| (err, false));
     }
     #[cfg(windows)]
     let body = {
@@ -530,9 +569,11 @@ async fn execute(
             let mut decoder =
                 flate2::read::GzDecoder::new(body.as_slice()).take((MAX_BODY + 1) as u64);
             let mut out = Vec::new();
-            decoder.read_to_end(&mut out).map_err(|_| ResponseInvalid)?;
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|_| (ResponseInvalid, false))?;
             if out.len() > MAX_BODY {
-                return Err(OutputLimit);
+                return Err((OutputLimit, false));
             }
             out
         } else {
@@ -541,7 +582,7 @@ async fn execute(
     };
     #[cfg(not(windows))]
     let _ = content_encoding;
-    decode_body(adapter, &body).map_err(|_| ResponseInvalid)
+    decode_body(adapter, &body).map_err(|_| (ResponseInvalid, false))
 }
 
 fn read_proto_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
@@ -918,7 +959,9 @@ mod tests {
                 }
                 socket.write_all(wire.as_bytes())
             });
-            let actual = execute(&client, "deepseek-api", Request::new(Method::GET, url)).await;
+            let actual = execute(&client, "deepseek-api", Request::new(Method::GET, url))
+                .await
+                .map_err(|(err, _)| err);
             server.join().expect("loopback server completed")?;
             assert_eq!(actual, expected, "{}", wire.lines().next().unwrap_or_default());
         }
@@ -1035,7 +1078,9 @@ mod tests {
                 socket.write_all(header.as_bytes())?;
                 socket.write_all(&payload)
             });
-            let actual = execute(&client, "deepseek-api", Request::new(Method::GET, url)).await;
+            let actual = execute(&client, "deepseek-api", Request::new(Method::GET, url))
+                .await
+                .map_err(|(err, _)| err);
             server.join().expect("gzip loopback server completed")?;
             assert_eq!(actual, expected);
         }

@@ -29,7 +29,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tokio::sync::{watch, Notify};
 use usage_engine::time::{iso_from_ms, now_ms};
 use crate::app_bus;
-use crate::quiet_refresh::{has_healthy_quota, Attempt, QuietRefresh};
+use crate::quiet_refresh::{Attempt, QuietRefresh};
 
 pub struct QuotaHost {
     pub accounts: AccountService,
@@ -197,7 +197,8 @@ impl QuotaHost {
             match cli_result {
                 Ok(result) => return Ok(result),
                 Err(err @ ObservationError::ClientUnsupported)
-                    if !*request.cancellation.borrow() =>
+                    if self.accounts.count_by_adapter("antigravity-cli") == 1
+                        && !*request.cancellation.borrow() =>
                 {
                     let home = quota_engine::agent_runtime::Environment::current().home;
                     if !home.trim().is_empty() {
@@ -301,7 +302,7 @@ impl QuotaHost {
                 renewed: Some(fresh),
             });
         }
-        let renewed = if request.secret.needs_renewal(&request.adapter, now_ms()) {
+        let mut renewed = if request.secret.needs_renewal(&request.adapter, now_ms()) {
             Some(
                 provider_oauth::renew(
                     http,
@@ -325,9 +326,33 @@ impl QuotaHost {
         .await
         {
             Ok(obs) => obs,
+            // Passive 401 OAuth token renewal: if an access token was revoked early or clock-skewed,
+            // attempt one refresh-token renewal before surfacing AuthRequired (prevents destroying refreshToken).
             Err(ObservationError::Http(ProviderHttpError::AuthRequired))
-                if request.adapter == "cursor-web"
-                    && request.secret.context.get("cursor").is_some() =>
+                if renewed.is_none() && request.secret.can_renew(&request.adapter) =>
+            {
+                let fresh = provider_oauth::renew(
+                    http,
+                    &request.adapter,
+                    &request.secret,
+                    &mut request.cancellation,
+                )
+                .await?;
+                let obs = observe_provider(
+                    http,
+                    &request.adapter,
+                    &fresh.credential,
+                    Some(&fresh.context),
+                    &mut request.cancellation,
+                )
+                .await?;
+                renewed = Some(fresh);
+                obs
+            }
+            Err(err @ ObservationError::Http(
+                ProviderHttpError::AuthRequired | ProviderHttpError::AccessDenied,
+            )) if request.adapter == "cursor-web"
+                && request.secret.context.get("cursor").is_some() =>
             {
                 let cancel_check = request.cancellation.clone();
                 let fresh = tauri::async_runtime::spawn_blocking(move || {
@@ -343,6 +368,23 @@ impl QuotaHost {
                         _ => ProviderHttpError::AuthRequired,
                     })
                 })?;
+                let expected_subject = request
+                    .secret
+                    .context
+                    .pointer("/cursor/subject")
+                    .and_then(Value::as_str);
+                let fresh_subject = fresh
+                    .context
+                    .pointer("/cursor/subject")
+                    .and_then(Value::as_str);
+                if expected_subject.is_some() && expected_subject != fresh_subject {
+                    return Err(ObservationError::Http(
+                        ProviderHttpError::ClientAccountChanged,
+                    ));
+                }
+                if fresh.credential.as_str() == request.secret.credential.as_str() {
+                    return Err(err);
+                }
                 let obs = observe_provider(
                     http,
                     &request.adapter,
@@ -360,7 +402,8 @@ impl QuotaHost {
             Err(err) => return Err(err),
         };
         if request.adapter == "cursor-web" {
-            self.spawn_cursor_usage_sync(secret.credential.as_str().to_owned());
+            let active_cred = renewed.as_ref().unwrap_or(&request.secret).credential.as_str().to_owned();
+            self.spawn_cursor_usage_sync(active_cred);
         }
         Ok(ReadResult {
             observation,
@@ -389,7 +432,12 @@ impl QuotaHost {
         let target = self.root.join("cursor-synced-usage.csv");
         let running = Arc::clone(&self.cursor_sync_running);
         let mut cadence_rx = self.cadence.subscribe();
-        let Ok(http) = ProviderHttp::new() else {
+        let Ok(http) = self
+            .http
+            .get_or_init(ProviderHttp::new)
+            .as_ref()
+            .cloned()
+        else {
             running.store(false, Ordering::Release);
             return;
         };
@@ -825,9 +873,9 @@ where
     Fut: std::future::Future<Output = Result<ReadResult, ObservationError>>,
 {
     let automatic = attempt.automatic();
-    let prior = automatic && has_healthy_quota(&host.accounts.provider_state(now_ms())?, id);
+    let prior = automatic && host.accounts.is_healthy_for_quiet(id);
     let mut hidden = None;
-    let result = host.accounts.refresh(id, |request| {
+    let result = host.accounts.refresh_with_options(id, !automatic, |request| {
         let hidden = &mut hidden;
         async move {
             let cancellation = request.cancellation.clone();

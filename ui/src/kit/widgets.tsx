@@ -8,6 +8,7 @@ import { useSettled } from "./settled";
 import { cancelShellDeferred, deferUntilShellSettled } from "./shell-transition";
 import { INTERACTIVE } from "./sortable";
 import { chartTone, hasAgentTone, type ChartTone } from "./charts/tones";
+import { RingChart } from "./charts/ring-chart";
 import { useHoverCard } from "./hover-card";
 
 // The widget sidebar's building blocks (owner decision 2026-10-27,
@@ -37,9 +38,9 @@ const pressed = { scale: 0.98 };
 export function WidgetCard({ type, title, sub, meta, surface = "plain", accent, label, children }: {
   type: string; title: string; sub?: ReactNode; meta?: ReactNode; surface?: WidgetSurface; accent?: string | null; label?: string; children: ReactNode;
 }) {
-  const { order, onOpen } = useContext(WidgetPlace), { full, fade } = useKitMotion();
-  const enter = order === undefined || (!full && !fade) ? false : full ? { opacity: 0, y: 12 } : { opacity: 0 };
-  const settle = order === undefined ? spring.slow : { ...spring.slow, delay: staggerDelay(order) };
+  const { order, onOpen } = useContext(WidgetPlace), { full, fade } = useKitMotion(), settled = useSettled();
+  const enter = settled || order === undefined || (!full && !fade) ? false : full ? { opacity: 0, y: 12 } : { opacity: 0 };
+  const settle = settled || order === undefined ? spring.slow : { ...spring.slow, delay: staggerDelay(order) };
   const open = (event: MouseEvent<HTMLElement>) => { if (!onOpen || (event.target as Element).closest(INTERACTIVE) || String(window.getSelection?.() || "")) return; onOpen(); };
   const key = (event: KeyboardEvent<HTMLElement>) => { if (onOpen && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpen(); } };
   return <motion.section className={"flex min-w-0 flex-col gap-3 rounded-2xl p-4 text-foreground shadow-card outline-none focus-visible:ring-1 focus-visible:ring-ring" + (onOpen ? " cursor-pointer" : "")} data-widget={type}
@@ -194,7 +195,7 @@ function smooth(points: [number, number][]) {
 export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria-label": label }: { values: (number | null)[]; tone: ChartTone; height: 64 | 80 | 96; peakLabel?: (value: number) => string; area?: boolean; "aria-label": string }) {
   const h = useSizeVariant() === "compact" ? Math.min(height, 64) : height;
   const { ref, width: w } = useMeasuredWidth(W);
-  const { full } = useKitMotion(), known = values.filter((value): value is number => value !== null), max = Math.max(...known, 0) || 1, top = peakLabel ? 20 : 6, padX = 6;
+  const { full } = useKitMotion(), settled = useSettled(), known = values.filter((value): value is number => value !== null), max = Math.max(...known, 0) || 1, top = peakLabel ? 20 : 6, padX = 6;
   const x = (index: number) => values.length < 2 ? w / 2 : padX + index / (values.length - 1) * (w - padX * 2), y = (value: number) => top + (h - top - 4) * (1 - value / max);
   const runs: [number, number][][] = [];
   values.forEach((value, index) => { if (value === null) { runs.push([]); return; } if (!runs.length) runs.push([]); runs[runs.length - 1].push([x(index), y(value)]); });
@@ -202,8 +203,8 @@ export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria
   const peak = known.length ? values.indexOf(Math.max(...known)) : -1, stroke = chartTone(tone);
   return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + h} width={w} height={h} role="img" aria-label={label} data-widget-line>
     {[0.33, 0.66, 1].map(at => <line key={at} x1={0} x2={w} y1={top + (h - top - 4) * at} y2={top + (h - top - 4) * at} className="stroke-border" />)}
-    {area ? paths.map((path, index) => { const run = runs.filter(item => item.length)[index]; return <motion.path key={"a" + index} d={path + "L" + run.at(-1)![0].toFixed(1) + " " + h + "L" + run[0][0].toFixed(1) + " " + h + "Z"} className={stroke.fill} fillOpacity={0.12} initial={full ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? data.enter : instant} />; }) : null}
-    {paths.map((path, index) => <motion.path key={"l" + index} d={path} fill="none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} />)}
+    {area ? paths.map((path, index) => { const run = runs.filter(item => item.length)[index]; return <motion.path key={"a" + index} d={path + "L" + run.at(-1)![0].toFixed(1) + " " + h + "L" + run[0][0].toFixed(1) + " " + h + "Z"} className={stroke.fill} fillOpacity={0.12} initial={full && !settled ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? data.enter : instant} />; }) : null}
+    {paths.map((path, index) => <motion.path key={"l" + index} d={path} fill="none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={stroke.stroke} initial={full && !settled ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} />)}
     {peak >= 0 && peakLabel ? <g data-widget-peak><circle cx={x(peak)} cy={y(values[peak]!)} r={3.5} className={stroke.fill} /><text x={Math.max(24, Math.min(w - 24, x(peak)))} y={y(values[peak]!) - 8} textAnchor="middle" className="fill-foreground text-micro font-semibold tabular-nums">{peakLabel(values[peak]!)}</text></g> : null}
   </svg></div>;
 }
@@ -211,14 +212,14 @@ export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria
 /** Stacked columns with gaps; below the axis, a hatched stub for Token that could not be priced. */
 export function WidgetColumns({ columns, height, "aria-label": label }: { columns: { key: string; label: string; detail?: ReactNode; segments: { key: string; value: number; tone: ChartTone }[]; under: boolean }[]; height: 48 | 112; "aria-label": string }) {
   const { ref, width: w } = useMeasuredWidth(W);
-  const { full } = useKitMotion(), hover = useHoverCard(), axis = height - (height > 60 ? 16 : 6), totals = columns.map(column => column.segments.reduce((sum, segment) => sum + segment.value, 0)), max = Math.max(...totals, 0) || 1, step = w / Math.max(1, columns.length), width = Math.max(2, step - 3);
+  const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard(), axis = height - (height > 60 ? 16 : 6), totals = columns.map(column => column.segments.reduce((sum, segment) => sum + segment.value, 0)), max = Math.max(...totals, 0) || 1, step = w / Math.max(1, columns.length), width = Math.max(2, step - 3);
   return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + height} width={w} height={height} role="img" aria-label={label} data-widget-columns>
     <defs><pattern id="ff-widget-hatch" width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={1.5} height={4} className="fill-muted-foreground" /></pattern></defs>
     <line x1={0} x2={w} y1={axis + 0.5} y2={axis + 0.5} className="stroke-border" />
     {hover.layer}
     {columns.map((column, index) => {
       let base = axis;
-      return <motion.g key={column.key} {...hover.bind(column.key, column.detail ?? column.label)} style={{ transformOrigin: "0px " + axis + "px" }} initial={full ? { scaleY: 0 } : false} animate={{ scaleY: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) / 2 } : instant}>
+      return <motion.g key={column.key} {...hover.bind(column.key, column.detail ?? column.label)} style={{ transformOrigin: "0px " + axis + "px" }} initial={full && !settled ? { scaleY: 0 } : false} animate={{ scaleY: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) / 2 } : instant}>
         <rect x={index * step} y={0} width={step} height={height} className="fill-transparent" />
         {column.segments.map(segment => { const h = segment.value / max * (axis - 4); base -= h; return h > 0 ? <rect key={segment.key} x={index * step + 1.5} y={base} width={width} height={Math.max(0, h - 1.5)} rx={Math.min(3, width / 2)} className={chartTone(segment.tone).fill} /> : null; })}
         {column.under ? <rect x={index * step + 1.5} y={axis + 3} width={width} height={height > 60 ? 9 : 3} rx={2} fill="url(#ff-widget-hatch)" /> : null}
@@ -231,7 +232,7 @@ export function WidgetColumns({ columns, height, "aria-label": label }: { column
 export function WidgetMonthLine({ current, previous, projection, days, tone, "aria-label": label }: { current: (number | null)[]; previous: (number | null)[]; projection: number | null; days: number; tone: ChartTone; "aria-label": string }) {
   const height = useSizeVariant() === "compact" ? 42 : 56;
   const { ref, width: w } = useMeasuredWidth(W);
-  const { full } = useKitMotion(), padX = 4, known = [...current, ...previous, projection].filter((value): value is number => value !== null), max = Math.max(...known, 0) * 1.08 || 1;
+  const { full } = useKitMotion(), settled = useSettled(), padX = 4, known = [...current, ...previous, projection].filter((value): value is number => value !== null), max = Math.max(...known, 0) * 1.08 || 1;
   const x = (index: number) => padX + index / Math.max(1, days - 1) * (w - padX * 2), y = (value: number) => (height - 4) - value / max * (height - 10);
   const pointsOf = (values: (number | null)[]) => values.map((value, index) => value === null ? null : [x(index), y(value)] as [number, number]).filter((point): point is [number, number] => point !== null);
   const lineOf = (pts: [number, number][]) => pts.map(([px, py], index) => (index ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1)).join(" ");
@@ -243,7 +244,7 @@ export function WidgetMonthLine({ current, previous, projection, days, tone, "ar
     <line x1={0} x2={w} y1={height - 1} y2={height - 1} className="stroke-border" />
     {prevPts.length >= 2 ? <path d={lineOf(prevPts)} fill="none" strokeWidth={1.5} strokeDasharray="2 3" className="stroke-muted-foreground" />
       : prevLast >= 0 ? <circle cx={x(prevLast)} cy={y(previous[prevLast]!)} r={3} fill="none" strokeWidth={1.5} strokeDasharray="2 2" className="stroke-muted-foreground" /> : null}
-    {curPts.length >= 2 ? <motion.path d={lineOf(curPts)} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className={stroke.stroke} initial={full ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
+    {curPts.length >= 2 ? <motion.path d={lineOf(curPts)} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className={stroke.stroke} initial={full && !settled ? { pathLength: 0 } : false} animate={{ pathLength: 1 }} transition={full ? data.enter : instant} /> : null}
     {last >= 0 ? <circle cx={x(last)} cy={y(current[last]!)} r={3.5} className={stroke.fill} /> : null}
     {projection !== null ? <circle cx={x(days - 1)} cy={y(projection)} r={3} fill="none" strokeDasharray="2 2" className="stroke-muted-foreground" data-widget-projection /> : null}
   </svg></div>;
@@ -251,12 +252,12 @@ export function WidgetMonthLine({ current, previous, projection, days, tone, "ar
 
 /** A calendar of days by week, darker for more Token; a day without records is the empty step. */
 export function WidgetHeat({ weeks, cells, mode, "aria-label": label }: { weeks: number; cells: { key: string; level: 0 | 1 | 2 | 3 | 4 | null; label: string }[]; mode: WidgetColorMode; "aria-label": string }) {
-  const { full } = useKitMotion(), hover = useHoverCard(), steps: ChartTone[] = mode === "ink" ? ["ink:4", "ink:3", "ink:2", "ink:1"] : ["ramp:4", "ramp:3", "ramp:2", "ramp:1"];
+  const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard(), steps: ChartTone[] = mode === "ink" ? ["ink:4", "ink:3", "ink:2", "ink:1"] : ["ramp:4", "ramp:3", "ramp:2", "ramp:1"];
   return <div className="flex flex-col gap-2">
     <div className="grid grid-flow-col grid-rows-7 gap-px" style={{ gridTemplateColumns: "repeat(" + weeks + ", minmax(0, 1fr))" }} role="img" aria-label={label} data-widget-heat>
       {hover.layer}
       {cells.map((cell, index) => <motion.i key={cell.key} {...(cell.level === null ? {} : hover.bind(cell.key, cell.label))} className={"aspect-square ff-widget-cell " + (cell.level === null ? "bg-transparent" : cell.level === 0 ? "bg-surface-2" : chartTone(steps[cell.level - 1]).background)}
-        initial={full ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(Math.floor(index / 7)) / 2 } : instant} />)}
+        initial={full && !settled ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(Math.floor(index / 7)) / 2 } : instant} />)}
     </div>
     <div className="flex items-center justify-end gap-1 text-micro text-muted-foreground" aria-hidden="true">少<i className="h-2 w-2 ff-widget-cell bg-surface-2" />{steps.map(step => <i key={step} className={"h-2 w-2 ff-widget-cell " + chartTone(step).background} />)}多</div>
   </div>;
@@ -265,13 +266,13 @@ export function WidgetHeat({ weeks, cells, mode, "aria-label": label }: { weeks:
 const LANE = { gridTemplateColumns: "96px minmax(0, 1fr)" };
 /** Lanes on a time axis: a band until a window resets and markers where something resets or expires. */
 export function WidgetLanes({ lanes, axis, "aria-label": label }: { lanes: { key: string; lead: ReactNode; name: string; tone: ChartTone; band: number | null; marks: { key: string; at: number; label: string; kind: "reset" | "expiry" }[]; muted?: boolean }[]; axis: string[]; "aria-label": string }) {
-  const { full } = useKitMotion(), hover = useHoverCard();
+  const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard();
   return <div className="flex flex-col gap-1" role="list" aria-label={label} data-widget-lanes>
     {hover.layer}
     {lanes.map((lane, index) => <div key={lane.key} role="listitem" className="grid h-7 items-center gap-2 text-caption" style={LANE} aria-label={lane.name + (lane.marks.length ? "：" + lane.marks.map(mark => mark.label).join("，") : "")}>
       <span className="flex min-w-0 items-center gap-2 truncate text-foreground">{lane.lead}<span className="truncate">{lane.name}</span></span>
       <span className={"relative h-full rounded-lg bg-surface-2" + (lane.muted ? " ff-widget-hatch opacity-60" : "")}>
-        {lane.band !== null ? <motion.span className={"absolute left-0 top-2 h-3 origin-left rounded-full opacity-50 " + chartTone(lane.tone).background} style={{ width: Math.max(0.02, Math.min(1, lane.band)) * 100 + "%" }} initial={full ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant} /> : null}
+        {lane.band !== null ? <motion.span className={"absolute left-0 top-2 h-3 origin-left rounded-full opacity-50 " + chartTone(lane.tone).background} style={{ width: Math.max(0.02, Math.min(1, lane.band)) * 100 + "%" }} initial={full && !settled ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant} /> : null}
         {lane.marks.map(mark => <span key={mark.key} {...hover.bind(mark.key, mark.label)} className={"absolute top-2 h-3 w-3 -translate-x-1/2 ring-2 ring-card " + (mark.kind === "expiry" ? "rotate-45 ff-widget-cell " : "rounded-full ") + chartTone(lane.tone).background} style={{ left: Math.max(0, Math.min(1, mark.at)) * 100 + "%" }} />)}
       </span>
     </div>)}
@@ -287,7 +288,7 @@ export function WidgetSpans({ lanes, axis, now, summary, "aria-label": label }: 
     spans: { key: string; from: number; to: number; live?: boolean; label: string; readout: string; onSelect?: () => void }[] }[];
   axis: string[]; now: number; summary: string; "aria-label": string;
 }) {
-  const { full } = useKitMotion(), [active, setActive] = useState<string | null>(null), at = (value: number) => Math.max(0, Math.min(1, value)) * 100 + "%";
+  const { full } = useKitMotion(), settled = useSettled(), [active, setActive] = useState<string | null>(null), at = (value: number) => Math.max(0, Math.min(1, value)) * 100 + "%";
   const pointed = active ? lanes.flatMap(lane => lane.spans).find(span => span.key === active) : undefined;
   return <div className="flex flex-col gap-2" data-widget-spans>
     <p className={"truncate text-caption " + (pointed ? "text-foreground" : "text-muted-foreground")} aria-live="polite" data-widget-readout>{pointed ? pointed.readout : summary}</p>
@@ -303,7 +304,7 @@ export function WidgetSpans({ lanes, axis, now, summary, "aria-label": label }: 
             onPointerEnter={() => setActive(span.key)} onPointerLeave={() => setActive(null)} onFocus={() => setActive(span.key)} onBlur={() => setActive(null)}
             className={"absolute top-1 h-3 min-w-1.5 origin-left cursor-pointer rounded-full outline-none focus-visible:ring-1 focus-visible:ring-ring " + chartTone(lane.tone).background}
             style={{ left: at(span.from), width: at(span.to - span.from) }}
-            initial={full ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index + spanIndex) } : instant}>
+            initial={full && !settled ? { scaleX: 0 } : false} animate={{ scaleX: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index + spanIndex) } : instant}>
             {span.live ? <span aria-hidden="true" className="absolute right-0.5 top-1 h-1 w-1 rounded-full bg-card" /> : null}
           </motion.button>)}
           <span aria-hidden="true" className="absolute inset-y-0 w-px bg-foreground opacity-40" style={{ left: at(now) }} />
@@ -364,6 +365,166 @@ export function WidgetTool({ label, pressed, onClick, children }: { label: strin
 export function WidgetGrip() {
   return <span className="inline-flex h-6 w-6 cursor-grab items-center justify-center rounded-lg text-muted-foreground" aria-hidden="true" data-widget-grip>⠿</span>;
 }
+/** Apple Reminders / Control Center style rounded metric tile grid (2x2 or 2x1). */
+export function WidgetTileGrid({ tiles, "aria-label": label }: {
+  tiles: { key: string; label: string; value: string; unit?: string; tone?: ChartTone; warn?: boolean }[];
+  "aria-label": string;
+}) {
+  const { full } = useKitMotion(), settled = useSettled();
+  return <div className="ff-widget-tiles" role="list" aria-label={label} data-widget-tiles>
+    {tiles.map((tile, index) => (
+      <motion.div
+        key={tile.key}
+        role="listitem"
+        className={"ff-widget-tile" + (tile.warn ? " is-warn" : "")}
+        initial={full && !settled ? { opacity: 0, y: 6 } : false}
+        animate={{ opacity: 1, y: 0 }}
+        transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant}
+      >
+        <div className="ff-widget-tile-head">
+          <span className={"h-2 w-2 shrink-0 rounded-full " + (tile.warn ? "bg-warn" : tile.tone ? chartTone(tile.tone).background : "bg-muted-foreground")} aria-hidden="true" />
+          <span className="truncate text-caption text-muted-foreground">{tile.label}</span>
+        </div>
+        <div className="ff-widget-tile-val tabular-nums">
+          <span className="text-figure-sm font-semibold text-foreground">{tile.value}</span>
+          {tile.unit ? <span className="text-micro text-muted-foreground">{tile.unit}</span> : null}
+        </div>
+      </motion.div>
+    ))}
+  </div>;
+}
+
+/** Apple Activity-ring hero beside crisp stacked metrics — breaks linear chart monotony. */
+export function WidgetRingSummary({ rings, centerValue, centerSub, metrics, "aria-label": label }: {
+  rings: { key: string; value: number | null; tone: ChartTone; state: "normal" | "stale" | "unknown" | "out"; label: string }[];
+  centerValue: string;
+  centerSub?: string;
+  metrics: { key: string; label: string; value: string; tone?: ChartTone }[];
+  "aria-label": string;
+}) {
+  return <div className="ff-widget-ring-row" data-widget-ring-summary>
+    <div className="shrink-0">
+      <RingChart
+        variant="concentric"
+        size="coverage"
+        rings={rings}
+        aria-label={label}
+        center={<div className="flex flex-col items-center">
+          <span className="text-figure-sm font-semibold tabular-nums text-foreground">{centerValue}</span>
+          {centerSub ? <span className="text-micro text-muted-foreground">{centerSub}</span> : null}
+        </div>}
+      />
+    </div>
+    <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
+      {metrics.map(item => (
+        <div key={item.key} className="flex items-center justify-between gap-2 text-caption">
+          <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+            {item.tone ? <span className={"h-2 w-2 shrink-0 rounded-full " + chartTone(item.tone).background} aria-hidden="true" /> : null}
+            <span className="truncate">{item.label}</span>
+          </span>
+          <span className="shrink-0 font-semibold tabular-nums text-foreground">{item.value}</span>
+        </div>
+      ))}
+    </div>
+  </div>;
+}
+
+/** Apple Screen-Time style proportional soft-filled rank bars with spring reveal. */
+export function WidgetRankBars({ items, "aria-label": label }: {
+  items: { key: string; lead?: ReactNode; name: string; value: string; share?: string; fraction: number; tone: ChartTone }[];
+  "aria-label": string;
+}) {
+  const { full } = useKitMotion(), settled = useSettled();
+  return <div className="flex flex-col gap-1.5" role="list" aria-label={label} data-widget-rank-bars>
+    {items.map((item, index) => {
+      const pct = Math.max(4, Math.min(100, item.fraction * 100));
+      return (
+        <div key={item.key} role="listitem" className="ff-rank-row">
+          <motion.span
+            aria-hidden="true"
+            className={"ff-rank-fill " + chartTone(item.tone).background}
+            style={{ width: pct.toFixed(1) + "%" }}
+            initial={full && !settled ? { scaleX: 0 } : false}
+            animate={{ scaleX: 1 }}
+            transition={full ? { ...data.enter, delay: staggerDelay(index) } : instant}
+          />
+          <span className="ff-rank-content">
+            {item.lead ?? <span className={"h-2 w-2 shrink-0 rounded-full " + chartTone(item.tone).background} aria-hidden="true" />}
+            <span className="min-w-0 flex-1 truncate text-caption font-medium text-foreground">{item.name}</span>
+            <span className="shrink-0 text-caption font-semibold tabular-nums text-foreground">{item.value}</span>
+            {item.share ? <span className="min-w-8 shrink-0 whitespace-nowrap text-right text-micro tabular-nums text-muted-foreground">{item.share}</span> : null}
+          </span>
+        </div>
+      );
+    })}
+  </div>;
+}
+
+/** Thick pill budget/storage progress track with optional vertical pace marker (e.g. day of month). */
+export function WidgetBudgetTrack({ fraction, paceFraction, tone, warn = false, leftLabel, rightLabel, "aria-label": label }: {
+  fraction: number;
+  paceFraction?: number | null;
+  tone: ChartTone;
+  warn?: boolean;
+  leftLabel?: string;
+  rightLabel?: string;
+  "aria-label": string;
+}) {
+  const { full } = useKitMotion(), settled = useSettled();
+  const clamped = Math.max(0, Math.min(1, fraction));
+  const pace = paceFraction === null || paceFraction === undefined ? null : Math.max(0.02, Math.min(0.98, paceFraction));
+  return <div className="flex flex-col gap-1.5" data-widget-budget-track>
+    <div className="ff-budget-track" role="progressbar" aria-label={label} aria-valuenow={Math.round(clamped * 100)} aria-valuemin={0} aria-valuemax={100}>
+      {clamped > 0 ? (
+        <motion.span
+          className={"ff-budget-fill " + (warn ? "bg-warn" : chartTone(tone).background)}
+          style={{ width: (clamped * 100).toFixed(1) + "%" }}
+          initial={full && !settled ? { scaleX: 0 } : false}
+          animate={{ scaleX: 1 }}
+          transition={full ? data.enter : instant}
+        />
+      ) : null}
+      {pace !== null ? <span aria-hidden="true" className="ff-budget-pace" style={{ left: (pace * 100).toFixed(1) + "%" }} /> : null}
+    </div>
+    {(leftLabel || rightLabel) ? (
+      <div className="flex items-center justify-between gap-2 text-micro tabular-nums text-muted-foreground">
+        <span className="truncate">{leftLabel}</span>
+        <span className="shrink-0">{rightLabel}</span>
+      </div>
+    ) : null}
+  </div>;
+}
+
+/** Crisp Apple-style status matrix cells with hover tooltip for CI / Agent health overview. */
+export function WidgetDotMatrix({ cells, "aria-label": label }: {
+  cells: { key: string; state: "ok" | "warn" | "stale" | "idle"; tip: string; tone?: ChartTone }[];
+  "aria-label": string;
+}) {
+  const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard();
+  return <div className="ff-dot-matrix" role="img" aria-label={label} data-widget-matrix>
+    {hover.layer}
+    {cells.map((cell, index) => (
+      <motion.span
+        key={cell.key}
+        {...hover.bind(cell.key, cell.tip)}
+        className={
+          "ff-matrix-cell "
+          + (cell.state === "warn"
+            ? "bg-warn"
+            : cell.state === "ok"
+              ? (cell.tone ? chartTone(cell.tone).background : "bg-success")
+              : cell.state === "stale"
+                ? "ff-widget-hatch bg-surface-2"
+                : "bg-surface-2")
+        }
+        initial={full && !settled ? { opacity: 0, scale: 0.7 } : false}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={full ? { ...data.enter, delay: staggerDelay(index) / 2 } : instant}
+      />
+    ))}
+  </div>;
+}
+
 /** The dashed "add" slot at the end of the list in edit mode. */
 export function WidgetAddSlot({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return <button type="button" onClick={onClick} className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-border text-body text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring" data-widget-add>{children}</button>;

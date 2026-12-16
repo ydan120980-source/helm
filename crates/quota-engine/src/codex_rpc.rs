@@ -193,7 +193,7 @@ impl CodexRpc {
             request["params"] = params;
         }
         self.send(&request)?;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let mut reply = self.receive(deadline, canceled)?;
             if reply.0.get("method").is_none() && reply.0["id"] == id {

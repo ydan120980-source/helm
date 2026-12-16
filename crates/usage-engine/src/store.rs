@@ -1034,7 +1034,7 @@ impl Store {
         {
             return Ok(None);
         }
-        if dirty_buckets.len() > 256 {
+        if dirty_buckets.len() > 2048 {
             return Ok(None);
         }
 
@@ -1068,7 +1068,7 @@ impl Store {
                 b.model.clone(),
             ));
         }
-        if dirty_by_date.len() > 8 {
+        if dirty_by_date.len() > 31 {
             self.projection_calendar = Some(calendar);
             return Ok(None);
         }

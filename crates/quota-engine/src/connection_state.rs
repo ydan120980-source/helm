@@ -50,10 +50,11 @@ pub fn quota_freshness(account: &Value, now: i64) -> QuotaFreshness {
     let (state, reason) = if windows.is_empty() && !has_balances {
         ("missing", Some("no-windows"))
     } else if windows.iter().any(|window| {
-        window["resetsAt"]
-            .as_str()
-            .and_then(parse_iso)
-            .is_some_and(|reset| reset <= now)
+        window["usedPercent"].as_f64().is_none_or(|used| used > 0.0)
+            && window["resetsAt"]
+                .as_str()
+                .and_then(parse_iso)
+                .is_some_and(|reset| reset <= now)
     }) {
         ("stale", Some("reset-passed"))
     } else if truthy(&quota["coverage"]["stale"]) {

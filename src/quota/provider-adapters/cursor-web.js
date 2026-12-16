@@ -34,9 +34,14 @@ function usagePeriodKind(value) {
 }
 
 async function read({ adapter, credential, signal, project, transport }) {
-  const summary = await transport(adapter, credential, { signal, project });
-  if (!record(summary)) return { raw: summary };
-  const raw = { ...summary };
+  let summary = null, summaryErr = null;
+  try { summary = await transport(adapter, credential, { signal, project }); }
+  catch (error) {
+    if (signal?.aborted || error?.message === 'PROVIDER_CANCELED') throw error;
+    summaryErr = error;
+  }
+  const raw = record(summary) ? { ...summary } : {};
+  let rpcHits = 0;
   const tryPart = async (part, partProject) => {
     try { return await transport(adapter, credential, { signal, part, project: partProject }); }
     catch (error) {
@@ -44,18 +49,25 @@ async function read({ adapter, credential, signal, project, transport }) {
       return null;
     }
   };
-  const [planInfo, prepaid, xaiToken] = await Promise.all([
+  const [planInfo, periodUsage, prepaid, xaiToken] = await Promise.all([
     tryPart('planInfo', undefined),
+    tryPart('periodUsage', undefined),
     tryPart('prepaid', undefined),
     tryPart('xaiToken', undefined),
   ]);
   if (record(planInfo)) raw._planInfo = planInfo;
-  if (record(prepaid)) raw._prepaid = prepaid;
+  if (record(periodUsage)) { raw._periodUsage = periodUsage; rpcHits++; }
+  if (record(prepaid)) { raw._prepaid = prepaid; rpcHits++; }
   const cred = record(xaiToken?.credential) ? xaiToken.credential : null;
   if (cred && typeof cred.token === 'string' && typeof cred.edgeBaseUrl === 'string') {
     const grokCredits = await tryPart('grokCredits', { xaiToken: cred.token, edgeBaseUrl: cred.edgeBaseUrl });
-    if (record(grokCredits)) raw._grokCredits = grokCredits;
+    if (record(grokCredits)) { raw._grokCredits = grokCredits; rpcHits++; }
   }
+  if (summaryErr) {
+    if (rpcHits === 0) throw summaryErr;
+    return { raw };
+  }
+  if (!record(summary)) return { raw: summary };
   return { raw };
 }
 

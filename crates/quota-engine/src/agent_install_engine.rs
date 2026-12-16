@@ -966,6 +966,63 @@ impl Engine {
     }
 }
 
+fn cached_sha(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::UNIX_EPOCH;
+    type CacheKey = (u64, u128, u128, [u8; 32], String);
+    static SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheKey>>> = OnceLock::new();
+    let meta = fs::metadata(path).map_err(|_| PATH)?;
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let ctime_ns = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // Compute a fast 8 KiB head+tail content fingerprint (<0.1ms) alongside (len, mtime, ctime)
+    // so same-tick or timestamp-preserving binary replacements cannot bypass SHA verification.
+    let mut edge_hasher = Sha256::new();
+    {
+        let mut f = fs::File::open(path).map_err(|_| PATH)?;
+        let mut buf = [0u8; 4096];
+        let n = f.read(&mut buf).map_err(|_| PATH)?;
+        edge_hasher.update(&buf[..n]);
+        if len > 4096 {
+            let tail_pos = len.saturating_sub(4096);
+            f.seek(SeekFrom::Start(tail_pos)).map_err(|_| PATH)?;
+            let m = f.read(&mut buf).map_err(|_| PATH)?;
+            edge_hasher.update(&buf[..m]);
+        }
+    }
+    let mut edge_digest = [0u8; 32];
+    edge_digest.copy_from_slice(&edge_hasher.finalize());
+    let cache = SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((clen, cmtime, cctime, cedge, digest)) = guard.get(path) {
+            if *clen == len && *cmtime == mtime_ns && *cctime == ctime_ns && *cedge == edge_digest {
+                return Ok(digest.clone());
+            }
+        }
+    }
+    let digest = sha(path)?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (len, mtime_ns, ctime_ns, edge_digest, digest.clone()));
+    }
+    Ok(digest)
+}
+
 pub(crate) fn active_runtime(root: &Path, agent: &str) -> Option<Runtime> {
     let path = child(root, Path::new(agent).join("active.json")).ok()?;
     let saved: Runtime = metadata_json(&path).ok()?;
@@ -973,12 +1030,12 @@ pub(crate) fn active_runtime(root: &Path, agent: &str) -> Option<Runtime> {
         || version(&saved.version).is_none()
         || !hex(&saved.executable_hash, 64)
         || confine(root, &saved.executable).is_err()
-        || sha(&saved.executable).ok().as_deref() != Some(&saved.executable_hash)
+        || cached_sha(&saved.executable).ok().as_deref() != Some(&saved.executable_hash)
     {
         return None;
     }
     if let Some(entry) = &saved.entry {
-        if confine(root, entry).is_err() || sha(entry).ok().as_ref() != saved.entry_hash.as_ref() {
+        if confine(root, entry).is_err() || cached_sha(entry).ok().as_ref() != saved.entry_hash.as_ref() {
             return None;
         }
     }

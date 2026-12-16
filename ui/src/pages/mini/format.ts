@@ -175,3 +175,28 @@ export function formatMiniUsd(value: number | null | undefined): string {
   const usd = getGlobals().displayValues?.usd ?? ((v: number | null) => (v === null ? "未计价" : "$" + v.toFixed(2)));
   return formatUsdSummary(value, usd);
 }
+
+/** Picks primary + first non-redundant secondary percentage window for an account.
+ *  Filters out stale duplicate rows carrying the same window label as primary without a distinct pool label. */
+export function pickAccountPercentRows(rows: MiniQuotaRow[]): {
+  primary: MiniQuotaRow | null;
+  secondary: MiniQuotaRow | null;
+  secondaryLabel: string;
+} {
+  const primary = rows[0] ?? null;
+  if (!primary) return { primary: null, secondary: null, secondaryLabel: "" };
+  const primaryWin = localizeWindowLabel(primary.window);
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    const win = localizeWindowLabel(row.window);
+    const pool = row.poolLabel?.trim() || "";
+    const distinctPool = pool && pool !== win && pool !== primaryWin ? pool : "";
+    if (win === primaryWin && !distinctPool && !row.fresh) continue;
+    return {
+      primary,
+      secondary: row,
+      secondaryLabel: win === primaryWin && distinctPool ? distinctPool : win,
+    };
+  }
+  return { primary, secondary: null, secondaryLabel: "" };
+}

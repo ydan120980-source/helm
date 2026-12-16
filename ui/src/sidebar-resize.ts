@@ -10,15 +10,17 @@ export function attachSidebarResize(options?: { onCollapse?: () => void; onDragE
   const bar = document.querySelector<HTMLElement>(".topbar"); if (!bar) return () => {};
   const root = document.documentElement, handle = document.createElement("div");
   let width = saved() ?? DEFAULT;
+  const maxForViewport = () => window.innerWidth < 1320 ? Math.max(MIN, Math.min(MAX, Math.round(window.innerWidth * 0.18))) : MAX;
   const apply = (scrubbing = false) => {
-    if (!scrubbing && width === DEFAULT) root.style.removeProperty("--sidebar-width"); else root.style.setProperty("--sidebar-width", width + "px");
+    const effective = scrubbing ? width : Math.min(width, maxForViewport());
+    if (!scrubbing && effective === DEFAULT) root.style.removeProperty("--sidebar-width"); else root.style.setProperty("--sidebar-width", effective + "px");
     if (scrubbing) {
       const progress = Math.max(0, Math.min(1, (width - COLLAPSE_AT) / (FADE_START - COLLAPSE_AT)));
       root.style.setProperty("--sidebar-label-progress", progress.toFixed(3));
     } else {
       root.style.removeProperty("--sidebar-label-progress");
     }
-    handle.setAttribute("aria-valuenow", String(width));
+    handle.setAttribute("aria-valuenow", String(effective));
   };
   handle.className = "sidebar-resizer"; handle.tabIndex = 0;
   handle.setAttribute("role", "separator"); handle.setAttribute("aria-orientation", "vertical"); handle.setAttribute("aria-label", "调整菜单宽度");
@@ -58,10 +60,13 @@ export function attachSidebarResize(options?: { onCollapse?: () => void; onDragE
     event.preventDefault(); event.stopPropagation(); width = clamp(next); apply(false); remember(width);
   };
   const reset = () => { width = DEFAULT; apply(false); remember(width); };
+  const onViewportResize = () => { if (!grab) apply(false); };
+  window.addEventListener("resize", onViewportResize, { passive: true });
   handle.addEventListener("pointerdown", down); handle.addEventListener("pointermove", move); handle.addEventListener("pointerup", up); handle.addEventListener("pointercancel", up);
   handle.addEventListener("keydown", key); handle.addEventListener("dblclick", reset);
   bar.append(handle); apply(false);
   return () => {
+    window.removeEventListener("resize", onViewportResize);
     const wasResizing = document.body.classList.contains("sidebar-resizing");
     handle.remove();
     root.style.removeProperty("--sidebar-width");

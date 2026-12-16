@@ -269,7 +269,11 @@ impl AccountService {
             handle.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 scheduled.store(false, Ordering::Release);
-                let _ = tokio::task::spawn_blocking(move || flush_inner(&inner, &persist_lock)).await;
+                match tokio::task::spawn_blocking(move || flush_inner(&inner, &persist_lock)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => eprintln!("quota_account_flush_failed: {err}"),
+                    Err(_) => eprintln!("quota_account_flush_panicked"),
+                }
             });
         } else {
             let _ = self.flush_now();
@@ -719,12 +723,28 @@ impl AccountService {
         F: FnOnce(ReadAccount) -> Fut,
         Fut: Future<Output = Result<ReadResult, ObservationError>>,
     {
+        self.refresh_with_options(id, false, run).await
+    }
+
+    /// Manual refreshes can pass `bypass_cooldown = true` to retry immediately after ordinary
+    /// transient/auth failures while still respecting explicit upstream rate limits (`429`).
+    pub async fn refresh_with_options<F, Fut>(
+        &self,
+        id: &str,
+        bypass_cooldown: bool,
+        run: F,
+    ) -> Result<RefreshOutcome, AccountError>
+    where
+        F: FnOnce(ReadAccount) -> Fut,
+        Fut: Future<Output = Result<ReadResult, ObservationError>>,
+    {
         let (ticket, cancellation, account, secret, remember) = {
             let mut state = self.state()?;
             let account = &state.cache.accounts[index(&state, id)?];
-            if state.jobs.contains_key(id)
-                || date_millis(&json!(account.next_refresh_at)).is_some_and(|at| at > now_ms())
-            {
+            let rate_limited = account.error_code.as_deref() == Some("PROVIDER_RATE_LIMITED");
+            let blocked_by_cooldown = (!bypass_cooldown || rate_limited)
+                && date_millis(&json!(account.next_refresh_at)).is_some_and(|at| at > now_ms());
+            if state.jobs.contains_key(id) || blocked_by_cooldown {
                 return Ok(RefreshOutcome::Skipped);
             }
             let (secret, remember) = match state.credentials.get(id).filter(|value| {
@@ -785,27 +805,72 @@ impl AccountService {
             permit = self.scheduler.acquire(Scope { provider: account.provider.clone(), cli: native_cli, key: Some(account.id.clone()) }) =>
                 permit.map_err(|_| AccountError::Unavailable)?,
         };
+        const ACCOUNT_REFRESH_TIMEOUT: Duration = Duration::from_secs(45);
         let started = now_ms();
+        let (local_cancel_tx, local_cancel_rx) = watch::channel(*cancellation.borrow());
+        let mut ext_cancel = cancellation.clone();
+        let cancel_bridge = {
+            let tx = local_cancel_tx.clone();
+            tokio::spawn(async move {
+                if ext_cancel.wait_for(|c| *c).await.is_ok() {
+                    let _ = tx.send(true);
+                }
+            })
+        };
         let request = ReadAccount {
             adapter: adapter.clone(),
             secret: Arc::clone(&secret),
-            cancellation: cancellation.clone(),
+            cancellation: local_cancel_rx,
             is_refresh: mode == Mode::Refresh,
         };
         let outcome = if native_cli {
             // The local CLI consumes the same cancellation signal and owns a Job.
-            // Await its cleanup before releasing the process slot or completing close.
-            let outcome = run(request).await;
+            // On timeout, trigger cancellation and keep awaiting `run_fut` while `permit` and
+            // `ticket` remain live so the child process finishes reaping cleanly.
+            let run_fut = run(request);
+            tokio::pin!(run_fut);
+            let mut timed_out = false;
+            let res = if mode == Mode::Refresh {
+                tokio::select! {
+                    biased;
+                    result = &mut run_fut => result,
+                    _ = tokio::time::sleep(ACCOUNT_REFRESH_TIMEOUT) => {
+                        timed_out = true;
+                        let _ = local_cancel_tx.send(true);
+                        run_fut.await
+                    }
+                }
+            } else {
+                run_fut.await
+            };
+            cancel_bridge.abort();
             if *cancellation.borrow() {
                 return Err(AccountError::Canceled);
             }
-            outcome
-        } else {
-            tokio::select! {
-                biased;
-                _ = cancellation.wait_for(|canceled| *canceled) => return Err(AccountError::Canceled),
-                result = run(request) => result,
+            if timed_out {
+                Err(ObservationError::Http(
+                    crate::provider_http::ProviderHttpError::Timeout,
+                ))
+            } else {
+                res
             }
+        } else {
+            let res = tokio::select! {
+                biased;
+                _ = cancellation.wait_for(|canceled| *canceled) => {
+                    cancel_bridge.abort();
+                    return Err(AccountError::Canceled);
+                }
+                _ = tokio::time::sleep(ACCOUNT_REFRESH_TIMEOUT), if mode == Mode::Refresh => {
+                    let _ = local_cancel_tx.send(true);
+                    Err(ObservationError::Http(
+                        crate::provider_http::ProviderHttpError::Timeout,
+                    ))
+                }
+                result = run(request) => result,
+            };
+            cancel_bridge.abort();
+            res
         };
         drop(permit);
         account.last_attempt = Some(iso_from_ms(started));
@@ -859,14 +924,22 @@ impl AccountService {
                 false
             }
         };
+        // Never destroy sealed credentials or identity bindings on `PROVIDER_CLIENT_ACCOUNT_CHANGED`:
+        // WorkBuddy desktop uses a single local auth file, so switching client accounts must preserve
+        // this account's expected `uid` to prevent cross-account hijacking and enable automatic self-heal
+        // when the user switches back.
         let rejected = matches!(
             account.error_code.as_deref(),
-            Some("PROVIDER_AUTH_REQUIRED" | "PROVIDER_CLIENT_ACCOUNT_CHANGED")
+            Some("PROVIDER_AUTH_REQUIRED")
         );
         if rejected {
             account.sealed_credential = None;
         }
+        let client_changed = account.error_code.as_deref() == Some("PROVIDER_CLIENT_ACCOUNT_CHANGED");
         let mut defer_flush = false;
+        // Persist synchronously whenever credentials rotate (single-use OAuth refresh tokens)
+        // or auth is revoked (`rejected`), so a crash/disk failure never loses rotated secrets.
+        // Pure snapshot/timestamp refreshes use the 300ms debounced async flush.
         if mode == Mode::Refresh && !rotated && !rejected {
             let mut state = self.state()?;
             if !live(&state, &ticket) {
@@ -888,6 +961,9 @@ impl AccountService {
                 );
             } else {
                 state.ready.remove(&ticket.id);
+                if client_changed {
+                    state.identities.forget(&ticket.id);
+                }
             }
             defer_flush = true;
         } else {
@@ -934,6 +1010,9 @@ impl AccountService {
                 );
             } else {
                 state.ready.remove(&ticket.id);
+                if client_changed {
+                    state.identities.forget(&ticket.id);
+                }
             }
         }
         if defer_flush {
@@ -1005,6 +1084,23 @@ impl AccountService {
         self.refreshable_ids(Some(now))
     }
 
+    /// O(1) health check for quiet-refresh suppression without materializing full provider_state.
+    pub fn is_healthy_for_quiet(&self, id: &str) -> bool {
+        let Ok(state) = self.state() else {
+            return false;
+        };
+        state.cache.accounts.iter().any(|account| {
+            account.id == id
+                && !state.restore_failures.contains_key(&account.id)
+                && account.error_code.is_none()
+                && account
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q["fetchedAt"].as_str())
+                    .is_some()
+        })
+    }
+
     pub fn other_workbuddy_owns_uid(&self, current_uid: Option<&str>, candidate_uid: &str) -> bool {
         let Ok(state) = self.state() else {
             return false;
@@ -1016,9 +1112,8 @@ impl AccountService {
             if account.adapter.as_deref() != Some("workbuddy-desktop") {
                 return false;
             }
-            if account.error_code.is_some() {
-                return false;
-            }
+            // Keep UID ownership even when the sibling account has a transient error so we never
+            // hijack another account's desktop token.
             state.credentials.get(&account.id).is_some_and(|live| {
                 live.secret.context["desktop"]["uid"]
                     .as_str()
@@ -1082,8 +1177,20 @@ impl AccountService {
     }
 
     pub fn codex_refresh_due(&self, id: &str, now: i64) -> Result<bool, AccountError> {
+        self.codex_refresh_due_with_options(id, now, false)
+    }
+
+    pub fn codex_refresh_due_with_options(
+        &self,
+        id: &str,
+        now: i64,
+        bypass_cooldown: bool,
+    ) -> Result<bool, AccountError> {
         let state = self.state()?;
         let row = &state.cache.accounts[index(&state, id)?];
+        if bypass_cooldown && row.error_code.as_deref() != Some("RATE_LIMITED") {
+            return Ok(row.adapter.is_none() && row.provider == "codex");
+        }
         Ok(can_refresh_codex(row, now))
     }
 

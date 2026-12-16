@@ -379,8 +379,8 @@ fn apply_native_chrome(card: &WebviewWindow, dark: bool) {
     let Ok(hwnd) = card.hwnd() else { return };
     let corner = DWMWCP_ROUND;
     let dark_flag: u32 = u32::from(dark);
-    // COLORREF is 0x00BBGGRR: whisper-quiet outer DWM window seam blending cleanly into obsidian/light chrome.
-    let border_color: u32 = if dark { 0x002a_2323 } else { 0x00e2_e2e5 };
+    // COLORREF is 0x00BBGGRR: whisper-quiet outer DWM window seam matching tokens.css --line (#23232a dark, #e5e5e7 light).
+    let border_color: u32 = if dark { 0x002a_2323 } else { 0x00e7_e5e5 };
     // SAFETY: `hwnd` is a valid top-level window owned by Tauri; all attribute values have
     // exact Win32 ABI sizes for DwmSetWindowAttribute.
     unsafe {
@@ -966,6 +966,7 @@ pub async fn tray_open(window: WebviewWindow, command: Option<String>) -> Result
                 | "show-usage"
                 | "show-cost"
                 | "show-sessions"
+                | "show-projects"
                 | "show-overview"
                 | "show-settings"
         )

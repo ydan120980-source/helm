@@ -191,6 +191,7 @@ pub fn message(bytes: &[u8]) -> Result<HashMap<u64, Vec<Field>>, String> {
     Ok(fields)
 }
 
+#[derive(Clone)]
 struct GenMeta {
     model: String,
     first_token_ms: Option<i64>,
@@ -297,12 +298,24 @@ fn meta_of(blob: &[u8]) -> Result<Option<GenMeta>, ()> {
     }
 }
 
+type GenMetaCacheMap = HashMap<String, (String, std::sync::Arc<Vec<Option<GenMeta>>>)>;
+
+fn gen_meta_cache() -> &'static Mutex<GenMetaCacheMap> {
+    static CACHE: OnceLock<Mutex<GenMetaCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn models(file: &str, audit: &mut Audit) -> Option<Vec<Option<GenMeta>>> {
     let located = locate(file);
-    if !fs::metadata(&located.database).map(|m| m.is_file()).unwrap_or(false) {
-        return None;
+    let stamp = summaries_stamp(&located.database)?;
+    if let Ok(guard) = gen_meta_cache().lock() {
+        if let Some((cached_stamp, cached)) = guard.get(&located.database) {
+            if cached_stamp == &stamp {
+                return Some((**cached).clone());
+            }
+        }
     }
-    read_database(&located.database, audit, &mut |db| {
+    let loaded = read_database(&located.database, audit, &mut |db| {
         let mut stmt = db
             .prepare("SELECT data FROM gen_metadata ORDER BY idx")
             .map_err(|e| format!("SQL_ERROR:{e}"))?;
@@ -321,7 +334,14 @@ fn models(file: &str, audit: &mut Audit) -> Option<Vec<Option<GenMeta>>> {
         }
         Ok(out)
     })
-    .ok()
+    .ok()?;
+    if let Ok(mut guard) = gen_meta_cache().lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(located.database, (stamp, std::sync::Arc::new(loaded.clone())));
+    }
+    Some(loaded)
 }
 
 pub fn file_url_to_path(url: &str) -> Result<String, String> {
@@ -462,8 +482,22 @@ fn resolve_workspace_uris(items: &[Value]) -> Option<String> {
     Some(paths.remove(0))
 }
 
+fn summary_load_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn load_summaries_map(db_path: &str, audit: &mut Audit) -> Option<HashMap<String, SummaryEntry>> {
     let stamp = summaries_stamp(db_path)?;
+    if let Ok(guard) = summary_cache().lock() {
+        if let Some((cached_stamp, entries)) = guard.get(db_path) {
+            if cached_stamp == &stamp {
+                return Some(entries.clone());
+            }
+        }
+    }
+    // Singleflight: prevent N worker threads from concurrently copying & parsing conversation_summaries.db.
+    let _singleflight = summary_load_lock().lock().ok();
     if let Ok(guard) = summary_cache().lock() {
         if let Some((cached_stamp, entries)) = guard.get(db_path) {
             if cached_stamp == &stamp {

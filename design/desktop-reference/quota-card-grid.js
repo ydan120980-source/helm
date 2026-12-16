@@ -77,7 +77,13 @@
   // Further windows as compact rows under the first (the Cursor reference's API / model rows).
   function subrow(entry) {
     const p = percentOf(entry.item);
-    return '<div class="quota-subrow" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '"><span>' + esc(entry.label) + '</span>' + bar(entry, 16, true) + '<b>' + esc(p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%') + '</b></div>';
+    const label = String(entry.label || '');
+    const sep = label.lastIndexOf(' · ');
+    const tail = sep > 0 ? label.slice(sep + 3) : '';
+    const labelHtml = sep > 0 && tail.length > 0 && tail.length <= 10
+      ? '<span class="quota-subrow-name">' + esc(label.slice(0, sep)) + '</span><span class="quota-subrow-cadence"> · ' + esc(tail) + '</span>'
+      : esc(label);
+    return '<div class="quota-subrow" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '"><span>' + labelHtml + '</span>' + bar(entry, 16, true) + '<b>' + esc(p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%') + '</b></div>';
   }
   function row(entry) {
     const note = moneyNote(entry), detail = [entry.detail, note].filter(Boolean).join(' · ');
@@ -88,7 +94,10 @@
   // widths are proportions for the eye; the figures beside them are exact decimal sums.
   function ladder(sum) {
     const {values,width,all,title,soon}=model.ladderView(sum);if(!all)return'';sum.soon=soon;
-    return '<span class="quota-ladder" role="img" aria-label="' + esc(title) + '" title="' + esc(title) + '">' + values.map((value, i) => width(value) ? '<i class="is-' + i + '" style="flex:' + width(value) + '"></i>' : '').join('') + '</span>';
+    const totalNum = known(sum.item?.total) ? Number(sum.item.total) : 0;
+    const spent = totalNum > all ? totalNum - all : 0;
+    const bars = values.map((value, i) => width(value) ? '<i class="is-' + i + '" style="flex:' + width(value) + '"></i>' : '').join('');
+    return '<span class="quota-ladder" role="img" aria-label="' + esc(title) + '" title="' + esc(title) + '">' + bars + (spent > 0 ? '<i class="is-spent" style="flex:' + spent + '"></i>' : '') + '</span>';
   }
   function figure(entry, extra = '') {
     const item = entry.item, unit = CASH[item.currency] ? '' : unitOf(item), value = item.state === 'unlimited' ? '无限' : known(item.remaining) ? (CASH[item.currency] || '') + decimal(item.remaining, item.unit === 'currency') : '未知';
@@ -113,8 +122,7 @@
       const filled = parts.filter(part => Number(part.item.remaining) > 0), title = '组成：' + parts.map(part => part.label + ' ' + remainingText(part.item)).join('，');
       if (filled.length > 1) bar = '<span class="quota-ladder is-parts" role="img" aria-label="' + esc(title) + '" title="' + esc(title) + '">' + filled.map(part => '<i class="is-part-' + parts.indexOf(part) + '" style="flex:' + Number(part.item.remaining) + '"></i>').join('') + '</span>';
     }
-    const lip = '<svg class="quota-pocket-lip" viewBox="0 0 320 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20V12Q0 0 12 0H104C130 0 136 9 160 9C184 9 190 0 216 0H308Q320 0 320 12V20Z"/></svg>';
-    return '<div class="quota-wallet-total quota-pocket">' + lip + '<div class="quota-pocket-head"><small title="' + esc(item.label || entry.label) + '">' + esc(entry.label) + '</small>' + meta + '</div><strong title="' + esc(exactAmount(item)) + '"' + long(value) + '>' + esc(value) + (known(item.remaining) && unit && item.state !== 'unlimited' ? ' <small>' + esc(unit) + '</small>' : '') + '</strong>' + (known(item.total) ? '<span>共 ' + esc(decimal(item.total, item.unit === 'currency')) + (unit ? ' ' + esc(unit) : '') + '</span>' : '') + (bar ? '<div class="quota-pocket-bar">' + bar + '</div>' : '') + '</div>';
+    return '<div class="quota-wallet-total quota-pocket"><div class="quota-pocket-head"><small title="' + esc(item.label || entry.label) + '">' + esc(entry.label) + '</small>' + meta + '</div><strong title="' + esc(exactAmount(item)) + '"' + long(value) + '>' + esc(value) + (known(item.remaining) && unit && item.state !== 'unlimited' ? ' <small>' + esc(unit) + '</small>' : '') + '</strong>' + (known(item.total) ? '<span>共 ' + esc(decimal(item.total, item.unit === 'currency')) + (unit ? ' ' + esc(unit) : '') + '</span>' : '') + (bar ? '<div class="quota-pocket-bar">' + bar + '</div>' : '') + '</div>';
   }
   // A part of the balance shown above the pocket (the DeepSeek reference's tickets).
   // A slip carries only its name and amount, as in the reference; when it runs out is in its tooltip.
@@ -174,7 +182,7 @@
   }
 
   // ── Rendering ────────────────────────────────────────────────────────────────────────────────
-  let renderedKey = null, renderFrame = 0, drag = null, landing = false;
+  let renderedKey = null, renderFrame = 0, drag = null, landing = false, abortLanding = null;
   function inputKey() {
     const snapshot = host.get(), display = { ...snapshot.prefs }; delete display.slide; delete display.range;
     return JSON.stringify([host.gridVersion(), display, snapshot.showHidden, Math.floor(Date.now() / 30000)]);
@@ -277,6 +285,8 @@
     for (const el of neighborSprings.keys()) {
       el.style.transform = '';
       el.style.willChange = '';
+      el.style.zIndex = '';
+      el.classList.remove('is-reordering');
     }
     neighborSprings.clear();
   }
@@ -308,6 +318,8 @@
       if (Math.hypot(s.x, s.y) < 0.4 && Math.hypot(s.vx, s.vy) < 1.5) {
         el.style.transform = '';
         el.style.willChange = '';
+        el.style.zIndex = '';
+        el.classList.remove('is-reordering');
         neighborSprings.delete(el);
       } else {
         el.style.transform = 'translate3d(' + s.x.toFixed(2) + 'px,' + s.y.toFixed(2) + 'px,0)';
@@ -325,6 +337,7 @@
     }
     let added = false;
     for (const el of cards) {
+      if (el.dataset.sortPlaceholder) continue;
       const oldR = beforeVisualRects.get(el);
       if (!oldR) continue;
       const newR = el.getBoundingClientRect();
@@ -340,12 +353,32 @@
       };
       neighborSprings.set(el, state);
       el.style.willChange = 'transform';
+      // Elevate cross-row traveling cards above stationary cards so they never clip beneath later DOM siblings.
+      el.style.zIndex = Math.abs(dY) > 30 ? '3' : '2';
+      el.classList.add('is-reordering');
       el.style.transform = 'translate3d(' + state.x.toFixed(2) + 'px,' + state.y.toFixed(2) + 'px,0)';
       added = true;
     }
     if (added && !neighborFrame) {
       neighborLast = performance.now();
       neighborFrame = requestAnimationFrame(stepNeighbors);
+    }
+  }
+
+  let dragPortal = null;
+  function ensureDragPortal() {
+    if (dragPortal && dragPortal.isConnected) return dragPortal;
+    dragPortal = document.createElement('div');
+    dragPortal.className = 'quota-drag-portal';
+    dragPortal.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(dragPortal);
+    return dragPortal;
+  }
+
+  function clearDragPortal() {
+    if (dragPortal && !dragPortal.childElementCount && dragPortal.parentNode) {
+      dragPortal.parentNode.removeChild(dragPortal);
+      dragPortal = null;
     }
   }
 
@@ -364,7 +397,9 @@
     const grid = $('quotaCards');
     if (!grid) return;
 
-    // 1. 测量记录网格中所有卡片当前的固定几何槽位 (Static Slot Geometry, exactly like Sortable)
+    // 1. 测量记录网格中所有卡片当前的固定文档几何槽位 (Document-space Slot Geometry)
+    const sx = window.scrollX;
+    const sy = window.scrollY;
     const cards = [...grid.querySelectorAll('.quota-card:not(.is-flying):not([data-sort-placeholder])')];
     const initialKeys = cards.map(el => el.dataset.cardKey);
     const movingKey = moving.dataset.cardKey;
@@ -376,10 +411,12 @@
       return {
         left: b.left,
         top: b.top,
+        docLeft: b.left + sx,
+        docTop: b.top + sy,
         width: b.width,
         height: b.height,
-        cx: b.left + b.width / 2,
-        cy: b.top + b.height / 2,
+        cx: b.left + sx + b.width / 2,
+        cy: b.top + sy + b.height / 2,
       };
     });
 
@@ -394,7 +431,8 @@
     placeholder.style.height = rect.height + 'px';
     moving.parentNode.insertBefore(placeholder, moving);
 
-    // 3. 将原卡片升格为 fixed 飞卡 (Elevation & Scale 1.025)
+    // 3. 将原卡片移入顶层 body Portal 升格为 fixed 飞卡 (脱离 <main> isolation，100% 不被右侧栏裁切)
+    ensureDragPortal().appendChild(moving);
     moving.classList.add('is-flying');
     moving.style.position = 'fixed';
     moving.style.left = rect.left + 'px';
@@ -420,13 +458,14 @@
       width: rect.width,
       height: rect.height,
       slots,
+      initialKeys: [...initialKeys],
       currentOrder: [...initialKeys],
+      lastSwapAt: 0,
       tilt: 0,
       dx: 0,
       dy: 0,
     };
 
-    try { grid.setPointerCapture(id); } catch { /* Pointer already left */ }
     document.body.classList.add('quota-dragging');
   }
 
@@ -450,30 +489,43 @@
 
     moving.style.transform = 'translate3d(' + dx + 'px, ' + dy + 'px, 0) rotate(' + tilt + 'deg) scale(' + (still() ? 1 : 1.025) + ')';
 
-    // 靠近磁吸平滑让位 (Proximity Snapping & FLIP Glide, exactly like Sortable)
+    // 靠近磁吸平滑让位 + 空间滞回（防止边缘轻微晃动时跨行卡片反复乱冲）
     const grid = $('quotaCards');
     if (!grid || slots.length <= 1) return;
 
-    const flyingCx = originLeft + width / 2 + dx;
-    const flyingCy = originTop + height / 2 + dy;
+    const flyingCx = originLeft + width / 2 + dx + window.scrollX;
+    const flyingCy = originTop + height / 2 + dy + window.scrollY;
 
-    // 计算飞卡几何中心距离每个固定槽位中心点的欧氏距离平方
     const distances = slots.map(slot => (flyingCx - slot.cx) ** 2 + (flyingCy - slot.cy) ** 2);
     const toIndex = distances.indexOf(Math.min(...distances));
 
     if (toIndex !== -1) {
       const currentPos = drag.currentOrder.indexOf(movingKey);
       if (toIndex !== currentPos) {
+        const curDist = currentPos >= 0 ? distances[currentPos] : Infinity;
+        const targetSlot = slots[toIndex];
+        const padX = targetSlot.width * 0.14;
+        const padY = targetSlot.height * 0.14;
+        const insideCore =
+          flyingCx >= targetSlot.docLeft + padX &&
+          flyingCx <= targetSlot.docLeft + targetSlot.width - padX &&
+          flyingCy >= targetSlot.docTop + padY &&
+          flyingCy <= targetSlot.docTop + targetSlot.height - padY;
+        if (!(insideCore || distances[toIndex] < curDist * 0.68) || now - drag.lastSwapAt < 45) {
+          return;
+        }
+        drag.lastSwapAt = now;
+
         const nextOrder = drag.currentOrder.filter(k => k !== movingKey);
         nextOrder.splice(toIndex, 0, movingKey);
         drag.currentOrder = nextOrder;
 
-        // 执行 FLIP 平滑让位（与上方组件 Sortable 一致的 dragSettle 弹簧连续接力）
-        const cardsInGrid = [...grid.querySelectorAll('.quota-card:not(.is-flying)')];
-        const cardMap = new Map(cardsInGrid.map(el => [el.dataset.cardKey, el]));
-        const before = new Map(cardsInGrid.map(el => [el, el.getBoundingClientRect()]));
+        // 执行 FLIP 平滑让位（严格排除 placeholder，防止底槽和实体卡片打架）
+        const neighborCards = [...grid.querySelectorAll('.quota-card:not(.is-flying):not([data-sort-placeholder])')];
+        const cardMap = new Map(neighborCards.map(el => [el.dataset.cardKey, el]));
+        const before = new Map(neighborCards.map(el => [el, el.getBoundingClientRect()]));
 
-        for (const el of cardsInGrid) {
+        for (const el of neighborCards) {
           el.style.transform = '';
         }
 
@@ -484,18 +536,18 @@
         }
 
         // 连续携带既有速度按 dragSettle 阻尼弹簧滑入新槽位
-        kickNeighborSprings(before, [...grid.querySelectorAll('.quota-card:not(.is-flying)')]);
+        kickNeighborSprings(before, neighborCards);
       }
     }
   }
 
-  function drop(save) {
+  function drop(save, immediate = false) {
     if (!drag) return;
-    const { card: moving, id, originLeft, originTop, dx, dy, tilt, currentOrder } = drag;
+    const { card: moving, movingKey, id, originLeft, originTop, dx, dy, tilt, currentOrder, initialKeys } = drag;
     drag = null;
     landing = true;
-    suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 50);
+    suppressClick = !immediate;
+    if (!immediate) setTimeout(() => { suppressClick = false; }, 50);
 
     const grid = $('quotaCards');
     try { if (grid?.hasPointerCapture(id)) grid.releasePointerCapture(id); } catch { /* ignore */ }
@@ -503,6 +555,9 @@
 
     if (!placeholder) {
       landing = false;
+      abortLanding = null;
+      if (grid && moving.parentNode !== grid) grid.appendChild(moving);
+      clearDragPortal();
       moving.classList.remove('is-flying');
       moving.style.position = '';
       moving.style.left = '';
@@ -516,19 +571,38 @@
       return;
     }
 
-    // 4. 落位期间把飞卡交给文档搬运，而不是每帧追一次滚动。
-    // 拖拽时飞卡是 fixed（指针在视口空间，跟手零误差）；一松手就换成 absolute + 网格坐标，
-    // 这样页面滚动时浏览器直接搬运飞卡和占位槽两者，弹簧只需要收敛它们之间那点差值。
-    // 补偿式做法（监听 scroll 每帧改 transform）注定落后合成器一帧，滚快一点就被看成粘在屏幕上。
-    const targetRect = placeholder.getBoundingClientRect();
-    const targetDx = targetRect.left - originLeft;
-    const targetDy = targetRect.top - originTop;
+    // 取消拖拽（Escape / pointercancel / 离页失焦）时先把邻卡与占位槽还原到初始槽位再测量目标，
+    // 确保飞卡平滑回弹至原槽且不留错位顺序。
+    if (!save && grid && initialKeys?.length) {
+      const neighborCards = [...grid.querySelectorAll('.quota-card:not(.is-flying):not([data-sort-placeholder])')];
+      const cardMap = new Map(neighborCards.map(el => [el.dataset.cardKey, el]));
+      const before = immediate ? null : new Map(neighborCards.map(el => [el, el.getBoundingClientRect()]));
+      if (immediate) {
+        stopNeighborSprings();
+      } else {
+        for (const el of neighborCards) el.style.transform = '';
+      }
+      for (const k of initialKeys) {
+        const el = (k === movingKey) ? placeholder : cardMap.get(k);
+        if (el) grid.appendChild(el);
+      }
+      if (!immediate && before) {
+        kickNeighborSprings(before, neighborCards);
+      }
+    }
 
-    // 卡片此刻在视口里的位置换算到网格坐标系；换完视觉位置不变，但从此跟随文档。
-    const gridRect = grid.getBoundingClientRect();
+    // 4. 落位期间把飞卡交给文档搬运（body Portal 内 position: absolute 对齐文档原点）。
+    const sx = window.scrollX;
+    const sy = window.scrollY;
+    const targetRect = placeholder.getBoundingClientRect();
+    const docOriginLeft = originLeft + sx;
+    const docOriginTop = originTop + sy;
+    const targetDx = targetRect.left + sx - docOriginLeft;
+    const targetDy = targetRect.top + sy - docOriginTop;
+
     moving.style.position = 'absolute';
-    moving.style.left = (originLeft - gridRect.left) + 'px';
-    moving.style.top = (originTop - gridRect.top) + 'px';
+    moving.style.left = docOriginLeft + 'px';
+    moving.style.top = docOriginTop + 'px';
 
     // 释放瞬时的初速度（限制极值，与 Sortable 的 dragSpring 速度交接一致）
     const clampVel = v => Math.max(-1600, Math.min(1600, v));
@@ -546,8 +620,11 @@
 
     const startTime = performance.now();
     const maxDurationSec = 1.2; // 安全上限，自然收敛优先于硬截断
+    let settleRaf = 0;
+    let finished = false;
 
     function settleFrame(now) {
+      if (finished) return;
       const t = (now - startTime) / 1000;
       if (still() || t >= maxDurationSec) {
         finishDrop();
@@ -575,19 +652,29 @@
       const curS = 1 + offS;
 
       moving.style.transform = 'translate3d(' + curX.toFixed(2) + 'px, ' + curY.toFixed(2) + 'px, 0) rotate(' + curR.toFixed(2) + 'deg) scale(' + curS.toFixed(4) + ')';
-      requestAnimationFrame(settleFrame);
+      settleRaf = requestAnimationFrame(settleFrame);
     }
 
     function finishDrop() {
-      // 提取最新顺序：以 currentOrder 为准
-      const finalKeys = save ? currentOrder : shownKeys();
+      if (finished) return;
+      finished = true;
+      if (settleRaf) {
+        cancelAnimationFrame(settleRaf);
+        settleRaf = 0;
+      }
+      abortLanding = null;
+      // 提取最新顺序：保存用 currentOrder，取消已还原为 initialKeys
+      const finalKeys = save ? currentOrder : (initialKeys || shownKeys());
 
-      // 将真实卡片插入 placeholder 的位置，然后清理 placeholder
+      // 将真实卡片从 Portal 归还到 placeholder 位置，然后清理 placeholder 与 Portal
       if (placeholder && placeholder.parentNode) {
         placeholder.parentNode.insertBefore(moving, placeholder);
         placeholder.parentNode.removeChild(placeholder);
+      } else if (grid && moving.parentNode !== grid) {
+        grid.appendChild(moving);
       }
       placeholder = null;
+      clearDragPortal();
 
       moving.classList.remove('is-flying');
       delete moving.dataset.settling;
@@ -611,11 +698,36 @@
       render();
     }
 
-    requestAnimationFrame(settleFrame);
+    if (immediate || still()) {
+      if (immediate) stopNeighborSprings();
+      finishDrop();
+      return;
+    }
+
+    abortLanding = () => {
+      stopNeighborSprings();
+      finishDrop();
+    };
+    settleRaf = requestAnimationFrame(settleFrame);
   }
+
+  function cancelActiveDrag() {
+    if (press) {
+      clearTimeout(press.timer);
+      press = null;
+    }
+    if (drag) {
+      drop(false, true);
+      return;
+    }
+    if (abortLanding) {
+      abortLanding();
+    }
+  }
+
   $('quotaCards').addEventListener('pointerdown', event => {
     const target = event.target.closest('.quota-card');
-    if (!target || event.button !== 0 || drag || event.target.closest('button, input, a, textarea, select, summary, [role="button"], [role="switch"], [role="slider"], [contenteditable]')) return;
+    if (!target || event.button !== 0 || drag || landing || event.target.closest('button, input, a, textarea, select, summary, [role="button"], [role="switch"], [role="slider"], [contenteditable]')) return;
     press = { card: target, id: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(pickUp, 350) };
   });
   window.addEventListener('pointermove', event => {
@@ -672,9 +784,11 @@
   $('quotaCards').addEventListener('click', act);
   $('quotaHiddenLine').addEventListener('click', act);
   window.addEventListener('quota-change', schedule);
-  window.addEventListener('ui-view-change', event => { if (event.detail === 'quota') schedule(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
+  window.addEventListener('ui-view-leave', cancelActiveDrag);
+  window.addEventListener('ui-view-change', event => { if (event.detail === 'quota') schedule(); else cancelActiveDrag(); });
+  window.addEventListener('blur', cancelActiveDrag);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelActiveDrag(); else schedule(); });
   const timer = setInterval(schedule, 30000);
-  window.addEventListener('pagehide', () => { cancelAnimationFrame(renderFrame); stopNeighborSprings(); clearInterval(timer); });
+  window.addEventListener('pagehide', () => { cancelActiveDrag(); cancelAnimationFrame(renderFrame); stopNeighborSprings(); clearInterval(timer); });
   schedule();
 })();

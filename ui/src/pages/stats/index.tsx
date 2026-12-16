@@ -1,6 +1,6 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconDownload, IconRefresh, IconX } from "@tabler/icons-react";
-import { AgentMark, Button, IconButton, PageHeader, Segmented, SubTabs } from "@ui/kit";
+import { AgentMark, Button, IconButton, PageHeader, Segmented, SubTabs, playSurfaceReveal } from "@ui/kit";
 import { useViewActive } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
 import { useUsageHost } from "@ui/data/usage-host";
@@ -32,6 +32,13 @@ export function StatsPage() {
   if (!visitedTabs[statsTab]) {
     setVisitedTabs(prev => (prev[statsTab] ? prev : { ...prev, [statsTab]: true }));
   }
+  const paneRefs = useRef<Partial<Record<StatsTab, HTMLDivElement | null>>>({});
+  const prevTabRef = useRef<StatsTab>(statsTab);
+  useLayoutEffect(() => {
+    if (prevTabRef.current === statsTab) return;
+    prevTabRef.current = statsTab;
+    if (active) playSurfaceReveal(paneRefs.current[statsTab] ?? null, "pane");
+  }, [statsTab, active]);
   const costMounted = statsTab === "cost" || Boolean(visitedTabs.cost);
   const usageMounted = statsTab === "usage" || Boolean(visitedTabs.usage);
   const logsMounted = statsTab === "logs" || Boolean(visitedTabs.logs);
@@ -299,6 +306,7 @@ export function StatsPage() {
         </div>
       ) : null}
       <div
+        ref={node => { paneRefs.current.usage = node; }}
         className="w-full min-w-0"
         hidden={statsTab !== "usage"}
         data-stats-pane="usage"
@@ -306,6 +314,7 @@ export function StatsPage() {
         {usageMounted ? <UsagePage embedded /> : null}
       </div>
       <div
+        ref={node => { paneRefs.current.cost = node; }}
         className="w-full min-w-0"
         hidden={statsTab !== "cost"}
         data-stats-pane="cost"
@@ -313,6 +322,7 @@ export function StatsPage() {
         {costMounted ? <Suspense fallback={null}><CostPage embedded /></Suspense> : null}
       </div>
       <div
+        ref={node => { paneRefs.current.logs = node; }}
         className="w-full min-w-0"
         hidden={statsTab !== "logs"}
         data-stats-pane="logs"
