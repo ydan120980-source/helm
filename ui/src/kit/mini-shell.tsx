@@ -113,7 +113,7 @@ export function MiniTabPanel({
 }) {
   const { mode, full } = useKitMotion();
   const off = mode === "off";
-  const enter = off ? instant : full ? { type: "spring" as const, duration: 0.16, bounce: 0 } : reducedFade;
+  const enter = off ? instant : full ? data.follow : reducedFade;
   return (
     <motion.div
       key={tabKey}

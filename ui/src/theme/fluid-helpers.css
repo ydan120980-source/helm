@@ -239,7 +239,7 @@ body:not([data-motion='full']) .kit-daily-bar { transition: fill-opacity 80ms va
    new range sweeps in column by column (5ms a column so a year lands within the plot's settle time).
    Warm-pooled views never unmount, so menu switches pay zero replay cost while range toggles keep the original wave. */
 .kit-heat-cell { transition: fill 220ms var(--motion-ease); transform-box: fill-box; transform-origin: center; }
-[data-heat-sweep] .kit-heat-cell { animation: kit-heat-sweep 220ms var(--motion-ease) both; animation-delay: calc(var(--c, 0) * 2ms); }
+[data-heat-sweep] .kit-heat-cell { animation: kit-heat-sweep 220ms var(--motion-ease) both; animation-delay: calc(var(--c, 0) * 5ms); }
 @keyframes kit-heat-sweep { from { opacity: 0.35; transform: scale(.92); } }
 body[data-motion='reduced'] [data-heat-sweep] .kit-heat-cell,
 body[data-motion='off'] [data-heat-sweep] .kit-heat-cell { animation: none; }
@@ -440,6 +440,17 @@ body.ff-pane-dragging [data-pane-inner] { pointer-events: none; }
 .ff-agent-row::-webkit-scrollbar { display: none; }
 .ff-agent-row[data-more-start] { --fade-start: 40px; }
 .ff-agent-row[data-more-end] { --fade-end: 40px; }
+@keyframes ff-scan-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.03); }
+}
+.ff-scan-pulse {
+  animation: ff-scan-pulse 1400ms var(--motion-ease) infinite;
+  animation-delay: calc(var(--scan-idx, 0) * 140ms);
+}
+body[data-motion='reduced'] .ff-scan-pulse,
+body[data-motion='off'] .ff-scan-pulse { animation: none; }
+@media (prefers-reduced-motion: reduce) { .ff-scan-pulse { animation: none; } }
 [data-agent-filter] { contain: layout style; }
 /* Unlayered so active in-doc find match reliably overrides @layer utilities (.bg-selected). */
 [data-ui-root] mark[data-find-mark][data-find-current] {

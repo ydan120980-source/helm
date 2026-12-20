@@ -13,6 +13,7 @@ import type {
   ProjectTimelineState,
   StorageScanResult,
 } from "./project-host";
+import { registerDemoProjectBridge } from "./project-host";
 import type {
   EvidenceLedgerEntry,
   GateTier,
@@ -22,7 +23,7 @@ import type {
   TaskContract,
   TaskContractInput,
 } from "./governance-host";
-import { isInteractiveDemoMode } from "../pages/sources/demo-agent-bridge";
+import { isInteractiveDemoMode } from "./demo-mode";
 
 let cachedDemoProjectBridge: ProjectBridge | null = null;
 
@@ -566,3 +567,5 @@ export function getDemoProjectBridge(): ProjectBridge | null {
 
   return cachedDemoProjectBridge;
 }
+
+registerDemoProjectBridge(getDemoProjectBridge);

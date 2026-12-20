@@ -11,6 +11,7 @@ export type * from "./sessions-host";
 export { useSourcesHost, sourcesModel } from "./sources-host";
 export type { AttentionCardRow } from "./sources-host";
 export type * from "./sources-host";
+export { getDemoProjectBridge } from "./demo-project-bridge";
 export {
   getProjectBridge,
   matchProjectForCwd,

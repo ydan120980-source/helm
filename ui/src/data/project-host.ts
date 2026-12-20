@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { getDemoProjectBridge } from "./demo-project-bridge";
 import type {
   EvidenceLedgerEntry,
   FileApproval,
@@ -772,8 +771,13 @@ const notify = () => { for (const listener of listeners) listener(); };
 let inFlightListPromise: Promise<ProjectListReply> | null = null;
 let lastListLoadedAt = 0;
 
+let demoProjectBridgeProvider: (() => ProjectBridge | null) | null = null;
+export function registerDemoProjectBridge(provider: () => ProjectBridge | null) {
+  demoProjectBridgeProvider = provider;
+}
+
 export function getProjectBridge(): ProjectBridge | null {
-  return typeof window !== "undefined" ? (window.projectBridge ?? getDemoProjectBridge()) : null;
+  return typeof window !== "undefined" ? (window.projectBridge ?? demoProjectBridgeProvider?.() ?? null) : null;
 }
 
 export const projectNavigation = {

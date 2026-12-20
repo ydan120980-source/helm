@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { IconArrowLeft, IconCheck, IconFolderPlus, IconSparkles } from "@tabler/icons-react";
-import { AgentMark, Badge, Button, Disclosure, SettingRow, Sheet, Switch, compactTokens } from "@ui/kit";
-import { spring } from "@ui/design/motion";
+import { AccentProgressBar, AgentMark, Badge, Button, Disclosure, ScanPulseRow, SettingRow, Sheet, StepPills, StepStage, Switch, compactTokens, type StepPillItem } from "@ui/kit";
 import { showView, useSourcesHost } from "@ui/data";
 import { useDesktopShell } from "@ui/data/shell-host";
 import { useUsage } from "@ui/data/widget-data";
@@ -15,7 +13,7 @@ type Step = "discover" | "connect" | "done";
 
 const OPEN_EVENT = "first-run-guide";
 const SCAN_MARKS = ["codex", "claude", "antigravity", "cursor", "deepseek"] as const;
-const STEP_LABELS: { id: Step; label: string }[] = [
+const STEP_LABELS: StepPillItem<Step>[] = [
   { id: "discover", label: "1. 发现本机" },
   { id: "connect", label: "2. 连接额度" },
   { id: "done", label: "3. 实时预览" },
@@ -33,7 +31,6 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
   const shell = useDesktopShell();
   const sources = useSourcesHost(true);
   const usage = useUsage(true);
-  const reduced = useReducedMotion();
 
   const [asked, setAsked] = useState(false);
   const [found, setFound] = useState<Found[] | null>(null);
@@ -157,14 +154,6 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
 
   if (!wanted) return null;
 
-  const slideVariants = reduced
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } }
-    : {
-        initial: (dir: number) => ({ opacity: 0, x: dir > 0 ? 22 : -22 }),
-        animate: { opacity: 1, x: 0 },
-        exit: (dir: number) => ({ opacity: 0, x: dir > 0 ? -22 : 22 }),
-      };
-
   const title = step === "discover"
     ? "欢迎使用 Helm"
     : step === "connect"
@@ -261,61 +250,25 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
     >
       <div className="flex flex-col gap-5" data-guide data-guide-step={step}>
         {/* Compact 3-Step Spatial Progress Bar */}
-        <nav className="flex items-center gap-2" aria-label="引导步骤">
-          {STEP_LABELS.map((item, idx) => {
-            const currentIdx = STEP_LABELS.findIndex(s => s.id === step);
-            const active = item.id === step;
-            const passed = idx < currentIdx;
-            const clickable = item.id === "discover" && step !== "discover";
-            return (
-              <button
-                key={item.id}
-                type="button"
-                disabled={!clickable}
-                aria-current={active ? "step" : undefined}
-                onClick={() => { if (clickable) goDiscover(); }}
-                className={
-                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-caption font-medium transition-colors " +
-                  (active
-                    ? "bg-foreground text-card"
-                    : passed
-                      ? "bg-surface-2 text-foreground hover:bg-hover cursor-pointer"
-                      : "bg-surface-2 text-muted-foreground")
-                }
-              >
-                {passed ? <IconCheck size={12} aria-hidden="true" /> : null}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <StepPills
+          steps={STEP_LABELS}
+          current={step}
+          canSelect={id => id === "discover" && step !== "discover"}
+          onSelect={id => { if (id === "discover") goDiscover(); }}
+          aria-label="引导步骤"
+        />
 
-        <AnimatePresence mode="wait" custom={direction} initial={false}>
+        <StepStage
+          stepKey={step === "connect" && selectedAgent ? "connect-" + selectedAgent : step}
+          direction={direction}
+          className={step === "connect" ? "flex flex-col gap-4" : "flex flex-col gap-5"}
+          data-guide-done={step === "done"}
+        >
           {step === "discover" ? (
-            <motion.div
-              key="discover"
-              custom={direction}
-              variants={slideVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={spring.fast}
-              className="flex flex-col gap-5"
-            >
+            <>
               {!found ? (
                 <div className="flex flex-col items-center gap-4 rounded-2xl bg-surface-2 px-6 py-8 text-center" role="status" aria-busy="true">
-                  <div className="flex items-center gap-3" aria-hidden="true">
-                    {SCAN_MARKS.map((id, i) => (
-                      <motion.span
-                        key={id}
-                        className="flex h-10 w-10 items-center justify-center rounded-xl bg-card shadow-card"
-                        animate={reduced ? undefined : { opacity: [0.45, 1, 0.45], scale: [0.96, 1.03, 0.96] }}
-                        transition={reduced ? undefined : { duration: 1.4, repeat: Infinity, delay: i * 0.14 }}
-                      >
-                        <AgentMark agent={id} variant="icon" size={20} />
-                      </motion.span>
-                    ))}
-                  </div>
+                  <ScanPulseRow agents={SCAN_MARKS} />
                   <div className="flex flex-col gap-1">
                     <span className="text-body font-medium text-foreground">{"正在扫描本机已安装的 Agent…"}</span>
                     <span className="text-caption text-muted-foreground">{"仅读取目录名和用量统计，不会上传或修改原文件"}</span>
@@ -386,18 +339,9 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                   ) : null}
                 </>
               )}
-            </motion.div>
+            </>
           ) : step === "connect" && selectedAgent ? (
-            <motion.div
-              key={"connect-" + selectedAgent}
-              custom={direction}
-              variants={slideVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={spring.fast}
-              className="flex flex-col gap-4"
-            >
+            <>
               <div className="flex items-center justify-between gap-3 border-b border-border pb-3">
                 <Button variant="ghost" size="compact" leadingIcon={IconArrowLeft} onClick={goDiscover}>
                   {"返回列表"}
@@ -428,19 +372,9 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                   onSuccess={handleConnectSuccess}
                 />
               ) : null}
-            </motion.div>
+            </>
           ) : (
-            <motion.div
-              key="done"
-              custom={direction}
-              variants={slideVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={spring.fast}
-              className="flex flex-col gap-5"
-              data-guide-done
-            >
+            <>
               <div className="flex flex-col items-center gap-2 pt-2 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-text/15 text-accent-text">
                   <IconCheck size={24} aria-hidden="true" />
@@ -476,12 +410,7 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                   </div>
                   {primaryPercent && !primaryPercent.unknown ? (
                     <div className="flex flex-col gap-1.5">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-track">
-                        <div
-                          className="h-full rounded-full bg-accent-text transition-[width] duration-300"
-                          style={{ width: `${Math.max(4, Math.min(100, primaryPercent.value))}%` }}
-                        />
-                      </div>
+                      <AccentProgressBar percent={primaryPercent.value} />
                       <span className="text-caption text-muted-foreground">
                         {primaryMeter ? [primaryMeter.label, m.windowNote(primaryMeter.item)].filter(Boolean).join(" · ") : "额度窗口已就绪"}
                       </span>
@@ -506,9 +435,9 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                   />
                 </div>
               ) : null}
-            </motion.div>
+            </>
           )}
-        </AnimatePresence>
+        </StepStage>
       </div>
     </Sheet>
   );
