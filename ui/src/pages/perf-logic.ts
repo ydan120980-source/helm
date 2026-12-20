@@ -2,7 +2,7 @@ import type { PerfView } from "../data/types";
 
 export interface SpeedMetaView {
   label: string;
-  tag: "E2E" | "Decode" | null;
+  tag: "生成" | "持续" | null;
   sub: string | null;
   decodeDetail: string | null;
   basis: string | null;
@@ -30,72 +30,72 @@ export function speedMeta(perf: PerfView): SpeedMetaView {
   const partialFirstToken = hasFirstToken && !allHaveFirstToken;
 
   if (perf.speedKind === "e2e") {
-    const samples = perf.e2eRecords ? "基于 " + perf.e2eRecords.toLocaleString() + " 条耗时 ≥ 1s 样本" : null;
+    const samples = perf.e2eRecords ? perf.e2eRecords.toLocaleString() + " 次请求" : null;
     if (allHaveFirstToken && perf.decodeSpeed) {
-      const decodeDetail = "流式（去首字） " + perf.decodeSpeed;
+      const decodeDetail = "持续速度 " + perf.decodeSpeed;
       return {
-        label: "端到端速度",
-        tag: "E2E",
-        sub: "流式 " + perf.decodeSpeed,
+        label: "生成速度",
+        tag: "生成",
+        sub: "持续 " + perf.decodeSpeed,
         decodeDetail,
-        basis: "含首字等待与推理 token",
-        tip: ["端到端输出速度（含首字等待与推理 token）", decodeDetail, samples].filter(Boolean).join(" · "),
+        basis: "含首字等待与推理 Token",
+        tip: ["按总耗时估算的生成速度（含首字等待与推理 Token）", decodeDetail, samples].filter(Boolean).join(" · "),
       };
     }
     if (allHaveFirstToken) {
       return {
-        label: "端到端速度",
-        tag: "E2E",
-        sub: perf.e2eRecords ? perf.e2eRecords.toLocaleString() + " 条样本" : null,
+        label: "生成速度",
+        tag: "生成",
+        sub: samples,
         decodeDetail: null,
-        basis: "含首字等待与推理 token · 流式段不足 1s",
-        tip: ["端到端输出速度（含首字等待与推理 token；流式段不足 1s，未计流式速度）", samples].filter(Boolean).join(" · "),
+        basis: "含首字等待与推理 Token · 持续输出过短",
+        tip: ["按总耗时估算的生成速度（含首字等待与推理 Token；持续输出不足 1s，未计持续速度）", samples].filter(Boolean).join(" · "),
       };
     }
     if (partialFirstToken) {
       const coverage = durRecords > 0 ? `（${ftRecords.toLocaleString()}/${durRecords.toLocaleString()}）` : "";
       if (perf.decodeSpeed) {
-        const decodeSamples = perf.decodeRecords ? `（基于 ${perf.decodeRecords.toLocaleString()} 条）` : "";
-        const decodeDetail = "流式（去首字） " + perf.decodeSpeed + decodeSamples;
+        const decodeSamples = perf.decodeRecords ? `（${perf.decodeRecords.toLocaleString()} 次）` : "";
+        const decodeDetail = "持续速度 " + perf.decodeSpeed + decodeSamples;
         return {
-          label: "端到端速度",
-          tag: "E2E",
-          sub: "流式 " + perf.decodeSpeed,
+          label: "生成速度",
+          tag: "生成",
+          sub: "持续 " + perf.decodeSpeed,
           decodeDetail,
-          basis: "含推理 token · 部分记录含首字等待" + coverage,
-          tip: [`端到端输出速度（含推理 token；部分记录含首字等待${coverage}）`, decodeDetail, samples].filter(Boolean).join(" · "),
+          basis: "含推理 Token · 部分含首字等待" + coverage,
+          tip: [`按总耗时估算的生成速度（含推理 Token；部分含首字等待${coverage}）`, decodeDetail, samples].filter(Boolean).join(" · "),
         };
       }
       return {
-        label: "端到端速度",
-        tag: "E2E",
-        sub: perf.e2eRecords ? perf.e2eRecords.toLocaleString() + " 条样本" : null,
+        label: "生成速度",
+        tag: "生成",
+        sub: samples,
         decodeDetail: null,
-        basis: "含推理 token · 部分记录含首字等待" + coverage,
-        tip: [`端到端输出速度（含推理 token；部分记录含首字等待${coverage}，其余未记首字或流式段不足 1s，未计流式速度）`, samples].filter(Boolean).join(" · "),
+        basis: "含推理 Token · 部分含首字等待" + coverage,
+        tip: [`按总耗时估算的生成速度（含推理 Token；部分含首字等待${coverage}，其余未记录首字或持续输出过短）`, samples].filter(Boolean).join(" · "),
       };
     }
     return {
-      label: "端到端速度",
-      tag: "E2E",
-      sub: perf.e2eRecords ? perf.e2eRecords.toLocaleString() + " 条样本" : null,
+      label: "生成速度",
+      tag: "生成",
+      sub: samples,
       decodeDetail: null,
-      basis: "含推理 token · 该来源未记录首字时刻",
-      tip: ["端到端输出速度（含推理 token；该来源未记录首字时刻）", samples].filter(Boolean).join(" · "),
+      basis: "含推理 Token · 未记录首字时间",
+      tip: ["按总耗时估算的生成速度（含推理 Token；未记录首字时间）", samples].filter(Boolean).join(" · "),
     };
   }
   if (perf.speedKind === "decode") {
-    const samples = perf.decodeRecords ? "基于 " + perf.decodeRecords.toLocaleString() + " 条含首字记录" : null;
+    const samples = perf.decodeRecords ? perf.decodeRecords.toLocaleString() + " 次请求" : null;
     return {
-      label: "流式速度",
-      tag: "Decode",
-      sub: perf.decodeRecords ? perf.decodeRecords.toLocaleString() + " 条样本" : null,
+      label: "持续速度",
+      tag: "持续",
+      sub: samples,
       decodeDetail: null,
-      basis: "去首字等待 · 含推理 token",
-      tip: ["流式输出速度（去首字等待，含推理 token）", samples].filter(Boolean).join(" · "),
+      basis: "除去首字等待 · 含推理 Token",
+      tip: ["除去首字等待后的持续输出速度（含推理 Token）", samples].filter(Boolean).join(" · "),
     };
   }
-  return { label: "速度", tag: null, sub: null, decodeDetail: null, basis: null, tip: "输出速度" };
+  return { label: "速度", tag: null, sub: null, decodeDetail: null, basis: null, tip: "生成速度" };
 }
 
 export function speedTooltip(perf?: PerfView | null): string | undefined {
@@ -106,26 +106,26 @@ export function requestSpeedTooltip(row: { firstTokenMs: number | null; decodeTp
   if (formatTps(row.e2eTps) === null) return undefined;
   const decodeText = formatTps(row.decodeTps);
   if (row.firstTokenMs !== null && decodeText !== null) {
-    return `端到端速度（含首字等待与推理 token） · 流式（去首字） ${decodeText}`;
+    return `生成速度（含首字等待与推理 Token） · 持续速度 ${decodeText}`;
   }
   if (row.firstTokenMs !== null) {
-    return "端到端速度（含首字等待与推理 token；流式段不足 1s，未计流式速度）";
+    return "生成速度（含首字等待与推理 Token；持续输出不足 1s，未计持续速度）";
   }
-  return "端到端速度（含推理 token；该来源未记录首字时刻）";
+  return "生成速度（含推理 Token；未记录首字时间）";
 }
 
 export function requestE2eTileTooltip(row: { firstTokenMs: number | null }): string {
   return row.firstTokenMs !== null
-    ? "含首字等待与推理 token（耗时 ≥ 1s 且输出 ≥ 100 token）"
-    : "含推理 token；该来源未记录首字时刻（耗时 ≥ 1s 且输出 ≥ 100 token）";
+    ? "按总耗时估算（含首字等待与推理 Token）"
+    : "按总耗时估算（含推理 Token；未记录首字时间）";
 }
 
 export function requestDecodeTileTooltip(row: { firstTokenMs: number | null; decodeTps: number | null }): string {
   if (row.firstTokenMs === null) {
-    return "该来源未记录首字时刻，无法计算去首字流式速度";
+    return "未记录首字时间，无法计算持续速度";
   }
   if (formatTps(row.decodeTps) !== null) {
-    return "扣除首字等待后的流式生成速度，含推理 token（流式 ≥ 1s 且输出 ≥ 100 token）";
+    return "除去首字等待后的持续输出速度（含推理 Token）";
   }
-  return "本次请求输出不足 100 token 或流式段不足 1s，未计流式速度";
+  return "输出量较少或耗时过短，暂不计算持续速度";
 }

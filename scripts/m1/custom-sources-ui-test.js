@@ -11,7 +11,7 @@ const {openSettings,openBilling,waitText,pickSelect}=require('./settings-ui-help
 const {openSource,source}=require('./sources-ui-helpers');
 const output=process.env.CUSTOM_EVIDENCE_DIR || 'artifacts/custom-jsonl/source';
 fs.mkdirSync(output,{recursive:true});
-async function next(page) {const before=await page.evaluate(()=>window.sourcesHost.custom().step);await page.locator('[data-ui-portal] [role=dialog]').getByRole('button',{name:/^(下一步|生成完整预览|保存并启用)$/}).click();await until(page,new Function('const value=window.sourcesHost.custom();return !value.busy&&(!value.draft||value.step!=='+before+'||Boolean(value.message));'));const message=await page.evaluate(()=>window.sourcesHost.custom().message);assert.equal(message,'','valid wizard action completes without error');await settle(page);}
+async function next(page) {const before=await page.evaluate(()=>window.sourcesHost.custom().step);await page.locator('[data-ui-portal] [role=dialog]').getByRole('button',{name:/^(下一步|生成解析预览|生成完整预览|保存并启用)$/}).click();await until(page,new Function('const value=window.sourcesHost.custom();return !value.busy&&(!value.draft||value.step!=='+before+'||Boolean(value.message));'));const message=await page.evaluate(()=>window.sourcesHost.custom().message);assert.equal(message,'','valid wizard action completes without error');await settle(page);}
 async function mapField(page,key,value){try{
 const label=await page.evaluate(k=>window.sourcesModel.labels[k],key),scope=page.locator('[data-ui-portal] [role=dialog]');await scope.getByRole('button',{name:label,exact:true}).click();const menu=page.getByRole('menu',{name:label,exact:true});await menu.locator('input').fill(value);await menu.getByRole('menuitemradio',{name:new RegExp('^'+value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?: · |$)')}).click();await menu.waitFor({state:'hidden'});
 }catch(error){await page.screenshot({path:path.join(output,'mapping-failure-'+key+'.png')});fs.writeFileSync(path.join(output,'mapping-failure-'+key+'.json'),JSON.stringify(await page.evaluate(()=>({mapping:window.sourcesHost.custom().form.mapping,bodyScroll:document.querySelector('[data-sheet-body]')?.scrollTop,active:document.activeElement?.outerHTML,menus:[...document.querySelectorAll('[role=menu]')].map(e=>({name:e.getAttribute('aria-labelledby'),state:e.dataset.state,rect:e.getBoundingClientRect().toJSON(),text:e.textContent}))})),null,2));throw error;}}
@@ -44,7 +44,7 @@ const usageUi = require('./usage-ui-helpers');
    assert(await page.locator('[data-ui-portal] [role="dialog"]').evaluate(e=>e.getAttribute('role')==='dialog'));
    await page.locator('[data-ui-portal] input[required]').dispatchEvent('compositionend');await page.locator('[data-ui-portal] input[required]').press('ArrowRight');
    await page.locator('[data-ui-portal] button:has-text("选择本地用量目录")').click();await page.locator('[data-custom-location]').filter({hasText:'已确认'}).waitFor();
-   await next(page);await next(page);await next(page);
+   await next(page);
    assert((await page.locator('[data-custom-preview]').innerText()).includes('120'));
    await page.screenshot({path:path.join(output,'preview-'+scale+'.png')});
    await next(page);await next(page);await page.locator('[data-ui-portal] [role="dialog"]').waitFor({state:'hidden'});
@@ -66,7 +66,7 @@ const usageUi = require('./usage-ui-helpers');
    assert.equal((await page.evaluate(()=>window.usageBridge.get())).snapshot.daily.reduce((n,r)=>n+r.totalTokens,0),120);
    // Rename applies a transactional preview without changing call identity or totals.
    await source(page,id).getByRole('button',{name:'编辑规则',exact:true}).click();await page.locator('[data-ui-portal] input[required]').fill('更名后的 Agent');
-   await next(page);await next(page);await next(page);await next(page);await next(page);
+   await next(page);await next(page);await next(page);
    await page.locator('[data-ui-portal] [role="dialog"]').waitFor({state:'hidden'});
    await until(page,async()=>Object.values((await window.usageBridge.get()).snapshot.sourceCatalog).some(a=>a.name==='更名后的 Agent'));
    assert.equal((await page.evaluate(()=>window.usageBridge.get())).snapshot.daily.reduce((n,r)=>n+r.totalTokens,0),120);
@@ -78,7 +78,7 @@ const usageUi = require('./usage-ui-helpers');
    for(let n=0;n<40 && !fs.existsSync(exported);n++)await new Promise(resolve=>setTimeout(resolve,50));
    const config=JSON.parse(fs.readFileSync(exported,'utf8'));assert(!JSON.stringify(config).includes(input));assert(!JSON.stringify(config).includes(sentinel));
    await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},exported);
-   await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] button:has-text("导入配置文件")').click();await page.locator('[data-ui-portal] [role="dialog"]').waitFor();await until(page,()=>document.querySelector('[data-ui-portal] input[required]').value==='更名后的 Agent');
+   await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] button:has-text("导入已有配置…")').click();await page.locator('[data-ui-portal] [role="dialog"]').waitFor();await until(page,()=>document.querySelector('[data-ui-portal] input[required]').value==='更名后的 Agent');
    assert((await page.locator('[data-custom-location]').innerText()).includes('尚未选择'));
    await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click();
    await source(page,id).getByRole('button',{name:'回退上一版',exact:true}).click();
@@ -88,7 +88,7 @@ const usageUi = require('./usage-ui-helpers');
    const mappedDir=path.join(root,'mapped-agent');fs.mkdirSync(mappedDir);
    fs.writeFileSync(path.join(mappedDir,'calls.ndjson'),JSON.stringify({call:'b',at:now,usage:{input:70,output:30,read:0,write:0,reason:0},text:sentinel})+'\n');
    await app.evaluate(({dialog},dir)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]});},mappedDir);
-   await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] input[required]').fill('映射 Agent');await pickSelect(page.locator('[data-ui-portal] [role=dialog]'),page,'记录格式','自定义字段映射');
+   await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] input[required]').fill('映射 Agent');await pickSelect(page.locator('[data-ui-portal] [role=dialog]'),page,'记录格式','自定义字段映射（高级）');
    await page.locator('[data-ui-portal] button:has-text("选择本地用量目录")').click();await page.locator('[data-custom-location]').filter({hasText:'已确认'}).waitFor();await next(page);
    await page.locator('[data-ui-portal] button:has-text("读取字段结构")').click();await page.locator('[data-custom-sample-info]').filter({hasText:'已检查'}).waitFor();assert(!(await page.locator('[data-ui-portal] [role="dialog"]').innerText()).includes(sentinel));
    for(const [key,value] of Object.entries({id:'call',time:'at',input:'usage.input',output:'usage.output',cacheRead:'usage.read',cacheWrite:'usage.write',reasoning:'usage.reason'}))await mapField(page,key,value);
@@ -101,7 +101,7 @@ const usageUi = require('./usage-ui-helpers');
    await app.evaluate(({dialog},dir)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]});},claudeDir);
    await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] input[required]').fill('兼容 Claude 的 Agent');await pickSelect(page.locator('[data-ui-portal] [role=dialog]'),page,'记录格式','Claude JSONL 格式');
    await page.locator('[data-ui-portal] button:has-text("选择本地用量目录")').click();await page.locator('[data-custom-location]').filter({hasText:'已确认'}).waitFor();
-   await next(page);await next(page);await next(page);assert((await page.locator('[data-custom-preview]').innerText()).includes('105'));await next(page);await next(page);
+   await next(page);assert((await page.locator('[data-custom-preview]').innerText()).includes('105'));await next(page);await next(page);
    await page.locator('[data-ui-portal] [role="dialog"]').waitFor({state:'hidden'});
    await until(page,async()=>(await window.usageBridge.get()).snapshot.daily.reduce((n,r)=>n+r.totalTokens,0)===325);
    // One contextual bulk button: with a source stopped it offers 全部读取 first, then 全部停用.
@@ -113,7 +113,7 @@ const usageUi = require('./usage-ui-helpers');
    await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await page.locator('[data-ui-portal] input[required]').press('Escape');await page.locator('[data-ui-portal] [role="dialog"]').waitFor({state:'hidden'});
    await app.evaluate(({BrowserWindow})=>{BrowserWindow.getAllWindows()[0].setSize(800,600);});
    await page.locator('[data-sources-page] button:has-text("添加我的 Agent")').click();await settle(page);await page.screenshot({path:path.join(output,'narrow-'+scale+'.png')});
-   assert(await page.getByRole('dialog').getByRole('button',{name:'下一步',exact:true}).isVisible());assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+   assert(await page.getByRole('dialog').getByRole('button',{name:/^(下一步|生成解析预览)$/}).isVisible());assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
    await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click();await showView(page,'usage');
    assert.equal(errors.length,0,errors.join('\n'));
    evidence.push({scale,identity:await page.title(),standardWizard:true,mappingWizard:true,claudeWizard:true,sourceRollback:true,imeEscapeProtected:true,dynamicFilter:true,billing:true,rename:true,disableRetainsHistory:true,exportImport:true,narrow800:true,consoleErrors:errors});

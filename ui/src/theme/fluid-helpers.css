@@ -238,18 +238,20 @@ body:not([data-motion='full']) .kit-daily-bar { transition: fill-opacity 80ms va
 /* Heatmap cells (the old Token 活动 calendar, owner 2026-10-29): a palette change cross-fades; a first view or a
    new range sweeps in column by column (5ms a column so a year lands within the plot's settle time).
    Warm-pooled views never unmount, so menu switches pay zero replay cost while range toggles keep the original wave. */
-.kit-heat-cell { transition: fill 280ms var(--motion-ease); transform-box: fill-box; transform-origin: center; }
-[data-heat-sweep] .kit-heat-cell { animation: kit-heat-sweep 340ms var(--motion-ease) both; animation-delay: calc(var(--c, 0) * 5ms); }
-@keyframes kit-heat-sweep { from { opacity: 0; transform: scale(.55); } }
+.kit-heat-cell { transition: fill 220ms var(--motion-ease); transform-box: fill-box; transform-origin: center; }
+[data-heat-sweep] .kit-heat-cell { animation: kit-heat-sweep 220ms var(--motion-ease) both; animation-delay: calc(var(--c, 0) * 2ms); }
+@keyframes kit-heat-sweep { from { opacity: 0.35; transform: scale(.92); } }
+body[data-motion='reduced'] [data-heat-sweep] .kit-heat-cell,
+body[data-motion='off'] [data-heat-sweep] .kit-heat-cell { animation: none; }
 @media (prefers-reduced-motion: reduce) { [data-heat-sweep] .kit-heat-cell { animation: none; } }
 
 /* The rest of the old Token 活动 (owner 2026-10-29): cells draw their focus ring only when focused; labels change
-   colour quickly; month labels fade in with the sweep; the hovered bar's column fades in and the bar deepens. */
+   colour quickly; hovered bar's column fades in and the bar deepens. */
 .kit-heat-cell { stroke-width: 0; }
 .kit-heat-cell:focus-visible { stroke-width: 2px; }
 .kit-heat-label { transition: fill 120ms var(--motion-ease); }
-[data-heat-sweep] .kit-heat-label { animation: kit-heat-fade 320ms var(--motion-ease) both; }
-@keyframes kit-heat-fade { from { opacity: 0; } }
+body[data-motion='reduced'] [data-heat-sweep] .kit-heat-label,
+body[data-motion='off'] [data-heat-sweep] .kit-heat-label { animation: none; }
 @media (prefers-reduced-motion: reduce) { [data-heat-sweep] .kit-heat-label { animation: none; } }
 .kit-bar-rule { transition: opacity 140ms var(--motion-ease); }
 .kit-window-tooltip { --foreground: var(--chart-tip-ink); --muted-foreground: var(--chart-tip-muted); background: var(--chart-tip-surface); color: var(--chart-tip-ink); }
@@ -394,10 +396,10 @@ body:not([data-motion="full"]) [data-landed] { animation: none; }
   ) { corner-shape: var(--corner); }
 }
 /* A filled search bar's ring and active surface belong to the whole bar, never an inner sub-box. */
-.ff-search-filled { transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }
+.ff-search-filled { box-shadow: inset 0 0 0 1px var(--input); transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }
 .ff-search-filled .ring-1 { border-radius: 12px; width: 100%; background: transparent; box-shadow: none; }
 .ff-search-filled:hover { background: color-mix(in srgb, var(--surface-2) 72%, var(--hover)); }
-.ff-search-filled:has(input:focus) { background: var(--card); box-shadow: inset 0 0 0 1px var(--border); }
+.ff-search-filled:has(input:focus) { background: var(--card); box-shadow: inset 0 0 0 1px var(--focus-ring); }
 /* Keep TextField inputs aligned full-width with Select rows inside the provider connection dialog. */
 [data-provider-connect] [data-provider-field] > div {
   width: 100%;
@@ -432,11 +434,12 @@ body.ff-pane-dragging [data-pane-inner] { pointer-events: none; }
   scrollbar-width: none;
   --fade-start: 0px;
   --fade-end: 0px;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
   mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
 }
 .ff-agent-row::-webkit-scrollbar { display: none; }
-.ff-agent-row[data-more-start] { --fade-start: 20px; }
-.ff-agent-row[data-more-end] { --fade-end: 20px; }
+.ff-agent-row[data-more-start] { --fade-start: 40px; }
+.ff-agent-row[data-more-end] { --fade-end: 40px; }
 [data-agent-filter] { contain: layout style; }
 /* Unlayered so active in-doc find match reliably overrides @layer utilities (.bg-selected). */
 [data-ui-root] mark[data-find-mark][data-find-current] {

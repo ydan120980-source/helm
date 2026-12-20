@@ -10,7 +10,7 @@ const when = (value: string | null) => {
   if (Number.isNaN(at.getTime())) return "";
   return (at.getMonth() + 1) + "/" + at.getDate() + " " + String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0");
 };
-const authLabel = (mode: string | null | undefined) => mode === "gh" ? "GitHub CLI" : mode === "pat" ? "Access Token" : mode === "device" ? "OAuth 设备码" : "GitHub";
+const authLabel = (mode: string | null | undefined) => mode === "gh" ? "GitHub CLI" : mode === "pat" ? "Access Token" : mode === "device" ? "网页授权" : "GitHub";
 
 /** The person's GitHub: who is connected, private sync, and repository inspection for remote maintenance. */
 export function AccountSection({ active }: { active: boolean }) {
@@ -19,7 +19,7 @@ export function AccountSection({ active }: { active: boolean }) {
   const visible = useViewActive("settings") && active;
   const [tokenInput, setTokenInput] = useState("");
   const [connecting, setConnecting] = useState(false);
-  const [newRepoName, setNewRepoName] = useState("quotadock-usage-sync");
+  const [newRepoName, setNewRepoName] = useState("helm-usage-sync");
   const [creatingRepo, setCreatingRepo] = useState(false);
   const [showCreateRepo, setShowCreateRepo] = useState(false);
   const checking = useRef(false);
@@ -77,10 +77,10 @@ export function AccountSection({ active }: { active: boolean }) {
           {connection.status === "none" ? <>
             <SettingRow
               title="连接你的 GitHub 账号"
-              description={connection.error ? githubMessage(connection.error) : "连接后左下角身份将自动切换为 GitHub 账号（仍支持自定义显示名与头像），并开启私有仓库同步与远程仓库维护能力。"}
+              description={connection.error ? githubMessage(connection.error) : "连接后可同步每日用量汇总，并在项目页查看已授权仓库。"}
               control={<div className="flex flex-wrap items-center gap-2">
                 {ghCliAvailable ? <Button variant="primary" size="compact" loading={connecting} disabled={!configured || busy} onClick={() => { void connectGh(); }}>从 gh CLI 一键导入</Button> : null}
-                {deviceFlowConfigured ? <Button variant="secondary" size="compact" disabled={!configured || busy} onClick={() => { void githubActions.connect(); }}>设备码登录</Button> : null}
+                {deviceFlowConfigured ? <Button variant="secondary" size="compact" disabled={!configured || busy} onClick={() => { void githubActions.connect(); }}>网页授权登录</Button> : null}
               </div>}
             />
             <div className="flex flex-col gap-2 rounded-xl bg-hover p-3">
@@ -99,7 +99,7 @@ export function AccountSection({ active }: { active: boolean }) {
                     value={tokenInput}
                     onChange={setTokenInput}
                     onCommit={() => { void connectToken(); }}
-                    placeholder="粘贴 ghp_... 或 github_pat_...（仅本机 DPAPI 加密存储）"
+                    placeholder="粘贴 ghp_... 或 github_pat_..."
                     autoComplete="off"
                     spellCheck={false}
                     disabled={!configured || busy}
@@ -107,7 +107,7 @@ export function AccountSection({ active }: { active: boolean }) {
                 </div>
                 <Button variant={ghCliAvailable ? "secondary" : "primary"} size="compact" loading={connecting} disabled={!configured || busy || tokenInput.trim().length < 8} onClick={() => { void connectToken(); }}>连接</Button>
               </div>
-              <span className="text-micro text-muted-foreground">{"建议勾选 repo 与 read:user 权限；Token 仅通过 Windows DPAPI 加密存储在本地，不会明文落盘。"}</span>
+              <span className="text-micro text-muted-foreground">{"需勾选 repo 与 read:user 权限，Token 仅加密保存在本机。"}</span>
             </div>
           </> : null}
 
@@ -170,14 +170,14 @@ export function AccountSection({ active }: { active: boolean }) {
                 value={newRepoName}
                 onChange={setNewRepoName}
                 onCommit={() => { void createSyncRepo(); }}
-                placeholder="quotadock-usage-sync"
+                placeholder="helm-usage-sync"
                 maxLength={100}
               />
             </div>
             <Button variant="primary" size="compact" loading={creatingRepo} disabled={busy || !newRepoName.trim()} onClick={() => { void createSyncRepo(); }}>创建并启用同步</Button>
           </div> : null}
           <SettingRow title="立即同步"
-            description={sync.error ? githubMessage(sync.error) : sync.status === "syncing" ? "正在同步…" : sync.lastSuccess ? "最近同步 " + when(sync.lastSuccess) + (sync.days !== null ? " · " + sync.days + " 天的数据" : "") : "点击后上传每日汇总 JSON（按本机设备 ID 隔离）"}
+            description={sync.error ? githubMessage(sync.error) : sync.status === "syncing" ? "正在同步…" : sync.lastSuccess ? "最近同步 " + when(sync.lastSuccess) + (sync.days !== null ? " · " + sync.days + " 天的数据" : "") : "点击后同步每日用量汇总。"}
             control={<Button variant="secondary" size="compact" loading={syncing} disabled={!sync.enabled || !connected || !selected || busy} onClick={() => { void githubActions.syncNow(); }}>立即同步</Button>} />
         </div>
         <Disclosure flush summary="会同步什么">

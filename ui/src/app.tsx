@@ -7,6 +7,7 @@ import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
 import { reducedFade, sidebarPopover } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
+import { isComposing } from "./kit/ime";
 import { startPricing, usePricing } from "./pages/settings/pricing/store";
 import { QuotaPage, QuotaAfter } from "./pages/quota";
 import { TitleReadout } from "./pages/widgets";
@@ -79,12 +80,12 @@ const CollectionStatusButton = memo(function CollectionStatusButton({
   onOpenSources: () => void;
 }) {
   const collection = useCollection(ready);
-  const status = !collection ? null : !collection.enabled ? ["paused", "采集已暂停", "历史统计保留；在 Agent 管理或设置中恢复采集"] : collection.collecting ?
-    ["busy", "正在采集…", "正在读取本机的用量记录"] : collection.checkedAt ?
-      ["ok", "已采集 · " + ago(collection.checkedAt), "最近一次采集完成于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
-      ["idle", "尚未采集", "还没有完成过一次采集"];
+  const status = !collection ? null : !collection.enabled ? ["paused", "统计已暂停", "历史数据已保留；可在 Agent 管理或设置中恢复"] : collection.collecting ?
+    ["busy", "正在刷新…", "正在读取本机用量记录"] : collection.checkedAt ?
+      ["ok", "已同步 · " + ago(collection.checkedAt), "上次更新于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
+      ["idle", "等待统计", "还没有读取到用量记录"];
   return <button id="collectionStatus" className="titlebar-status" hidden={!status || !noticeHidden} data-tone={status?.[0]}
-    title={status ? status[2] + " · 打开Agent 管理" : undefined} aria-label={status ? "采集状态：" + status[1] : undefined} onClick={onOpenSources}><i aria-hidden="true" /><span>{status?.[1]}</span></button>;
+    title={status ? status[2] + " · 打开 Agent 管理" : undefined} aria-label={status ? "统计状态：" + status[1] : undefined} onClick={onOpenSources}><i aria-hidden="true" /><span>{status?.[1]}</span></button>;
 });
 
 const RightUtilityRailWithCollection = memo(function RightUtilityRailWithCollection({
@@ -207,7 +208,7 @@ const SidebarAccountHub = memo(function SidebarAccountHub({
         photo: rawProfile.photo ?? github.avatar ?? null,
       }
     : rawProfile;
-  const { full } = useKitMotion();
+  const { full, fade } = useKitMotion();
   const [pulse, setPulse] = useState<TodayPulse>(() => readTodayPulse());
   const [themePref, setThemePref] = useState<string>(() => window.settingsHost?.theme.get() ?? "system");
   const accountAnchorRef = useRef<HTMLDivElement>(null);
@@ -225,11 +226,16 @@ const SidebarAccountHub = memo(function SidebarAccountHub({
       if (!accountAnchorRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); setAccountMenuOpen(false); }
+      if (event.key === "Escape" && !isComposing(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setAccountMenuOpen(false);
+        document.getElementById("profileAvatar")?.focus({ preventScroll: true });
+      }
     };
-    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => { document.removeEventListener("pointerdown", onPointerDown); window.removeEventListener("keydown", onKeyDown, true); };
+    return () => { document.removeEventListener("pointerdown", onPointerDown, true); window.removeEventListener("keydown", onKeyDown, true); };
   }, [accountMenuOpen]);
   const editProfile = () => window.settingsUi?.openProfile();
   const openAccountSettings = () => { setAccountMenuOpen(false); window.settingsUi?.openSection("account"); };
@@ -257,9 +263,9 @@ const SidebarAccountHub = memo(function SidebarAccountHub({
   return <div className="top-actions" ref={accountAnchorRef}>
     <AnimatePresence>
       {accountMenuOpen ? <motion.div role="menu" aria-label="账户与快捷操作" className="sidebar-account-popover"
-        initial={full ? { opacity: 0, y: 4 } : false}
+        initial={full ? { opacity: 0, y: 4 } : fade ? { opacity: 0 } : false}
         animate={{ opacity: 1, y: 0 }}
-        exit={full ? { opacity: 0, y: 3 } : undefined}
+        exit={full ? { opacity: 0, y: 3 } : fade ? { opacity: 0 } : undefined}
         transition={full ? sidebarPopover : reducedFade}>
         <div className="sidebar-hub-header">
           <span className="profile-avatar sidebar-avatar" data-tone={profile.tone}>
@@ -289,8 +295,8 @@ const SidebarAccountHub = memo(function SidebarAccountHub({
         <div className="sidebar-hub-actions">
           <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { setAccountMenuOpen(false); void window.usageHost?.refresh?.(); }}>
             <span className="sidebar-account-icon" aria-hidden="true"><IconRefresh size={15} stroke={1.75} /></span>
-            <span className="sidebar-account-label">刷新本地采集</span>
-            <span className="sidebar-account-count">{collection?.collecting ? "采集中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
+            <span className="sidebar-account-label">刷新数据</span>
+            <span className="sidebar-account-count">{collection?.collecting ? "刷新中" : pulse.activeAgents > 0 ? pulse.activeAgents + " 活跃" : ""}</span>
           </button>
           {bound && ghSync.enabled && ghSync.repository ? (
             <button type="button" role="menuitem" className="sidebar-account-item" onClick={() => { void githubActions.syncNow(); }}>
@@ -423,7 +429,7 @@ export function App() {
     };
     const schedule = () => {
       if (cancelled) return;
-      timer = setTimeout(warm, 900);
+      timer = setTimeout(warm, 180);
     };
     if (document.readyState === "complete") {
       schedule();
@@ -662,7 +668,7 @@ export function App() {
       </div>
     </div></header>
     <header className="topbar" inert={shell.integrated && shell.collapsed && shell.narrow}><div className="topbar-inner">
-      <Brand /><p className="sidebar-caption" hidden>本地 AI 工作记录</p>
+      <Brand />
       <Navigation view={state.view} collapsed={shell.integrated && shell.collapsed} badges={state.badges} onNavigate={navigateAndReset} onPrefetch={prefetchView} />
       {state.ready && shell.integrated ? <SidebarWorkspace currentView={state.view} collapsed={shell.collapsed} onNavigate={navigateAndReset} /> : null}
       <SidebarAccountHub
@@ -691,7 +697,7 @@ export function App() {
       <section id="sessions" hidden={state.view !== "sessions"} data-motion-surface="page"><div data-ui-root="" data-page-root="sessions">{state.ready && isMounted("sessions") ? <Suspense fallback={null}><Sessions /></Suspense> : null}</div></section>
       <section id="sources" hidden={state.view !== "sources"} data-motion-surface="page"><div data-ui-root="" data-page-root="sources">{state.ready && mountedSources ? <Suspense fallback={null}><Sources /></Suspense> : null}</div></section>
       <section id="settings" hidden={state.view !== "settings"} data-motion-surface="page"><div data-ui-root="" data-page-root="settings">{state.ready && mountedSettings ? <Suspense fallback={null}><Settings /></Suspense> : null}</div></section>
-      <footer hidden><span>Helm · 本地 AI Agent 工作台</span><span id="collectionState">{state.collectionState}</span></footer>
+      <footer hidden><span>Helm</span><span id="collectionState">{state.collectionState}</span></footer>
     </main>
     <div id="panelFrame" className="panel-frame" aria-hidden="true" />
     <SummaryAside

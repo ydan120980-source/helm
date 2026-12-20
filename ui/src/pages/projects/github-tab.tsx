@@ -186,6 +186,13 @@ export function GithubTab({
   }, [active, projectId, cacheKey, loadGithub]);
 
   useEffect(() => {
+    if (!active) return;
+    const onRefresh = () => { void loadGithub(true); };
+    window.addEventListener("projects-github-refresh-request", onRefresh);
+    return () => window.removeEventListener("projects-github-refresh-request", onRefresh);
+  }, [active, loadGithub]);
+
+  useEffect(() => {
     if (subTab === "explore") return;
     if (!projectId && subTab !== "repos") {
       setSubTab(ghConnected ? "repos" : "explore");
@@ -357,7 +364,7 @@ export function GithubTab({
   if (loading && !state && subTab !== "repos" && subTab !== "explore") {
     return (
       <div className="pj-pane-scroll p-4" data-project-github={project?.id ?? "account"}>
-        <EmptyState message="正在读取 GitHub 仓库状态、PR、Issues 与个人提交…" />
+        <EmptyState message="正在加载 GitHub 仓库信息…" />
       </div>
     );
   }
@@ -401,7 +408,7 @@ export function GithubTab({
                   )
                 ) : state?.repoInfo ? (
                   <>
-                    <span>{state.repoInfo.isPrivate ? "Private" : "Public"}</span>
+                    <span>{state.repoInfo.isPrivate ? "私有" : "公开"}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono text-micro text-foreground">{state.repoInfo.defaultBranch}</span>
                     {state.login ? (
@@ -546,7 +553,7 @@ export function GithubTab({
                   })
                 }
               >
-                <span>{"时间线与成本归因"}</span>
+                <span>{"动态与费用"}</span>
                 <IconArrowRight size={12} aria-hidden="true" />
               </button>
             ) : null}
@@ -892,7 +899,7 @@ export function GithubTab({
                               {/* 4-metric Merge Readiness Strip */}
                               <div className="pj-pr-readiness" data-pr-readiness>
                                 <div>
-                                  <div className="pj-pr-rd-k">{"本地质量门禁"}</div>
+                                  <div className="pj-pr-rd-k">{"本地代码检查"}</div>
                                   <div className={"pj-pr-rd-v " + (localGov?.overallStatus === "pass" ? "pj-st-ok" : localGov?.overallStatus === "fail" || localGov?.overallStatus === "blocked" ? "pj-st-err" : "")}>
                                     {localGov
                                       ? `${localGov.verdictLabel} (${localGov.coverage.passed}/${localGov.coverage.applicable})`
@@ -924,11 +931,11 @@ export function GithubTab({
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="pj-pr-rd-k">{"归因估算费用"}</div>
+                                  <div className="pj-pr-rd-k">{"估算费用"}</div>
                                   <div className="pj-pr-rd-v">
                                     {prCost && prCost.estimatedCostUsd > 0
                                       ? `$${prCost.estimatedCostUsd.toFixed(2)}`
-                                      : "未归因"}
+                                      : "暂无"}
                                   </div>
                                 </div>
                               </div>
@@ -1187,7 +1194,7 @@ export function GithubTab({
                             ) : null}
                           </div>
                           {repoOverviewLoading ? (
-                            <EmptyState message="正在读取分支、最近提交与 Release 状态…" />
+                            <EmptyState message="正在读取仓库详情…" />
                           ) : repoOverview ? (
                             <>
                               <div className="grid grid-cols-3 gap-2">
@@ -1297,27 +1304,27 @@ export function GithubTab({
             }
             onInsertSummary={md => {
               setPrBody(prev => (prev.trim() ? `${prev.trim()}\n\n${md}` : md));
-              toast.show("已将本地质量门禁摘要附入 PR 说明");
+              toast.show("已将本地代码检查摘要附入 PR 说明");
             }}
           />
           <div className="grid gap-3 sm:grid-cols-2">
             {localBranches.length ? (
               <Select
-                aria-label="源分支 (head)"
+                aria-label="源分支"
                 value={prHead || localBranches[0]}
                 onChange={setPrHead}
-                options={localBranches.map(b => ({ value: b, label: "head: " + b }))}
+                options={localBranches.map(b => ({ value: b, label: "源分支：" + b }))}
               />
             ) : (
-              <TextField label="源分支 (head)" value={prHead} onChange={setPrHead} required />
+              <TextField label="源分支" value={prHead} onChange={setPrHead} required />
             )}
             <Select
-              aria-label="目标分支 (base)"
+              aria-label="目标分支"
               value={prBase}
               onChange={setPrBase}
               options={[...new Set([state?.repoInfo?.defaultBranch || "main", ...localBranches])].map(b => ({
                 value: b,
-                label: "base: " + b,
+                label: "目标分支：" + b,
               }))}
             />
           </div>

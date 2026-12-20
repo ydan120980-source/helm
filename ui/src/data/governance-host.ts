@@ -342,23 +342,23 @@ export const BREAKER_LEVEL_LABELS: Record<BreakerLevel, string> = {
 };
 
 export const GOVERNANCE_ERRORS: Record<string, string> = {
-  GOVERNANCE_EXEC_FAILED: "治理门禁执行异常，请重试。",
-  GOVERNANCE_CANCELED: "本次门禁体检已取消。",
+  GOVERNANCE_EXEC_FAILED: "检查执行失败，请重试。",
+  GOVERNANCE_CANCELED: "本次检查已取消。",
   GOVERNANCE_CONTRACT_INVALID: "请填写任务名称和目标后再保存。",
-  GOVERNANCE_PATH_REJECTED: "目标治理路径不安全或包含符号链接，已拒绝写入。",
-  GOVERNANCE_WRITE_FAILED: "写入治理配置文件失败，请检查目录权限。",
-  GOVERNANCE_LOCK_POISONED: "治理调度锁状态异常，请重启应用后重试。",
-  GOVERNANCE_REVERT_UNTRACKED: "该文件是未跟踪的新建文件，不支持 Git 还原；请打开所在目录手动处理。",
-  GOVERNANCE_REVERT_NO_HEAD: "当前仓库尚未建立首次提交，无法通过 Git 还原文件。",
-  GOVERNANCE_REVERT_FAILED: "还原文件到 HEAD 失败，请检查文件占用或仓库状态。",
-  GOVERNANCE_TOOL_INVALID: "内置核心防线检查项不支持忽略。",
-  GOVERNANCE_CHECK_UNKNOWN: "未找到对应的门禁检查项。",
-  GOVERNANCE_CHECK_NOT_APPLICABLE: "当前项目不适用该门禁检查项。",
-  GOVERNANCE_TRACE_FAILED: "回溯关联会话记录失败，请稍后重试。",
-  GOVERNANCE_WORKSPACE_UNTRUSTED: "当前工作区尚未信任，请先在质量门禁页确认信任后再执行本地检查或安装钩子。",
+  GOVERNANCE_PATH_REJECTED: "目标路径无法写入，已取消操作。",
+  GOVERNANCE_WRITE_FAILED: "保存检查配置失败，请检查目录权限。",
+  GOVERNANCE_LOCK_POISONED: "内部状态异常，请重启 Helm 后重试。",
+  GOVERNANCE_REVERT_UNTRACKED: "这是新建的未跟踪文件，无法用 Git 还原；请打开所在目录手动处理。",
+  GOVERNANCE_REVERT_NO_HEAD: "当前仓库还没有首次提交，无法还原文件。",
+  GOVERNANCE_REVERT_FAILED: "还原文件失败，请检查文件是否被占用。",
+  GOVERNANCE_TOOL_INVALID: "内置必检项不支持忽略。",
+  GOVERNANCE_CHECK_UNKNOWN: "未找到对应的检查项。",
+  GOVERNANCE_CHECK_NOT_APPLICABLE: "当前项目不适用该检查项。",
+  GOVERNANCE_TRACE_FAILED: "查找关联会话失败，请稍后重试。",
+  GOVERNANCE_WORKSPACE_UNTRUSTED: "请先信任当前工作区，再运行本地检查或安装钩子。",
 };
 
-export function governanceErrorMessage(code: string | null | undefined, fallback = "治理操作未能完成，请重试。"): string {
+export function governanceErrorMessage(code: string | null | undefined, fallback = "操作未能完成，请重试。"): string {
   if (!code) return fallback;
   return GOVERNANCE_ERRORS[code] ?? code;
 }

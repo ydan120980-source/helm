@@ -175,11 +175,11 @@ export function SessionsBudgetTab({
                 {hasMultipleWorktrees && git ? (
                   <Select
                     size="compact"
-                    aria-label="按 Worktree 筛选会话"
+                    aria-label="按工作树筛选会话"
                     value={wtFilter}
                     onChange={setWtFilter}
                     options={[
-                      { value: "all", label: `全部 Worktree (${projectSessions.length})` },
+                      { value: "all", label: `全部工作树 (${projectSessions.length})` },
                       ...git.worktrees.map(wt => ({
                         value: wt.id,
                         label: wt.branch ? `${wt.name} (${wt.branch})` : wt.name,
@@ -211,7 +211,7 @@ export function SessionsBudgetTab({
               scopeLabel={
                 wtFilter === "all"
                   ? undefined
-                  : (git?.worktrees.find(w => w.id === wtFilter)?.name ?? "当前筛选 Worktree")
+                  : (git?.worktrees.find(w => w.id === wtFilter)?.name ?? "当前工作树")
               }
               onStateChange={onGovernanceStateChange}
               onOpenGovernance={onOpenGovernance}
@@ -312,7 +312,7 @@ export function SessionsBudgetTab({
                             {isSub && parentName ? (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="truncate">{"由「" + parentName + "」拉取"}</span>
+                                <span className="truncate">{"来自「" + parentName + "」"}</span>
                               </>
                             ) : null}
                             {hasMultipleWorktrees && wtMatch ? (
@@ -343,7 +343,7 @@ export function SessionsBudgetTab({
                 </div>
                 )
               ) : (
-                <EmptyState message="暂未检测到关联到此项目或 Worktree 目录的会话记录。" />
+                <EmptyState message="暂未检测到关联到此项目的会话记录。" />
               )}
             </div>
           </div>

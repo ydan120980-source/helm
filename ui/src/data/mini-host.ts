@@ -383,7 +383,7 @@ function buildQuotaAdapter(rows: MiniQuotaRow[], measure: "remaining" | "used"):
         value: Math.round(row.remaining) + "%",
       });
     }
-    const low = list.some(row => row.remaining <= 20);
+    const low = list.some(row => row.remaining < 20);
     const fakeAccount = {
       agent: first.agent,
       id: first.account,
@@ -465,7 +465,7 @@ function buildQuotaAdapter(rows: MiniQuotaRow[], measure: "remaining" | "used"):
     percentOf: (item: QuotaResource) => {
       const rem = item.remainingPercent ?? 0;
       const val = measure === "used" ? Math.max(0, 100 - rem) : rem;
-      return { value: val, text: Math.round(val) + "%", word: measure === "used" ? "已用" : "剩余", unknown: false, low: rem <= 20 };
+      return { value: val, text: Math.round(val) + "%", word: measure === "used" ? "已用" : "剩余", unknown: false, low: rem < 20 };
     },
     gridView: () => grid,
   } as unknown as QuotaModel;
@@ -575,7 +575,7 @@ class MiniStore {
     }
     if (!g.displayValues) {
       g.displayValues = {
-        usd: (v: number | null) => (v === null || !Number.isFinite(v) ? "未计价" : "$" + v.toFixed(2)),
+        usd: (v: number | null) => (v === null || !Number.isFinite(v) ? "未定价" : "$" + v.toFixed(2)),
       };
     }
   }
@@ -689,6 +689,8 @@ class MiniStore {
       } else {
         await this.load();
       }
+    } catch {
+      /* Preserve prior snapshot when native refresh rejects. */
     } finally {
       this.refreshing = false;
       this.emit();
@@ -711,40 +713,71 @@ class MiniStore {
     this.snap = { ...this.snap, dockPins: next };
     this.emit();
     if (window.trayBridge?.setDockPins) {
-      const saved = await window.trayBridge.setDockPins(next);
-      if (this.snap) {
-        this.snap = { ...this.snap, dockPins: saved };
-        this.emit();
+      try {
+        const saved = await window.trayBridge.setDockPins(next);
+        if (this.snap) {
+          this.snap = { ...this.snap, dockPins: saved };
+          this.emit();
+        }
+      } catch {
+        if (this.snap) {
+          this.snap = { ...this.snap, dockPins: current };
+          this.emit();
+        }
       }
     }
   }
 
   async setLightweight(enabled: boolean) {
     if (!this.snap) return;
+    const prev = this.snap.lightweightMode;
     this.snap = { ...this.snap, lightweightMode: enabled };
     this.emit();
     if (window.trayBridge?.setLightweight) {
-      await window.trayBridge.setLightweight(enabled);
+      try {
+        await window.trayBridge.setLightweight(enabled);
+      } catch {
+        if (this.snap) {
+          this.snap = { ...this.snap, lightweightMode: prev };
+          this.emit();
+        }
+      }
     }
   }
 
   async togglePinned() {
     if (!this.snap) return;
-    const next = !this.snap.pinned;
+    const prev = this.snap.pinned;
+    const next = !prev;
     this.snap = { ...this.snap, pinned: next };
     this.emit();
     if (window.trayBridge?.setPinned) {
-      await window.trayBridge.setPinned(next);
+      try {
+        await window.trayBridge.setPinned(next);
+      } catch {
+        if (this.snap) {
+          this.snap = { ...this.snap, pinned: prev };
+          this.emit();
+        }
+      }
     }
   }
 
   async toggleDrawer() {
     if (!this.snap) return;
-    const next = !this.snap.drawerOpen;
+    const prev = this.snap.drawerOpen;
+    const next = !prev;
     this.snap = { ...this.snap, drawerOpen: next };
     this.emit();
     if (window.trayBridge?.setDrawer) {
-      await window.trayBridge.setDrawer(next);
+      try {
+        await window.trayBridge.setDrawer(next);
+      } catch {
+        if (this.snap) {
+          this.snap = { ...this.snap, drawerOpen: prev };
+          this.emit();
+        }
+      }
     }
   }
 

@@ -43,7 +43,7 @@ export function SourceCard({ id, active = true, section, issues, spark, today, p
       <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted"><AgentMark agent={id} variant="icon" size={24} /></span>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 pt-2" title={row.tip}>
         <span className="break-words text-subtitle font-semibold text-foreground">{meta.name}</span>
-        <Badge tone={row.label === "读取失败" || row.label === "部分支持" ? "warn" : "neutral"}>{row.label + (row.status?.realSampleVerified ? " · 真实样本已核对" : "")}</Badge>
+        <Badge tone={row.label === "读取失败" || row.label === "部分支持" ? "warn" : "neutral"}>{row.label}</Badge>
       </div>
       {!meta.archived && row.source && host.available ? <Switch labelHidden label={"读取 " + meta.name} checked={Boolean(row.source.enabled)} disabled={state.busy || !row.source} onChange={value => { void host.change("enable", id, value); }} /> : null}
     </div>

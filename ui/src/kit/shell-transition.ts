@@ -421,12 +421,12 @@ export function playSurfaceReveal(el: HTMLElement | null, tier: "main" | "summar
   const spec = pageTransition[tier];
   const anim = reduced
     ? el.animate(
-        [{ opacity: 0.35 }, { opacity: 1 }],
+        [{ opacity: 0.68 }, { opacity: 1 }],
         { duration: pageTransition.reduced.durationMs, easing: pageTransition.reduced.easing, fill: "none" },
       )
     : el.animate(
         [
-          { opacity: 0.01, transform: `translate3d(0, ${spec.offsetY}px, 0)` },
+          { opacity: 0.58, transform: `translate3d(0, ${spec.offsetY}px, 0)` },
           { opacity: 1, transform: "translate3d(0, 0, 0)" },
         ],
         { duration: spec.durationMs, easing: spec.easing, fill: "none" },

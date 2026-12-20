@@ -17,6 +17,7 @@ import { projectNavigation, useProjectSelection } from "@ui/data";
 import { useSessions, useWidgetQuota } from "@ui/data/widget-data";
 import { data as dataMotion, instant, reducedFade, sidebarDisclosure, sidebarPopover, spring } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
+import { isComposing } from "./kit/ime";
 import { ago } from "./app-shell";
 import type { ViewName } from "./data/types";
 
@@ -288,10 +289,10 @@ export const SidebarWorkspace = memo(function SidebarWorkspace({
 
 const RAIL_LENSES: { lens: SummaryLens; view: ViewName; label: string; icon: typeof IconGauge }[] = [
   { lens: "quota", view: "quota", label: "额度概要", icon: IconGauge },
-  { lens: "stats", view: "stats", label: "统计脉冲", icon: IconChartBar },
+  { lens: "stats", view: "stats", label: "用量统计", icon: IconChartBar },
   { lens: "sessions", view: "sessions", label: "最近会话", icon: IconHistory },
-  { lens: "sources", view: "sources", label: "Agent 来源", icon: IconDatabase },
-  { lens: "projects", view: "projects", label: "项目工作树", icon: IconFolder },
+  { lens: "sources", view: "sources", label: "Agent 管理", icon: IconDatabase },
+  { lens: "projects", view: "projects", label: "项目", icon: IconFolder },
 ];
 
 /** Gliding spring active pill + fusion connector bar along the right utility rail. */
@@ -465,9 +466,11 @@ export const RightUtilityRail = memo(function RightUtilityRail({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
+        event.preventDefault();
         event.stopPropagation();
         setCreditOpen(false);
+        creditAnchorRef.current?.querySelector<HTMLButtonElement>(".right-rail-credit-btn")?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -767,7 +770,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
                       onNavigate("quota");
                     }}
                   >
-                    {"前往额度页查看"}
+                    {"前往概览查看"}
                   </button>
                 </div>
               )}

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { IconArrowUpRight } from "@tabler/icons-react";
-import { AgentMark, IconButton, WidgetDetails, WidgetPill, WidgetSpans, widgetTone, type DetailRow } from "@ui/kit";
+import { AgentMark, IconButton, WidgetDetails, WidgetSpans, widgetTone, type DetailRow } from "@ui/kit";
 import { getGlobals, showView } from "@ui/data";
 import { useSessions, useWidgetQuota } from "@ui/data/widget-data";
 import { type WidgetProps, frame, money, percent, short } from "./shared";
@@ -23,13 +23,13 @@ export function SessionsRecent({ config }: WidgetProps) {
     }) };
   }, [list, config.agent, config.size]);
   const open = <IconButton icon={IconArrowUpRight} size="compact" label="打开会话" onClick={() => showView("sessions")} />;
-  if (!view || !view.rows.length) return frame(config, { title: "最近会话", meta: open }, <p className="text-caption text-muted-foreground" data-widget-empty>{view ? "还没有会话" : window.sessionsHost?.recentFailed() ? "会话读取失败，下次更新时重试" : "正在读取会话"}</p>);
+  if (!view || !view.rows.length) return frame(config, { title: "最近会话", meta: open }, <p className="text-caption text-muted-foreground" data-widget-empty>{view ? "还没有会话" : window.sessionsHost?.recentFailed() ? "暂时无法读取会话" : "正在加载会话"}</p>);
   return frame(config, { title: "最近会话", sub: count !== null ? "今天 " + count + " 个" : undefined, meta: open },
     <WidgetDetails aria-label="最近会话" rows={view.rows.map((row, index): DetailRow => ({
       key: row.session.key, open: config.size !== "s" && index === 0,
       lead: <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2"><AgentMark agent={row.session.agent} variant="icon" size={16} /></span>,
       name: <span className="flex min-w-0 flex-col"><span className="truncate">{labels[row.session.key]?.alias || row.session.title || row.session.project || "未知项目"}</span><span className="truncate text-caption text-muted-foreground">{(row.session.models[0] ?? "模型未记录") + " · " + length(row.session.start, row.session.end)}</span></span>,
-      value: <span className="flex flex-col items-end">{row.cost === null ? <WidgetPill tone="warn">未计价</WidgetPill> : money(row.cost)}<span className="text-caption font-normal text-muted-foreground">{clock(row.session.end)}</span></span>,
+      value: <span className="flex flex-col items-end">{row.cost === null ? <span className="text-caption text-muted-foreground">未定价</span> : money(row.cost)}<span className="text-caption font-normal text-muted-foreground">{clock(row.session.end)}</span></span>,
       sub: [{ key: "tokens", name: "Token", value: short(row.total) }, ...row.kinds.map((kind, at) => ({ key: kind.field, name: kind.name, value: kind.value === null ? "未报告" : percent(kind.value, row.known), fraction: kind.value === null || !row.known ? null : kind.value / row.known, tone: widgetTone(config.color === "agent" ? "mono" : config.color, at) }))],
     }))} />);
 }
@@ -74,7 +74,7 @@ export function SessionsWindow({ config }: WidgetProps) {
     }) };
   }, [list, grid, config.agent, config.size, config.color, labels]);
   const open = <IconButton icon={IconArrowUpRight} size="compact" label="打开会话" onClick={() => showView("sessions")} />;
-  if (!view) return frame(config, { title: "当前窗口里的会话", meta: open }, <p className="text-caption text-muted-foreground" data-widget-empty>{list ? "还没有服务商报告的额度窗口" : "正在读取会话"}</p>);
+  if (!view) return frame(config, { title: "当前窗口里的会话", meta: open }, <p className="text-caption text-muted-foreground" data-widget-empty>{list ? "暂无进行中的额度窗口" : "正在加载会话"}</p>);
   const count = view.lanes.reduce((sum, lane) => sum + lane.spans.length, 0);
   return frame(config, { title: "当前窗口里的会话", meta: open },
     <WidgetSpans aria-label="当前额度窗口里的会话" lanes={view.lanes} axis={view.axis} now={view.now} summary={count ? count + " 个会话" : "窗口里还没有会话"} />);

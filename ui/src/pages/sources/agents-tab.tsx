@@ -4,6 +4,7 @@ import { AgentMark, Badge, Banner, Button, CheckMark, CopyButton, Disclosure, Em
 import { type AgentItem, type AgentItemKind, type AgentRepairPlan, type AgentRestoreRecord, type AgentsState, type AgentUseRow } from "@ui/data";
 import type { UsageBridge } from "@ui/data";
 import { ConfigSection } from "./sheets";
+import { getDemoAgentBridge } from "./demo-agent-bridge";
 
 export type AdminSection = Exclude<AgentItemKind, "file"> | "history";
 export const ADMIN_SECTIONS: { value: AdminSection; label: string }[] = [{ value: "mcp", label: "MCP" }, { value: "skill", label: "Skills" }, { value: "hook", label: "Hooks" }, { value: "plugin", label: "插件" }, { value: "instruction", label: "指令文件" }, { value: "history", label: "恢复记录" }];
@@ -44,7 +45,7 @@ type Pending = { group: string; id: string; summary: string; normalization: bool
 
 /** The admin's state, kept above the section being shown so that moving between sections loses nothing. */
 export function useAgentAdmin() {
-  const bridge = window.usageBridge;
+  const bridge = window.usageBridge ?? getDemoAgentBridge();
   const [state, setState] = useState<AgentsState | null>(null), [message, setMessage] = useState("");
   const take = (value: { error?: string; state?: AgentsState } & Partial<AgentsState>) => { if (value.error) { setMessage(failed(value.error)); return; } setState((value.state ?? value) as AgentsState); };
   const check = async () => { if (!bridge) return; setMessage(""); setState(current => current && { ...current, busy: true }); take(await bridge.agents("check")); };
@@ -58,7 +59,8 @@ export function useAgentAdmin() {
 // search, and a row for each thing that opens in place. Nothing is read until the person presses check; nothing is written
 // without a preview, and every write can be restored from 恢复记录.
 export function AgentsTab({ section, admin, active = true }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin>; active?: boolean }) {
-  return window.usageBridge ? <AgentsPane section={section} admin={admin} pageActive={active} bridge={window.usageBridge} /> : <EmptyState message="本机配置管理在桌面应用中可用。" />;
+  const bridge = window.usageBridge ?? getDemoAgentBridge();
+  return bridge ? <AgentsPane section={section} admin={admin} pageActive={active} bridge={bridge} /> : <EmptyState message="本机配置管理在桌面应用中可用。" />;
 }
 function AgentsPane({ section, admin, pageActive, bridge }: { section: AdminSection; admin: ReturnType<typeof useAgentAdmin>; pageActive: boolean; bridge: UsageBridge }) {
   const { state, message, setMessage, take, check, items } = admin;
@@ -133,12 +135,12 @@ function AgentsPane({ section, admin, pageActive, bridge }: { section: AdminSect
     </div> : null}
     {message || state?.error ? <div role="status" data-agent-message><Banner tone="warn">{message || failed(state?.error)}</Banner></div> : null}
     {!inventory ? <div className="flex flex-col items-center gap-4 rounded-2xl bg-card px-6 py-12 text-center shadow-card" data-agent-start>
-      <p className="max-w-96 text-body text-muted-foreground">{state?.busy ? "正在检查，只读取配置，不运行任何东西。" : "看看这台电脑上的 Agent 装了哪些 MCP、Skills、Hooks 和插件，哪些有问题。只读取配置，不运行任何东西，也不联网。"}</p>
+      <p className="max-w-96 text-body text-muted-foreground">{state?.busy ? "正在检查本机配置…" : "查看本机 Agent 已安装的 MCP、Skills、Hooks 和插件，检查是否有异常配置。"}</p>
       <Button variant="primary" loading={state?.busy} disabled={state?.busy} onClick={() => void check()}>检查本机配置</Button>
     </div> : section === "history" ? (records.length ? <div className="flex flex-col gap-3" data-agent-history>{records.map(record => <div key={record.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-card p-4 shadow-card" data-agent-record={record.id}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="break-words text-body font-semibold text-foreground">{record.summary}</span><span className="text-caption text-muted-foreground">{when(record.at) + (record.files.length ? " · " + record.files.join("、") : "")}</span></div>
       {record.restorable ? <Button variant="secondary" size="compact" onClick={async () => { const value = await bridge.agents("restore", record.id); if (value.error) setMessage(failed(value.error)); else { setRecords(value.records ?? []); setMessage(""); await check(); } }}>恢复到改之前</Button> : <span className="text-caption text-muted-foreground">文件之后又改过，或已恢复</span>}
-    </div>)}</div> : <EmptyState message="还没有修改记录。在这里做的每次修改都会先加密备份，可以从这里恢复。" />) : <>
+    </div>)}</div> : <EmptyState message="还没有修改记录，每次修改前都会自动备份以便恢复。" />) : <>
       <div className="flex flex-col gap-3 rounded-2xl bg-card p-6 shadow-card" data-agent-summary>
         <Figure text={String(look)} size="md" unit={"项要看，共 " + tally.total + " 项"} />
         <Meter aria-label={legend} segments={[{ value: tally.ok / active, tone: "done", label: "正常" }, { value: look / active, tone: "warn", label: "要看" }, { value: tally.unknown / active, tone: "muted", label: "没法确认" }]} />
@@ -175,7 +177,7 @@ function AgentsPane({ section, admin, pageActive, bridge }: { section: AdminSect
 
 function PreviewBar({ pending, busy, onCancel, onApply }: { pending: Pending; busy: boolean; onCancel: () => void; onApply: () => void }) {
   return <div className="flex w-full flex-wrap items-center justify-between gap-3 rounded-xl bg-muted p-3" data-agent-preview>
-    <div className="flex min-w-0 flex-1 flex-col gap-1"><span className="text-body text-foreground">{pending.summary}</span><span className="text-caption text-muted-foreground">{pending.normalization ? "保存后不保留这个文件里的注释；写入前加密备份，可以从“恢复记录”恢复。" : "写入前加密备份，可以从“恢复记录”恢复。"}</span></div>
+    <div className="flex min-w-0 flex-1 flex-col gap-1"><span className="text-body text-foreground">{pending.summary}</span><span className="text-caption text-muted-foreground">{pending.normalization ? "保存后不会保留文件注释，修改前会自动备份，可随时恢复。" : "修改前会自动备份，可在“恢复记录”中还原。"}</span></div>
     <div className="flex shrink-0 gap-2"><Button variant="tertiary" disabled={busy} onClick={onCancel}>取消</Button><Button variant="primary" loading={busy} disabled={busy} onClick={onApply}>应用</Button></div>
   </div>;
 }
@@ -245,11 +247,11 @@ function RepairSheet({ open, plan, bridge, nameOf, onClose, onDone, onError }: {
   const apply = async () => { setBusy(true); const value = await bridge.agents("repair", [...chosen]); setBusy(false); if (value.error) { onError(value.error); onClose(); return; } await onDone(value); };
   const place = (row: { agent: string; kind: string; file: string }) => nameOf(row.agent) + " · " + (KIND_NAMES[row.kind] ?? row.kind) + " · " + row.file;
   return <Sheet scrollable open={open} onOpenChange={value => { if (!value) onClose(); }} title="一键处理" size="lg"
-    footer={<div className="flex w-full flex-wrap items-center justify-between gap-3"><p className="text-body text-foreground" role="status" data-repair-count>{chosen.size ? "将停用 " + chosen.size + " 项；写入前加密备份，可以一步撤销" : "没有选中的项"}</p><Button variant="primary" loading={busy} disabled={busy || !chosen.size} onClick={() => void apply()}>应用</Button></div>}>
+    footer={<div className="flex w-full flex-wrap items-center justify-between gap-3"><p className="text-body text-foreground" role="status" data-repair-count>{chosen.size ? "将停用 " + chosen.size + " 项，修改前会自动备份，可一键撤销。" : "没有选中的项"}</p><Button variant="primary" loading={busy} disabled={busy || !chosen.size} onClick={() => void apply()}>应用</Button></div>}>
     <div className="flex flex-col gap-6" data-agent-repair>
       <section className="flex flex-col gap-2" data-repair-rows>
         <span className="text-subtitle font-semibold text-foreground">{"可以一键处理 " + (plan?.rows.length ?? 0)}</span>
-        <p className="text-caption text-muted-foreground">只会停用：Skill 移到停用目录，插件和 MCP 关掉开关。不删除任何文件，不联网，也不运行任何东西。</p>
+        <p className="text-caption text-muted-foreground">仅停用所选配置，不删除原文件，随时可恢复。</p>
         {plan?.rows.map(row => <div key={row.id} className="flex min-w-0 items-start gap-3" data-repair-row={row.name}>
           <CheckMark checked={chosen.has(row.id)} onChange={value => set(row.id, value)} label={"停用 " + row.name} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="break-words text-body text-foreground">{row.name}</span><span className="break-words text-caption text-warn">{row.text}</span><span className="break-all text-caption text-muted-foreground">{place(row)}</span></div>

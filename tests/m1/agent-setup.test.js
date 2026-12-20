@@ -28,8 +28,8 @@ test('setup-enabled built-ins have guided recovery; usage-only and custom source
 });
 test('saved source diagnostics and Codex quota errors stay separate, sanitized and memory-only', () => {
   const f = fixture(); f.setFacts({ enabled: true, status: { status: 'partial', errors: ['SOURCE_USAGE_CONFLICT', 'PRIVATE_ERROR'], body: 'PRIVATE_BODY' }, quota: { accounts: [{ errorCode: 'LOGIN_REQUIRED', alias: 'PRIVATE_ALIAS' }, { errorCode: 'PRIVATE_TOKEN' }] } });
-  const result = f.service.state('codex'); assert.match(result.quotaDescription, /重新完成官方登录/); assert.equal(result.usage.state, 'partial'); assert.match(result.usage.steps.join(''), /不补零/); assert(!JSON.stringify(result).includes('PRIVATE_')); assert.equal(f.scans(), 0);
-  const cursor = f.service.state('cursor'); assert.match(cursor.providerNote, /普通聊天/); assert(!cursor.quotaDescription.includes('重新完成官方登录'));
+  const result = f.service.state('codex'); assert.match(result.quotaDescription, /重新完成官方登录/); assert.equal(result.usage.state, 'partial'); assert.match(result.usage.steps.join(''), /重复或冲突/); assert(!JSON.stringify(result).includes('PRIVATE_')); assert.equal(f.scans(), 0);
+  const cursor = f.service.state('cursor'); assert.match(cursor.providerNote, /逐请求导出的 CSV/); assert(!cursor.quotaDescription.includes('重新完成官方登录'));
   f.setFacts({ enabled: false }); assert.equal(f.service.state('gemini').usage.state, 'paused');
   f.setFacts({ enabled: true, status: { observedRecords: 2 } }); assert.equal(f.service.state('opencode').usage.state, 'available');
 });

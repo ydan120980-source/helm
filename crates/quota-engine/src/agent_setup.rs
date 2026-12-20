@@ -9,7 +9,7 @@ pub const AGY_COMMAND: &str = "irm https://antigravity.google/cli/install.ps1 | 
 const RECOVERY: &[(&str, &str)] = &[
     (
         "SOURCE_BUSY",
-        "来源文件正在写入，等待写入结束后在来源页重新检查；已有统计保留。",
+        "来源文件正在写入，等待写入结束后在 Agent 管理重新检查；已有统计保留。",
     ),
     (
         "SOURCE_UNREADABLE",
@@ -25,31 +25,31 @@ const RECOVERY: &[(&str, &str)] = &[
     ),
     (
         "SOURCE_USAGE_CONFLICT",
-        "计量分类存在冲突，不累加副本、不补零；检查重复来源，未解决记录保持未定价。",
+        "检测到重复或冲突的用量记录，请检查是否重复选择了目录。",
     ),
     (
         "SOURCE_USAGE_REGRESSION",
-        "较旧快照未覆盖已保存用量，确认读取位置和文件版本。",
+        "未用较旧的记录覆盖已有统计，请确认目录是否正确。",
     ),
     (
         "USAGE_UNREPORTED",
-        "来源没有报告部分用量，保留未知；安装或登录不能补造缺失字段。",
+        "该来源未提供部分用量字段，缺失部分将留空显示。",
     ),
     (
         "CURSOR_CSV_SCHEMA",
-        "选择包含逐请求时间、模型、输入输出和缓存分类的 CSV；汇总图表导出不适用。",
+        "请选择包含逐请求明细的 CSV 文件，汇总表暂不支持。",
     ),
     (
         "CURSOR_SOURCE_MODE_CONFLICT",
-        "SDK 与 CSV 无法确认重复范围，请沿用一种来源模式，历史统计保留。",
+        "同时选择了本地记录与 CSV，请只保留其中一种以避免重复统计。",
     ),
     (
         "DEEPSEEK_FORMAT_UNSUPPORTED",
-        "当前适配器仅核对 v2–v4；等待适配器更新，不改写会话或降级原数据。",
+        "暂不支持当前版本的记录格式，请更新 Helm 后再试。",
     ),
     (
         "DEEPSEEK_LOG_INCOMPLETE",
-        "会话序列尚不完整，等待写入完成后重新检查，历史保留。",
+        "部分会话记录尚未写完，稍后刷新即可自动补全。",
     ),
     (
         "ANTIGRAVITY_MODEL_UNPAIRED",
@@ -69,7 +69,7 @@ pub fn usage_recovery(enabled: bool, status: &Value, custom: bool) -> Value {
     let (state, first) = if !enabled {
         (
             "paused",
-            "来源读取已停用；到Agent 管理确认后启用，已有统计不变。",
+            "来源读取已停用；到 Agent 管理确认后启用，已有统计不变。",
         )
     } else if let Some(state) = status["status"]
         .as_str()
@@ -77,7 +77,7 @@ pub fn usage_recovery(enabled: bool, status: &Value, custom: bool) -> Value {
     {
         (
             state,
-            "本次读取未完全成功，已有历史保留；先检查来源页的读取位置和诊断。",
+            "本次读取未完全成功，已有历史保留；先检查 Agent 管理的读取位置和诊断。",
         )
     } else if status["observedRecords"]
         .as_u64()
@@ -88,12 +88,12 @@ pub fn usage_recovery(enabled: bool, status: &Value, custom: bool) -> Value {
     {
         (
             "available",
-            "已有本地用量观测，程序入口扫描结果不覆盖历史统计。",
+            "本地用量读取正常。",
         )
     } else {
         (
             "not-read",
-            "尚无可确认的读取结果；安装后须有兼容用量记录，缺少记录不等于未安装或额度为零。",
+            "暂未读取到用量记录；使用该 Agent 后会自动统计。",
         )
     };
     let mut issues = Vec::new();
@@ -126,8 +126,8 @@ fn quota_note(agent: &str) -> String {
                 .find(|row| row.provider == agent && !row.adapters.is_empty())
         })
         .map_or_else(
-            || "个人来源只提供用量，不接入账号额度。".to_owned(),
-            |row| format!("额度页已提供独立连接；{}", row.reason),
+            || "仅统计本地用量，暂不提供账号额度。".to_owned(),
+            |row| format!("可在概览页连接账号额度；{}", row.reason),
         )
 }
 
@@ -198,7 +198,7 @@ pub fn agent_view(
         ]
     };
     let quota = if agent == "codex" {
-        "Codex 额度在额度页独立连接与刷新；此引导不会登录或刷新账号。".to_owned()
+        "Codex 额度可在概览页连接与刷新；此引导不会登录或刷新账号。".to_owned()
     } else {
         format!(
             "{} 本地 token、估算费用、积分及会员有效期不能相互替代。",
@@ -228,10 +228,9 @@ pub fn antigravity_view(revision: u64, discovery: Option<&Value>) -> Value {
         Some(row) if matches!(row["status"].as_str(),Some("not-found"|"desktop-only"))=>{
             let desktop=row["status"]=="desktop-only";
             (if desktop {"desktop-only"} else {"cli-missing"},if desktop {"已发现桌面版，还缺少 CLI"} else {"未在已扫描位置发现 CLI"},vec![
-                "打开官方指南，在 PowerShell 中自行执行官方安装命令。",
-                "安装后重新打开应用以更新 PATH，再点击重新扫描；默认目录也会自动扫描。",
-                "终端中的 agy --version 可帮助确认安装；登录由用户在官方 CLI 中完成，应用不读取认证文件。",
-                "官方安装器安装当前版本；若高于已复核上限 1.999.999，仍需等待适配器更新。",
+                "打开官方指南，在 PowerShell 中执行安装命令。",
+                "安装完成后重新打开 Helm，点击重新扫描即可识别。",
+                "可在终端运行 agy --version 确认安装并完成登录。",
             ],true)
         }
         Some(row) if row["status"]=="launcher-only"=>

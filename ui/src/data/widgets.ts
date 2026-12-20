@@ -17,7 +17,7 @@ export type WidgetCategory = "quota" | "projects" | "perf" | "cost" | "usage" | 
 export interface WidgetConfig { key: string; type: WidgetType; size: WidgetSize; color: WidgetColor; background: WidgetBackground; agent: string; period: string | null; readout: boolean }
 export interface WidgetLayout { id: string; name: string; widgets: WidgetConfig[] }
 export interface WidgetState { active: string; layouts: WidgetLayout[] }
-export interface WidgetTypeInfo { category: WidgetCategory; name: string; periods: string[]; readout?: boolean }
+export interface WidgetTypeInfo { category: WidgetCategory; name: string; periods: string[]; readout?: boolean; agentScope?: boolean }
 export interface WidgetPreset { id: string; name: string; description: string; widgets: [WidgetType, WidgetSize][] }
 export interface WidgetLayoutModel {
   KEY: string; SIZES: WidgetSize[]; COLORS: WidgetColor[]; BACKGROUNDS: WidgetBackground[]; CATEGORIES: [WidgetCategory, string][];

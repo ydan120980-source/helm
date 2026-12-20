@@ -13,7 +13,7 @@ const output = process.env.SOURCES_CARDS_EVIDENCE_DIR || 'artifacts/ui-sources-c
   const session = await launch({ size: [1480, 960] }), { page, errors } = session;
   try {
     await showView(page, 'sources'); await until(page, () => document.querySelector('[data-sources-page]')?.dataset.ready === 'true');
-    await until(page, () => !document.querySelector('[data-source-attention]')?.textContent.includes('正在读取诊断') && document.querySelectorAll('[data-source-agent]').length > 5);
+    await until(page, () => !document.querySelector('[data-source-attention]')?.textContent.includes('正在检查') && document.querySelectorAll('[data-source-agent]').length > 5);
     await settle(page);
 
     // Records the source left incomplete say so, with nothing to press but 不再提醒.

@@ -58,13 +58,13 @@ function DayTrend({ session, model, view }: { session: SessionRow; model: Sessio
   </Part>;
 }
 const sessionPartExplain: Record<string, string> = {
-  inputUncached: "本会话未被缓存命中的直接输入 Token。",
-  output: "模型在本会话中生成的回复与思维链 Token。",
-  cacheRead: "命中提示词缓存的上下文 Token，可大幅降低长会话延迟与费用。",
-  cacheWrite: "写入上下文缓存的 Token；部分来源不单独记录此项。",
+  inputUncached: "未被缓存命中的输入 Token。",
+  output: "模型生成的回复与推理 Token。",
+  cacheRead: "命中提示词缓存的上下文 Token。",
+  cacheWrite: "写入缓存的上下文 Token。",
 };
 /** A session's facts, one layout wherever they show: its detail card and the reading page's right column. */
-export function SessionFacts({ session, group, model, after, duration, compact = false, hideParentNav = false }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; after?: ReactNode; duration?: string; compact?: boolean; hideParentNav?: boolean }) {
+export function SessionFacts({ session, group, model, after, duration, compact = false, hideParentNav = false, hideChildren = false }: { session: SessionRow; group: SessionGroup; model: SessionsViewModel; after?: ReactNode; duration?: string; compact?: boolean; hideParentNav?: boolean; hideChildren?: boolean }) {
   const host = useSessionsHost(), view = model.inspectorView(session, group), name = host.get().labels[session.key]?.alias || session.title || null;
   const parentRef = useMemo(() => model.parentOf(session), [model, session]);
   const childSessions = useMemo(() => model.childrenOf(session.key), [model, session.key]);
@@ -82,7 +82,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
       key: part.key, label: part.label, note: part.note || undefined, tone: tones[part.key] ?? "cost:muted", share,
       value: <span data-session-part={part.key}><Value value={part.part.value === null ? null : part.text} unknown="未报告" /></span>,
       detail: insights,
-      summary: part.part.value === null ? "该 Agent 日志未上报此分项字段，保持为未报告而非填 0。" : sessionPartExplain[part.key],
+      summary: part.part.value === null ? "暂无此项数据。" : sessionPartExplain[part.key],
     };
   });
   const cost = view.totals.cost, total = view.totals.total;
@@ -115,7 +115,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
         <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-hover px-3 py-2 text-caption" data-session-detail-parent>
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             <IconRobot size={14} className="shrink-0" aria-hidden="true" />
-            <span className="shrink-0">{"拉取来源："}</span>
+            <span className="shrink-0">{"来自："}</span>
             <span className="min-w-0 truncate font-medium text-foreground" title={parentRef.name}>{parentRef.name}</span>
           </span>
           {parentRef.session && host.readable(parentRef.session.agent) ? (
@@ -175,8 +175,8 @@ export function SessionFacts({ session, group, model, after, duration, compact =
     </Part> : view.models.length ? <Part title="模型" aside={String(view.models.length)} compact={compact}>
       <div data-session-detail-model className="flex flex-col">{view.models.map(item => <LabelRow key={item} title={item} />)}</div>
     </Part> : <Part title="模型" compact={compact}><span className="text-body text-muted-foreground" data-session-detail-model>{"模型未记录"}</span></Part>}
-    {childSessions.length > 0 ? (
-      <Part title="拉起的子 Agent" aside={String(childSessions.length)} compact={compact}>
+    {!hideChildren && childSessions.length > 0 ? (
+      <Part title="子会话" aside={String(childSessions.length)} compact={compact}>
         <div className="flex flex-col gap-1.5" data-session-detail-children>
           {childSessions.map(child => {
             const cTokens = model.short(child.totals.total);
@@ -203,7 +203,7 @@ export function SessionFacts({ session, group, model, after, duration, compact =
     <Part title="会话">
       <div className="flex flex-col gap-4">
         <Naming session={session} groups={model.collections().map(item => item.name)} />
-        {session.title ? <Prop label="Agent 里的标题"><span className="break-all text-body text-foreground" data-session-detail-title>{session.title}</span></Prop> : null}
+        {session.title ? <Prop label="原始标题"><span className="break-all text-body text-foreground" data-session-detail-title>{session.title}</span></Prop> : null}
         {name ? <Prop label="项目"><span className="break-all text-body text-foreground">{session.project || "未知项目"}</span></Prop> : null}
         <Prop label="会话 ID">{session.id ? <>
           <code className="min-w-0 break-all font-mono text-caption text-foreground">{session.id}</code>
@@ -229,7 +229,7 @@ export function SessionDetail({ selected, model, onClose }: { selected: { sessio
     subtitle={view ? <span className="flex items-center gap-2">{view.meta.name}{view.isRecent ? <><StatusDot tone="active" label="活跃" />{"活跃"}</> : null}{" · " + view.metadata}</span> : undefined}
     footer={session && view ? <div className="flex gap-2" data-session-detail-footer>
       <ReadAction session={session} />
-      {session.resumable ? <ResumeAction session={session} button title="复制 PowerShell 恢复命令，由你自己在终端里执行" /> : null}
+      {session.resumable ? <ResumeAction session={session} button title="复制终端恢复命令" /> : null}
     </div> : undefined}>
     {selected ? <SessionFacts session={selected.session} group={selected.group} model={model} /> : null}
   </Sheet>;

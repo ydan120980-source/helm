@@ -28,8 +28,11 @@ const PAGE_TURNS = 30, SCROLL_MARGIN = 24;
 const NO_CHANGED_FILES: ReturnType<typeof changedFiles> = [];
 type ReaderView = "all" | "talk" | "fail";
 const views: { value: ReaderView; label: string }[] = [{ value: "all", label: "全部" }, { value: "talk", label: "只看对话" }, { value: "fail", label: "只看失败" }];
-const SIDE_KEY = "agentusage.reader.side.v1", NAV_WIDTH = 248, SIDE_WIDTH = 320, SIDE_ROWS = 200, PANE_MIN = 440, PANE_FLOOR = 320, PANE_MAX = 3, DOCK_MAX = 440, FOLLOW_MS = 4000, RECENT_MS = 3600000, POSITION_MS = 2000;
-const WIDTH_EDGES = paneWidthThresholds({ min: PANE_MIN, floor: PANE_FLOOR, nav: NAV_WIDTH, side: SIDE_WIDTH, gap: 12, max: PANE_MAX });
+const SIDE_KEY = "agentusage.reader.side.v1", NAV_WIDTH = 248, SIDE_WIDTH = 320, SIDE_ROWS = 200, PANE_MIN = 440, PANE_FLOOR = 320, SINGLE_PANE_FLOOR = 440, PANE_MAX = 3, DOCK_MAX = 440, FOLLOW_MS = 4000, RECENT_MS = 3600000, POSITION_MS = 2000;
+const WIDTH_EDGES = [...new Set([
+  ...paneWidthThresholds({ min: PANE_MIN, floor: PANE_FLOOR, nav: NAV_WIDTH, side: SIDE_WIDTH, gap: 12, max: PANE_MAX }),
+  ...[0, NAV_WIDTH, SIDE_WIDTH, NAV_WIDTH + SIDE_WIDTH].map(taken => SINGLE_PANE_FLOOR + 12 + taken),
+])].sort((a, b) => a - b);
 function savedSide() { try { return localStorage.getItem(SIDE_KEY) === "open"; } catch { return false; } }
 function rememberSide(open: boolean) { try { localStorage.setItem(SIDE_KEY, open ? "open" : "closed"); } catch { /* This visit only. */ } }
 const NAV_KEY = "agentusage.reader.nav.v1";
@@ -37,8 +40,8 @@ function savedNav() { try { return localStorage.getItem(NAV_KEY) !== "closed"; }
 const ERRORS: Record<string, string> = {
   TRANSCRIPT_UNSUPPORTED: "这个 Agent 还不能阅读对话。",
   TRANSCRIPT_NOT_FOUND: "找不到这个会话的记录文件。",
-  TRANSCRIPT_TOO_LARGE: "这个会话的记录文件超过 512 MB，暂不读取。",
-  TRANSCRIPT_PREVIEW: "界面预览不读取对话；桌面应用里会读取这个会话的记录文件。",
+  TRANSCRIPT_TOO_LARGE: "会话内容过大，暂无法展开阅读。",
+  TRANSCRIPT_PREVIEW: "预览模式暂不加载对话内容，请在桌面应用查看。",
 };
 type Load = { key: string; state: "loading" } | { key: string; state: "ready"; value: Transcript } | { key: string; state: "error"; message: string };
 type Field = "text" | "output" | "diff";
@@ -59,7 +62,7 @@ interface Context {
 
 const More = memo(function More({ item, full, field, ctx, index }: { item: TranscriptItem; full: Full | undefined; field: Field; ctx: Context; index: number }) {
   const total = full?.total ?? (field === "output" ? item.tool?.outputLength : field === "diff" ? item.tool?.change?.length : item.length);
-  if (full?.next === null && full.clipped) return <p className="text-caption text-muted-foreground" data-reader-clipped>{"这一段超过 64 MB，后面的内容没有读取。"}</p>;
+  if (full?.next === null && full.clipped) return <p className="text-caption text-muted-foreground" data-reader-clipped>{"这一段内容过长，后面的部分已省略。"}</p>;
   if (!total || (full && full.next === null) || (field === "diff" && !full)) return null;
   return <div><Button variant="tertiary" size="compact" onClick={() => ctx.more(index, field)}>
     {full ? "继续显示（已显示 " + full.text.length + " / " + total + " 字）" : field === "output" ? "显示全部输出（共 " + total + " 字）" : "显示全部（共 " + total + " 字）"}
@@ -174,7 +177,7 @@ const ItemView = memo(function ItemView({ item, index, ctx }: { item: Transcript
   else if (item.kind === "user") body = <div className="flex flex-col items-end gap-1"><Attached item={item} /><div className="max-w-4/5 rounded-2xl bg-bubble px-4 py-3 font-medium" data-turn="user" data-answered={item.answered || undefined}><TextBody item={item} index={index} ctx={ctx} /></div></div>;
   else body = <div data-turn={item.kind}>
     <Disclosure open={ctx.opened.has(index)} onOpenChange={open => ctx.toggle(index, open)} summary={<span className="flex items-center gap-2 text-caption text-muted-foreground">
-      {item.kind === "thinking" ? <IconBrain size={14} aria-hidden /> : null}{item.kind === "thinking" ? "思考" : item.label ?? "注入的上下文"}
+      {item.kind === "thinking" ? <IconBrain size={14} aria-hidden /> : null}{item.kind === "thinking" ? "思考" : item.label ?? "系统上下文"}
     </span>}><TextBody item={item} index={index} ctx={ctx} /></Disclosure>
   </div>;
   return <div data-reader-item={index} data-hit={ctx.current === index || undefined}>{body}</div>;
@@ -251,7 +254,7 @@ const TurnView = memo(function TurnView({ turn, items, ctx, opened, onOpen, mome
       {segments.map(segment => segment.kind === "note" ? <ItemView key={segment.index} item={items[segment.index]} index={segment.index} ctx={ctx} /> : <StepsView key={segment.key} segment={segment} turn={turn} items={items} ctx={ctx} open={opened.has(segment.key)} onOpen={onOpen} />)}
       {turn.final !== null ? <ItemView item={items[turn.final]} index={turn.final} ctx={ctx} /> : null}
       <div className="flex min-h-7 items-center justify-between gap-2">
-        {usageKnown && (turn.tokens !== null || turn.final !== null) ? <span className="text-caption tabular-nums text-muted-foreground" title="这一轮记录里报告的 Token，只显示，不进统计" data-reader-usage>{"Token " + (turn.tokens === null ? "未知" : shortTokens(turn.tokens))}</span> : <span />}
+        {usageKnown && turn.tokens !== null ? <span className="text-caption tabular-nums text-muted-foreground" title="这一轮的 Token 用量" data-reader-usage>{"Token " + shortTokens(turn.tokens)}</span> : <span />}
         <div className="ff-reader-tail flex gap-1" data-reader-turn-actions>
           {turn.final !== null ? <Button variant="tertiary" size="compact" onClick={() => { void ctx.copyItem(turn.final!); }}>{"复制回复"}</Button> : null}
           {turn.question.length ? <Button variant="tertiary" size="compact" onClick={() => ctx.copy(turn)}>{"复制这一轮"}</Button> : null}
@@ -302,7 +305,7 @@ const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready
       <LabelRow title="工具调用" value={String(tools)} />
       {agents.size || childSessions.length ? <LabelRow title="子 Agent" value={String(childSessions.length || agents.size)} /> : null}
     </div>
-    {childSessions.length ? <SideFold list="subagents" title="拉起的子 Agent 会话" onSelect={key => {
+    {childSessions.length ? <SideFold list="subagents" title="子会话" onSelect={key => {
       const target = childSessions.find(c => c.key === key);
       if (target && host.readable(target.agent)) {
         if (canOpen) host.readAlso(target);
@@ -323,7 +326,7 @@ const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready
     <div ref={scrollRoot} className="-mx-2 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg px-2 pt-2 pb-4 outline-none focus-visible:ring-1 focus-visible:ring-border" tabIndex={0} data-reader-side-body>
       <Appear key={tab}>
         {!ready ? <EmptyState message={failure ?? "正在读取对话…"} /> :
-          tab === "facts" ? found ? <SessionFacts session={found.session} group={found.group} model={model} after={record} duration={duration} compact hideParentNav /> : record :
+          tab === "facts" ? found ? <SessionFacts session={found.session} group={found.group} model={model} after={record} duration={duration} compact hideParentNav hideChildren /> : record :
           tab === "commands" ? <CommandsTab items={items} turns={turns} turnOf={turnOf} onGo={onGo} scrollRoot={scrollRoot} /> :
           tab === "compare" ? <ComparePanel sessionKey={sessionKey} others={others} onChange={onOthers} canOpen={canOpen} /> :
           tab === "files" ? <FilesTab files={files} file={file} onFile={onFile} onAll={onAllFiles} cwd={found?.session.cwd ?? null} project={found?.group.name ?? null} sessionKey={sessionKey} slot={slot} canOpen={canOpen} historyAsk={historyAsk} scrollRoot={scrollRoot} /> :
@@ -792,13 +795,13 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     ...openDirItems,
     ...(transcript ? exports : []),
     ...(canFollow ? [{ label: follow ? "停止跟随" : "自动跟随更新", onSelect: () => setFollow(!follow) }] : []),
-    ...(split && session?.resumable ? [{ label: "接着做", onSelect: () => { void host.copyResume(session.key); } }] : []),
+    ...(split && session?.resumable ? [{ label: "复制恢复命令", onSelect: () => { void host.copyResume(session.key); } }] : []),
     ...moves,
   ];
   return <section ref={page} aria-label={"阅读对话：" + title} className="ff-reader-page flex min-h-0 flex-col overflow-hidden rounded-2xl bg-card shadow-card" data-reader-page data-focused={split ? focused : undefined}>
     <header className={"ff-pane-head shrink-0 " + (split ? "px-3 py-2" : "px-4 py-3")} data-reader-header onPointerDown={split ? onPress : undefined}>
-      <div className={split ? "flex min-h-9 min-w-0 items-center gap-2" : "flex min-w-0 items-center justify-between gap-3"} data-reader-header-row>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className={split ? "flex min-h-9 min-w-0 items-center gap-2" : "flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2"} data-reader-header-row>
+        <div className={split ? "flex min-w-0 flex-1 items-center gap-2.5" : "flex min-w-52 flex-1 items-center gap-2.5"}>
           {split ? <AgentMark agent={reading.agent} variant="icon" size={16} /> : <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-surface-2"><AgentMark agent={reading.agent} variant="icon" size={20} /></span>}
           <span className="flex min-w-0 flex-1" {...(split ? bind("facts", <TipCard title={title} note={facts} />, "above") : {})}>
             <Appear key={reading.key} className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -846,8 +849,8 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
             </span>
           ) : null}
           {!split && session?.resumable ? (
-            <span title="复制恢复命令，由你自己在终端里执行" data-reader-resume>
-              <Button variant="secondary" size="compact" leadingIcon={IconTerminal2} onClick={() => { void host.copyResume(session.key); }}>{"接着做"}</Button>
+            <span title="复制终端恢复命令" data-reader-resume>
+              <Button variant="secondary" size="compact" leadingIcon={IconTerminal2} onClick={() => { void host.copyResume(session.key); }}>{"复制恢复命令"}</Button>
             </span>
           ) : null}
           {split ? (
@@ -877,14 +880,14 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     </div></div>
     <div className="relative flex min-h-0 flex-1" data-reader data-side={side} data-split={split}>
       <div className="relative flex min-w-0 flex-1 overflow-hidden pb-2" data-reader-paper>
-        {transcript && active !== null && turns[active] ? <div className="ff-reader-strip absolute inset-x-0 top-0 z-10 flex h-11 items-center justify-center px-8" data-show={strip} data-reader-strip>
+        {transcript && active !== null && turns[active] ? <div className="ff-reader-strip absolute inset-x-0 top-0 z-10 flex h-11 items-center justify-center px-5 sm:px-8" data-show={strip} data-reader-strip>
           <button type="button" tabIndex={strip ? 0 : -1} aria-hidden={!strip} onClick={() => toTurn(active)} className="ff-reader-column flex min-w-0 gap-2 rounded-lg text-left text-caption outline-none focus-visible:ring-1 focus-visible:ring-ring">
             <span className="shrink-0 text-muted-foreground">{turnName(turns[active])}</span>
             <span className="min-w-0 truncate font-medium text-foreground">{turnLabel(items, turns[active])}</span>
           </button>
         </div> : null}
         <ViewportAppear replay={contentKey} from={load?.state === "ready" ? entering.current : undefined}>
-        <div ref={scroller} className="ff-reader-scroll min-w-0 flex-1 overflow-y-auto px-8 py-6" data-reader-scroll tabIndex={-1}>
+        <div ref={scroller} className="ff-reader-scroll min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8" data-reader-scroll tabIndex={-1}>
           <div key={contentKey}>
           {!load || load.state === "loading" ? <EmptyState message="正在读取对话…" /> :
             load.state === "error" ? <EmptyState message={load.message} /> :
@@ -896,7 +899,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
                 <TurnView turn={turn} items={items} ctx={ctx} opened={processes} moment={moments[turn.index]} view={view} usageKnown={usageKnown} onOpen={onOpenTurn} />
               </>; return <WindowedItem key={turn.index} index={turn.index} attributes={{"data-reader-turn-frame": turn.index}} className="gap-10" pinned={active === turn.index || pinnedTurn === turn.index}>{arrived.current !== null && turn.index >= arrived.current ? <Appear from="down" className="flex flex-col gap-10">{body}</Appear> : body}</WindowedItem>; })}
               {shown < shownTurns.length ? <div ref={setSentinel} className="text-center text-caption text-muted-foreground">{"继续显示…"}</div> : null}
-              {transcript!.truncated && shown >= shownTurns.length ? <span className="text-center text-caption text-muted-foreground">{"对话过长，只显示前 " + items.length + " 条"}</span> : null}
+              {transcript!.truncated && shown >= shownTurns.length ? <span className="text-center text-caption text-muted-foreground">{"对话较长，仅展示前 " + items.length + " 条"}</span> : null}
             </div></WindowedList>}
           </div>
         </div>
@@ -951,7 +954,9 @@ export function SessionReader({ siblings }: { siblings: SessionRow[] }) {
   // stays and the other steps aside until there is room again; a window too small for even one gets it over the panes.
   const [navShown, setNavShown] = useState(savedNav), [navTab, setNavTab] = useState<NavTab>("outline"), [navAsk, setNavAsk] = useState(0), [outlineElement, setOutlineElement] = useColumnTarget();
   const [sideShown, setSideShown] = useState(savedSide), [sideElement, setSideElement] = useColumnTarget(), last = useRef<"nav" | "side">("nav");
-  const room = (taken: number) => (width - taken - 12 * Math.max(placed.length, 1)) / Math.max(placed.length, 1) >= PANE_FLOOR;
+  const paneCount = Math.max(placed.length, 1);
+  const floor = paneCount > 1 ? PANE_FLOOR : SINGLE_PANE_FLOOR;
+  const room = (taken: number) => (width - taken - 12 * paneCount) / paneCount >= floor;
   const bothFit = room(NAV_WIDTH + SIDE_WIDTH);
   const navUp = navShown && (!sideShown || bothFit || last.current === "nav"), sideUp = sideShown && (!navShown || bothFit || last.current === "side");
   const navOver = navUp && !room(NAV_WIDTH), sideOver = sideUp && !room(SIDE_WIDTH);
@@ -960,6 +965,10 @@ export function SessionReader({ siblings }: { siblings: SessionRow[] }) {
   const openNav = (tab: NavTab) => { setNavTab(tab); setNav(true); };
   useReadingChrome();
   useEffect(() => host.holdAll(), []);
+  useLayoutEffect(() => {
+    const initial = root.current?.clientWidth;
+    if (initial && initial > 0) setWidth(initial);
+  }, []);
   useEffect(() => { const target = root.current; if (!target) return; const observer = new ResizeObserver(entries => { const next = entries[0].contentRect.width; setWidth(previous => paneWidthBand(previous, WIDTH_EDGES) === paneWidthBand(next, WIDTH_EDGES) ? previous : next); }); observer.observe(target); return () => observer.disconnect(); }, []);
   const current = panes.some(pane => pane.slot === focused) ? focused : panes[0]?.slot ?? null, currentKey = panes.find(pane => pane.slot === current)?.key ?? "";
   const canAdd = panes.length < PANE_MAX && width / (placed.length + 1) >= PANE_MIN;

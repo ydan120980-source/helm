@@ -16,8 +16,8 @@ const logo = agent => 'assets/' + (window.agentCatalog.agents[agent]?.icon || 'u
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const at = value => value && Number.isFinite(Date.parse(value)) ? dateFormat.format(new Date(value)) : '未提供';
-const LIFECYCLE = { available: '可用', exhausted: '已用尽', unknown: '状态未知', disabled: '已禁用', unlimited: '服务明确无限', unavailable: '暂不可用', expired: '已到期', 'not-yet-valid': '尚未生效' };
-const FRESHNESS = { fresh: '新鲜观测', stale: '已过重置时间 · 需刷新', cached: '缓存 · 待核验', missing: '观测未知' };
+const LIFECYCLE = { available: '可用', exhausted: '已用尽', unknown: '状态未知', disabled: '已禁用', unlimited: '不限额', unavailable: '暂不可用', expired: '已到期', 'not-yet-valid': '尚未生效' };
+const FRESHNESS = { fresh: '已更新', stale: '数据已过期 · 请刷新', cached: '上次记录 · 待更新', missing: '暂无数据' };
 const BLOCKING = new Set(['exhausted', 'disabled', 'unavailable', 'expired', 'not-yet-valid']);
 const UNITS = { credits: '积分', requests: '次请求', tokens: 'Token' };
 const NAMES = { 'purchased-credits': '购买的积分' };
@@ -144,8 +144,8 @@ function creditTotal(account, money) {
     const remaining = addDecimals(reported.map(entry => entry.item.remaining)); if (remaining === null) return null;
     const total = reported.every(entry => known(entry.item.total)) ? addDecimals(reported.map(entry => entry.item.total)) : null;
     const unknown = counted.length - reported.length;
-    const complete = account.row?.adapter === 'workbuddy-desktop' && account.quota?.incomplete === false, scope = complete ? '本次读取范围内的 ' : '已返回的 ';
-    return { pool: { id: 'sum' }, item: { id: 'sum', unit: 'credits', state: 'available', remaining, total, label: scope + reported.length + ' 个积分包合计' + (complete ? '（分页已读完）' : '') + (unknown ? '，另有 ' + unknown + ' 个余量未知未计入' : '') + (money.length > counted.length ? '；冻结、已到期或不可用的积分不计入' : '') }, label: '可用积分', detail: '可用积分 · ' + (complete ? '' : '已返回的 ') + reported.length + ' 个积分包' + (unknown ? ' · ' + unknown + ' 个未知' : ''), reported };
+    const complete = account.row?.adapter === 'workbuddy-desktop' && account.quota?.incomplete === false;
+    return { pool: { id: 'sum' }, item: { id: 'sum', unit: 'credits', state: 'available', remaining, total, label: '共 ' + reported.length + ' 个积分包合计' + (complete ? '' : '（部分）') + (unknown ? '，另有 ' + unknown + ' 个余量未知' : '') + (money.length > counted.length ? '；不含冻结或已到期积分' : '') }, label: '可用积分', detail: '可用积分 · ' + reported.length + ' 个积分包' + (complete ? '' : '（部分）') + (unknown ? ' · ' + unknown + ' 个未知' : ''), reported };
   }
 function figureOf(money) {
     if (money.length === 1) return money[0];
@@ -333,7 +333,7 @@ function summary() {
       const values = [...percent.map(entry => { const p = percentOf(entry.item), note = windowNote(entry.item); return entry.label + ' ' + (p.unknown ? '未知' : p.word + ' ' + p.text + (entry.item.state === 'unlimited' ? '' : '%')) + (note ? '（' + note + '）' : ''); }), ...money.map(entry => (entry.detail ? entry.label + ' ' + entry.detail : entry.label) + ' ' + amount(entry.item))];
       const sum = creditTotal(item, money); if (sum) values.unshift(sum.item.label + ' ' + amount(sum.item));
       if (item.members.length > 1 || item.row.duplicateKnown) values.push(sharedNote(item));
-      lines.push(name + (item.members.length < 2 && item.alias && item.alias !== name ? ' · ' + item.alias : '') + '：' + (values.join('；') || '尚无额度观测') + ' — ' + age(item.quota));
+      lines.push(name + (item.members.length < 2 && item.alias && item.alias !== name ? ' · ' + item.alias : '') + '：' + (values.join('；') || '暂无额度数据') + ' — ' + age(item.quota));
     }
     return lines.length ? '额度摘要 · ' + new Date().toLocaleString('zh-CN', { hour12: false }) + '\n' + lines.join('\n') : '';
   }
@@ -407,7 +407,7 @@ function nowView(m,w){return{until:w.at===null?'':m.span(w.at-Date.now()),when:w
 
 return Object.freeze({parsePrefs,logo,dateFormat,timeFormat,at,LIFECYCLE,FRESHNESS,BLOCKING,UNITS,NAMES,KINDS,DAY,STALE_AFTER,RANGES,FILTERS,WEEKDAYS,unitOf,known,exactAmount,remainingText,short,itemName,ROLE,isStale,SPENDABLE,expiryOf,usable,outdated,brief,idleKey,displayName,withUnit,decimal,amount,duration,clock,windowLabel,fromV1,parts,percentOf,windowNote,moneyNote,timeLeft,pace,addDecimals,creditTotal,figureOf,age,providerStatus,capabilities,accounts,cardsOf,duplicateNote,sharedNote,ordered,span,lanesOf,ticksOf,heroWindow,tileOf,heroModel,summary,ladderView,resourceView,factsView,bodyView,resourcesView,gridView,mergeOrder,needleView,stepLabels,creditRead,fixView,toolbarView,barView,meterView,nowView});}
 function createControls(context,window){const {example,bridge}=context;
-const statuses = { ready: '已更新', cached: '上次缓存', refreshing: '正在刷新', error: '读取失败 · 保留上次结果', 'login-required': '需要重新登录', 'login-failed': '登录未完成', connecting: '等待官方授权' };
+const statuses = { ready: '已更新', cached: '上次记录', refreshing: '正在刷新', error: '读取失败 · 保留上次结果', 'login-required': '需要重新登录', 'login-failed': '登录未完成', connecting: '等待官方授权' };
 const errors = { LOGIN_REQUIRED: '需要重新登录', CODEX_REQUEST_TIMEOUT: '读取超时', RATE_LIMITED: '服务限流 · 15 分钟冷却', CODEX_EXECUTABLE_REQUIRED: '请选择官方 CLI', CODEX_PROCESS_UNAVAILABLE: 'CLI 无法启动', SYSTEM_CREDENTIAL_STORE_REQUIRED: '系统凭据存储不可用', CODEX_PROTOCOL_INVALID: '服务响应无效', CODEX_PROTOCOL_LIMIT: '服务响应超限', CODEX_REQUEST_FAILED: '服务读取失败 · 60 秒冷却' };
 function accountStatus(account) {
     return account.errorCode ? errors[account.errorCode] || '操作未完成' : account.duplicateKnown ? '重复连接 · 额度不可叠加' : ['ready', 'cached'].includes(account.status) ? window.connectionState.quotaLabel(window.connectionState.quotaFreshness(account)) : statuses[account.status] || '待连接';

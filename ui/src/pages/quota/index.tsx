@@ -7,8 +7,9 @@ import { useQuotaGrid } from "./shared";
 import { WidgetBoard } from "../widgets";
 import { AttentionList, IdleList, QuotaFootnote } from "./summary";
 import { QuotaDetails } from "./details";
+import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { CodexConnection, ProviderConnection } from "./connections";
-import { FirstRunGuide } from "./guide";
+import { FirstRunGuide, openGuide } from "./guide";
 
 const FLASH_MS = 1800;
 const smooth = () => document.body.dataset.motion === "full" ? "smooth" as const : "auto" as const;
@@ -41,10 +42,22 @@ function Header({ host }: { host: QuotaHost }) {
 /** Results and warnings of the last action: batch counts, example data, a reset cache, the host's message. */
 function Notices({ host }: { host: QuotaHost }) {
   const snapshot = host.get(), { batch } = host.model.toolbarView(snapshot);
-  const recovered = snapshot.state.recovered && !snapshot.requesting ? "检测到受损的 " + snapshot.state.recovered.file + (snapshot.state.recovered.quarantined ? "，已移入数据目录下的 quarantine 文件夹" : "，且无法移入 quarantine") + "，账号列表已重置，请重新连接。" : snapshot.error;
+  const recovered = snapshot.state.recovered && !snapshot.requesting ? "本地账号数据异常，已重置连接列表，请重新连接。" : snapshot.error;
   return <>
-    {batch ? <p className="text-caption text-muted-foreground" data-quota-summary>上次全部刷新：成功 {batch.success} / 失败 {batch.failed} / 跳过 {batch.skipped}</p> : null}
-    {snapshot.example ? <Banner tone="info">示例额度 · 合成数据</Banner> : null}
+    {batch && batch.failed > 0 ? <p className="text-caption text-muted-foreground" data-quota-summary>上次刷新有 {batch.failed} 个账号失败（成功 {batch.success}）</p> : null}
+    {snapshot.example ? (
+      <Banner
+        tone="info"
+        action={
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="compact" onClick={() => { openGuide(); }}>体验首次引导</Button>
+            {!host.available ? <Button variant="ghost" size="compact" onClick={host.toggleExample}>切换空白态</Button> : null}
+          </div>
+        }
+      >
+        正在体验示例数据，所有卡片、统计、会话与引导均可直接操作
+      </Banner>
+    ) : null}
     {recovered ? <Banner tone="warn">{recovered}</Banner> : null}
     <p role="status" className="text-caption text-muted-foreground empty:hidden" data-provider-quota-message>{snapshot.message}</p>
   </>;
@@ -66,7 +79,7 @@ export function QuotaPage() {
 
   const connect = (agent: string, id?: string) => {
     if (host.get().connecting) return;
-    if (agent === "codex") { if (host.canAdd()) { setDetails(null); setCodexOpen(true); } return; }
+    if (agent === "codex") { if (host.canAdd() || isInteractiveDemoMode()) { setDetails(null); setCodexOpen(true); } return; }
     const capability = host.model.capabilities().find(item => item.provider === agent);
     if (capability?.adapters.length) { setDetails(null); setProvider({ capability, id: id || null }); }
   };
@@ -120,7 +133,7 @@ export function QuotaPage() {
     <QuotaDetails host={host} selection={details} onClose={() => setDetails(null)} connect={connect} />
     <CodexConnection host={host} open={codexOpen} onClose={() => setCodexOpen(false)} />
     <ProviderConnection host={host} selection={provider} onClose={() => setProvider(null)} />
-    <FirstRunGuide host={host} connect={connect} away={Boolean(provider) || codexOpen} />
+    <FirstRunGuide host={host} away={Boolean(provider) || codexOpen} />
   </>;
 }
 // Below the cards: the connections that need attention and the Agents not yet connected.

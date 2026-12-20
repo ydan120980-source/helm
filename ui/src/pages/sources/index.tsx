@@ -204,15 +204,15 @@ export function SourcesPage() {
     <section id="sourcesAttentionSection" className="flex flex-col gap-3" data-source-attention>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 tabIndex={-1} data-attention-heading className="flex items-baseline gap-2 text-title font-semibold text-foreground outline-none">
-          {"需要处理"}{open.length ? <span className="text-subtitle text-warn">{(omitted.general || omitted.budget ? "已返回 " : "") + open.length + " 项"}</span> : null}
+          {"需要处理"}{open.length ? <span className="text-subtitle text-warn">{open.length + " 项"}</span> : null}
         </h2>
         <Switch label="显示已知悉" checked={showAcknowledged} onChange={setShowAcknowledged} disabled={status.busy} />
       </div>
       {generalItems.length || !agentItems.length ? <Card>
         <div className="flex flex-col gap-1" data-attention-list>
           {generalItems.map(item => <AttentionRow key={item.id} item={item} status={status} insights={insights} />)}
-          {!generalItems.length && !agentItems.length ? <EmptyState message={!insights.items() ? "正在读取诊断…" : omitted.general || omitted.budget ?
-            "当前已返回的列表中没有待处理事项；仍有事项未返回，不能确认全部状态。" : items.length ? "事项均已知悉；底层问题修复后才会退出列表。" : "没有需要处理的事项。"} /> : null}
+          {!generalItems.length && !agentItems.length ? <EmptyState message={!insights.items() ? (host.demo ? "预览模式暂不检查本机异常。" : "正在检查…") : omitted.general || omitted.budget ?
+            "当前列表暂无待处理项，另有更多项未显示。" : items.length ? "事项均已知悉，问题解决后会自动消失。" : "没有需要处理的事项。"} /> : null}
         </div>
       </Card> : null}
       {agentItems.length ? <Disclosure open={allOpen} onOpenChange={setAllOpen} summary={<span className="text-body text-foreground" data-attention-all>{"各来源的事项 " + agentItems.length + " 项"}</span>}>
@@ -223,8 +223,8 @@ export function SourcesPage() {
           {agentItems.length > SHOWN ? <div><Button variant="tertiary" onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "显示全部 " + agentItems.length + " 项"}</Button></div> : null}
         </div>
       </Disclosure> : null}
-      {omitted.general ? <p className="text-caption text-muted-foreground" data-attention-omitted="general">{"诊断总量超过返回上限，另有 " + omitted.general + " 项未返回。"}</p> : null}
-      {omitted.budget ? <p className="text-caption text-muted-foreground" data-attention-omitted="budget">{"预算事项超过返回上限，另有 " + omitted.budget + " 项未返回。"}</p> : null}
+      {omitted.general ? <p className="text-caption text-muted-foreground" data-attention-omitted="general">{"另有 " + omitted.general + " 项未显示。"}</p> : null}
+      {omitted.budget ? <p className="text-caption text-muted-foreground" data-attention-omitted="budget">{"另有 " + omitted.budget + " 项预算提醒未显示。"}</p> : null}
       {status.error || status.message ? <p className="text-caption text-muted-foreground" role={status.error ? "alert" : "status"}>{status.error || status.message}</p> : null}
     </section>
 

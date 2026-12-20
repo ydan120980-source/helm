@@ -99,4 +99,11 @@ test('catalog covers all 23 widget types and 4 presets apply cleanly without mut
     assert.deepEqual(types(next), preset.widgets.map(([type]) => type));
   }
   assert.equal(m.applyPreset(start, 'unknown-preset'), start);
+  for (const nonAgentType of ['projects.board', 'projects.governance', 'projects.github', 'projects.storage', 'cost.budgets']) {
+    assert.equal(m.TYPES[nonAgentType].agentScope, false, `${nonAgentType} must declare agentScope: false`);
+    let scoped = m.add(m.defaults(), nonAgentType);
+    const addedKey = m.activeLayout(scoped).widgets.at(-1).key;
+    scoped = m.update(scoped, addedKey, { agent: 'codex' });
+    assert.equal(m.activeLayout(scoped).widgets.at(-1).agent, 'all', `${nonAgentType} ignores non-all agent`);
+  }
 });

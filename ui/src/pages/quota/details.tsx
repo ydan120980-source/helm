@@ -1,22 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, Disclosure, Figure, ListRow, Sheet, StackBar, TextField, Value } from "@ui/kit";
+import { Badge, Button, Disclosure, Figure, Sheet, StackBar, TextField, Value } from "@ui/kit";
 import type { QuotaAccount, QuotaCapability, QuotaEntry, QuotaHost } from "@ui/data/quota-host";
 import { refreshQuota } from "./shared";
 import type { ReadLine } from "@ui/data/shell-host";
+import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 
 const SMOOTH = () => document.body.dataset.motion === "full" ? "smooth" as const : "auto" as const;
 
-/** The card's own settings: its name, its place and whether the quota page shows it. */
+/** The card's own settings: its name, its place and whether the overview shows it. */
 function CardSettings({ host, id, fallback, movable }: { host: QuotaHost; id: string; fallback: string; movable: boolean }) {
   const [value, setValue] = useState(host.get().prefs.names[id] || "");
-  useEffect(() => setValue(host.get().prefs.names[id] || ""), [host, id]);
+  const [saved, setSaved] = useState(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setValue(host.get().prefs.names[id] || "");
+    setSaved(false);
+  }, [host, id]);
+  useEffect(() => () => { if (saveTimer.current) clearTimeout(saveTimer.current); }, []);
+  const saveName = () => {
+    host.rename(id, value);
+    setSaved(true);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => setSaved(false), 1800);
+  };
   const hidden = host.get().prefs.hidden.includes(id);
   return <div className="flex flex-col gap-3" data-quota-card-settings={id}>
-    <TextField value={value} onChange={setValue} onCommit={() => host.rename(id, value)} label="卡片名称" maxLength={32} placeholder={fallback} autoComplete="off" spellCheck={false} />
-    <div className="flex flex-wrap gap-2">
-      <Button variant="secondary" size="compact" onClick={() => host.rename(id, value)}>保存名称</Button>
+    <TextField value={value} onChange={next => { setValue(next); if (saved) setSaved(false); }} onCommit={saveName} label="卡片名称" maxLength={32} placeholder={fallback} autoComplete="off" spellCheck={false} />
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="secondary" size="compact" onClick={saveName}>{saved ? "已保存" : "保存名称"}</Button>
       {movable ? <><Button variant="ghost" size="compact" onClick={() => host.move(id, -1)} aria-label="卡片前移">前移</Button><Button variant="ghost" size="compact" onClick={() => host.move(id, 1)} aria-label="卡片后移">后移</Button></> : null}
-      <Button variant="ghost" size="compact" onClick={() => host.toggleHidden(id)}>{hidden ? "在额度页显示" : "在额度页隐藏"}</Button>
+      <Button variant="ghost" size="compact" onClick={() => host.toggleHidden(id)}>{hidden ? "在概览显示" : "在概览隐藏"}</Button>
     </div>
   </div>;
 }
@@ -24,11 +37,16 @@ function CardSettings({ host, id, fallback, movable }: { host: QuotaHost; id: st
 /** One resource with its full exact reading and every fact the service reported about it. */
 function Resource({ host, entry, grouped, agent }: { host: QuotaHost; entry: QuotaEntry; grouped: boolean; agent: string }) {
   const m = host.model, view = m.resourceView(entry, grouped), quiet = m.BLOCKING.has(entry.item.state) || m.isStale(entry.item);
-  return <div data-quota-resource><ListRow multiline
-    title={<span className="py-2" title={entry.item.label || entry.label}>{grouped ? entry.label : entry.item.label || entry.detail || entry.label}</span>}
-    meta={<span className="flex flex-col gap-2 py-2"><span>{view.facts}</span>{view.fraction === null ? null : <StackBar height={4} aria-label={view.value}
-      segments={[{ key: entry.item.id, value: view.fraction, tone: quiet ? "muted" : `agent:${agent}`, label: view.value }]} />}</span>}
-    trailing={<span className="shrink-0 text-body font-semibold tabular-nums" title={view.value}><Value value={view.value} /></span>} /></div>;
+  const heading = grouped ? entry.label : entry.item.label || entry.detail || entry.label;
+  return <div data-quota-resource className="flex w-full min-w-0 flex-col gap-2 border-b border-border/30 py-3 last:border-b-0">
+    <div className="flex w-full min-w-0 items-baseline justify-between gap-3">
+      <span className="min-w-0 truncate text-subtitle font-medium text-foreground" title={entry.item.label || entry.label}>{heading}</span>
+      <span className="shrink-0 text-body font-semibold tabular-nums text-foreground" title={view.value}><Value value={view.value} /></span>
+    </div>
+    {view.facts ? <span className="text-caption text-muted-foreground">{view.facts}</span> : null}
+    {view.fraction === null ? null : <div className="w-full"><StackBar height={4} aria-label={view.value}
+      segments={[{ key: entry.item.id, value: view.fraction, tone: quiet ? "muted" : `agent:${agent}`, label: view.value }]} /></div>}
+  </div>;
 }
 
 const stamp = (at: string) => new Date(at).toLocaleString(undefined, { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -89,12 +107,12 @@ function AccountDetails({ host, account, capability, cardKey }: { host: QuotaHos
           <div>{group.items.slice(0, group.limit).map(entry => <Resource key={entry.pool.id + "/" + entry.item.id} host={host} entry={entry} grouped={group.grouped} agent={account.agent} />)}</div>
           {group.items.length > group.limit ? <div data-quota-more><Disclosure summary={"另外 " + (group.items.length - group.limit) + " 项"}>{group.items.slice(group.limit).map(entry => <Resource key={entry.pool.id + "/" + entry.item.id} host={host} entry={entry} grouped={group.grouped} agent={account.agent} />)}</Disclosure></div> : null}
         </>}
-    </div>) : <p className="text-caption text-muted-foreground">{quota ? "没有额度项" : "尚无额度观测"}</p>}
+    </div>) : <p className="text-caption text-muted-foreground">{quota ? "没有额度项" : "暂无额度数据"}</p>}
     <div className="flex flex-col gap-2">
       <h4 className="text-subtitle font-semibold text-foreground">连接</h4>
       <p className="text-caption text-muted-foreground">{meta}</p>
       {quota?.resetCredits == null ? null : <p className="text-body">可用重置次数 {quota.resetCredits}</p>}
-      {row.remembered ? <p className="text-caption text-muted-foreground">已保持登录 · 凭据由 Windows 系统加密保护；移除连接会删除本应用保存的凭据。</p> : null}
+      {row.remembered ? <p className="text-caption text-muted-foreground">已记住登录状态，仅加密保存在本机，移除连接会同步清除。</p> : null}
       {row.duplicateKnown ? <p className="text-caption text-muted-foreground" data-duplicate-note>{m.duplicateNote(account)}</p> : null}
       <ReadHistoryList id={account.id} busy={account.busy} />
     </div>
@@ -120,18 +138,19 @@ export function QuotaDetails({ host, selection, onClose, connect }: { host: Quot
     return () => cancelAnimationFrame(frame);
   }, [selection]);
   const snapshot = host.get();
+  const interactiveDemo = isInteractiveDemoMode();
   const footer = capability ? <div className="flex w-full flex-col gap-3">
     {list.map(account => <div key={account.id} className="flex flex-wrap items-center gap-2" data-quota-account-actions={account.id}>
       <span className="min-w-0 flex-1 break-words text-caption text-muted-foreground">{m.displayName(account.id, account.alias || capability.name)}</span>
-      <span data-quota-sheet-refresh={account.id}><Button variant="secondary" size="compact" disabled={account.refresh.disabled} loading={account.busy} onClick={() => refreshQuota(host, account)}>{account.row.passive ? "读取本地观测" : "刷新"}</Button></span>
-      {account.agent !== "codex" ? <Button variant="ghost" size="compact" disabled={account.busy} onClick={() => account.row.passive ? void host.providerAction("passive-guide", account.id) : connect(account.agent, account.id)}>
+      <span data-quota-sheet-refresh={account.id}><Button variant="secondary" size="compact" disabled={account.refresh.disabled && !interactiveDemo} loading={account.busy} onClick={() => refreshQuota(host, account)}>{account.row.passive ? "立即读取" : "刷新"}</Button></span>
+      {account.agent !== "codex" ? <Button variant="ghost" size="compact" disabled={account.busy} onClick={() => account.row.passive ? host.providerAction("passive-guide", account.id) : connect(account.agent, account.id)}>
         {account.row.passive ? "复制状态栏配置" : capability.adapters.some(route => route.clientLogin || route.websiteLogin) ? "重新连接／登录" : "重新提供凭据"}</Button> : null}
-      {account.busy && account.agent !== "codex" ? <Button variant="ghost" size="compact" onClick={() => { void host.providerAction("cancel", account.id); }}>取消</Button> : null}
-      <span data-quota-remove={account.id}><Button variant="ghost" tone="danger" size="compact" disabled={account.agent === "codex" && (!host.available || snapshot.example || account.busy)} onClick={() => account.agent === "codex" ? host.remove(account.id) : void host.providerAction("remove", account.id)}>移除连接</Button></span>
+      {account.busy && account.agent !== "codex" ? <Button variant="ghost" size="compact" onClick={() => host.providerAction("cancel", account.id)}>取消</Button> : null}
+      <span data-quota-remove={account.id}><Button variant="ghost" tone="danger" size="compact" disabled={account.agent === "codex" && ((!host.available && !interactiveDemo) || (host.available && snapshot.example) || account.busy)} onClick={() => account.agent === "codex" ? host.remove(account.id) : host.providerAction("remove", account.id)}>移除连接</Button></span>
     </div>)}
     <div className="flex flex-wrap justify-end gap-2">
-      {capability.provider === "codex" && !snapshot.state.executableAvailable ? <Button variant="primary" onClick={host.choose}>选择 codex.exe…</Button>
-        : capability.provider === "codex" || capability.adapters.length ? <span data-provider-connect={capability.provider}><Button variant="primary" disabled={capability.provider === "codex" && !host.canAdd()} onClick={() => connect(capability.provider)}>{list.length ? "再连接一个账号" : capability.provider === "codex" ? "连接 Codex" : "连接额度"}</Button></span> : null}
+      {capability.provider === "codex" && host.available && !snapshot.state.executableAvailable ? <Button variant="secondary" onClick={host.choose}>选择 codex.exe…</Button>
+        : capability.provider === "codex" || capability.adapters.length ? <span data-provider-connect={capability.provider}><Button variant="primary" disabled={capability.provider === "codex" && (host.available ? !host.canAdd() : !interactiveDemo)} onClick={() => connect(capability.provider)}>{list.length ? "再连接一个账号" : capability.provider === "codex" ? "连接 Codex" : "连接额度"}</Button></span> : null}
     </div>
   </div> : undefined;
   return <Sheet open={Boolean(selection && capability)} onOpenChange={open => { if (!open) onClose(); }} title={capability?.name || "额度详情"} size="lg" scrollable footer={footer}>
@@ -143,8 +162,8 @@ export function QuotaDetails({ host, selection, onClose, connect }: { host: Quot
         <h3 className="text-subtitle font-semibold text-foreground">读取方式</h3>
         <p className="text-caption text-muted-foreground">{capability.reason}</p>
         {capability.adapters.map(route => <p key={route.id} className="text-caption text-muted-foreground"><span className="font-semibold text-foreground">{route.name}</span> {route.note}</p>)}
-        <p className="text-caption text-muted-foreground">{capability.provider === "codex" ? "额度归属于实际服务账号，不同账号与资源池不相加。" : "选择记住的凭据用 Windows 加密保存在本机，其余只在本次运行的内存里；查看本页不会请求服务商。不同资源池、余额及其组成不相加。"}</p>
-        {capability.provider === "codex" ? <span><Button variant="ghost" size="compact" onClick={host.choose}>Codex CLI 不在默认位置？选择 codex.exe…</Button></span> : null}
+        <p className="text-caption text-muted-foreground">{capability.provider === "codex" ? "额度归属于对应账号，不同账号与资源池分开计算。" : "登录信息仅加密保存在本机，查看本页不会主动发起请求。"}</p>
+        {capability.provider === "codex" && host.available ? <span><Button variant="ghost" size="compact" onClick={host.choose}>Codex CLI 不在默认位置？选择 codex.exe…</Button></span> : null}
       </section>
     </div> : null}
   </Sheet>;

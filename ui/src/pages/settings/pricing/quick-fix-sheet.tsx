@@ -35,7 +35,7 @@ export function QuickFixSheet() {
   const share = plan ? model.share(plan.after) : null, before = plan ? model.share(plan.before) : null;
   return <Sheet scrollable open={fixOpen} onOpenChange={open => { if (!open) closeFix(); }} title="一键处理" size="lg"
     footer={<div className="flex w-full flex-wrap items-center justify-between gap-3">
-      <p className="text-body text-foreground" role="status" data-fix-result>{failed ? "试算没有完成，什么都没有改变；请重试。" : plan ? "已计入 " + before + " → " + share + (plan.after.lower !== null ? " · 估算 " + model.money(plan.after.lower) : "") : "正在试算…"}</p>
+      <p className="text-body text-foreground" role="status" data-fix-result>{failed ? "试算未完成，请重试。" : plan ? "已计入 " + before + " → " + share + (plan.after.lower !== null ? " · 估算 " + model.money(plan.after.lower) : "") : "正在试算…"}</p>
       <Button variant="primary" loading={store.savingBilling} disabled={!plan || store.savingBilling} onClick={() => void apply()}>应用</Button>
     </div>}>
     <div className="flex flex-col gap-6" data-quick-fix>
@@ -57,7 +57,7 @@ export function QuickFixSheet() {
       </section>
       <section className="flex flex-col gap-2 rounded-xl bg-destructive-light p-3 ring-1 ring-destructive" data-fix-floor>
         <div className="flex items-center justify-between gap-3"><span className="text-subtitle font-semibold text-destructive">按已报告字段算下限（可选）</span><Switch checked={partial} onChange={setPartial} label="使用" /></div>
-        <p className="text-caption text-destructive">这些记录缺数据。打开后只算已有字段，结果偏低，只能当作“至少这么多”。缺的字段不会被填成 0；两个来源冲突、记录自相矛盾的仍不计入。</p>
+        <p className="text-caption text-destructive">记录缺少部分字段，开启后仅按已有数据估算最低费用（有冲突的记录不计入）。</p>
         {plan ? <p className="text-body text-foreground" data-fix-floor-gain>{plan.floor.tokens ? plan.floor.models.length + " 个模型、" + view.short(plan.floor.tokens) + " Token，至少 " + model.money(plan.floor.lower) : "没有可以这样算的记录"}</p> : null}
       </section>
       {plan?.after.left.length ? <section className="flex flex-col gap-2" data-fix-left>

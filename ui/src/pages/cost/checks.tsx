@@ -28,7 +28,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
   </Disclosure>;
   return <section data-cost-section="coverage" className="grid gap-4">
     <section data-cost-coverage>
-      <Card title="计价覆盖" fill>{!cov.tokens ?
+      <Card title="已计价占比" fill>{!cov.tokens ?
         <EmptyState message="当前范围暂无用量。" /> :
         <div className="flex flex-col gap-4">
           <div className="flex items-center gap-4">
@@ -38,7 +38,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
               trackTone="cost:track"
               rings={[{
                 key: "coverage", value: cov.coverage === null ? null : cov.coverage * 100,
-                tone: "cost:hit", state: cov.coverage === null ? "unknown" : "normal", label: "计价覆盖",
+                tone: "cost:hit", state: cov.coverage === null ? "unknown" : "normal", label: "已计价占比",
               }]}
               center={<>
                 <small>{"已计入"}</small>
@@ -60,7 +60,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
               mark={String(index + 1)}
               title={gap.title}
               note={<>{host.short(gap.tokens)}{" · "}{host.model.pct(gap.share)}</>}
-              details={involved(<>{names(gap.models)}{" · 不按 0 计"}</>)}
+              details={involved(<>{names(gap.models)}</>)}
               action={<Button variant="ghost" size="compact" onClick={() => host.price(gap.models[0].key, !gap.fixable)}>
                 {gap.fixable ? gap.code === "price-unverified" ? "核实价格" : "设置计费" : "处理方法"}
               </Button>} />)}
@@ -73,7 +73,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
             <Step
               mark={full ? "✓" : String(finalNumber)}
               title={full ? "全部 Token 已计入" : "补全后达到 100%"}
-              details={!full ? involved(<>{host.short(cov.unpricedTokens)}{" Token 未计入；补全后合计不再带“+”"}</>) : undefined} />
+              details={!full ? involved(<>{host.short(cov.unpricedTokens)}{" Token 未计入，补全价格后即可计入全部用量"}</>) : undefined} />
           </ol>
         </div>}</Card>
     </section>

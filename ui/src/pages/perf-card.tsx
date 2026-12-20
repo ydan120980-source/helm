@@ -16,14 +16,14 @@ export function PerformanceCard({ perf, compact = false, title = "性能" }: {
 }) {
   if (!perf) return null;
   const speed = speedMeta(perf);
-  const ttftSub = perf.firstTokenRecords ? perf.firstTokenRecords.toLocaleString() + " 条样本" : null;
-  const durationSub = perf.durationRecords ? perf.durationRecords.toLocaleString() + " 条样本" : null;
+  const ttftSub = perf.firstTokenRecords ? perf.firstTokenRecords.toLocaleString() + " 次请求" : null;
+  const durationSub = perf.durationRecords ? perf.durationRecords.toLocaleString() + " 次请求" : null;
   const rows: { key: "speed" | "ttft" | "duration"; label: string; tip: string; val: string | null; sub: string | null }[] = [
     { key: "speed", label: speed.label, tip: speed.tip, val: perf.speed, sub: speed.sub },
-    { key: "ttft", label: "首字估算", tip: ["首字（估算）", ttftSub].filter(Boolean).join(" · "), val: perf.ttft, sub: ttftSub },
-    { key: "duration", label: "耗时估算", tip: ["耗时（估算）", durationSub].filter(Boolean).join(" · "), val: perf.duration, sub: durationSub },
+    { key: "ttft", label: "首字响应", tip: ["首字响应", ttftSub].filter(Boolean).join(" · "), val: perf.ttft, sub: ttftSub },
+    { key: "duration", label: "平均耗时", tip: ["平均耗时", durationSub].filter(Boolean).join(" · "), val: perf.duration, sub: durationSub },
   ];
-  const compactSpeedLabel = perf.speedKind === "e2e" ? "端到端" : perf.speedKind === "decode" ? "流式" : "速度";
+  const compactSpeedLabel = perf.speedKind === "e2e" ? "生成" : perf.speedKind === "decode" ? "持续" : "速度";
   if (compact) {
     return <section data-perf-card data-speed-kind={perf.speedKind ?? undefined} className="flex min-w-0 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-2">
@@ -60,8 +60,8 @@ export function SpeedCell({ perf, align = "right" }: { perf?: PerfView | null; a
   const tipParts = perf && speed ? [
     perf.speed ? speed.label + " " + perf.speed : null,
     speed.decodeDetail,
-    perf.ttft ? "首字（估算） " + perf.ttft : null,
-    perf.duration ? "耗时（估算） " + perf.duration : null,
+    perf.ttft ? "首字响应 " + perf.ttft : null,
+    perf.duration ? "平均耗时 " + perf.duration : null,
     perf.speed ? speed.basis : null,
   ].filter(Boolean) : [];
   return <span

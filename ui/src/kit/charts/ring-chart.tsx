@@ -47,8 +47,8 @@ function DonutReadout({ full, off, dimension, half, active, children }: {
   const content = off ? children : <motion.div key={active ?? "total"} className="flex flex-col items-center gap-1"
     initial={{ opacity: 0, y: full ? 4 : 0 }} animate={{ opacity: 1, y: 0 }} transition={spring.fast}>{children}</motion.div>;
   const classes = "absolute left-1/2 flex w-full flex-col items-center gap-1 px-6 text-center";
-  return full ? <motion.div data-donut-center className={classes} initial={false}
-    animate={{ top: dimension / 2, x: "-50%", y: half ? "-100%" : "-50%" }} transition={spring.slow}>{content}</motion.div>
+  return full ? <motion.div data-donut-center className={classes} style={{ top: dimension / 2 }} initial={false}
+    animate={{ x: "-50%", y: half ? "-100%" : "-50%" }} transition={spring.edge}>{content}</motion.div>
     : <div data-donut-center className={classes} style={{ top: dimension / 2, transform: half ? "translate(-50%, -100%)" : "translate(-50%, -50%)" }}>{content}</div>;
 }
 

@@ -32,7 +32,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".local/bin", ".codex/bin"],
             local: &[],
             desktop: false,
-            note: "Desktop 与 CLI 会话均可统计。账号额度另需在额度页选择官方 codex.exe 并连接；发现 npm 启动脚本不代表额度读取器已就绪。",
+            note: "桌面版与命令行会话均可统计。查看账号额度需在概览页选择官方 codex.exe 并连接。",
         },
         "claude" => Definition {
             install: "https://code.claude.com/docs/en/setup",
@@ -42,7 +42,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".local/bin"],
             local: &[],
             desktop: false,
-            note: "官方原生安装与 npm 入口可能共存；本地 assistant 用量与额度独立；额度页可接收本人配置的官方状态栏观测，不主动查询。",
+            note: "支持官方原生安装与 npm 安装；本地用量与账号额度分开查看，可在概览页连接额度。",
         },
         "opencode" => Definition {
             install: "https://opencode.ai/docs/",
@@ -52,7 +52,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".opencode/bin", ".local/bin"],
             local: &[],
             desktop: false,
-            note: "npm 安装需要 Node.js/npm。官方同时提供 Windows 安装选项；本应用不扫描 WSL，也不代为配置供应商。",
+            note: "npm 安装需要 Node.js；目前仅支持 Windows 本机目录（不含 WSL）。",
         },
         "workbuddy" => Definition {
             install: "https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Installation-Win-Guide",
@@ -62,7 +62,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[],
             local: &["Programs/WorkBuddy", "WorkBuddy"],
             desktop: true,
-            note: "按官方 Windows 指南安装并在 WorkBuddy 内完成登录。会话 token 与积分是不同指标，额度页可用已授权 token 读取个人积分，公开 OAuth 接入仍有平台前提。",
+            note: "按官方指南安装并登录后，即可统计本地用量并在概览页查看个人积分。",
         },
         "mimo" => Definition {
             install: "https://mimo.mi.com/docs/zh-CN/tokenplan/integration/mimo-code",
@@ -72,7 +72,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".mimocode/bin", ".local/bin"],
             local: &[],
             desktop: false,
-            note: "Windows npm 安装需要 Node.js 18 或更新版本。授权及 Token Plan/余额在官方应用核对；本应用不推断授权失败或订阅到期。",
+            note: "npm 安装需要 Node.js 18 或更高版本；授权与积分套餐请在官方应用查看。",
         },
         "gemini" => Definition {
             install: "https://geminicli.com/docs/get-started/installation/",
@@ -82,7 +82,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".local/bin"],
             local: &[],
             desktop: false,
-            note: "npm 安装需要 Node.js 20 或更新版本；系统要求见官方说明。本地 chats 用量与 Google 账号限额分开，额度页提供需 OAuth token 与项目 ID 的试验只读路线。",
+            note: "npm 安装需要 Node.js 20 或更高版本；本地用量与 Google 账号额度分开统计。",
         },
         "cursor" => Definition {
             install: "https://cursor.com/download",
@@ -92,7 +92,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[],
             local: &["Programs/cursor", "Programs/cursor/resources/app/bin"],
             desktop: true,
-            note: "安装 Cursor 不能保证普通聊天可计量。当前支持 SDK index.db、runs.ndjson 或符合字段要求的逐请求 CSV；团队汇总 CSV 不能替代逐请求用量。",
+            note: "支持读取本地 SDK 记录或逐请求导出的 CSV 明细（团队汇总表暂不支持）。",
         },
         "zcode" => Definition {
             install: "https://zcode.z.ai/en/docs/welcome",
@@ -102,7 +102,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[],
             local: &["Programs/ZCode", "ZCode"],
             desktop: true,
-            note: "按官方文档安装或更新 ZCode；本应用读取本地 model_usage，未知计量字段维持未知，不推断账号会员及额度。",
+            note: "按官方文档安装或更新 ZCode 后自动统计本地用量。",
         },
         "deepseek" => Definition {
             install: "https://github.com/deepseek-ai/deepseek-harness",
@@ -112,7 +112,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".local/bin", ".dsh/bin"],
             local: &[],
             desktop: false,
-            note: "官方提供 Node.js 启动及桌面入口；npx 启动会运行服务，所以这里只打开指南。当前读取 v2–v4 会话，未来格式需要适配器核对，不要改写原日志。",
+            note: "按官方指南安装即可自动统计本地会话用量，只读不改动原记录。",
         },
         "antigravity" => Definition {
             install: "https://antigravity.google/docs/getting-started",
@@ -122,7 +122,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[],
             local: &[],
             desktop: false,
-            note: "桌面 transcript 用量与 CLI /usage 相互独立；各模型额度、积分及订阅有效期不按 token 数倒推。",
+            note: "本地对话用量与账号额度分开展示，可在概览页连接查看各模型剩余额度。",
         },
         "qoder" => Definition {
             install: "https://docs.qoder.com/cli/quick-start",
@@ -132,7 +132,7 @@ pub fn definition(agent: &str) -> Option<Definition> {
             home: &[".local/bin", ".qoder/bin"],
             local: &["Programs/Qoder", "Qoder"],
             desktop: false,
-            note: "自动发现 ~/.qoder / ~/.qoder-cn 项目会话 JSONL 与 IDE local.db；托管模型未报告 token 时保持未知，不以积分或字数推算。额度页提供国际版与国内版独立的积分只读路线。",
+            note: "自动发现本机国际版与国内版会话记录，并可在概览页分别连接查看积分余额。",
         },
         _ => return None,
     })

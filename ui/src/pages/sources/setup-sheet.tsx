@@ -12,7 +12,7 @@ export function SetupSheet({ active = true, onClosed }: { active?: boolean; onCl
     paused: '读取已停用',
     error: '读取失败',
     partial: '部分读取',
-    available: '已有用量观测',
+    available: '正常读取',
     'not-read': '尚无确认结果'
   };
   return <Sheet
@@ -81,7 +81,7 @@ export function SetupSheet({ active = true, onClosed }: { active?: boolean; onCl
         </span>)}
       </div>
       <p>{current.quotaDescription}</p>
-      {current.checkedAt ? <p className="text-caption text-muted-foreground">最近入口扫描：{sourcesModel().setupWhen(current.checkedAt)}</p> : null}
+      {current.checkedAt ? <p className="text-caption text-muted-foreground">最近检查：{sourcesModel().setupWhen(current.checkedAt)}</p> : null}
       <p>{current.notice}</p>
     </> : <p>{setup.busy ? "" : "状态尚未获取，可重试；已有统计保持不变。"}</p>}
     {!current && !setup.busy && setup.selected ? <Button

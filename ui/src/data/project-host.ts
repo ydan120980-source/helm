@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { getDemoProjectBridge } from "./demo-project-bridge";
 import type {
   EvidenceLedgerEntry,
   FileApproval,
@@ -689,7 +690,7 @@ declare global {
 }
 
 export const PROJECT_ERRORS: Record<string, string> = {
-  PROJECT_BRIDGE_UNAVAILABLE: "当前环境暂不支持项目工作台桥接（请通过桌面端运行）。",
+  PROJECT_BRIDGE_UNAVAILABLE: "当前环境暂不支持桌面项目功能（请通过桌面端运行）。",
   PROJECT_NOT_FOUND: "未找到所选项目或目录已移除。",
   PROJECT_PATH_REJECTED: "所选路径不在允许的项目范围内。",
   PROJECT_DOC_UNAVAILABLE: "无法读取该文档或超出文本大小限制。",
@@ -700,7 +701,7 @@ export const PROJECT_ERRORS: Record<string, string> = {
   PROJECT_GITHUB_UNAVAILABLE: "未能读取 GitHub 仓库信息，请检查 gh 登录状态或网络连接。",
   PROJECT_PR_INVALID: "请填写有效的 PR 标题和分支信息。",
   PROJECT_CLONE_TARGET_EXISTS: "目标文件夹下已存在同名非空目录，请换一个父目录。",
-  PROJECT_STORAGE_UNAVAILABLE: "当前桌面壳暂不支持构建产物空间扫描（请通过 Tauri 桌面端运行）。",
+  PROJECT_STORAGE_UNAVAILABLE: "当前环境暂不支持构建产物空间扫描（请通过桌面端运行）。",
   PROJECT_STORAGE_EMPTY: "请先选择至少一个可清理的构建产物目录。",
   PROJECT_STORAGE_TOO_MANY_ITEMS: "单次最多清理 200 个目录，请分批选择后再清理。",
 };
@@ -772,7 +773,7 @@ let inFlightListPromise: Promise<ProjectListReply> | null = null;
 let lastListLoadedAt = 0;
 
 export function getProjectBridge(): ProjectBridge | null {
-  return typeof window !== "undefined" ? (window.projectBridge ?? null) : null;
+  return typeof window !== "undefined" ? (window.projectBridge ?? getDemoProjectBridge()) : null;
 }
 
 export const projectNavigation = {

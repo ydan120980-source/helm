@@ -30,8 +30,8 @@ function WidgetSettings({ config, onClose }: { config: WidgetConfig | null; onCl
         <Segmented value={config.color} onChange={color => set({ color })} aria-label="颜色" items={model.COLORS.map(color => ({ value: color, label: COLOR_NAMES[color] }))} /></label>
       <label className="flex flex-col gap-2"><span className="text-caption text-muted-foreground">背景</span>
         <Segmented value={config.background} onChange={background => set({ background })} aria-label="背景" items={model.BACKGROUNDS.map(background => ({ value: background, label: BACKGROUND_NAMES[background] }))} /></label>
-      <label className="flex flex-col gap-2"><span className="text-caption text-muted-foreground">Agent</span>
-        <Select value={config.agent} onChange={agent => set({ agent })} aria-label="小组件的 Agent 范围" options={[{ value: "all", label: "全部 Agent" }, ...agents]} /></label>
+      {type.agentScope !== false ? <label className="flex flex-col gap-2"><span className="text-caption text-muted-foreground">Agent</span>
+        <Select value={config.agent} onChange={agent => set({ agent })} aria-label="小组件的 Agent 范围" options={[{ value: "all", label: "全部 Agent" }, ...agents]} /></label> : null}
       {type.periods.length ? <label className="flex flex-col gap-2"><span className="text-caption text-muted-foreground">{config.type === "usage.week" ? "指标" : "时间"}</span>
         <Select value={config.period ?? type.periods[0]} onChange={period => set({ period })} aria-label="小组件的时间范围" options={type.periods.map(period => ({ value: period, label: PERIOD_NAMES[period] ?? period }))} /></label> : null}
       {type.readout ? <Switch checked={config.readout} onChange={readout => set({ readout })} label="在标题栏显示读数" /> : null}

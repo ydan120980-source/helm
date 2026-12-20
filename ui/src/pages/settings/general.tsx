@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Avatar, Button, Card, Select, SettingRow, Switch } from "@ui/kit";
 import { useDesktopShell } from "@ui/data/shell-host";
 import { openGuide } from "../quota/guide";
+import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { getGlobals, getSettingsHost, setMotionPreference, showView, useMotionPreference, useProfile, useTheme, type MotionPreference, type ThemePreference } from "@ui/data";
 import { Block, Section } from "./search";
 import { WidgetLayouts } from "./widgets";
@@ -18,7 +19,17 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
   const profile = useProfile(), theme = useTheme(), motion = useMotionPreference();
   const name = profile.name || "本机用户", [start, setStart] = useState(savedStart), shell = useDesktopShell();
   const changeStart = (value: string) => { setStart(value); try { localStorage.setItem(START_KEY, value); } catch { /* Stays the default next time. */ } };
+  const canOpenGuide = Boolean(window.usageBridge || isInteractiveDemoMode());
   return <Section name="general" title="常规">
+    {canOpenGuide ? <Block keywords="引导 首次 连接 Agent 快速开始">
+      <Card title="快速开始">
+        <SettingRow
+          title="连接你的 Agent"
+          description="扫描本机已安装的 Agent 并一步步连接额度账号"
+          control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"打开引导"}</Button></span>}
+        />
+      </Card>
+    </Block> : null}
     <Block keywords={themes.map(item => item.label).join(" ") + " " + motions.map(item => item.label).join(" ")}>
       <Card title="外观与显示">
         <div>
@@ -28,12 +39,11 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
         </div>
       </Card>
     </Block>
-    {shell.state ? <Block keywords="托盘 开机 自启 后台 关闭窗口 引导 连接">
+    {shell.state ? <Block keywords="托盘 开机 自启 后台 关闭窗口">
       <Card title="后台运行">
         <div data-settings-desktop>
           {shell.state.tray ? <SettingRow title="关闭窗口后留在托盘" control={<Switch labelHidden label="关闭窗口后留在托盘" checked={shell.state.closeToTray} onChange={value => shell.set({ closeToTray: value })} />} /> : null}
           <SettingRow title="开机时启动，留在托盘" description={shell.state.login.available ? undefined : "安装版才能设置"} control={<Switch labelHidden label="开机时启动，留在托盘" checked={shell.state.login.open} disabled={!shell.state.login.available} onChange={value => shell.set({ login: value })} />} />
-          <SettingRow title="连接你的 Agent" control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"打开引导"}</Button></span>} />
         </div>
       </Card>
     </Block> : null}

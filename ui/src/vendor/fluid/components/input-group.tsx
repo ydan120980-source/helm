@@ -161,13 +161,13 @@ const InputField = forwardRef<HTMLDivElement, InputFieldProps>(
       ringClass = isFocused || isActive ? "ring-destructive/50" : "ring-transparent";
     } else if (isFocused) {
       bgClass = "bg-card";
-      ringClass = "ring-border";
+      ringClass = "ring-[color:var(--focus-ring)]";
     } else if (isActive) {
-      bgClass = "bg-muted/50";
-      ringClass = "ring-border";
+      bgClass = "bg-card dark:bg-muted/50";
+      ringClass = "ring-input";
     } else {
-      bgClass = "bg-surface-2/60";
-      ringClass = "ring-border/70";
+      bgClass = "bg-card dark:bg-surface-2/60";
+      ringClass = "ring-input";
     }
 
     return (

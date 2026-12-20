@@ -4,17 +4,17 @@ const { MESSAGES } = require('./errors');
 const { discoverAgentRuntime } = require('./agent-runtime-discovery');
 const {capabilities}=require('./provider-catalog');
 const ISSUE_STEPS = {
-  SOURCE_BUSY: '来源文件正在写入，等待写入结束后在来源页重新检查；已有统计保留。',
+  SOURCE_BUSY: '来源文件正在写入，等待写入结束后在 Agent 管理重新检查；已有统计保留。',
   SOURCE_UNREADABLE: '检查读取位置是否存在及当前用户权限；不自动提权或更改原文件权限。',
   SOURCE_TIMEOUT: '读取达到时间限制，检查来源范围后手动重试，保留历史。',
   SOURCE_PARSE_FAILED: '检查来源版本及文件格式；自定义来源检查解析规则，保留原始数据。',
-  SOURCE_USAGE_CONFLICT: '计量分类存在冲突，不累加副本、不补零；检查重复来源，未解决记录保持未定价。',
-  SOURCE_USAGE_REGRESSION: '较旧快照未覆盖已保存用量，确认读取位置和文件版本。',
-  USAGE_UNREPORTED: '来源没有报告部分用量，保留未知；安装或登录不能补造缺失字段。',
-  CURSOR_CSV_SCHEMA: '选择包含逐请求时间、模型、输入输出和缓存分类的 CSV；汇总图表导出不适用。',
-  CURSOR_SOURCE_MODE_CONFLICT: 'SDK 与 CSV 无法确认重复范围，请沿用一种来源模式，历史统计保留。',
-  DEEPSEEK_FORMAT_UNSUPPORTED: '当前适配器仅核对 v2–v4；等待适配器更新，不改写会话或降级原数据。',
-  DEEPSEEK_LOG_INCOMPLETE: '会话序列尚不完整，等待写入完成后重新检查，历史保留。',
+  SOURCE_USAGE_CONFLICT: '检测到重复或冲突的用量记录，请检查是否重复选择了目录。',
+  SOURCE_USAGE_REGRESSION: '未用较旧的记录覆盖已有统计，请确认目录是否正确。',
+  USAGE_UNREPORTED: '该来源未提供部分用量字段，缺失部分将留空显示。',
+  CURSOR_CSV_SCHEMA: '请选择包含逐请求明细的 CSV 文件，汇总表暂不支持。',
+  CURSOR_SOURCE_MODE_CONFLICT: '同时选择了本地记录与 CSV，请只保留其中一种以避免重复统计。',
+  DEEPSEEK_FORMAT_UNSUPPORTED: '暂不支持当前版本的记录格式，请更新 Helm 后再试。',
+  DEEPSEEK_LOG_INCOMPLETE: '部分会话记录尚未写完，稍后刷新即可自动补全。',
   ANTIGRAVITY_MODEL_UNPAIRED: '模型记录尚未与调用数配对，用量保留、模型和费用保持未知。',
   SOURCE_ALIAS_REJECTED: '部分链接目标位于允许范围之外，确认来源位置，不自动跟随链接。',
   SOURCE_SYMLINK_REJECTED: '读取位置为链接，选择受支持的实际来源目录，不扩大扫描范围。'
@@ -23,7 +23,7 @@ function usageRecovery(facts, custom) {
   const raw = facts?.status || {}, paused = facts?.enabled === false;
   const codes = [...new Set((Array.isArray(raw.errors) ? raw.errors : []).filter(code => Object.hasOwn(ISSUE_STEPS, code)))];
   const state = paused ? 'paused' : ['error', 'partial'].includes(raw.status) ? raw.status : raw.observedRecords > 0 || raw.lastSuccess ? 'available' : 'not-read';
-  const steps = paused ? ['来源读取已停用；到Agent 管理确认后启用，已有统计不变。'] : state === 'error' || state === 'partial' ? ['本次读取未完全成功，已有历史保留；先检查来源页的读取位置和诊断。'] : state === 'not-read' ? ['尚无可确认的读取结果；安装后须有兼容用量记录，缺少记录不等于未安装或额度为零。'] : ['已有本地用量观测，程序入口扫描结果不覆盖历史统计。'];
+  const steps = paused ? ['来源读取已停用；到 Agent 管理确认后启用，已有统计不变。'] : state === 'error' || state === 'partial' ? ['本次读取未完全成功，已有历史保留；先检查 Agent 管理的读取位置和诊断。'] : state === 'not-read' ? ['暂未读取到用量记录；使用该 Agent 后会自动统计。'] : ['本地用量读取正常。'];
   steps.push(...codes.map(code => ISSUE_STEPS[code]));
   if (custom) steps.push('个人来源无需安装插件；在“编辑规则”中核对选定的 JSONL/NDJSON 路径、格式与字段映射。不会自动寻找或读取未知目录。');
   return { state, steps, issues: codes };
@@ -36,7 +36,7 @@ function createAgentSetup({ catalog, facts, environment, antigravity, openExtern
     if (!allowed(agent)) throw new Error('SETUP_AGENT_REJECTED');
     const meta = catalog()[agent], saved = facts(agent), usage = usageRecovery(saved, meta.custom), definition = definitions[agent];
     const quotaErrors = agent === 'codex' ? [...new Set((saved.quota?.accounts || []).map(account => account.errorCode).filter(code => Object.hasOwn(MESSAGES, code)))].map(code => MESSAGES[code]) : [];
-    const capability=capabilities().find(row=>row.provider===agent),providerQuotaNote=capability?.adapters.length?'额度页已提供独立连接；'+capability.reason:'个人来源只提供用量，不接入账号额度。';
+    const capability=capabilities().find(row=>row.provider===agent),providerQuotaNote=capability?.adapters.length?'可在概览页连接账号额度；'+capability.reason:'仅统计本地用量，暂不提供账号额度。';
     if (agent === 'antigravity') return { ...antigravity.state(), schemaVersion: 'AgentSetupV1', agent, name: meta.name, usage, providerNote: definition.note, quotaDescription: providerQuotaNote };
     const current = slot(agent), signature = JSON.stringify({ usage, quotaErrors });
     if (current.signature !== signature) { current.signature = signature; current.revision++; }
@@ -51,7 +51,7 @@ function createAgentSetup({ catalog, facts, environment, antigravity, openExtern
       steps: meta.custom ? [] : ['按官方指南安装或更新；登录与账号权限在官方应用内核对。', '安装后重新打开本应用以更新 PATH，再手动重新扫描；默认位置也会检查。', '路径扫描不会执行 CLI、核对版本、登录或请求额度，也不会重试模型调用。'],
       checkedAt: current.runtime?.checkedAt || null, runtime: current.runtime ? structuredClone(current.runtime) : null,
       installation: { mode: 'guided', command: command || null, shell: command ? 'PowerShell' : null, executed: false }, actions,
-      quotaDescription: agent === 'codex' ? ['Codex 额度在额度页独立连接与刷新；此引导不会登录或刷新账号。', ...quotaErrors].join(' ') : providerQuotaNote+' 本地 token、估算费用、积分及会员有效期不能相互替代。',
+      quotaDescription: agent === 'codex' ? ['Codex 额度可在概览页连接与刷新；此引导不会登录或刷新账号。', ...quotaErrors].join(' ') : providerQuotaNote+' 本地 token、估算费用、积分及会员有效期不能相互替代。',
       notice: '打开指南、复制命令或发现文件不表示安装、登录或额度读取成功。' };
   }
   async function scan(agent) {

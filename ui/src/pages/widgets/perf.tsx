@@ -32,8 +32,8 @@ const scoped = (rows: UsageRow[], agent: string) => (agent === "all" ? rows : ro
 
 function formatDurationMs(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms) || ms <= 0) return "—";
-  if (ms < 1000) return Math.round(ms) + " ms";
-  return (ms / 1000).toFixed(ms >= 10_000 ? 0 : 1) + " s";
+  if (ms < 1000) return Math.round(ms) + "ms";
+  return (ms / 1000).toFixed(ms >= 10_000 ? 0 : 1) + "s";
 }
 
 function formatRateNum(rate: number | null): string {
@@ -55,9 +55,10 @@ export function PerfSpeed({ config }: WidgetProps) {
     const byAgent = new Map<string, { decodeOut: number; decodeMs: number; e2eOut: number; e2eMs: number; recs: number }>();
 
     for (const row of rows) {
-      const cr = row.cacheRead ?? 0;
-      const inp = (row.inputUncached ?? 0) + cr;
-      if (inp > 0) { cacheRead += cr; inputTotal += inp; }
+      if (row.inputUncached !== null && row.cacheRead !== null) {
+        const inp = row.inputUncached + row.cacheRead;
+        if (inp > 0) { cacheRead += row.cacheRead; inputTotal += inp; }
+      }
       const p = row.perf;
       if (!p) continue;
       decodeOut += p.decodeOutputTokens ?? 0;
@@ -79,17 +80,17 @@ export function PerfSpeed({ config }: WidgetProps) {
 
     const decodeRate = decodeMs >= 1000 && decodeOut > 0 ? (decodeOut / decodeMs) * 1000 : null;
     const e2eRate = e2eMs >= 1000 && e2eOut > 0 ? (e2eOut / e2eMs) * 1000 : null;
-    const primaryRate = decodeRate ?? e2eRate;
+    const primaryRate = e2eRate ?? decodeRate;
     const ttftAvg = ftRec > 0 ? ftMs / ftRec : null;
     const durAvg = durRec > 0 ? durMs / durRec : null;
     const cacheHitPct = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : null;
 
     const agentSpeeds = [...byAgent.entries()]
       .map(([agent, stat]) => {
-        const r = stat.decodeMs >= 1000 && stat.decodeOut > 0
-          ? (stat.decodeOut / stat.decodeMs) * 1000
-          : stat.e2eMs >= 1000 && stat.e2eOut > 0
-            ? (stat.e2eOut / stat.e2eMs) * 1000
+        const r = stat.e2eMs >= 1000 && stat.e2eOut > 0
+          ? (stat.e2eOut / stat.e2eMs) * 1000
+          : stat.decodeMs >= 1000 && stat.decodeOut > 0
+            ? (stat.decodeOut / stat.decodeMs) * 1000
             : null;
         return { agent, rate: r };
       })
@@ -110,7 +111,7 @@ export function PerfSpeed({ config }: WidgetProps) {
   );
 
   if (!view || !view.hasAny) {
-    return frame(config, { title: "生成速度与延迟", meta: config.size === "s" ? null : pick }, <Empty text="近段时间暂无可计算的耗时与速度样本" />);
+    return frame(config, { title: "生成速度与延迟", meta: config.size === "s" ? null : pick }, <Empty text="最近暂无速度数据" />);
   }
 
   const speedPct = view.primaryRate !== null ? Math.min(100, Math.round((view.primaryRate / 120) * 100)) : null;
@@ -132,10 +133,10 @@ export function PerfSpeed({ config }: WidgetProps) {
   ];
 
   const metrics = [
-    { key: "decode", label: "流式速度", value: view.decodeRate !== null ? formatRateNum(view.decodeRate) + " tok/s" : "—", tone: widgetTone(config.color, 0, "codex") },
-    { key: "ttft", label: "首字 TTFT", value: formatDurationMs(view.ttftAvg), tone: widgetTone(config.color, 2, "claude") },
+    { key: "decode", label: "持续速度", value: view.decodeRate !== null ? formatRateNum(view.decodeRate) + " tok/s" : "—", tone: widgetTone(config.color, 0, "codex") },
+    { key: "ttft", label: "首字响应", value: formatDurationMs(view.ttftAvg), tone: widgetTone(config.color, 2, "claude") },
     { key: "cache", label: "缓存命中", value: view.cacheHitPct !== null ? view.cacheHitPct + "%" : "—", tone: widgetTone(config.color, 1, "antigravity") },
-    { key: "dur", label: "均次耗时", value: formatDurationMs(view.durAvg) },
+    { key: "dur", label: "平均耗时", value: formatDurationMs(view.durAvg) },
   ];
 
   const maxSpeed = view.agentSpeeds[0]?.rate || 1;
@@ -155,7 +156,7 @@ export function PerfSpeed({ config }: WidgetProps) {
         <WidgetRingSummary
           rings={rings}
           centerValue={formatRateNum(view.primaryRate)}
-          centerSub={view.decodeRate !== null ? "流式 tok/s" : "E2E tok/s"}
+          centerSub={view.e2eRate !== null ? "生成 tok/s" : "持续 tok/s"}
           metrics={metrics}
           aria-label="模型生成速度与缓存命中双环"
         />
@@ -382,15 +383,17 @@ export function CostBudgets({ config }: WidgetProps) {
     let paceFraction: number | null = null;
     if (today && today.length >= 10) {
       const y = Number(today.slice(0, 4)), mo = Number(today.slice(5, 7)), d = Number(today.slice(8, 10));
-      const daysInMonth = new Date(y, mo, 0).getDate();
-      if (daysInMonth > 0) paceFraction = d / daysInMonth;
+      if (Number.isFinite(y) && Number.isFinite(mo) && Number.isFinite(d)) {
+        const daysInMonth = new Date(y, mo, 0).getDate();
+        if (daysInMonth > 0) paceFraction = d / daysInMonth;
+      }
     }
     const primary = budgets.find(b => b.limitUsd !== null && b.limitUsd > 0) ?? budgets[0] ?? null;
     return { budgets, primary, attention, paceFraction };
   }, [host, insightsVersion, usage?.today]);
 
   if (!view.primary && !view.attention.length) {
-    return frame(config, { title: "预算与待处理", meta: openBtn }, <Empty text="暂未设置月度预算，当前也没有待处理的价格或数据源告警" />);
+    return frame(config, { title: "预算与提醒", meta: openBtn }, <Empty text="暂未设置预算，也没有待处理提醒" />);
   }
 
   const p = view.primary;
@@ -417,8 +420,8 @@ export function CostBudgets({ config }: WidgetProps) {
   return frame(
     config,
     {
-      title: "预算与待处理",
-      meta: view.attention.length > 0 ? <WidgetPill tone="warn">{view.attention.length} 项待处理</WidgetPill> : openBtn,
+      title: "预算与提醒",
+      meta: view.attention.length > 0 ? <WidgetPill tone="warn">{view.attention.length} 项提醒</WidgetPill> : openBtn,
     },
     <>
       {p && limit !== null && limit > 0 ? (
@@ -495,11 +498,11 @@ export function AgentsHealth({ config }: WidgetProps) {
   }
 
   const tiles = [
-    { key: "ok", label: "正常采集", value: String(view.healthy), unit: "个", tone: widgetTone(config.color, 1, "antigravity") },
+    { key: "ok", label: "正常", value: String(view.healthy), unit: "个", tone: widgetTone(config.color, 1, "antigravity") },
     { key: "upg", label: "可升级", value: String(view.upgrades.length), unit: "个", tone: widgetTone(config.color, 0, "codex") },
     ...(config.size !== "s" ? [
-      { key: "err", label: "异常源", value: String(view.errors.length), unit: "个", tone: "warn" as ChartTone, warn: view.errors.length > 0 },
-      { key: "all", label: "已纳管", value: String(view.active.length), unit: "个", tone: widgetTone(config.color, 2, "claude") },
+      { key: "err", label: "异常", value: String(view.errors.length), unit: "个", tone: "warn" as ChartTone, warn: view.errors.length > 0 },
+      { key: "all", label: "已检测到", value: String(view.active.length), unit: "个", tone: widgetTone(config.color, 2, "claude") },
     ] : []),
   ];
 

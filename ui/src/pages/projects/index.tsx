@@ -1153,7 +1153,7 @@ export function ProjectsPage() {
       ? [
           {
             key: "governance",
-            label: "质量门禁",
+            label: "代码检查",
             selected: sel.tab === "governance",
             icon: IconShieldCheck,
             tail: govSummary.railTail || undefined,
@@ -1253,7 +1253,7 @@ export function ProjectsPage() {
     ];
     if (governance) {
       items.push({
-        label: "预览质量门禁检测报告",
+        label: "预览代码检查报告",
         onSelect: () => {
           openAgentHandoff(buildGovernanceRunHandoff(topbarHandoffCtx));
         },
@@ -1281,7 +1281,7 @@ export function ProjectsPage() {
     }
     if (git?.conflicts.length) {
       items.push({
-        label: `复制 Worktree 冲突报告（${git.conflicts.length} 项）`,
+        label: `复制工作树冲突报告（${git.conflicts.length} 项）`,
         onSelect: () => {
           const aggregated = aggregateWorktreeConflicts(git);
           void copyAgentHandoffPack(
@@ -1354,7 +1354,7 @@ export function ProjectsPage() {
     const items: { label: string; onSelect: () => void }[] = [];
     if (selectedProject?.isGit) {
       items.push({
-        label: fetching ? "正在 Fetch 远端…" : "Fetch 远端分支与状态",
+        label: fetching ? "正在拉取远端…" : "拉取远端分支与状态",
         onSelect: () => void handleFetch(),
       });
     }
@@ -1371,10 +1371,16 @@ export function ProjectsPage() {
     if (selectedProject) {
       items.push({
         label: "打开本地目录",
-        onSelect: () => void bridge?.openFolder(selectedProject.id, activeWorktree?.id),
+        onSelect: () => {
+          void bridge?.openFolder(selectedProject.id, activeWorktree?.id).then(reply => {
+            if (reply && !reply.ok) toast.show(projectErrorMessage((reply as { error?: string }).error, "未能打开本地目录"), { tone: "warn" });
+          }).catch(() => {
+            toast.show("未能打开本地目录，请检查目录是否存在", { tone: "warn" });
+          });
+        },
       });
       items.push({
-        label: "查看时间线与成本归因",
+        label: "查看动态与费用",
         onSelect: () =>
           setTimelineTarget({
             projectId: selectedProject.id,
@@ -1471,7 +1477,7 @@ export function ProjectsPage() {
                     : selectedProject
                       ? selectedProject.name
                       : sel.loading
-                        ? "发现项目中…"
+                        ? "加载项目中…"
                         : "选择项目"}
                 </span>
                 <IconChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1528,7 +1534,7 @@ export function ProjectsPage() {
                                 <IconGitFork size={14} className="text-muted-foreground" aria-hidden="true" />
                               )
                             }
-                            tail={project.worktreeCount > 1 ? `WT ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount}改` : undefined}
+                            tail={project.worktreeCount > 1 ? `工作树 ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount}改` : undefined}
                             below={
                               <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
                                 <span className="min-w-0 flex-1 truncate">{project.branch || (project.isGit ? "Git" : "目录")}</span>
@@ -1595,7 +1601,7 @@ export function ProjectsPage() {
               <div className="pj-wt-select min-w-0" data-topbar-wt-picker>
                 <Select
                   size="compact"
-                  aria-label="选择活动 Worktree"
+                  aria-label="选择活动工作树"
                   value={activeWorktree?.id ?? git.worktrees[0].id}
                   onChange={nextId => {
                     setWorktreeId(nextId);
@@ -1670,7 +1676,7 @@ export function ProjectsPage() {
                     type="button"
                     className={hasPagePrimary ? "pj-handoff-icon-secondary" : "pj-wt-icon-primary"}
                     aria-label="分配新工作树"
-                    title="分配并行 Git Worktree 与任务边界"
+                    title="分配并行工作树与任务范围"
                     onClick={() => setCreateWtOpen(true)}
                   >
                     <IconPlus size={14} aria-hidden="true" />
@@ -1694,17 +1700,40 @@ export function ProjectsPage() {
                 icon={IconRefresh}
                 label={viewMode === "board" ? "刷新行动看板" : "刷新当前项目"}
                 size="compact"
-                loading={viewMode === "board" ? boardLoading : sel.loading}
+                loading={
+                  viewMode === "board"
+                    ? boardLoading
+                    : sel.loading
+                      || (sel.tab === "overview" && overviewLoading)
+                      || (sel.tab === "git" && gitLoading)
+                      || (sel.tab === "governance" && governanceLoading)
+                      || (sel.tab === "storage" && storageLoading)
+                }
                 onClick={() => {
                   if (viewMode === "board") {
-                    void loadBoard(boardScopeProjectId);
-                  } else {
-                    void projectNavigation.refreshList();
-                    if (selectedProject) {
-                      void loadGitOnly(selectedProject.id, undefined, true);
-                      void loadCollaboration(selectedProject.id);
-                    }
+                    return loadBoard(boardScopeProjectId);
                   }
+                  const tasks: Promise<unknown>[] = [projectNavigation.refreshList()];
+                  if (selectedProject) {
+                    if (sel.tab === "overview") {
+                      tasks.push(loadOverviewOnly(selectedProject.id, true));
+                    } else if (sel.tab === "git") {
+                      tasks.push(loadGitOnly(selectedProject.id, undefined, true), loadCollaboration(selectedProject.id));
+                    } else if (sel.tab === "governance") {
+                      tasks.push(loadGovernance(selectedProject.id, activeWorktreeIdRef.current), loadCollaboration(selectedProject.id));
+                    } else if (sel.tab === "storage") {
+                      tasks.push(loadStorage({ projectId: selectedProject.id, scope: storageScope, force: true }));
+                    } else if (sel.tab === "github") {
+                      window.dispatchEvent(new Event("projects-github-refresh-request"));
+                    } else {
+                      tasks.push(loadGitOnly(selectedProject.id, undefined, true), loadCollaboration(selectedProject.id));
+                    }
+                  } else if (sel.tab === "storage" && storageScope === "all") {
+                    tasks.push(loadStorage({ projectId: null, scope: "all", force: true }));
+                  } else if (sel.tab === "github") {
+                    window.dispatchEvent(new Event("projects-github-refresh-request"));
+                  }
+                  return Promise.allSettled(tasks);
                 }}
               />
             </span>
@@ -1789,7 +1818,7 @@ export function ProjectsPage() {
                 </div>
 
                 {selectedProject?.isGit && !git && gitLoading ? (
-                  <div className="pj-skeleton" aria-busy="true" aria-label="正在加载 Worktree 与分支列表">
+                  <div className="pj-skeleton" aria-busy="true" aria-label="正在加载工作树与分支列表">
                     <div className="pj-skeleton-bar" />
                     <div className="pj-skeleton-bar" />
                     <div className="pj-skeleton-bar" />
@@ -1802,7 +1831,7 @@ export function ProjectsPage() {
                       <SearchField
                         value={railQuery}
                         onChange={setRailQuery}
-                        placeholder="筛选 Worktree / 分支…"
+                        placeholder="筛选工作树 / 分支…"
                         variant="filled"
                         aria-label="筛选分支与工作树"
                       />
@@ -1810,7 +1839,7 @@ export function ProjectsPage() {
 
                     <Disclosure
                       defaultOpen
-                      summary={<span className="text-micro font-semibold text-muted-foreground">{"并行 Worktrees (" + visibleWorktrees.length + ")"}</span>}
+                      summary={<span className="text-micro font-semibold text-muted-foreground">{"并行工作树 (" + visibleWorktrees.length + ")"}</span>}
                     >
                       <div className="flex flex-col gap-0.5">
                         {visibleWorktrees.map(wt => {
@@ -2054,7 +2083,7 @@ export function ProjectsPage() {
                       <div className="pj-skeleton-block" />
                       <div className="pj-skeleton-block" />
                     </div>
-                    <span className="text-caption text-muted-foreground">{"正在发现本地项目、文档、Git 提交图谱与并行工作树…"}</span>
+                    <span className="text-caption text-muted-foreground">{"正在加载项目信息…"}</span>
                   </div>
                 ) : null}
 
@@ -2183,7 +2212,7 @@ export function ProjectsPage() {
           open={createWtOpen}
           onOpenChange={setCreateWtOpen}
           title="分配新并行工作树"
-          description="为并行 Agent 分配独立分支与工作目录，可选同时冻结允许/禁止目录边界以避免代码冲突。"
+          description="为并行 Agent 分配独立分支与目录，可选设定允许或禁止修改的目录范围。"
         >
           {createWtOpen ? (
             <Form onSubmit={() => void handleCreateWorktree()} aria-label="创建工作树">
@@ -2209,12 +2238,12 @@ export function ProjectsPage() {
                 placeholder="留空则按分支名生成相邻目录"
               />
               <div className="flex flex-col gap-2.5 rounded-xl bg-surface-1 p-3">
-                <span className="text-caption font-semibold text-foreground">{"分配任务边界（可选）"}</span>
+                <span className="text-caption font-semibold text-foreground">{"任务范围（可选）"}</span>
                 <TextField
                   label="任务标题"
                   value={newTaskTitle}
                   onChange={setNewTaskTitle}
-                  placeholder="填写后自动冻结任务合同，例如：修复 PR 审查线程交接"
+                  placeholder="填写后自动设定任务范围，例如：修复 PR 审查意见"
                 />
                 <TextArea
                   label="允许修改路径（每行或逗号分隔）"
@@ -2228,7 +2257,7 @@ export function ProjectsPage() {
                   value={newForbiddenPaths}
                   onChange={setNewForbiddenPaths}
                   rows={3}
-                  placeholder="例如 crates/usage-engine/**"
+                  placeholder="例如 src/core/**"
                 />
                 {(() => {
                   const existing = (collaboration?.contracts ?? []).filter(c => c.contract.allowedPaths.length > 0);

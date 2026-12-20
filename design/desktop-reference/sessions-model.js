@@ -11,17 +11,42 @@ const displayModel = model => model === 'unknown' ? '模型未记录' : model;
 const { mergePerf, formatPerf } = window.displayValues;
 function demoList() {
     const day = window.usageMath.localDay(Intl.DateTimeFormat().resolvedOptions().timeZone), shift = (date, n) => { const v = new Date(date + 'T12:00:00Z'); v.setUTCDate(v.getUTCDate() + n); return v.toISOString().slice(0, 10); };
-    const projects = [['C:\\Users\\demo\\work\\agent-usage', 'agent-usage'], ['D:\\repos\\obsidian-vault', 'obsidian-vault'], ['C:\\Users\\demo\\work\\site', 'site'], ['E:\\labs\\qq-speed-3d', 'qq-speed-3d'], ['C:\\Users\\demo\\notes', 'notes']];
+    const projects = [['C:\\Users\\demo\\work\\helm', 'helm'], ['D:\\repos\\docs-site', 'docs-site'], ['C:\\Users\\demo\\work\\web-app', 'web-app'], ['E:\\labs\\shader-lab', 'shader-lab'], ['C:\\Users\\demo\\notes', 'notes']];
     // Today matches the usage page's demo (Codex only, 1,128,200 tokens, $0.76).
     const plan = [['codex', 0, 0, 698200, .47], ['codex', 0, 1, 430000, .29], ['claude', 1, 0, 980e3, 1.46], ['claude', 1, 0, 420e3, .61], ['claude', 2, 3, 300e3, .31], ['cursor', 2, null, 160e3, null], ['opencode', 1, 2, 520e3, .44], ['gemini', 2, 1, 260e3, .12],
       ['claude', 3, 0, 1.4e6, 2.1], ['codex', 3, 0, 380e3, .51], ['claude', 5, 0, 610e3, .92], ['claude', 6, 0, 240e3, .33], ['codex', 8, 0, 700e3, .97], ['claude', 9, 0, 150e3, .2], ['workbuddy', 2, null, 90e3, null], ['deepseek', 12, 4, 330e3, .08], ['claude', 20, 2, 410e3, .55], ['codex', 25, 3, 220e3, .3]];
     const models = { claude: 'claude-opus-5-5', codex: 'gpt-6.1-sol', cursor: 'composer-2', opencode: 'gpt-6-luna', gemini: 'gemini-3-pro', workbuddy: 'unknown', deepseek: 'deepseek-v4-flash' };
+    const titles = [
+      '优化首次采集并发与增量游标',
+      '重构文档站目录检索与热更新',
+      '首次引导三步连续交互与动效打磨',
+      '核查额度刷新失败退避策略',
+      '编写 WebGL 网格着色器性能基准',
+      '排查窄屏视口溢出与对齐',
+      '实现前端组件库快捷键导航',
+      '补充 API 响应契约单元测试',
+      '迁移定价同步与单价估算规则',
+      '审查多栏阅读器拖拽定位',
+      '完善 Git 工作树冲突检测提示',
+      '清理构建产物与磁盘缓存扫描',
+      '同步 Rust 与 JS 额度状态机校验',
+      '补齐深色模式对比度与焦点环',
+      '整理工作区快捷指令说明',
+      '检查模型费用汇总导出格式',
+      '修复分页滚动锚点跳动问题',
+      '更新桌面壳托盘右键菜单文案'
+    ];
     const sessions = plan.map(([agent, ago, project, tokens, cost], index) => {
       const date = shift(day, -ago), hour = 9 + index % 12, start = new Date(date + 'T' + String(hour).padStart(2, '0') + ':0' + index % 6 + ':00').toISOString(), end = new Date(Date.parse(start) + (20 + index * 7) * 60000).toISOString();
       const cwd = project === null ? null : projects[project][0], resumable = cwd !== null && ['codex', 'claude', 'opencode', 'gemini'].includes(agent);
       const output = Math.round(tokens * .04), cacheRead = Math.round(tokens * .8), inputUncached = tokens - output - cacheRead;
-      return { key: ('d' + index).padEnd(64, '0'), agent, entries: [agent === 'codex' ? 'desktop' : 'cli'], models: [models[agent]], start, end, id: cwd ? 'demo' + String(index).padStart(4, '0') + '-7c2e-4000-8000-00000000' + String(index).padStart(4, '0') : null, cwd, project: cwd && projects[project][1], resumable,
-        days: [{ date, totalTokens: tokens, inputUncached, output, cacheRead, cacheWrite: 0, reasoning: Math.round(output * .2), records: Math.max(1, Math.round(tokens / 20e3)), partialRecords: 0, pricedTokens: cost === null ? 0 : tokens, boundedTokens: 0, estimatedCostUsd: cost, estimatedCostUpperUsd: cost, knownUsage: {} }] };
+      const key = ('d' + index).padEnd(64, '0');
+      const isChild = index === 3 || index === 9;
+      const parentKey = index === 3 ? ('d2').padEnd(64, '0') : index === 9 ? ('d8').padEnd(64, '0') : null;
+      const perf = { e2eOutputTokens: output, e2eMs: Math.max(1200, Math.round(output / (52 + (index % 5) * 6) * 1000)), e2eRecords: Math.max(2, Math.round(tokens / 40e3)), firstTokenMs: (380 + (index % 4) * 90) * 4, firstTokenRecords: 4, durationMs: (2400 + (index % 5) * 600) * 4, durationRecords: 4 };
+      return { key, agent, title: titles[index] || '示例对话 ' + (index + 1), entries: [agent === 'codex' ? 'desktop' : 'cli'], models: [models[agent]], start, end, id: cwd ? 'demo' + String(index).padStart(4, '0') + '-7c2e-4000-8000-00000000' + String(index).padStart(4, '0') : null, cwd, project: cwd && projects[project][1], resumable, perf,
+        ...(isChild ? { isSubagent: true, parentKey, subagentRole: index === 3 ? '代码审查子代理' : '测试验证子代理' } : {}),
+        days: [{ date, totalTokens: tokens, inputUncached, output, cacheRead, cacheWrite: 0, reasoning: Math.round(output * .2), records: Math.max(1, Math.round(tokens / 20e3)), partialRecords: 0, pricedTokens: cost === null ? 0 : tokens, boundedTokens: 0, estimatedCostUsd: cost, estimatedCostUpperUsd: cost, knownUsage: {}, perf }] };
     });
     return { schemaVersion: 'SessionListV1', sequence: 1, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, today: day, sessions, unattributed: { workbuddy: { [shift(day, -2)]: 3 } } };
   }
@@ -211,11 +236,11 @@ function dateTime(value){
 function costValue(lower,upper,coverage){return window.displayValues.cost(lower,upper,coverage);}
 function sessionView(session,group){
  const unknown=session.totals.records===0,meta=agents[session.agent]||{name:session.agent,icon:'ui/layout-grid'},models=(session.models||[]).map(displayModel),coverage=session.totals.total?session.totals.priced/session.totals.total:null;
- const reason=!session.cwd&&!session.id?'该来源的会话标识与工作目录尚未确认，无法恢复':'该来源的恢复方式尚未确认',isRecent=recent(session),ratio=(group?.total>0&&session.totals?.total)?Math.min(100,Math.max(0,session.totals.total/group.total*100)):0,badge=durationBadge(session.start,session.end);
+ const reason=!session.cwd&&!session.id?'缺少会话标识与目录，无法恢复':'暂不支持恢复此来源会话',isRecent=recent(session),ratio=(group?.total>0&&session.totals?.total)?Math.min(100,Math.max(0,session.totals.total/group.total*100)):0,badge=durationBadge(session.start,session.end);
  const time=span(session),duration=durationText(session.start,session.end);
  const timeTip='开始: '+dateTime(session.start)+'\n结束: '+dateTime(session.end)+'\n'+duration+(isRecent?'\n• 活跃中（最近 1 小时内活动）':'');
- const costTip=session.totals.cost!==null?'API 等价估算: $'+session.totals.cost.toFixed(4)+(session.totals.savings?'\n缓存节省: $'+session.totals.savings.toFixed(4):'')+(coverage!==null?'\n定价覆盖: '+(coverage*100).toFixed(1)+'%':''):'未计入估算：模型没有价格，或来源没有报告完整用量';
- return {meta,models,coverage,reason,isRecent,ratio,fraction:Number(ratio.toFixed(0))/100,badge,timeTip,costTip,time,ended:ended(session),timeLabel:meta.name+' 会话 '+time,duration,tokens:unknown?null:short(session.totals.total),tokenTitle:unknown?'这个 Agent 的用量没有记到会话上':tokenTip(session),proportionTitle:'占项目消耗 '+ratio.toFixed(1)+'%',estimate:costValue(session.totals.cost,session.totals.upper,coverage)};
+ const costTip=session.totals.cost!==null?'估算费用: $'+session.totals.cost.toFixed(4)+(session.totals.savings?'\n缓存节省: $'+session.totals.savings.toFixed(4):'')+(coverage!==null?'\n已计价占比: '+(coverage*100).toFixed(1)+'%':''):'未计入估算：缺少模型价格或用量不完整';
+ return {meta,models,coverage,reason,isRecent,ratio,fraction:Number(ratio.toFixed(0))/100,badge,timeTip,costTip,time,ended:ended(session),timeLabel:meta.name+' 会话 '+time,duration,tokens:unknown?null:short(session.totals.total),tokenTitle:unknown?'这个 Agent 的用量没有记到会话上':tokenTip(session),proportionTitle:(group?.kind==='project'||!group?.kind?'占项目消耗 ':'占本组消耗 ')+ratio.toFixed(1)+'%',estimate:costValue(session.totals.cost,session.totals.upper,coverage)};
 }
 function groupView(group) {
  const projects = group.kind === 'project' ? null : new Set();
@@ -228,10 +253,10 @@ function groupView(group) {
  }
  const pathText = projects
   ? [...projects].slice(0, 3).join('、') + (projects.size > 3 ? ' 等 ' + projects.size + ' 个项目' : '')
-  : group.cwd || '工作目录未记录或来源未确认';
+  : group.cwd || '未记录工作目录';
  return { firstKey, activeCount, pathText, tokens: hasUsage ? short(group.total) : null, estimate: costValue(group.cost, group.upper, group.coverage) };
 }
-function inspectorView(session,group){const row=sessionView(session,group),parts=breakdown(session),rate=cacheRate(parts),totals=session.totals,rangeLabel={today:'今天',7:'近 7 天',30:'近 30 天',all:'全部时间'}[state.range]||'',reason=!session.cwd&&!session.id?'这个来源的会话标识与工作目录尚未确认，不能生成恢复命令。':'这个来源的恢复方式尚未确认，不能生成恢复命令。';const hasDayPerf=(session.days||[]).some(d=>d.perf&&Object.keys(d.perf).length>0),dayPerf=mergePerf(parts.days),rawPerf=state.range==='all'&&session.perf?session.perf:hasDayPerf?dayPerf:session.perf,perf=formatPerf(rawPerf),modelDetails=(session.modelStats||[]).map(stat=>{const cr=stat.cacheRead,iu=stat.inputUncached,cacheRate=cr!==null&&cr!==undefined&&iu!==null&&iu!==undefined&&cr+iu>0?((cr/(cr+iu))*100).toFixed(1)+'%':null;return{key:stat.provider+'/'+stat.model,provider:stat.provider,model:displayModel(stat.model),rawModel:stat.model,tokens:short(stat.totalTokens),records:String(stat.records),output:stat.output===null||stat.output===undefined?null:short(stat.output),cacheRate,estimate:costValue(stat.estimatedCostUsd,stat.estimatedCostUpperUsd,null),perf:formatPerf(stat.perf)};});return {...row,parts,rate,totals,rangeLabel,reason,perf,modelDetails,project:group?.name||'未知项目',metadata:span(session)+' · '+durationText(session.start,session.end),coverageText:row.coverage===null?'':row.coverage<1?'已计入 '+(row.coverage*100).toFixed(1)+'%':'全部计入',rateText:rate===null?null:(rate*100).toFixed(1)+'%',partsRows:[['inputUncached','输入','未缓存'],['output','输出',parts.reasoning.value?'含推理 '+parts.reasoning.value.toLocaleString('zh-CN'):''],['cacheRead','缓存读取',''],['cacheWrite','缓存写入','']].map(([key,label,note])=>({key,label,note,part:parts[key],text:fieldText(parts[key],value=>value.toLocaleString('zh-CN'))})),days:parts.days.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(day=>({...day,tokens:short(day.totalTokens),estimate:costValue(day.estimatedCostUsd,day.estimatedCostUpperUsd,day.totalTokens?day.pricedTokens/day.totalTokens:null)}))};}
+function inspectorView(session,group){const row=sessionView(session,group),parts=breakdown(session),rate=cacheRate(parts),totals=session.totals,rangeLabel={today:'今天',7:'近 7 天',30:'近 30 天',all:'全部时间'}[state.range]||'',reason=!session.cwd&&!session.id?'缺少会话标识与目录，不能生成恢复命令。':'暂不支持生成此来源的恢复命令。';const hasDayPerf=(session.days||[]).some(d=>d.perf&&Object.keys(d.perf).length>0),dayPerf=mergePerf(parts.days),rawPerf=state.range==='all'&&session.perf?session.perf:hasDayPerf?dayPerf:session.perf,perf=formatPerf(rawPerf),modelDetails=(session.modelStats||[]).map(stat=>{const cr=stat.cacheRead,iu=stat.inputUncached,cacheRate=cr!==null&&cr!==undefined&&iu!==null&&iu!==undefined&&cr+iu>0?((cr/(cr+iu))*100).toFixed(1)+'%':null;return{key:stat.provider+'/'+stat.model,provider:stat.provider,model:displayModel(stat.model),rawModel:stat.model,tokens:short(stat.totalTokens),records:String(stat.records),output:stat.output===null||stat.output===undefined?null:short(stat.output),cacheRate,estimate:costValue(stat.estimatedCostUsd,stat.estimatedCostUpperUsd,null),perf:formatPerf(stat.perf)};});return {...row,parts,rate,totals,rangeLabel,reason,perf,modelDetails,project:group?.name||'未知项目',metadata:span(session)+' · '+durationText(session.start,session.end),coverageText:row.coverage===null||row.coverage>=1?'':'已计价 '+(row.coverage*100).toFixed(1)+'%',rateText:rate===null?null:(rate*100).toFixed(1)+'%',partsRows:[['inputUncached','输入','未缓存'],['output','输出',parts.reasoning.value?'含推理 '+parts.reasoning.value.toLocaleString('zh-CN'):''],['cacheRead','缓存读取',''],['cacheWrite','缓存写入','']].map(([key,label,note])=>({key,label,note,part:parts[key],text:fieldText(parts[key],value=>value.toLocaleString('zh-CN'))})),days:parts.days.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(day=>({...day,tokens:short(day.totalTokens),estimate:costValue(day.estimatedCostUsd,day.estimatedCostUpperUsd,day.totalTokens?day.pricedTokens/day.totalTokens:null)}))};}
 function pageSummary(){const list=groups(),sessions=list.reduce((n,g)=>n+g.sessions.length,0),priced=list.filter(g=>g.cost!==null),cost=priced.length?priced.reduce((n,g)=>n+g.cost,0):null,upper=priced.length?priced.reduce((n,g)=>n+g.upper,0):null,total=list.reduce((n,g)=>n+g.total,0),label={today:'今天',7:'最近 7 天',30:'最近 30 天',all:'全部时间'}[state.range],start=rangeStart(),end=today(),missing=Object.entries(state.list?.unattributed||{}).filter(([agent])=>state.agent==='all'||agent===state.agent).reduce((n,[,days])=>n+Object.entries(days).reduce((m,[date,v])=>date>=start&&date<=end?m+v:m,0),0),coverage=total?list.reduce((n,g)=>n+(g.coverage??0)*g.total,0)/total:null;return {list,sessions,cost,upper,total,label,start,end,missing,coverage,tokens:short(total),agent:state.agent==='all'?'全部 Agent':agents[state.agent].name,estimate:costValue(cost,upper,coverage)};}
 
 return Object.freeze({sessionName,pinned,collections,parentOf,childrenOf,demoList,within,format,span,durationParts,durationText,durationBadge,breakdown,cacheRate,tokenTip,groups,groupFor,agentSummary,groupModelsSummary,short,timezone,today,rangeStart,fieldText,shortId,displayModel,recent,costValue,formatPerf,sessionView,groupView,inspectorView,pageSummary});}

@@ -154,7 +154,7 @@ body[data-motion='off'] :is(.brand-wordmark, .brand-rule) { transition: none; }
 body[data-motion='full'] .sidebar-resizer:hover .sidebar-resizer-tip, body[data-motion='full'] .sidebar-resizer[data-dragging] .sidebar-resizer-tip { opacity: 1; transform: translateY(-50%) translateX(0); }
 .sidebar-collapsed .sidebar-resizer { display: none; }
 @media (max-width: 800px) { .sidebar-resizer, .sidebar-resizer-tip { display: none; } }
-body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing):not(.shell-gliding) main { transition: background-color var(--motion-theme) var(--motion-ease); }
+body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing):not(.shell-gliding) main { transition: none; }
 .sidebar-resizing .topbar, .sidebar-resizing main, .sidebar-resizing .panel-frame { transition: none !important; }
 .topbar nav { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
 .topbar nav .nav-caption { position: relative; height: 18px; line-height: 18px; margin: 14px 10px 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); white-space: nowrap; overflow: hidden; }
@@ -549,6 +549,7 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
+  transform-origin: top right;
 }
 body.dark .right-rail-credit-popover {
   background: color-mix(in srgb, var(--card) 95%, transparent);
@@ -592,7 +593,7 @@ body.dark .right-rail-credit-popover {
   transition: background-color var(--motion-feedback) var(--ease-out);
 }
 .right-rail-credit-row:hover {
-  background: var(--hover);
+  background: var(--ff-hover);
 }
 .right-rail-credit-icon {
   flex: none;
@@ -652,7 +653,7 @@ body.dark .right-rail-credit-popover {
   cursor: pointer;
 }
 .right-rail-credit-link:hover {
-  background: var(--hover);
+  background: var(--fill-strong);
 }
 .right-rail-rings {
   margin-top: 8px;
@@ -1510,7 +1511,10 @@ body[data-motion='off'] .right-rail-indicator::before {
   transition: none;
 }
 body[data-motion='off'] .right-rail-btn.is-busy svg,
-body[data-motion='off'] .right-rail-pop-ctrl.is-busy svg {
+body[data-motion='off'] .right-rail-pop-ctrl.is-busy svg,
+body[data-motion='reduced'] .topbar nav button > span,
+body[data-motion='reduced'] .sidebar-identity,
+body[data-motion='reduced'] .sidebar-workspace {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1522,7 +1526,10 @@ body[data-motion='off'] .right-rail-pop-ctrl.is-busy svg {
     transition: none;
   }
   .right-rail-btn.is-busy svg,
-  .right-rail-pop-ctrl.is-busy svg {
+  .right-rail-pop-ctrl.is-busy svg,
+  .topbar nav button > span,
+  .sidebar-identity,
+  .sidebar-workspace {
     animation: none;
   }
 }

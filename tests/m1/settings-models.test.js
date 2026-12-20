@@ -26,7 +26,8 @@ test('profile: initials, typing preview, file checks and the saved shape', () =>
   assert.equal(profile.initials('本机用户'), '本', 'one CJK character fills the avatar');
   assert.equal(profile.initials('yu dan'), 'YU');
   assert.equal(profile.initials(' a '), 'A');
-  assert.equal(profile.previewName(''), 'YD');
+  assert.equal(profile.previewName(''), profile.DEFAULT.name);
+  assert.equal(profile.DEFAULT.bio, '');
   assert.equal(profile.previewName('林'), '林');
   assert.equal(profile.fileProblem({ type: 'image/gif', size: 10 }), '请选择最大 512 KB 的 PNG、JPEG 或 WebP 图片，原头像未改变。');
   assert.equal(profile.fileProblem({ type: 'image/png', size: 512 * 1024 + 1 }), '请选择最大 512 KB 的 PNG、JPEG 或 WebP 图片，原头像未改变。');
@@ -88,9 +89,9 @@ test('pricing editor: sync state, sheet heading, mapping preview and dry run wor
   assert.equal(model.probeText({ affectedRecords: 0, sample: { lower: null } }, pricing), '当前没有历史记录使用此模型。示例记录的用量不完整，暂时无法确定费用。保存前不会改变估算。');
   assert.equal(model.probeText({ affectedRecords: 0, sample: null }, pricing), '当前没有历史记录使用此模型。保存后，新采集记录也会使用此价格。保存前不会改变估算。');
   assert.equal(model.probeErrorText(new Error('PRICE_INVALID')), '请确认模型标识，并填写有效的非负价格。空白缓存费率表示未知。');
-  assert.equal(model.probeErrorText(new Error('IPC failed')), '试算不可用，保存仍会由后端校验。');
+  assert.equal(model.probeErrorText(new Error('IPC failed')), '暂无法试算，保存时会自动校验。');
   assert.match(model.resetErrorText(new Error('PRICE_TARGET_IN_USE')), /仍被模型映射或默认模型引用/);
-  assert.equal(model.resetErrorText(new Error('x')), '撤销未完成，输入与原规则保留；请重试移除。');
+  assert.equal(model.resetErrorText(new Error('x')), '移除未完成，请重试。');
 });
 
 test('pricing editor: Agent rules keep blank apart from zero and need a priced default model', () => {
@@ -108,6 +109,6 @@ test('pricing editor: Agent rules keep blank apart from zero and need a priced d
 
 test('Codex maintenance: the preview sentence adds rebuilt and retained tokens of one preview', () => {
   assert.equal(maintenance.previewText({ files: 2, records: 3, previousTokens: 1000, rebuiltTokens: 900, retainedTokens: 280 }),
-    '2 个文件 · 3 条重建记录。原有 1,000 → 1,180 token（差额 180）；其中保留不可重读历史 280 token。');
+    '2 个文件 · 3 条重建记录。原有 1,000 → 1,180 Token（差额 180）；其中保留不可重读历史 280 Token。');
   assert.match(maintenance.previewText({ files: 1, records: 1, previousTokens: 500, rebuiltTokens: 100, retainedTokens: 0 }), /差额 -400/);
 });

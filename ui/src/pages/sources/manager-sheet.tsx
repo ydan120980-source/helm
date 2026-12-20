@@ -46,7 +46,7 @@ export function ManagerSheet({
         data-manager-message
       >{manager.message}</p>
       {preview ? <>
-        <p>{preview.normalization ? "保存后不保留 JSON／TOML 注释，可撤销恢复原文件。" : "点击应用前不会写入；应用前保存加密恢复记录。"}</p>
+        <p>{preview.normalization ? "保存后不会保留注释，可随时撤销恢复原文件。" : "点击应用后才会写入，写入前会自动备份。"}</p>
         <div className="flex gap-2">
           <span data-source-manager-action="apply">
             <Button
@@ -103,7 +103,7 @@ export function ManagerSheet({
       </span>
     </div>
     {view && kind === "hooks" ? <>
-      <p>本文件显式开关：{view.enabled === null ? "未设置" : view.enabled ? "启用" : "停用"}。不推断其他配置层或运行状态。</p>
+      <p>当前文件开关：{view.enabled === null ? "未设置" : view.enabled ? "启用" : "停用"}</p>
       <div className="flex gap-2">
         {[true, false].map(enabled => <span
           key={String(enabled)}
@@ -120,7 +120,7 @@ export function ManagerSheet({
           >{enabled ? "启用" : "停用"}本文件 hooks</Button>
         </span>)}
       </div>
-    </> : view && kind === "mcp" && selection?.agent === "claude" ? <p>只调整项目 MCP 的拒绝列表。恢复不会自动授信，仍需客户端确认。</p> : view && kind === "skills" ? <p>启用表示目录位于此 Agent 的技能目录；其他覆盖、信任和运行状态由客户端决定。</p> : null}
+    </> : view && kind === "mcp" && selection?.agent === "claude" ? <p>仅修改项目级 MCP 停用列表，重新启用后仍需在客户端确认。</p> : view && kind === "skills" ? <p>启用的技能位于该 Agent 目录中，实际加载状态由客户端决定。</p> : null}
     <div data-source-managed-rows>
       {view?.rows.map(row => <ListRow
         key={row.id}
@@ -195,7 +195,7 @@ export function ManagerSheet({
               [field]: value
             }));
           }}
-          type={["command", "args", "url", "prompt", "server", "tool"].includes(field) ? "password" : "text"}
+          type="text"
           maxLength={4096}
           autoComplete="off"
           placeholder="留空保留原值"
@@ -218,11 +218,11 @@ export function ManagerSheet({
     >
       <SectionHeader title="应用前预览" />
       <p>{preview.summary}</p>
-      <p>应用前核对文件版本并保存加密恢复记录；加密不可用时不写入。</p>
-      <p>{preview.normalization ? "JSON／TOML 将规范化格式；未修改字段的值保留，撤销恢复原字节。" : "Skill 元数据修改保留正文；目录操作不改文件内容。"}</p>
+      <p>应用前会核对文件并自动备份。</p>
+      <p>{preview.normalization ? "保存时会重新格式化 JSON / TOML，撤销可恢复原文件。" : "仅修改技能元数据，不改动正文与目录内其他文件。"}</p>
     </section> : null}
     <Disclosure summary="导入与撤销说明">
-      <p>本地导入不下载依赖、不执行文件。仅可撤销本次打开期间最近一次成功修改；加密记录保留在应用数据目录。检查可能覆盖其他文件，管理只修改上方位置。Claude 用户级 MCP 混合账号文件不管理。</p>
+      <p>仅导入本地文件，不下载依赖或执行脚本；撤销仅针对本次打开期间最近一次修改。</p>
     </Disclosure>
   </Sheet>;
 }

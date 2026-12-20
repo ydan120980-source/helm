@@ -79,14 +79,20 @@ function SvgStackBar({ segments, height, variant = "continuous", width = "full",
   const [ready, setReady] = useState(false), previous = useRef(false);
   useEffect(() => {
     const svg = root.current; if (!svg) return;
+    let frame = 0;
     const resize = width === "full" ? new ResizeObserver(([entry]) => {
       const next = Math.round(entry.contentRect.width);
-      if (next > 0) deferUntilShellSettled(svg, () => startTransition(() => setWidth(prev => (prev === next ? prev : next))));
+      if (next <= 0) return;
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        deferUntilShellSettled(svg, () => startTransition(() => setWidth(prev => (prev === next ? prev : next))));
+      });
     }) : null;
     resize?.observe(svg);
     const intersection = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= .25)) { setEntered(true); intersection.disconnect(); } }, { threshold: .25 });
     intersection.observe(svg);
-    return () => { cancelShellDeferred(svg); resize?.disconnect(); intersection.disconnect(); };
+    return () => { cancelAnimationFrame(frame); cancelShellDeferred(svg); resize?.disconnect(); intersection.disconnect(); };
   }, [width]);
   useEffect(() => { if (entered && !full) previous.current = true; }, [entered, full]);
   const initial = !previous.current, tier = initial ? data.enter : data.update;

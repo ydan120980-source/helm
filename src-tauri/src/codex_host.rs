@@ -51,7 +51,7 @@ fn reply(host: &QuotaHost, result: Result<(), String>) -> Result<Value, String> 
         let error = match code.as_str() {
             REQUIRED => "请先选择官方 Codex CLI 的 codex.exe。",
             "LOGIN_REQUIRED" => "需要在官方窗口重新完成 Codex 登录，历史额度仍保留。",
-            "SYSTEM_CREDENTIAL_STORE_REQUIRED" => "Codex 未确认使用系统凭据库，连接已停止。",
+            "SYSTEM_CREDENTIAL_STORE_REQUIRED" => "系统加密存储不可用，无法安全保存登录信息，已停止连接。",
             "LOGIN_CANCELED" => "已取消本次连接。",
             _ => "Codex 操作未完成，请检查 CLI 后重试。",
         };

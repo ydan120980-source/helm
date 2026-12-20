@@ -29,15 +29,15 @@
     'quota.next': { category: 'quota', name: '下一次恢复', periods: [] },
     'quota.upcoming': { category: 'quota', name: '接下来', periods: ['24h', '7d'] },
     'quota.status': { category: 'quota', name: '连接状态', periods: [] },
-    'projects.board': { category: 'projects', name: '工作区看板', periods: [] },
-    'projects.governance': { category: 'projects', name: '治理与门禁', periods: [] },
-    'projects.github': { category: 'projects', name: 'GitHub 同步', periods: [] },
-    'projects.storage': { category: 'projects', name: '产物与缓存', periods: [] },
+    'projects.board': { category: 'projects', name: '工作区看板', periods: [], agentScope: false },
+    'projects.governance': { category: 'projects', name: '代码检查', periods: [], agentScope: false },
+    'projects.github': { category: 'projects', name: 'GitHub 同步', periods: [], agentScope: false },
+    'projects.storage': { category: 'projects', name: '产物与缓存', periods: [], agentScope: false },
     'perf.rate': { category: 'perf', name: '生成速度与延迟', periods: ['7', '14', '30'] },
     'cost.month': { category: 'cost', name: '本月至今', periods: [] },
     'cost.daily': { category: 'cost', name: '每天花费', periods: ['14', '30', '7'] },
     'cost.where': { category: 'cost', name: '花在哪', periods: ['month', '30', '7'] },
-    'cost.budgets': { category: 'cost', name: '预算与待处理', periods: [] },
+    'cost.budgets': { category: 'cost', name: '预算与提醒', periods: [], agentScope: false },
     'usage.today': { category: 'usage', name: '今天', periods: [] },
     'usage.models': { category: 'usage', name: '模型用量排行', periods: ['30', '14', '7'] },
     'usage.heatmap': { category: 'usage', name: '用量日历', periods: [] },
@@ -53,9 +53,9 @@
   const DEFAULT_WIDGETS = Object.freeze([['quota.windows', 'm'], ['usage.today', 'm'], ['cost.daily', 'm'], ['usage.week', 'm']]);
   const PRESETS = Object.freeze([
     { id: 'daily', name: '日常经典', description: '额度、今日用量与近 7 天趋势', widgets: [['quota.windows', 'm'], ['usage.today', 'm'], ['cost.daily', 'm'], ['usage.week', 'm']] },
-    { id: 'engineering', name: '工程全景', description: '工作区、门禁、速度与模型排行', widgets: [['projects.board', 'm'], ['projects.governance', 'm'], ['perf.rate', 'm'], ['usage.models', 'm'], ['quota.windows', 'm'], ['agents.health', 'm']] },
+    { id: 'engineering', name: '开发概览', description: '工作区、代码检查、速度与模型排行', widgets: [['projects.board', 'm'], ['projects.governance', 'm'], ['perf.rate', 'm'], ['usage.models', 'm'], ['quota.windows', 'm'], ['agents.health', 'm']] },
     { id: 'perf-models', name: '性能与模型', description: '生成速度、模型占比、预算与热力图', widgets: [['perf.rate', 'm'], ['usage.models', 'm'], ['cost.budgets', 'm'], ['usage.heatmap', 'm'], ['usage.live', 'm']] },
-    { id: 'quota-assets', name: '额度与资产', description: '额度窗口、积分余额、预算与构建缓存', widgets: [['quota.windows', 'm'], ['quota.wallets', 'm'], ['cost.budgets', 'm'], ['projects.storage', 'm'], ['projects.github', 'm']] },
+    { id: 'quota-assets', name: '额度与空间', description: '额度窗口、积分余额、预算与构建缓存', widgets: [['quota.windows', 'm'], ['quota.wallets', 'm'], ['cost.budgets', 'm'], ['projects.storage', 'm'], ['projects.github', 'm']] },
   ]);
 
   function widget(type, key, size) {
@@ -75,7 +75,7 @@
     return { ...base,
       color: COLORS.includes(saved.color) ? saved.color : base.color,
       background: BACKGROUNDS.includes(saved.background) ? saved.background : base.background,
-      agent: typeof saved.agent === 'string' && /^(all|[a-z0-9-]{1,32})$/.test(saved.agent) ? saved.agent : 'all',
+      agent: type.agentScope !== false && typeof saved.agent === 'string' && /^(all|[a-z0-9-]{1,32})$/.test(saved.agent) ? saved.agent : 'all',
       period: type.periods.includes(saved.period) ? saved.period : base.period,
       readout: Boolean(type.readout && saved.readout) };
   }
@@ -136,7 +136,7 @@
     if (SIZES.includes(patch.size)) next.size = patch.size;
     if (COLORS.includes(patch.color)) next.color = patch.color;
     if (BACKGROUNDS.includes(patch.background)) next.background = patch.background;
-    if (typeof patch.agent === 'string' && /^(all|[a-z0-9-]{1,32})$/.test(patch.agent)) next.agent = patch.agent;
+    if (type.agentScope !== false && typeof patch.agent === 'string' && /^(all|[a-z0-9-]{1,32})$/.test(patch.agent)) next.agent = patch.agent;
     if (type.periods.includes(patch.period)) next.period = patch.period;
     if (typeof patch.readout === 'boolean' && type.readout) next.readout = patch.readout;
     return withActive(state, widgets => widgets.map(entry => entry.key === key ? next : next.readout && patch.readout ? { ...entry, readout: false } : entry));

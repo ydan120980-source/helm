@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  IconDots,
   IconGitBranch,
   IconPlayerPlay,
   IconPlayerStop,
@@ -12,6 +13,7 @@ import {
   Collapse,
   EmptyState,
   IconButton,
+  Menu,
   Segmented,
   Select,
   StackBar,
@@ -354,10 +356,10 @@ export function GovernanceTab({
     const full = applicableTools.filter(t => t.tier === "full");
     const gitHooks = applicableTools.filter(t => t.id === "lefthook");
     return [
-      { key: "quick", title: "快速自检工具", subtitle: "每次改完几秒跑完，不触发编译（与内置 2 项守卫合并计入快速自检）", items: quick },
+      { key: "quick", title: "快速自检工具", subtitle: "几秒跑完，不触发编译", items: quick },
       { key: "pre_commit", title: "提交前类型与单元测试", subtitle: "git commit 前运行，校验编译与行为回归", items: preCommit },
       { key: "full", title: "合并前全量安全与深度审计", subtitle: "提 PR / 合并前运行，覆盖漏洞与冗余代码", items: full },
-      { key: "hooks", title: "终端提交拦截钩子", subtitle: "用于同步 git pre-commit 钩子，不计入上方手检档位", items: gitHooks },
+      { key: "hooks", title: "终端提交拦截钩子", subtitle: "同步 git pre-commit 提交拦截", items: gitHooks },
     ].filter(g => g.items.length > 0);
   }, [applicableTools]);
 
@@ -395,7 +397,7 @@ export function GovernanceTab({
       <div className="pj-gov-canvas" data-project-governance={project.id}>
         <div className="pj-gov-inner">
           <section className="pj-gov-panel p-6">
-            <EmptyState message="当前预览环境未连接桌面端质量门禁引擎，请在 Helm 桌面端中使用。" />
+            <EmptyState message="代码检查仅在原生桌面版中可用。" />
           </section>
         </div>
       </div>
@@ -558,7 +560,7 @@ export function GovernanceTab({
         return;
       }
       commitMutationState(seq, reply.state);
-      toast.show(`已按当前内容哈希放行：${violation.path}`);
+      toast.show(`已放行当前内容：${violation.path}`);
     } catch (err) {
       toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
     } finally {
@@ -661,7 +663,7 @@ export function GovernanceTab({
         <header className="pj-gov-header">
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-subtitle font-semibold text-foreground">{"质量门禁"}</h2>
+              <h2 className="text-subtitle font-semibold text-foreground">{"代码检查"}</h2>
               <span className="pj-pill pj-pill-branch" title={branchText}>
                 <IconGitBranch size={11} className="shrink-0" aria-hidden="true" />
                 <span className="truncate">{branchText}</span>
@@ -676,26 +678,25 @@ export function GovernanceTab({
                   {"已信任工作区"}
                 </span>
               ) : null}
-              {state?.trusted === true && bridge?.governanceSetTrust ? (
-                <Button
-                  variant="ghost"
-                  size="compact"
-                  disabled={trustBusy}
-                  onClick={() => void handleSetTrust(false)}
-                >
-                  {trustBusy ? "处理中…" : "取消信任"}
-                </Button>
-              ) : null}
               {isViewingHistory ? (
                 <span className="pj-pill pj-pill-head">{"历史快照"}</span>
               ) : null}
             </div>
-            <p className="text-micro text-muted-foreground">
-              {"改前定范围、改完一键检、发现问题与工具缺口一键交接给 Agent，守住代码质量与安全底线。"}
-            </p>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {state?.trusted === true && bridge?.governanceSetTrust ? (
+              <Menu
+                trigger={<IconButton icon={IconDots} size="compact" label="工作区安全选项" disabled={trustBusy} />}
+                items={[
+                  {
+                    label: trustBusy ? "处理中…" : "取消信任此工作区",
+                    disabled: trustBusy,
+                    onSelect: () => void handleSetTrust(false),
+                  },
+                ]}
+              />
+            ) : null}
             <Button
               variant="secondary"
               size="compact"
@@ -727,7 +728,7 @@ export function GovernanceTab({
           <Banner
             tone="error"
             animate={false}
-            title={state ? "刷新质量门禁状态失败（当前显示上次缓存）" : "无法读取质量门禁状态"}
+            title={state ? "刷新失败（当前显示上次结果）" : "无法读取检查状态"}
             action={
               <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={onRefresh}>
                 {"重试"}
@@ -743,7 +744,7 @@ export function GovernanceTab({
           <Banner
             tone="warn"
             animate={false}
-            title="当前工作区尚未信任（仅运行内置只读检查）"
+            title="当前工作区尚未信任（仅运行内置基础检查）"
             action={
               bridge?.governanceSetTrust ? (
                 <Button
@@ -757,17 +758,17 @@ export function GovernanceTab({
               ) : undefined
             }
           >
-            {"为防止陌生仓库中的本地脚本或依赖在查看时自动执行，Helm 默认拦截仓库内检查工具与测试命令；确认仓库可信后点击右侧按钮即可解锁完整体检。"}
+            {"为防止陌生仓库脚本自动执行，默认仅运行内置检查；确认可信后可解锁全部工具。"}
           </Banner>
         ) : null}
 
         {/* Panel 1: Hero Verdict + Tier Triggers + Coverage Bar + 3 Defense Metrics */}
-        <section className="pj-gov-panel" aria-label="质量门禁总览">
+        <section className="pj-gov-panel" aria-label="代码检查总览">
           <div className="pj-gov-overview">
             <Collapse open={isViewingHistory} id="pj-gov-history-strip" aria-label="历史快照提示">
               <div className="pj-gov-history-strip">
                 <span className="text-micro text-foreground">
-                  {"当前正在回看历史体检快照，与顶栏最新状态不同。"}
+                  {"正在查看历史检查记录。"}
                 </span>
                 <Button variant="secondary" size="compact" onClick={() => setSelectedRunId(null)}>
                   {"回到最新一次"}
@@ -777,20 +778,16 @@ export function GovernanceTab({
 
             <div className="pj-gov-hero-top">
               <div className="pj-gov-hero-left">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-muted-foreground tabular-nums">
-                  {inspectedRun ? (
-                    <>
-                      <span>{`${isViewingHistory ? "历史体检" : "最近体检"} · ${TIER_META[inspectedRun.tier].label}`}</span>
-                      <span>{formatDurationMs(inspectedRun.durationMs)}</span>
-                      <span>{formatRunWhen(inspectedRun.finishedAt)}</span>
-                      {inspectedRun.headSha ? (
-                        <code className="pj-pill pj-pill-neutral font-mono">{inspectedRun.headSha.slice(0, 7)}</code>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span>{"本地确定性检查 · 不上传源码、不改写业务文件"}</span>
-                  )}
-                </div>
+                {inspectedRun ? (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-muted-foreground tabular-nums">
+                    <span>{`${isViewingHistory ? "历史检查" : "最近检查"} · ${TIER_META[inspectedRun.tier].label}`}</span>
+                    <span>{formatDurationMs(inspectedRun.durationMs)}</span>
+                    <span>{formatRunWhen(inspectedRun.finishedAt)}</span>
+                    {inspectedRun.headSha ? (
+                      <code className="pj-pill pj-pill-neutral font-mono">{inspectedRun.headSha.slice(0, 7)}</code>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span
@@ -812,7 +809,7 @@ export function GovernanceTab({
                   const failedRuns = persistedHistory.filter(h => h.overallStatus === "fail" || h.overallStatus === "blocked").length;
                   return (
                     <p className="text-micro text-muted-foreground tabular-nums" data-gov-history-trend>
-                      {`持久化趋势：近期 ${persistedHistory.length} 次记录 · 通过 ${passedRuns} · 未过 ${failedRuns}`}
+                      {`近期 ${persistedHistory.length} 次记录 · 通过 ${passedRuns} · 未过 ${failedRuns}`}
                     </p>
                   );
                 })()}
@@ -1027,7 +1024,7 @@ export function GovernanceTab({
                         ? `内置 ${toolReadiness.builtin} 项 · 外部 ${toolReadiness.extInstalled}/${toolReadiness.extApplicable}`
                         : error
                           ? "暂未能读取工具状态"
-                          : "正在探测环境…"}
+                          : "正在检查环境…"}
                     </span>
                   </div>
                   <span className="truncate text-micro text-muted-foreground">
@@ -1078,7 +1075,7 @@ export function GovernanceTab({
         ) : null}
 
         {/* Panel 2: Clean Segmented Sub-views with Native Motion TabPanel */}
-        <section ref={panel2Ref} className="pj-gov-panel" aria-label="质量门禁详情与配置">
+        <section ref={panel2Ref} className="pj-gov-panel" aria-label="代码检查详情与配置">
           <div className="pj-gov-panel-bar">
             <Segmented
               size="compact"
@@ -1087,7 +1084,7 @@ export function GovernanceTab({
                 toast.dismiss();
                 setSubView(v as GovSubView);
               }}
-              aria-label="切换质量门禁子视图"
+              aria-label="切换代码检查子视图"
               items={[
                 {
                   value: "checks",
@@ -1101,7 +1098,7 @@ export function GovernanceTab({
                 },
                 {
                   value: "rules",
-                  label: "范围与防线",
+                  label: "规则与范围",
                   count: liveViolations.length > 0 ? `${liveViolations.length} 越界` : contract ? "已限定" : undefined,
                   countTone: liveViolations.length > 0 ? "danger" : undefined,
                 },
@@ -1123,7 +1120,7 @@ export function GovernanceTab({
                   ) : null}
                   <Select
                     size="compact"
-                    aria-label="切换历史体检记录"
+                    aria-label="切换历史检查记录"
                     value={inspectedRun?.runId ?? recentRuns[0].runId}
                     onChange={id => setSelectedRunId(id === state?.latestRun?.runId ? null : id)}
                     options={recentRuns.slice(0, 10).map((r, idx) => ({

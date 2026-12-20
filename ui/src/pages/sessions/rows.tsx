@@ -36,7 +36,7 @@ function sessionCells({
   // A primary parent session that owns nested children never displays contradictory subagent labels.
   const isSub = Boolean(session.isSubagent || session.parentKey || session.parentId) && !(childCount > 0 && !nestedChild);
   const parentTitle = parentRef?.name || null;
-  const subHint = parentTitle ? `由「${parentTitle}」拉取` : "由父会话拉取";
+  const subHint = parentTitle ? `来自「${parentTitle}」` : "来自父会话";
   const rowTooltip = (label === view.time ? view.timeTip : label + "\n" + view.timeTip) + (isSub ? "\n子 Agent · " + subHint : "");
   return {
     what: <span className={"flex w-full min-w-0 items-center gap-2" + (nestedChild ? " pl-5" : "")} data-session-time data-session-subagent={isSub ? "true" : undefined}>
@@ -99,7 +99,7 @@ function sessionCells({
     cost: <span className="text-caption text-foreground" title={view.costTip} data-session-cost><Estimate value={view.estimate} /></span>,
     actions: picking ? null : <span className="flex items-center gap-1" data-session-actions>
       <DetailAction onClick={onDetail} />
-      <ResumeAction session={session} title={session.resumable ? "复制 PowerShell 恢复命令，由你自己在终端里执行" : view.reason} />
+      <ResumeAction session={session} title={session.resumable ? "复制终端恢复命令" : view.reason} />
     </span>,
   };
 }

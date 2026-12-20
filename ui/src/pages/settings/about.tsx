@@ -12,7 +12,7 @@ const fmtTime = (value: string | null) => {
   return (at.getMonth() + 1) + "/" + at.getDate() + " " + String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0");
 };
 
-// 关于：版本、自动更新、发布日志、统计引擎和入口。
+// 关于：版本、自动更新、发布日志和入口。
 export function About() {
   const bridge = window.usageBridge, active = useViewActive("settings"), [version, setVersion] = useState<string | null>(null);
   const { state: update, actionError } = useUpdate();
@@ -21,28 +21,28 @@ export function About() {
   const checkedLabel = update.checkedAt ? " · 上次检查 " + fmtTime(update.checkedAt) : "";
   const summary = actionError ? actionError
     : update.error ? updateMessage(update.error)
-    : update.status === "checking" ? "正在向 GitHub Releases 检查更新…"
+    : update.status === "checking" ? "正在检查更新…"
     : update.status === "downloading" ? (update.progress?.total
       ? `正在下载 ${update.latest?.version ?? ""} · ${percent}% (${fmtBytes(update.progress.transferred)} / ${fmtBytes(update.progress.total)}${update.progress.bytesPerSecond > 0 ? " · " + fmtBytes(update.progress.bytesPerSecond) + "/s" : ""})`
       : "正在下载新版本安装包…")
     : update.status === "downloaded"
-      ? `新版本 ${update.latest?.version ?? ""} 已下载并校验完成，点击重启安装`
+      ? `新版本 ${update.latest?.version ?? ""} 已下载完成，重启即可更新`
     : update.status === "available"
-      ? `发现新版本 ${update.latest?.version ?? ""}${update.latest?.publishedAt ? " · 发布于 " + fmtTime(update.latest.publishedAt) : ""}（需前往发布页核验下载）`
+      ? `发现新版本 ${update.latest?.version ?? ""}${update.latest?.publishedAt ? " · 发布于 " + fmtTime(update.latest.publishedAt) : ""}，可前往发布页下载`
     : update.status === "latest" ? `已是最新版本${checkedLabel}`
     : update.status === "unconfigured" ? updateMessage("UPDATE_NOT_CONFIGURED")
-    : `启动后自动检查更新${checkedLabel}`;
+    : update.checkedAt ? "上次检查 " + fmtTime(update.checkedAt) : "点击检查更新";
 
   const control = <div className="flex flex-wrap items-center gap-2">
     {update.status === "downloaded"
-      ? <Button variant="primary" size="compact" onClick={() => { void updateActions.install(); }}>重启并更新</Button>
+      ? <Button variant="primary" size="compact" onClick={() => updateActions.install()}>重启并更新</Button>
       : update.status === "downloading" || update.status === "checking"
-        ? <Button variant="secondary" size="compact" onClick={() => { void updateActions.cancel(); }}>{update.status === "checking" ? "取消检查" : "取消下载"}</Button>
+        ? <Button variant="secondary" size="compact" onClick={() => updateActions.cancel()}>{update.status === "checking" ? "取消检查" : "取消下载"}</Button>
         : <>
           {update.status === "available" && update.latest?.url
             ? <Button variant="primary" size="compact" onClick={() => updateActions.open(update.latest!.url!)}>打开发布页</Button>
             : null}
-          <Button variant={update.status === "error" ? "primary" : "secondary"} size="compact" loading={busy} disabled={!update.supported || busy} onClick={() => { void updateActions.check(); }}>
+          <Button variant={update.status === "error" ? "primary" : "secondary"} size="compact" loading={busy} disabled={!update.supported || busy} onClick={() => updateActions.check()}>
             {update.status === "error" ? "重试检查" : "检查更新"}
           </Button>
         </>}
@@ -77,7 +77,6 @@ export function About() {
             <div className="mb-1 font-semibold text-foreground">{"版本 " + update.latest.version + " 更新说明"}</div>
             <p className="whitespace-pre-line break-words">{update.latest.notes}</p>
           </div> : null}
-          <SettingRow title="统计引擎" control={<span className="text-body text-muted-foreground">{(import.meta.env.VITE_QUOTADOCK_TAURI_READER === "1" || (typeof window !== "undefined" && "__TAURI__" in window)) ? "Helm 原生 Rust 引擎（usage-engine）· 本地只读采集" : "tokscale 4.17.0 · 每次启动前校验 SHA-256"}</span>} />
           <SettingRow title="支持的 Agent" control={<Button variant="secondary" size="compact" onClick={() => showView("sources")}>查看 Agent 管理</Button>} />
         </div>
       </Card>

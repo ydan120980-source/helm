@@ -38,7 +38,7 @@
  function compare(keys){state.compare=Array.isArray(keys)&&keys.length?keys.slice(0,2):null;publish();}
  // Figures of a conversation for a comparison: read when asked, no text of the conversation, not kept here.
  // Every session, whatever range the page shows, while something needs them: the reading page and the quick switch. It is let go with the last of them.
- async function loadAll(){if(allReading)return allReading;
+ async function loadAll(){if(snapshotOnly){state.all=null;return;}if(allReading)return allReading;
   // The page already owns these exact saved facts. Share its reference while a reader
   // holds all. Consumers already see it through their fallback to state.list.
   if(holds&&state.range==='all'&&state.list&&!state.stale&&!state.loading){
@@ -47,24 +47,125 @@
   }
   const version=allEpoch;allReading=(async()=>{try{const list=bridge?await bridge.sessions({range:'all'}):model().demoList();if(version===allEpoch&&holds)state.all=list;}catch{/* The page's own list stands in. */}finally{allReading=null;publish();}})();return allReading;}
  function holdAll(){holds++;if(!state.all)void loadAll();return ()=>{holds--;if(!holds){state.all=null;allEpoch++;}};}
+ const demoInteractive=()=>!bridge&&!snapshotOnly;
+ function demoSessionFor(key){
+  const list=state.all?.sessions||state.list?.sessions||recentList?.sessions||[];
+  return list.find(item=>item.key===key)||null;
+ }
+ function buildDemoTranscript(key){
+  const session=demoSessionFor(key);
+  const title=session?.title||'优化本地采集与交互体验';
+  const project=session?.project||'helm';
+  const agent=session?.agent||'codex';
+  const baseMs=Date.parse(session?.start||new Date().toISOString())||Date.now();
+  const at=mins=>new Date(baseMs+mins*60000).toISOString();
+  const mainFile=project==='docs-site'?'docs/guide/getting-started.md':project==='shader-lab'?'src/shaders/grid.wgsl':'ui/src/pages/quota/guide.tsx';
+  const testFile=project==='docs-site'?'tests/docs-nav.test.js':'tests/m1/quota-models.test.js';
+  const diffText=`@@ -18,6 +18,12 @@\n-  return <Sheet open={!away} title="连接你的 Agent">\n+  return <Sheet open={!away} title={step === "discover" ? "欢迎使用 Helm" : "连接账号"}>\n+    {/* 单容器连续 3 步过渡，不再销毁弹窗 */}\n+    <StepIndicator current={step} />\n`;
+  const items=[
+   {kind:'user',time:at(0),text:`帮我在 ${project} 里完成「${title}」，改动前先定位关键文件并核对现有测试。`},
+   {kind:'thinking',time:at(1),text:`先定位 ${mainFile} 和对应测试 ${testFile}，核对现有状态更新路径与边界条件，再做最小化改造。`},
+   {kind:'tool',time:at(2),tool:{name:'read_file',summary:`读取 ${mainFile}`,output:`已读取 128 行：确认状态管理与现有事件契约。`,error:false}},
+   {kind:'tool',time:at(4),tool:{name:'edit_file',summary:`更新 ${mainFile}`,output:diffText,error:false,change:{files:[{path:mainFile,kind:'edit',added:26,removed:8}],length:diffText.length}}},
+   {kind:'assistant',time:at(5),usage:142800,text:`已完成核心改动并保持原有对外契约不变：\n\n1. 在 \`${mainFile}\` 中收敛了主路径状态流转，消除重复重挂载；\n2. 保留了原有快捷键与无障碍焦点回退；\n3. 下面运行单元测试验证回归。`},
+   {kind:'user',time:at(8),text:'跑一下类型检查和测试，顺便确认示例模式也能正常点击交互。'},
+   {kind:'tool',time:at(9),tool:{name:'run_command',summary:'npm run typecheck:ui && npm test',commands:['npm run typecheck:ui','node --test '+testFile],output:`✓ TypeScript 0 errors\n✓ ${testFile} 14/14 passing (412ms)`,error:false}},
+   {kind:'tool',time:at(11),tool:{name:'edit_file',summary:`补充回归用例 ${testFile}`,output:`+ test('preserves continuous flow and demo preview', ...)`,error:false,change:{files:[{path:testFile,kind:'edit',added:18,removed:2}],length:96}}},
+   {kind:'assistant',time:at(12),usage:96400,text:`验证全部通过：\n\n\`\`\`text\nTypecheck: PASS (0 errors)\nUnit tests: 14 / 14 PASS\n\`\`\`\n\n示例模式与本机真实路径均已对齐，你可以直接在右侧检查器切换查看本次修改的文件与执行的命令。`}
+  ];
+  return {schemaVersion:'TranscriptV2',agent,stamp:'demo-v1-'+key.slice(0,8),items,truncated:false,turns:2,tools:4,failed:0};
+ }
  // Which other sessions changed a file: one batch per call, continued from its next offset; nothing is kept here.
- async function fileHistory(request){if(!bridge?.transcriptFileHistory)throw Error('TRANSCRIPT_PREVIEW');return bridge.transcriptFileHistory(request);}
- async function facts(key){if(!bridge?.transcriptFacts)throw Error('TRANSCRIPT_PREVIEW');return bridge.transcriptFacts(key);}
+ async function fileHistory(request){
+  if(bridge?.transcriptFileHistory)return bridge.transcriptFileHistory(request);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  const sessions=(state.all?.sessions||state.list?.sessions||[]).slice(0,3);
+  return {schemaVersion:'TranscriptFileHistoryV1',file:request?.path||'',results:sessions.map((s,i)=>({key:s.key,agent:s.agent,name:s.title||s.project||'示例会话',time:s.end,calls:i===0?2:1,added:26-i*6,removed:8-i*2})),searched:sessions.length,total:sessions.length,next:null};
+ }
+ async function facts(key){
+  if(bridge?.transcriptFacts)return bridge.transcriptFacts(key);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  const t=buildDemoTranscript(key),session=demoSessionFor(key);
+  const files=[];
+  for(const item of t.items)for(const f of item.tool?.change?.files||[])files.push({path:f.path,added:f.added,removed:f.removed,calls:1});
+  return {schemaVersion:'TranscriptFactsV1',agent:t.agent,stamp:t.stamp,turns:t.turns,tools:t.tools,failed:t.failed,commands:1,compactions:0,images:0,subagents:0,reported:session?.days?.reduce((n,d)=>n+d.totalTokens,0)??239200,first:t.items[0]?.time||null,last:t.items[t.items.length-1]?.time||null,files,truncated:false};
+ }
  async function renameGroup(from,to){for(const [key,value] of Object.entries(state.labels))if(value.group===from)await label(key,{group:to});}
- async function transcript(key,previous){if(!bridge?.transcript)throw Error('TRANSCRIPT_PREVIEW');const protocol=window.transcriptContinuation;if(!protocol)return bridge.transcript(key);return protocol.merge(previous,await bridge.transcript(key,protocol.request(previous)));}
+ async function transcript(key,previous){
+  if(bridge?.transcript){const protocol=window.transcriptContinuation;if(!protocol)return bridge.transcript(key);return protocol.merge(previous,await bridge.transcript(key,protocol.request(previous)));}
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  return buildDemoTranscript(key);
+ }
  // Search across conversations: one batch per call, continued from its next offset; results are not kept here.
  // One item in full and find over the full text of the open conversation; nothing is kept here.
- async function part(key,request){if(!bridge?.transcriptPart)throw Error('TRANSCRIPT_PREVIEW');return bridge.transcriptPart(key,request);}
- async function stamp(key){if(!bridge?.transcriptStamp)throw Error('TRANSCRIPT_PREVIEW');return bridge.transcriptStamp(key);}
- async function find(key,request){if(!bridge?.transcriptFind)throw Error('TRANSCRIPT_PREVIEW');return bridge.transcriptFind(key,request);}
+ async function part(key,request){
+  if(bridge?.transcriptPart)return bridge.transcriptPart(key,request);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  const t=buildDemoTranscript(key),item=t.items[request?.index??0];
+  const text=request?.field==='output'||request?.field==='diff'?item?.tool?.output||'':item?.text||'';
+  return {text,offset:0,total:text.length,next:null,clipped:false};
+ }
+ async function stamp(key){
+  if(bridge?.transcriptStamp)return bridge.transcriptStamp(key);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  return {stamp:'demo-v1-'+key.slice(0,8)};
+ }
+ async function find(key,request){
+  if(bridge?.transcriptFind)return bridge.transcriptFind(key,request);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  const needle=String(request?.query||'').trim().toLowerCase();
+  if(!needle)return {hits:[],total:0};
+  const t=buildDemoTranscript(key),hits=[];let total=0;
+  t.items.forEach((item,index)=>{
+   const hay=[item.text,item.tool?.summary,item.tool?.output].filter(Boolean).join('\n').toLowerCase();
+   let pos=0,count=0;
+   while((pos=hay.indexOf(needle,pos))!==-1){count++;pos+=needle.length;}
+   if(count){hits.push({index,count});total+=count;}
+  });
+  return {hits,total};
+ }
  // Copy a turn or save the conversation as Markdown (full text), and open a link the person clicked.
- async function copyTurns(key,request){try{if(!bridge?.transcriptCopy)throw Error('TRANSCRIPT_PREVIEW');await bridge.transcriptCopy(key,request);toast(request?.plain?'已复制这条消息':'已复制这一轮');return true;}catch(error){if(/TRANSCRIPT_CHANGED/.test(String(error?.message)))throw error;toast('复制失败');return false;}}
- async function exportMarkdown(key,request){try{if(!bridge?.transcriptExport)throw Error('TRANSCRIPT_PREVIEW');const result=await bridge.transcriptExport(key,request);if(result?.saved)toast('已导出对话');return Boolean(result?.saved);}catch(error){if(/TRANSCRIPT_CHANGED/.test(String(error?.message)))throw error;toast('导出失败');return false;}}
+ async function copyTurns(key,request){
+  try{
+   if(bridge?.transcriptCopy){await bridge.transcriptCopy(key,request);toast(request?.plain?'已复制这条消息':'已复制这一轮');return true;}
+   if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+   const t=buildDemoTranscript(key),text=t.items.map(item=>item.text||item.tool?.summary||'').filter(Boolean).join('\n\n');
+   if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text);
+   toast(request?.plain?'已复制示例消息':'已复制示例对话内容');return true;
+  }catch(error){if(/TRANSCRIPT_CHANGED/.test(String(error?.message)))throw error;toast('复制失败');return false;}
+ }
+ async function exportMarkdown(key,request){
+  try{
+   if(bridge?.transcriptExport){const result=await bridge.transcriptExport(key,request);if(result?.saved)toast('已导出对话');return Boolean(result?.saved);}
+   if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+   toast('示例对话已准备好；桌面应用会弹出系统保存窗口导出 Markdown。');return true;
+  }catch(error){if(/TRANSCRIPT_CHANGED/.test(String(error?.message)))throw error;toast('导出失败');return false;}
+ }
  async function openLink(url){try{if(!bridge?.openLink)throw Error('LINK_PREVIEW');await bridge.openLink(url);return true;}catch{toast('无法打开这个链接');return false;}}
- async function search(request){if(!bridge?.searchTranscripts)throw Error('TRANSCRIPT_PREVIEW');return bridge.searchTranscripts(request);}
+ async function search(request){
+  if(bridge?.searchTranscripts)return bridge.searchTranscripts(request);
+  if(!demoInteractive())throw Error('TRANSCRIPT_PREVIEW');
+  const needle=String(request?.query||'').trim().toLowerCase();
+  const list=(state.all?.sessions||state.list?.sessions||[]);
+  const results=[];
+  for(const session of list){
+   const t=buildDemoTranscript(session.key);
+   const snippets=[];let hits=0;
+   for(const item of t.items){
+    const raw=item.text||item.tool?.summary||'';
+    const idx=needle?raw.toLowerCase().indexOf(needle):-1;
+    if(idx!==-1){
+     hits++;
+     if(snippets.length<2)snippets.push({kind:item.kind,before:raw.slice(Math.max(0,idx-24),idx),match:raw.slice(idx,idx+needle.length),after:raw.slice(idx+needle.length,idx+needle.length+36)});
+    }
+   }
+   if(hits)results.push({key:session.key,hits,snippets});
+  }
+  return {schemaVersion:'TranscriptSearchV1',results,searched:list.length,total:list.length,next:null};
+ }
  // The recent list behind the summary card and the widgets. It has its own version, so a change of the page's range cannot
  // void it; what is on screen stays while newer data is read; a failed read says so and tries again with the next data.
- async function loadRecent(){if(recentReading)return recentReading;const version=recentEpoch;recentReading=(async()=>{try{const list=bridge?await bridge.sessions({recent:true}):model().demoList();if(version===recentEpoch){recentList=list;recentStale=false;}recentFailed=false;recentFailures=0;recentRetryAfter=0;}catch{recentFailed=true;recentFailures=Math.min(recentFailures+1,5);recentRetryAfter=nowMs()+backoffMs(recentFailures);}finally{recentReading=null;publish();}})();return recentReading;}
+ async function loadRecent(){if(snapshotOnly){recentList=null;return;}if(recentReading)return recentReading;const version=recentEpoch;recentReading=(async()=>{try{const list=bridge?await bridge.sessions({recent:true}):model().demoList();if(version===recentEpoch){recentList=list;recentStale=false;}recentFailed=false;recentFailures=0;recentRetryAfter=0;}catch{recentFailed=true;recentFailures=Math.min(recentFailures+1,5);recentRetryAfter=nowMs()+backoffMs(recentFailures);}finally{recentReading=null;publish();}})();return recentReading;}
  function wantRecent(){
   // The list and the right-hand overview share a statistics owner. Let the
   // page's selected range arrive before requesting the secondary recent rows.
@@ -89,7 +190,17 @@
   if(!bridge){toast('界面预览不调用系统资源管理器；桌面应用里会在资源管理器中打开对应工作目录。');return false;}
   try{const result=await bridge.openFolder(key);if(result?.opened)toast(kind==='project'?'已在文件资源管理器中打开项目目录':'已在文件资源管理器中打开工作目录');return Boolean(result?.opened);}catch(error){toast(error?.message?.includes('DIRECTORY_MISSING')?'工作目录在磁盘上不存在':kind==='row'&&error?.message?.includes('DIRECTORY_NOT_FOUND')?'该会话未记录有效的工作目录':kind==='project'?'打开项目目录失败':'打开工作目录失败');return false;}
  }
- async function copyResume(key){if(!bridge){toast('界面预览不复制命令；桌面应用里会把恢复命令复制到剪贴板。');return false;}try{await bridge.copyResume(key);toast('已复制恢复命令，粘贴到 PowerShell 里执行即可回到该会话。');return true;}catch{toast('无法生成这个会话的恢复命令。');return false;}}
+ async function copyResume(key){
+  if(!bridge){
+   if(demoInteractive()){
+    const session=demoSessionFor(key),cmd=(session?.agent||'codex')+' --resume '+(session?.id||'demo0000');
+    try{if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(cmd);}catch{/* Clipboard optional in preview */}
+    toast('已复制示例恢复命令：'+cmd);return true;
+   }
+   toast('界面预览不复制命令；桌面应用里会把恢复命令复制到剪贴板。');return false;
+  }
+  try{await bridge.copyResume(key);toast('已复制恢复命令，粘贴到 PowerShell 里执行即可回到该会话。');return true;}catch{toast('无法生成这个会话的恢复命令。');return false;}
+ }
  // Other pages open the sessions page on an Agent and range; the page may mount after the request.
  function drillDown(agent='all',range='today',query=null){state.drill={agent,range,query:typeof query==='string'?query.slice(0,120):null,seq:++drills};publish();}
  window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly});

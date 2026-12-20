@@ -69,12 +69,12 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     firstTokenRecords: 10,
     durationRecords: 10,
   }));
-  assert.equal(fullWithDecode.label, '端到端速度');
-  assert.equal(fullWithDecode.tag, 'E2E');
-  assert.equal(fullWithDecode.sub, '流式 ≈ 180 tok/s');
-  assert.equal(fullWithDecode.decodeDetail, '流式（去首字） ≈ 180 tok/s');
-  assert.match(fullWithDecode.tip, /含首字等待与推理 token/);
-  assert.match(fullWithDecode.tip, /流式（去首字） ≈ 180 tok\/s/);
+  assert.equal(fullWithDecode.label, '生成速度');
+  assert.equal(fullWithDecode.tag, '生成');
+  assert.equal(fullWithDecode.sub, '持续 ≈ 180 tok/s');
+  assert.equal(fullWithDecode.decodeDetail, '持续速度 ≈ 180 tok/s');
+  assert.match(fullWithDecode.tip, /含首字等待与推理 Token/);
+  assert.match(fullWithDecode.tip, /持续速度 ≈ 180 tok\/s/);
 
   // 2. All records have TTFT, but every decode span < 1000ms (Bug 1 regression)
   const fullSubSecondDecode = speedMeta(perfView({
@@ -85,7 +85,7 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     durationRecords: 16,
   }));
   assert.equal(fullSubSecondDecode.decodeDetail, null);
-  assert.match(fullSubSecondDecode.tip, /流式段不足 1s/);
+  assert.match(fullSubSecondDecode.tip, /持续输出不足 1s/);
   assert.doesNotMatch(fullSubSecondDecode.tip, /未记录首字/);
 
   // 3. Mixed sources: 50 no-TTFT Claude records + 1 short TTFT Antigravity record (P0-2 regression)
@@ -97,8 +97,8 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     durationRecords: 51,
   }));
   assert.equal(mixedNoDecode.decodeDetail, null);
-  assert.match(mixedNoDecode.tip, /部分记录含首字等待（1\/51）/);
-  assert.doesNotMatch(mixedNoDecode.tip, /（含首字等待与推理 token；流式段不足 1s/);
+  assert.match(mixedNoDecode.tip, /部分含首字等待（1\/51）/);
+  assert.doesNotMatch(mixedNoDecode.tip, /（含首字等待与推理 Token；持续输出不足 1s/);
 
   // 4. Mixed sources: 100 no-TTFT Claude + 5 TTFT Antigravity with decodeSpeed
   const mixedWithDecode = speedMeta(perfView({
@@ -109,9 +109,9 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     firstTokenRecords: 5,
     durationRecords: 105,
   }));
-  assert.match(mixedWithDecode.tip, /部分记录含首字等待（5\/105）/);
-  assert.match(mixedWithDecode.tip, /流式（去首字） ≈ 200 tok\/s（基于 5 条）/);
-  assert.match(mixedWithDecode.decodeDetail, /基于 5 条/);
+  assert.match(mixedWithDecode.tip, /部分含首字等待（5\/105）/);
+  assert.match(mixedWithDecode.tip, /持续速度 ≈ 200 tok\/s（5 次）/);
+  assert.match(mixedWithDecode.decodeDetail, /5 次/);
 
   // 5. No TTFT recorded at all (even if anomalous decodeSpeed is present, never contradict!)
   const noTtftAnomalous = speedMeta(perfView({
@@ -121,8 +121,8 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     e2eRecords: 20,
   }));
   assert.equal(noTtftAnomalous.decodeDetail, null);
-  assert.match(noTtftAnomalous.tip, /该来源未记录首字时刻/);
-  assert.doesNotMatch(noTtftAnomalous.tip, /流式（去首字）/);
+  assert.match(noTtftAnomalous.tip, /未记录首字时间/);
+  assert.doesNotMatch(noTtftAnomalous.tip, /持续速度/);
   assert.doesNotMatch(noTtftAnomalous.tip, /含首字等待/);
 
   // 6. Legacy decode-only fallback
@@ -137,8 +137,8 @@ test('speedMeta distinguishes all-TTFT, partial-TTFT (mixed sources), and no-TTF
     firstTokenRecords: 3,
     durationRecords: 3,
   }));
-  assert.equal(decodeFallback.label, '流式速度');
-  assert.equal(decodeFallback.tag, 'Decode');
+  assert.equal(decodeFallback.label, '持续速度');
+  assert.equal(decodeFallback.tag, '持续');
   assert.equal(speedTooltip(perfView({ speed: null, e2eSpeed: null, speedKind: null })), undefined);
 });
 
@@ -146,21 +146,21 @@ test('request-level tooltips reflect firstTokenMs presence, formatted decodeTps,
   assert.equal(requestSpeedTooltip({ firstTokenMs: 1000, decodeTps: 200, e2eTps: null }), undefined);
   assert.equal(
     requestSpeedTooltip({ firstTokenMs: 1000, decodeTps: 2863, e2eTps: 100 }),
-    '端到端速度（含首字等待与推理 token） · 流式（去首字） ≈ 2,863 tok/s'
+    '生成速度（含首字等待与推理 Token） · 持续速度 ≈ 2,863 tok/s'
   );
   assert.match(
     requestSpeedTooltip({ firstTokenMs: 3000, decodeTps: null, e2eTps: 2863 }),
-    /含首字等待与推理 token；流式段不足 1s/
+    /含首字等待与推理 Token；持续输出不足 1s/
   );
   const claudeTip = requestSpeedTooltip({ firstTokenMs: null, decodeTps: null, e2eTps: 0.333 });
-  assert.match(claudeTip, /该来源未记录首字时刻/);
+  assert.match(claudeTip, /未记录首字时间/);
   assert.doesNotMatch(claudeTip, /含首字等待/);
 
-  assert.match(requestE2eTileTooltip({ firstTokenMs: 500 }), /含首字等待与推理 token/);
-  assert.match(requestE2eTileTooltip({ firstTokenMs: null }), /该来源未记录首字时刻/);
+  assert.match(requestE2eTileTooltip({ firstTokenMs: 500 }), /含首字等待与推理 Token/);
+  assert.match(requestE2eTileTooltip({ firstTokenMs: null }), /未记录首字时间/);
   assert.doesNotMatch(requestE2eTileTooltip({ firstTokenMs: null }), /含首字等待/);
 
-  assert.match(requestDecodeTileTooltip({ firstTokenMs: null, decodeTps: null }), /未记录首字时刻/);
-  assert.match(requestDecodeTileTooltip({ firstTokenMs: 500, decodeTps: null }), /不足 100 token 或流式段不足 1s/);
-  assert.match(requestDecodeTileTooltip({ firstTokenMs: 500, decodeTps: 0.333 }), /扣除首字等待后的流式生成速度/);
+  assert.match(requestDecodeTileTooltip({ firstTokenMs: null, decodeTps: null }), /未记录首字时间/);
+  assert.match(requestDecodeTileTooltip({ firstTokenMs: 500, decodeTps: null }), /输出量较少或耗时过短，暂不计算持续速度/);
+  assert.match(requestDecodeTileTooltip({ firstTokenMs: 500, decodeTps: 0.333 }), /除去首字等待后的持续输出速度/);
 });

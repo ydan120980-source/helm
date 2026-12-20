@@ -28,7 +28,7 @@ export function QuotaSettings() {
     <Block keywords="试验 非官方 Cookie 网站 内部接口 复用登录">
       <Card title="读取路线">
         <div data-quota-experimental={experimental ? "on" : "off"}>
-          <SettingRow title="试验性额度路线" description="网站 Cookie、内部接口和复用客户端登录。服务商没有公开承诺，可能失效，也可能受服务商条款限制。" control={<Switch labelHidden label="试验性额度路线" checked={experimental} disabled={!host.available} onChange={value => { void window.quotaBridge?.providerExperimental?.(value); }} />} />
+          <SettingRow title="试验性额度路线" description="使用非官方方式获取额度，可能随服务商变更失效。" control={<Switch labelHidden label="试验性额度路线" checked={experimental} disabled={!host.available} onChange={value => { void window.quotaBridge?.providerExperimental?.(value); }} />} />
         </div>
       </Card>
     </Block>

@@ -30,10 +30,21 @@ export function GeometryRect({ geometry, from, full, transition, opacity, ...pro
 // prepare geometry in interruptible work while visible content paints first.
 const plotWidths = new Map<Element, { width: number; deferOffscreen: boolean; publish: (width: number) => void }>();
 let plotWidthObserver: ResizeObserver | undefined;
+let plotWidthFrame = 0;
+let pendingInitialCommits: (() => void)[] = [];
+let pendingResizedCommits: (() => void)[] = [];
+function flushPlotWidths() {
+  plotWidthFrame = 0;
+  const initial = pendingInitialCommits;
+  const resized = pendingResizedCommits;
+  pendingInitialCommits = [];
+  pendingResizedCommits = [];
+  if (initial.length) { for (const commit of initial) commit(); }
+  if (resized.length) startTransition(() => { for (const commit of resized) commit(); });
+}
 function observePlotWidth(root: Element, publish: (width: number) => void, initialWidth: number, deferOffscreen: boolean) {
   const subscription = { width: initialWidth, publish, deferOffscreen };
   plotWidthObserver ??= new ResizeObserver(entries => {
-    const initial: (() => void)[] = [], resized: (() => void)[] = [];
     const shellMoving = isShellTransitioning();
     for (const entry of entries) {
       const current = plotWidths.get(entry.target), width = Math.round(entry.contentRect.width);
@@ -43,23 +54,28 @@ function observePlotWidth(root: Element, publish: (width: number) => void, initi
       const commit = () => { if (plotWidths.get(entry.target) === current) current.publish(width); };
       if (wasUnmeasured) {
         const box = current.deferOffscreen ? entry.target.getBoundingClientRect() : null;
-        if (box && (box.top > innerHeight + 128 || box.bottom < -128)) resized.push(commit);
-        else initial.push(commit);
+        if (box && (box.top > innerHeight + 128 || box.bottom < -128)) pendingResizedCommits.push(commit);
+        else pendingInitialCommits.push(commit);
       } else if (shellMoving) {
         deferUntilShellSettled(entry.target, commit);
       } else {
-        resized.push(commit);
+        pendingResizedCommits.push(commit);
       }
     }
-    if (initial.length) { for (const commit of initial) commit(); }
-    if (resized.length) startTransition(() => { for (const commit of resized) commit(); });
+    if ((pendingInitialCommits.length || pendingResizedCommits.length) && !plotWidthFrame) {
+      plotWidthFrame = requestAnimationFrame(flushPlotWidths);
+    }
   });
   plotWidths.set(root, subscription); plotWidthObserver.observe(root);
   return () => {
     cancelShellDeferred(root);
     if (plotWidths.get(root) !== subscription) return;
     plotWidths.delete(root); plotWidthObserver?.unobserve(root);
-    if (!plotWidths.size) { plotWidthObserver?.disconnect(); plotWidthObserver = undefined; }
+    if (!plotWidths.size) {
+      if (plotWidthFrame) { cancelAnimationFrame(plotWidthFrame); plotWidthFrame = 0; }
+      pendingInitialCommits = []; pendingResizedCommits = [];
+      plotWidthObserver?.disconnect(); plotWidthObserver = undefined;
+    }
   };
 }
 export function usePlot(dataKey?: string, measureWidth = true, deferOffscreen = false) {
@@ -140,8 +156,18 @@ export const sharedTooltipId = "kit-window-chart-tooltip";
 const tipFrom = { opacity: 0, scale: 0.96, y: 4 }, tipFade = { opacity: 0 }, tipAt = { opacity: 1, scale: 1, y: 0 };
 function WindowTooltip() {
   const tip = useSyncExternalStore(subscribeTip, () => tipSnapshot.tip);
-  const ref = useRef<HTMLDivElement>(null), [size, setSize] = useState({ width: 0, height: 0 }), { mode } = useKitMotion();
-  useLayoutEffect(() => { if (!tip) return; const element = ref.current; if (!element) return; const measure = () => setSize(previous => previous.width === element.offsetWidth && previous.height === element.offsetHeight ? previous : { width: element.offsetWidth, height: element.offsetHeight }); measure(); const observer = new ResizeObserver(measure); observer.observe(element); return () => observer.disconnect(); }, [tip?.content, tip?.owner]);
+  const ref = useRef<HTMLDivElement>(null), [size, setSize] = useState({ width: 0, height: 0 }), { mode, full } = useKitMotion();
+  useLayoutEffect(() => {
+    if (!tip) return;
+    const element = ref.current; if (!element) return;
+    let frame = 0;
+    const measure = () => { frame = 0; setSize(previous => previous.width === element.offsetWidth && previous.height === element.offsetHeight ? previous : { width: element.offsetWidth, height: element.offsetHeight }); };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, [tip?.content, tip?.owner]);
   useEffect(() => {
     const hide = () => { if (tipSnapshot.tip || pendingTip) publishTip(null); };
     const scroll = (event: Event) => {
@@ -187,7 +213,7 @@ function WindowTooltip() {
     left = Math.max(8, Math.min(innerWidth - size.width - 8, left)); top = Math.max(8, Math.min(innerHeight - size.height - 8, top));
   }
   const plotWidth = tip?.placement === "plot" || tip?.placement === "annotation" ? (tip.anchor.closest("svg") ?? tip.anchor).getBoundingClientRect().width - 16 : innerWidth - 16;
-  return createPortal(<AnimatePresence initial={false}>{tip ? <motion.div key={tip.owner} ref={ref} id={sharedTooltipId} role="tooltip" data-chart-tooltip data-tooltip-owner={tip.owner} className="kit-window-tooltip pointer-events-none fixed z-50 flex w-max flex-col gap-1 rounded-xl px-3 py-2 text-caption shadow-surface-5" style={{ left, top, maxWidth: Math.min(320, innerWidth - 16, plotWidth), transformOrigin: "50% 100%" }} initial={mode === "off" ? false : mode === "full" ? tipFrom : tipFade} animate={tipAt} exit={mode === "off" ? undefined : mode === "full" ? tipFrom : tipFade} transition={spring.fast}>{tip.content}</motion.div> : null}</AnimatePresence>, portalRoot());
+  return createPortal(<AnimatePresence initial={false}>{tip ? <motion.div key={tip.owner} ref={ref} id={sharedTooltipId} role="tooltip" data-chart-tooltip data-tooltip-owner={tip.owner} className="kit-window-tooltip pointer-events-none fixed z-50 flex w-max flex-col gap-1 rounded-xl px-3 py-2 text-caption shadow-surface-5" style={{ left, top, maxWidth: Math.min(320, innerWidth - 16, plotWidth), transformOrigin: "50% 100%" }} initial={mode === "off" ? false : full ? tipFrom : tipFade} animate={tipAt} exit={mode === "off" ? undefined : full ? tipFrom : tipFade} transition={spring.fast}>{tip.content}</motion.div> : null}</AnimatePresence>, portalRoot());
 }
 
 // Each chart reads only primitives about itself (its active key, whether it renders the layer), so a
@@ -215,7 +241,16 @@ export function useSharedChartTooltip(enabled = true) {
 
 export function CursorReadout({ children, x, width, top, detail = false, id }: { children: ReactNode; x: number; width: number; top: number; detail?: boolean; id: string }) {
   const ref = useRef<HTMLDivElement>(null), [size, setSize] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => { const element = ref.current; if (!element) return; const measure = () => setSize({ width: element.offsetWidth, height: element.offsetHeight }); measure(); const observer = new ResizeObserver(measure); observer.observe(element); return () => observer.disconnect(); }, []);
+  useLayoutEffect(() => {
+    const element = ref.current; if (!element) return;
+    let frame = 0;
+    const measure = () => { frame = 0; setSize(previous => previous.width === element.offsetWidth && previous.height === element.offsetHeight ? previous : { width: element.offsetWidth, height: element.offsetHeight }); };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, []);
   return <div ref={ref} id={id} role="tooltip" data-chart-tooltip
     className={detail ? "pointer-events-none absolute right-0 top-0 text-caption font-semibold text-foreground" :
       "pointer-events-none absolute flex h-6 items-center gap-2 rounded-full bg-surface-3 px-3 text-caption text-foreground shadow-surface-3"}

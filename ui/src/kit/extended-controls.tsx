@@ -64,10 +64,13 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "å…¨é
       measured.current = next;
       setRect(next);
     };
-    // Read after native layout, then commit the indicator before this paint.
-    // An eager layout-effect read forces the whole newly mounted page to lay out.
-    const resize = new ResizeObserver(measure); resize.observe(host); for (const child of host.querySelectorAll("button")) resize.observe(child);
-    return () => resize.disconnect();
+    let frame = 0;
+    const scheduleMeasure = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
+    };
+    measure();
+    const resize = new ResizeObserver(scheduleMeasure); resize.observe(host); for (const child of host.querySelectorAll("button")) resize.observe(child);
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); };
   }, [value, signature, display]);
   // The wheel moves a row that overflows, until its end; then the page takes over. The chosen one is kept in view.
   useEffect(() => {
@@ -83,10 +86,15 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "å…¨é
       const before = row.scrollLeft; row.scrollLeft += event.deltaY;
       if (row.scrollLeft !== before) event.preventDefault();
     };
-    const resize = new ResizeObserver(edges); resize.observe(row); if (root.current) resize.observe(root.current);
+    let frame = 0;
+    const scheduleEdges = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; edges(); });
+    };
+    edges();
+    const resize = new ResizeObserver(scheduleEdges); resize.observe(row); if (root.current) resize.observe(root.current);
     // The initial observer delivery runs after native layout and before paint.
     row.addEventListener("scroll", edges, { passive: true }); row.addEventListener("wheel", wheel, { passive: false });
-    return () => { resize.disconnect(); row.removeEventListener("scroll", edges); row.removeEventListener("wheel", wheel); };
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); row.removeEventListener("scroll", edges); row.removeEventListener("wheel", wheel); };
   }, [signature]);
   useEffect(() => {
     const row = scroller.current, chosen = row?.querySelector<HTMLElement>('[role=radio][aria-checked="true"]'); if (!row || !chosen) return;
@@ -96,8 +104,12 @@ export function AgentFilter({ agents, value, onChange, display, allLabel = "å…¨é
       if (start < left) row.scrollLeft = start;
       else if (end > left + width) row.scrollLeft = end - width;
     };
-    const resize = new ResizeObserver(keepVisible); resize.observe(row); resize.observe(chosen);
-    return () => resize.disconnect();
+    let frame = 0;
+    const scheduleKeep = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; keepVisible(); });
+    };
+    const resize = new ResizeObserver(scheduleKeep); resize.observe(row); resize.observe(chosen);
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); };
   }, [value, signature]);
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isComposing(event)) return;

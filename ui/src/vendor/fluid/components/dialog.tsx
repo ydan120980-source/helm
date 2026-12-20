@@ -124,7 +124,7 @@ interface DialogContentProps
 }
 
 const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
-  ({ className, children, size = "sm", container, showCloseButton = true, closeLabel = "Close", position = "center", slideFrom, edgeAttached = false, ...props }, ref) => {
+  ({ className, children, size = "sm", container, showCloseButton = true, closeLabel = "Close", position = "center", slideFrom, edgeAttached: _edgeAttached = false, ...props }, ref) => {
     const icons = useIcons();
     const XIcon = icons.x;
     const open = useContext(DialogOpenContext);
@@ -169,7 +169,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
             )}
             initial={{ opacity: 0 }}
             animate={{ opacity: open ? 1 : 0 }}
-            transition={open ? spring.slow : spring.slow.exit}
+            transition={open ? spring.moderate : spring.moderate.exit}
           />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content ref={ref} asChild forceMount {...props}>
@@ -193,7 +193,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
               x: open ? "-50%" : away,
               y: position === "top" ? 0 : "-50%",
             }}
-            transition={open ? (edgeAttached ? spring.edge : spring.slow) : spring.slow.exit}
+            transition={open ? spring.edge : spring.edge.exit}
             onAnimationComplete={handleExitComplete}
           >
             <SurfaceProvider value={dialogLevel}>

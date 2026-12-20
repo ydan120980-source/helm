@@ -15,10 +15,10 @@ export function QuotaLine({ agent, active = true, detail = false, prefix = "" }:
     <SectionHeader title={"账号额度：" + text} />
     <p className="text-body text-foreground">{(stale ? "上次状态，待重新检查。" : "") + description}</p>
     {quota.latestSuccess ? <p className="text-caption text-muted-foreground">{"额度最近成功 " + sourcesModel().when(quota.latestSuccess)}</p> : null}
-    {supported ? <div><Button variant="tertiary" onClick={open}>{"在额度监控中查看"}</Button></div> : null}
+    {supported ? <div><Button variant="tertiary" onClick={open}>{"在概览中查看"}</Button></div> : null}
   </div>;
   const phrase = text + (supported ? " · " + (stale ? "上次状态，待重新检查 · " : "") + description.replace(/。$/, "") : "");
   return <span data-source-connection={agent}>{prefix}
-    {supported ? <span data-source-quota={agent} title="在额度监控中查看"><ValueButton onClick={open}>{phrase}</ValueButton></span> : phrase}
+    {supported ? <span data-source-quota={agent} title="在概览中查看"><ValueButton onClick={open}>{phrase}</ValueButton></span> : phrase}
   </span>;
 }

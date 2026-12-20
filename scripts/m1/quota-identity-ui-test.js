@@ -69,7 +69,7 @@ async function closeSheet(page) { await page.keyboard.press('Escape'); await q.d
       for (const id of [a, aa, b, bb]) { assert.match(await card(page, id).locator('.quota-status').innerText(), /同一账号 · 2 个连接/); assert.match(await card(page, id).locator('.quota-alias').innerText(), /2 个连接/); }
       assert.notEqual(await card(page, a).getAttribute('data-card-key'), await card(page, b).getAttribute('data-card-key'));
       assert.equal(await card(page, a).locator('.quota-wallet-total strong').innerText(), '30 积分'); assert.equal(await card(page, b).locator('.quota-wallet-total strong').innerText(), '70 积分');
-      assert.doesNotMatch(await card(page, a).innerText(), /已返回/); assert.match(await card(page, b).innerText(), /已返回的 2 个积分包/);
+      assert.doesNotMatch(await card(page, a).innerText(), /部分/); assert.match(await card(page, b).innerText(), /部分 · 2 个积分包/);
       const backend = (await page.evaluate(() => window.quotaBridge.providers())).state; assert.equal(backend.accounts.find(row => row.id === a).quota.partial, true, 'unknown availability is independent of finished pagination');
       const colors = await page.evaluate(() => { const card = document.querySelector('#quotaCards .quota-card'), mark = card.querySelector('.quota-card-mark'); return { theme: document.body.className, card: getComputedStyle(card).backgroundColor, page: getComputedStyle(document.body).backgroundColor, text: getComputedStyle(card).color, opacity: getComputedStyle(card).opacity, filter: getComputedStyle(card).filter, watermarkFilter: getComputedStyle(mark).filter }; });
       colors.colorProfileSwitch = await app.evaluate(({ app }) => app.commandLine.getSwitchValue('force-color-profile'));

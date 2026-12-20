@@ -196,11 +196,11 @@ const Dropdown = forwardRef<HTMLDivElement, DropdownProps>(
           <AnimatePresence>
             {checkedRect && (
               <motion.div
-                className={`absolute ${shape.bg} bg-active pointer-events-none`}
+                className={`absolute top-0 left-0 ${shape.bg} bg-active pointer-events-none`}
                 initial={false}
                 animate={{
-                  top: checkedRect.top,
-                  left: checkedRect.left,
+                  x: checkedRect.left,
+                  y: checkedRect.top,
                   width: checkedRect.width,
                   height: checkedRect.height,
                   opacity: 1,
@@ -225,11 +225,11 @@ const Dropdown = forwardRef<HTMLDivElement, DropdownProps>(
           <AnimatePresence>
             {focusRect && (
               <motion.div
-                className={`absolute ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
+                className={`absolute top-0 left-0 ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
                 initial={false}
                 animate={{
-                  left: focusRect.left - 2,
-                  top: focusRect.top - 2,
+                  x: focusRect.left - 2,
+                  y: focusRect.top - 2,
                   width: focusRect.width + 4,
                   height: focusRect.height + 4,
                 }}
@@ -730,11 +730,11 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                 <AnimatePresence>
                   {checkedRect && (
                     <motion.div
-                      className={`absolute ${shape.bg} bg-active pointer-events-none`}
+                      className={`absolute top-0 left-0 ${shape.bg} bg-active pointer-events-none`}
                       initial={false}
                       animate={{
-                        top: checkedRect.top,
-                        left: checkedRect.left,
+                        x: checkedRect.left,
+                        y: checkedRect.top,
                         width: checkedRect.width,
                         height: checkedRect.height,
                         opacity: 1,

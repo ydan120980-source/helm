@@ -237,7 +237,7 @@ export function QuotaTab({
           <div className="mini-a1-connect-copy">
             <span className="mini-a1-connect-title">还没有连接额度</span>
             <span className="mini-a1-connect-sub">
-              连接 Agent 账号即可在此跟踪剩余额度、重置倒计时与悬浮胶囊
+              连接账号即可查看剩余额度与重置时间
             </span>
           </div>
           <Button variant="primary" size="compact" onClick={onOpenConnect}>
@@ -281,7 +281,7 @@ export function QuotaTab({
                   key={item.accountKey}
                   className="mini-a1-ov-row"
                   data-mini-row={p.key}
-                  ariaLabel={`查看 ${item.agentName}${item.alias ? " " + item.alias : ""} 驾驶舱`}
+                  ariaLabel={`查看 ${item.agentName}${item.alias ? " " + item.alias : ""} 详情`}
                   onClick={() => onSelectAgent(item.agent, p.account)}
                 >
                   <div className="mini-a1-ov-row-top">
@@ -311,7 +311,7 @@ export function QuotaTab({
                       <MiniEyeToggle
                         pinned={pinned}
                         tipAlign="end"
-                        label={pinned ? "取消悬浮胶囊显示" : "固定到桌面悬浮胶囊"}
+                        label={pinned ? "从任务栏额度条移除" : "固定到任务栏额度条"}
                         onClick={() => onToggleDockPin(p.key)}
                       />
                     </span>

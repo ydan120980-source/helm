@@ -115,7 +115,7 @@
     const complete = account.row?.adapter === 'workbuddy-desktop' && account.quota?.incomplete === false;
     // 2026-10-27 (owner): no explanatory small print on cards. A partial list still says so; the
     // details sheet lists what expires.
-    const meta = state ? '<span class="quota-badge is-warn">' + esc(state) + '</span>' : sum && !complete ? '<span class="quota-pocket-meta">已返回的 ' + sum.reported.length + ' 个积分包</span>' : '';
+    const meta = state ? '<span class="quota-badge is-warn">' + esc(state) + '</span>' : sum && !complete ? '<span class="quota-pocket-meta">部分 · ' + sum.reported.length + ' 个积分包</span>' : '';
     let bar = '';
     if (sum) { const steps = ladder(sum); if (steps) bar = steps; }
     else {

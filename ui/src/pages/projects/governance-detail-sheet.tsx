@@ -450,7 +450,7 @@ export function GovernanceIssueDrawer({
           {/* Meta Chips */}
           <div className="pj-gov-drawer-meta">
             <span className={"pj-pill " + (isApproved ? "pj-pill-ok" : "pj-pill-error")}>
-              {isApproved ? "已按当前哈希放行" : (HUMAN_VIOLATION_LABELS[liveViolation.reason] ?? liveViolation.reason)}
+              {isApproved ? "已放行当前内容" : (HUMAN_VIOLATION_LABELS[liveViolation.reason] ?? liveViolation.reason)}
             </span>
             {liveViolation.matchedRule ? (
               <span className="pj-pill pj-pill-neutral font-mono" title={`命中规则：${liveViolation.matchedRule}`}>
@@ -470,11 +470,6 @@ export function GovernanceIssueDrawer({
                 {liveViolation.removed ? <span className="pj-diff-del">{`-${liveViolation.removed}`}</span> : null}
               </span>
             ) : null}
-            {displaySha ? (
-              <code className="pj-pill pj-pill-neutral font-mono" title={`SHA-256: ${displaySha}`}>
-                {`sha256:${displaySha.slice(0, 8)}`}
-              </code>
-            ) : null}
           </div>
 
           {/* Stale Approval Notice */}
@@ -484,7 +479,7 @@ export function GovernanceIssueDrawer({
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-micro">
                 <strong className="font-semibold text-foreground">{"上次批准已自动失效，需重新确认"}</strong>
                 <span className="text-muted-foreground">
-                  {`此前于 ${formatClockTime(staleMatch.approvedAt)} 批准的版本（${staleMatch.approvedSha256.slice(0, 8)}）在后续被再次修改，门禁已自动恢复严格拦截。`}
+                  {`此前于 ${formatClockTime(staleMatch.approvedAt)} 批准的内容已被再次修改，已自动恢复拦截。`}
                 </span>
               </div>
             </div>
@@ -503,11 +498,11 @@ export function GovernanceIssueDrawer({
                 </div>
                 <span className="text-muted-foreground">{approvedMatch.approval.note}</span>
                 <span className="text-muted-foreground">
-                  {"放行记录保存在 Helm 应用数据目录并同步至本工作树私有 Git 校验表，不修改业务仓库；若该文件再次发生变动将自动重新拦截。"}
+                  {"若该文件再次改动，将自动重新拦截。"}
                 </span>
                 {hooksNeedUpgrade ? (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
-                    <span className="pj-tone-warn">{"当前仓库 Git Hooks 为旧版本，升级后命令行 git commit 也可同步识别单文件哈希放行。"}</span>
+                    <span className="pj-tone-warn">{"当前 Git Hooks 为旧版本，升级后命令行提交也能识别单文件放行。"}</span>
                     <Button variant="secondary" size="compact" leadingIcon={IconGitBranch} onClick={onOpenHooksSheet}>
                       {"升级 Hooks"}
                     </Button>
@@ -525,7 +520,7 @@ export function GovernanceIssueDrawer({
                 <strong className="text-caption font-semibold text-foreground">{"来源会话与触发步骤"}</strong>
               </div>
               {traceLoading && !trace ? (
-                <span className="text-micro text-muted-foreground">{"正在回溯近期会话…"}</span>
+                <span className="text-micro text-muted-foreground">{"正在查找近期会话…"}</span>
               ) : null}
             </div>
 
@@ -579,8 +574,8 @@ export function GovernanceIssueDrawer({
             ) : (
               <div className="pj-gov-prov-empty text-micro text-muted-foreground">
                 {traceLoading
-                  ? "正在扫描本工作树关联的本地 Agent 会话，查找修改该文件的具体步骤…"
-                  : "未在近期本地 Agent 会话记录中查到对该文件的编辑工具调用（可能为本地编辑器手动修改、终端命令写入，或发生在更早会话中）。"}
+                  ? "正在查找关联会话…"
+                  : "近期 Agent 会话中未查到该文件的编辑记录（可能为手动修改）。"}
               </div>
             )}
           </div>
@@ -684,7 +679,7 @@ export function GovernanceIssueDrawer({
             </span>
             <span className="pj-pill pj-pill-neutral">{display.category}</span>
             {check.exitCode !== null && check.exitCode !== undefined ? (
-              <code className="pj-pill pj-pill-neutral font-mono">{`exit ${check.exitCode}`}</code>
+              <code className="pj-pill pj-pill-neutral font-mono">{`退出码 ${check.exitCode}`}</code>
             ) : null}
             <span className="font-mono text-micro text-muted-foreground tabular-nums">
               {formatDurationMs(check.durationMs)}
@@ -758,7 +753,7 @@ export function GovernanceIssueDrawer({
                           </span>
                         ) : d.file && traceLoading ? (
                           <span className="mt-1 inline-block text-micro text-muted-foreground">
-                            {"正在回溯关联 Agent 会话…"}
+                            {"正在查找关联会话…"}
                           </span>
                         ) : null}
                       </div>
@@ -787,7 +782,7 @@ export function GovernanceIssueDrawer({
           {/* Raw Output Log Section */}
           <div className="pj-gov-drawer-section" data-gov-drawer-rawlog>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <strong className="text-caption font-semibold text-foreground">{"完整原始输出（已脱敏）"}</strong>
+              <strong className="text-caption font-semibold text-foreground">{"原始日志"}</strong>
               {check.rawOutput ? (
                 <div className="flex items-center gap-1.5">
                   <div className="w-56 min-w-0">
@@ -821,7 +816,7 @@ export function GovernanceIssueDrawer({
               </>
             ) : (
               <div className="pj-gov-prov-empty text-micro text-muted-foreground">
-                {"该检查项为内置确定性检查或未产生额外终端输出。"}
+                {"无终端日志。"}
               </div>
             )}
           </div>

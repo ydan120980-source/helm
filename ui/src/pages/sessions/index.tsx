@@ -209,13 +209,13 @@ export function SessionsPage() {
       <p className="text-caption text-muted-foreground" role="status" data-session-summary>
         <b className="font-semibold tabular-nums text-foreground">{summary.sessions}</b>{" 个会话 · "}
         {grouping === "project" ? <><b className="font-semibold tabular-nums text-foreground">{list.filter(group => group.kind === "project").length}</b>{" 个项目 · "}</> : null}<Value value={summary.tokens} />{" Token · "}<Estimate value={summary.estimate} />
-        {summary.missing ? <span title="这些记录在来源里没有会话标识，只计入用量页">{" · 另有 " + summary.missing + " 条记录无会话标识"}</span> : null}
+        {summary.missing ? <span title="这些记录未关联到具体会话，已计入总用量">{" · 另有 " + summary.missing + " 条未归入会话"}</span> : null}
       </p>
       <div className="flex flex-wrap items-center gap-2.5">
         {notice.count ? <span className="flex items-center gap-2 text-caption text-muted-foreground" data-session-notice>
           {notice.text}<Button variant="tertiary" size="compact" onClick={() => insights.openAttention("sessions")}>{"在 Agent 管理中处理"}</Button>
         </span> : null}
-        {hasAnySubagents ? <div data-session-subagent-mode><Segmented size="compact" value={subagentMode} onChange={changeSubagentMode} items={subagentModes} aria-label="子 Agent 显示方式" /></div> : null}
+        {hasAnySubagents ? <div data-session-subagent-mode><Segmented size="compact" value={subagentMode} onChange={changeSubagentMode} items={subagentModes} aria-label="子会话显示方式" /></div> : null}
         {list.length ? <span data-session-pick><Button variant={picking ? "primary" : "secondary"} size="compact" onClick={() => picking ? stopPicking() : setPicking(true)}>{picking ? "完成" : "选择"}</Button></span> : null}
         {list.length ? <Button variant="secondary" size="compact" onClick={() => { setTouched(true); setOpened(allOpen ? new Set() : new Set(list.map(group => group.id))); }}>
           {allOpen ? "全部折叠" : "全部展开"}
@@ -223,8 +223,8 @@ export function SessionsPage() {
       </div>
     </div> : null}
       <div data-session-groups>
-        {host.snapshotOnly ? <EmptyState message="这个统计快照不包含会话列表；会话只在桌面应用里显示。" /> :
-          data.error && !data.list ? <EmptyState message="会话列表读取失败，稍后会随下一次采集重试。" /> :
+        {host.snapshotOnly ? <EmptyState message="当前预览不包含会话列表，请在桌面应用查看。" /> :
+          data.error && !data.list ? <EmptyState message="会话列表读取失败，请稍后刷新重试。" /> :
           !data.list ? <EmptyState message="正在读取会话…" /> :
           !list.length ? <EmptyState message={listQuery ? "没有匹配“" + listQuery + "”的会话。" : summary.label + "没有会话记录。"}
             action={listQuery ? <Button variant="tertiary" onClick={() => setQuery("")}>{"清空搜索条件"}</Button> : undefined} /> :

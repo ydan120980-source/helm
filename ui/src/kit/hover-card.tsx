@@ -39,7 +39,7 @@ export function useHoverCard() {
     onPointerLeave: () => tip.hide(),
     onFocus: (event: FocusEvent<Element>) => tip.show(key, content, event.currentTarget, null, placement),
     onBlur: () => tip.hide(),
-    onKeyDown: (event: KeyboardEvent<Element>) => { if (event.key === "Escape" && tip.open && !isComposing(event)) { event.stopPropagation(); tip.hide(); } },
+    onKeyDown: (event: KeyboardEvent<Element>) => { if (event.key === "Escape" && tip.open && !isComposing(event)) { event.preventDefault(); event.stopPropagation(); tip.hide(); } },
   });
   return { bind, active: tip.active ?? null, layer: tip.layer };
 }

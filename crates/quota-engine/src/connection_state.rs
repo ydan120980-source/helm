@@ -79,8 +79,8 @@ pub fn quota_freshness(account: &Value, now: i64) -> QuotaFreshness {
 pub fn quota_label(health: &QuotaFreshness) -> &'static str {
     match health.state {
         "fresh" => "已更新",
-        "stale" => "缓存已过期 · 请刷新",
-        "cached" => "缓存 · 待验证",
+        "stale" => "数据已过期 · 请刷新",
+        "cached" => "上次记录 · 待更新",
         _ if health.reason == Some("invalid-time") => "更新时间异常 · 请刷新",
         _ => "额度未知",
     }
@@ -275,7 +275,7 @@ pub fn quota_description(quota: &Value) -> String {
     let connections = quota["connections"].as_u64().unwrap_or(0);
     if connections == 0 {
         return if truthy(&quota["cacheRecovered"]) {
-            "连接缓存已重置，请到额度页重新连接。"
+            "登录信息已重置，请到概览页重新连接。"
         } else if quota["cliAvailable"] == false {
             "未连接账号 · 需先选择官方 Codex CLI。"
         } else {
@@ -298,8 +298,8 @@ pub fn quota_description(quota: &Value) -> String {
     }
     for (key, label) in [
         ("fresh", "已更新"),
-        ("stale", "缓存已过期"),
-        ("cached", "缓存待验证"),
+        ("stale", "数据已过期"),
+        ("cached", "待更新"),
         ("missing", "额度未知"),
     ] {
         if let Some(value) = quota["freshness"][key].as_u64().filter(|value| *value > 0) {

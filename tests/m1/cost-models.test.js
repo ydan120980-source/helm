@@ -73,7 +73,7 @@ test('single-day cost view switches trend, detail and table sparkline to hourly 
   assert.equal(view.trend.buckets.length,24);
   assert.equal(view.trend.buckets[9].values.codex,.2);
   assert.equal(view.trend.buckets[15].values.codex,.8);
-  assert.equal(m.trendView(view.trend).when,'10/20 · 按小时已计价合计');
+  assert.equal(m.trendView(view.trend).when,'10/20 · 当日合计');
   assert.equal(view.detail.hourly,true);
   assert.equal(view.detail.series.length,24);
   assert.equal(view.detail.series[9].cost,.2);

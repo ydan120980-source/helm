@@ -12,7 +12,7 @@
   const TONES = ['indigo', 'teal', 'coral'];
   const NAME_MAX = 48, BIO_MAX = 80, PHOTO_BYTES = 512 * 1024;
   const PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-  const DEFAULT = Object.freeze({ name: '本机用户', bio: '记录每一次 AI 协作', tone: 'indigo', photo: null });
+  const DEFAULT = Object.freeze({ name: '本机用户', bio: '', tone: 'indigo', photo: null });
   /** A saved profile, or the default when it is missing or invalid. */
   function parse(raw) {
     try {
@@ -24,10 +24,10 @@
     } catch { /* Invalid preview preferences use defaults. */ }
     return { ...DEFAULT };
   }
-  // One CJK character fills a small round avatar; Latin names keep two initials ("YD").
+  // One CJK character fills a small round avatar; Latin names keep two initials.
   function initials(name) { const letters = [...String(name).replace(/\s+/g, '')]; return /^[㐀-鿿豈-﫿]/.test(letters[0] || '') ? letters[0] : letters.slice(0, 2).join('').toUpperCase(); }
-  /** While typing, an emptied name previews as "YD" rather than an empty circle. */
-  function previewName(value) { return value || 'YD'; }
+  /** While typing, an emptied name falls back to the default profile name rather than an empty circle. */
+  function previewName(value) { return value || DEFAULT.name; }
   /** Why a picked image cannot be used, or null. */
   function fileProblem(file) { return !PHOTO_TYPES.includes(file.type) || file.size > PHOTO_BYTES ? '请选择最大 512 KB 的 PNG、JPEG 或 WebP 图片，原头像未改变。' : null; }
   function fileChosen(file) { return '已选 ' + Math.ceil(file.size / 1024) + ' KB · 保存资料后生效，仅保存在本机。'; }

@@ -168,11 +168,11 @@ export function formatMiniTokens(value: number | null | undefined): string {
 }
 
 export function formatMiniUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "未计价";
+  if (value === null || value === undefined || !Number.isFinite(value)) return "未定价";
   if (value >= 1000) {
     return "$" + Math.round(value).toLocaleString("en-US");
   }
-  const usd = getGlobals().displayValues?.usd ?? ((v: number | null) => (v === null ? "未计价" : "$" + v.toFixed(2)));
+  const usd = getGlobals().displayValues?.usd ?? ((v: number | null) => (v === null ? "未定价" : "$" + v.toFixed(2)));
   return formatUsdSummary(value, usd);
 }
 

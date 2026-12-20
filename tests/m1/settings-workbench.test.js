@@ -38,7 +38,7 @@ test('the privacy statements match docs/PRIVACY.md and never claim the app is of
   const privacy = source('privacy.tsx');
   // No statistics upload, credentials only on an explicit reuse/connection, configuration changes
   // only through previewed, backed-up management (UI-PRIVACY-COPY-20261025.md).
-  for (const claim of ['不上传统计', 'models.dev', '用量采集不读取认证文件', '复用客户端登录', 'Windows 加密保存', '只读来源', '加密备份']) assert.ok(privacy.includes(claim), 'Missing privacy statement: ' + claim);
+  for (const claim of ['仅保存在本机', '更新价格', '查询额度', '同步 GitHub', '凭据由你决定', '不改写原文件', '随时撤销']) assert.ok(privacy.includes(claim), 'Missing privacy statement: ' + claim);
   assert.equal(/零外发|严格免疫|离线隐私承诺/.test(privacy), false, 'Privacy copy must not claim the app is offline');
 });
 

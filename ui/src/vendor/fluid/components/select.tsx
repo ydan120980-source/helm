@@ -554,7 +554,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     <AnimatePresence>
                       {checkedRect && (
                         <motion.div
-                          className={`absolute ${shape.bg} bg-active pointer-events-none`}
+                          className={`absolute top-0 left-0 ${shape.bg} bg-active pointer-events-none`}
                           // Position lives in `animate` so an in-session value
                           // change springs the marker to the picked row (the
                           // selection acknowledgment). Safe against the reopen
@@ -563,8 +563,8 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                           // initial={false} renders snapped at these values.
                           initial={false}
                           animate={{
-                            top: checkedRect.top,
-                            left: checkedRect.left,
+                            x: checkedRect.left,
+                            y: checkedRect.top,
                             width: checkedRect.width,
                             height: checkedRect.height,
                             opacity: 1,
@@ -591,11 +591,11 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     <AnimatePresence>
                       {focusRect && (
                         <motion.div
-                          className={`absolute ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
+                          className={`absolute top-0 left-0 ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
                           initial={false}
                           animate={{
-                            left: focusRect.left - 2,
-                            top: focusRect.top - 2,
+                            x: focusRect.left - 2,
+                            y: focusRect.top - 2,
                             width: focusRect.width + 4,
                             height: focusRect.height + 4,
                           }}

@@ -179,7 +179,7 @@ export function GovernanceTopbarPill({
       data-active={active || undefined}
       className={`pj-pill pj-gov-top-pill ${pillClass} shrink-0 cursor-pointer tabular-nums`}
       onClick={onClick}
-      title={`${summary.headline} — 点击打开「质量门禁」`}
+      title={`${summary.headline} — 点击打开「代码检查」`}
     >
       {violationCount > 0 ? (
         <IconLock size={12} aria-hidden="true" />
@@ -226,7 +226,7 @@ export function GovernanceOverviewHint({
         ) : null}
       </div>
       <Button variant="secondary" size="compact" leadingIcon={IconShieldCheck} onClick={onOpenGovernance}>
-        {"质量门禁"}
+        {"代码检查"}
       </Button>
     </div>
   );
@@ -336,13 +336,13 @@ export function GovernanceContractSheet({
       open={open}
       onOpenChange={onOpenChange}
       title={contract ? "编辑本次任务范围" : "设定本次任务范围"}
-      description="划定本轮修改的目标、允许改动目录与验收项。仅保存在 Helm 应用目录，不会在你的仓库中新增任何文件。"
+      description="设定本轮改动目标、允许目录与验收清单。"
       size="lg"
       scrollable
     >
       <Form onSubmit={() => void handleSave()} aria-label="保存任务范围">
         <div className="grid items-start gap-3 sm:grid-cols-2">
-          <TextField label="任务名称" value={title} onChange={setTitle} placeholder="例如：优化项目工作台质量门禁页面" required />
+          <TextField label="任务名称" value={title} onChange={setTitle} placeholder="例如：优化项目代码检查页面" required />
           <div className="flex flex-col gap-1">
             <span className="pl-2.5 text-body text-muted-foreground">{"当前进度阶段"}</span>
             <Select aria-label="当前进度阶段" value={stage} onChange={v => setStage(v as ContractStage)} options={STAGE_OPTIONS} />
@@ -466,7 +466,7 @@ export function GovernancePolicySheet({
       }
       onStateChange(reply.state);
       onOpenChange(false);
-      toast.show("已更新受保护文件清单 (.helm/policy.json)");
+      toast.show("已更新受保护文件清单");
     } catch (err) {
       toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
     } finally {
@@ -478,8 +478,8 @@ export function GovernancePolicySheet({
     <Sheet
       open={open}
       onOpenChange={onOpenChange}
-      title="受保护文件清单 (.helm/policy.json)"
-      description="修改这些关键规则、CI 或白名单文件时，质量门禁会自动拦截，防止 AI 绕过检查规则。"
+      title="受保护文件清单"
+      description="改动这些规则、CI 或配置保护文件时会自动拦截。"
       size="lg"
     >
       <Form onSubmit={() => void handleSave()} aria-label="保存受保护文件清单">
@@ -687,7 +687,7 @@ export function GovernanceBudgetSheet({
       }
       onStateChange?.(reply.state);
       onOpenChange(false);
-      toast.show("已更新 AI 防失控护栏设置");
+      toast.show("已更新提醒设置");
     } catch (err) {
       toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
     } finally {
@@ -699,30 +699,30 @@ export function GovernanceBudgetSheet({
     <Sheet
       open={open}
       onOpenChange={onOpenChange}
-      title="AI 防失控护栏设置"
-      description="仅保存在 Helm 本地目录，不会改写代码仓库。费用按 API 等价估算计算（订阅套餐不会额外扣费），用于提醒超长上下文或 AI 陷入死循环重试。"
+      title="异常与费用提醒"
+      description="用于提醒超长会话或连续检查失败，费用为本机估算。"
     >
-      <Form onSubmit={() => void handleSave()} aria-label="保存 AI 防失控护栏">
+      <Form onSubmit={() => void handleSave()} aria-label="保存异常与费用提醒">
         <Switch
-          label="开启单会话超额提醒与连续失败熔断"
+          label="开启费用超额提醒与连续失败暂停提醒"
           checked={enabled}
           onChange={setEnabled}
         />
         <TextField
-          label="门禁连续失败几次后提醒暂停重试（1–20）"
+          label="检查连续失败几次后提醒暂停（1–20）"
           value={maxFailText}
           onChange={setMaxFailText}
           placeholder="3"
         />
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField
-            label="单会话 API 等价估算提醒线 (USD)"
+            label="单会话估算提醒线 (USD)"
             value={maxSessionText}
             onChange={setMaxSessionText}
             placeholder="15"
           />
           <TextField
-            label="单日项目 API 等价估算提醒线 (USD)"
+            label="单日项目估算提醒线 (USD)"
             value={maxDailyText}
             onChange={setMaxDailyText}
             placeholder="50"
@@ -766,31 +766,31 @@ export function GovernancePrEvidenceBanner({
   const sha = state.headSha?.slice(0, 8) ?? "unborn";
   const summaryMd = latest
     ? [
-        "### Helm 本地质量门禁记录",
+        "### Helm 本地代码检查记录",
         `- **HEAD 提交**: \`${latest.headSha ?? "unborn"}\`（分支 \`${latest.branch ?? state.branch ?? "detached"}\` · ${state.latestMatchesHead ? "匹配当前工作区" : "注意：运行后工作区已有新改动"}）`,
         `- **检查结论**: ${summary.headline}${latest.coverage.missing > 0 ? `（另有 ${latest.coverage.missing} 项缺工具未检）` : ""}`,
         ...(state.contract ? [`- **任务范围**: \`${state.contract.taskId}\` — ${state.contract.title}（摘要 \`${state.contract.contractDigest.slice(0, 12)}\`）`] : []),
         `- **检查明细**: ${latest.checks.map(c => `${getCheckDisplay(c.id, c.name, c.layer).title}=${GATE_STATUS_LABELS[c.status]}`).join("；")}`,
       ].join("\n")
-    : `### Helm 本地质量门禁\n- 当前 HEAD \`${sha}\` 尚未运行本地检查。`;
+    : `### Helm 本地代码检查\n- 当前 HEAD \`${sha}\` 尚未运行本地检查。`;
 
   return (
     <Banner
       tone={tone}
       title={
         branchMismatch
-          ? `分支不一致：当前门禁结果来自 ${state.branch}，PR 源分支为 ${headBranch}`
+          ? `分支不一致：当前检查结果来自 ${state.branch}，PR 源分支为 ${headBranch}`
           : violations.length > 0
             ? `合并前拦截：${violations.length} 处受保护文件或越界改动`
             : latest
               ? `合并前检查 (${latest.headSha?.slice(0, 7) ?? "HEAD"})：${summary.headline}`
-              : `当前分支 (${sha}) 尚未运行质量门禁`
+              : `当前分支 (${sha}) 尚未运行代码检查`
       }
       action={
         <div className="flex shrink-0 items-center gap-1.5">
           {onOpenGovernance && (!latest || !state.latestMatchesHead || violations.length > 0 || latest.overallStatus === "fail" || latest.overallStatus === "blocked") ? (
             <Button variant="ghost" size="compact" leadingIcon={IconShieldCheck} onClick={onOpenGovernance}>
-              {"去质量门禁"}
+              {"去代码检查"}
             </Button>
           ) : null}
           <Button
@@ -806,14 +806,14 @@ export function GovernancePrEvidenceBanner({
       }
     >
       {branchMismatch
-        ? `为避免把其他分支的提交记录附入 PR，请先切换到 ${headBranch} 对应的工作副本重新检查，或将源分支改为 ${state.branch}。`
+        ? `为避免把其他分支的结果附入 PR，请切换到 ${headBranch} 对应工作树重新检查，或将源分支改为 ${state.branch}。`
         : violations.length > 0
-          ? `涉及文件：${violations.slice(0, 4).map(v => v.path).join("、")}。请确认是否属于人工明确授权的改动。`
+          ? `涉及文件：${violations.slice(0, 4).map(v => v.path).join("、")}。请确认是否属于人工授权的改动。`
           : latest && !state.latestMatchesHead
-            ? "最近一次检查后代码已有新变动，建议先去「质量门禁」重跑提交前检查。"
+            ? "上次检查后代码有变动，建议先去「代码检查」重跑提交前检查。"
             : latest?.overallStatus === "partial"
-              ? `当前已检项均通过；另有 ${latest.coverage.missing} 项因本机未装工具未运行，不代表全量通过。`
-              : "点击右侧按钮可把精确提交 SHA 与检查结果自动附入 PR 说明。"}
+              ? `已检项均通过；另有 ${latest.coverage.missing} 项因本机未装工具跳过。`
+              : "点击右侧按钮将提交 SHA 与检查结果附入 PR 说明。"}
     </Banner>
   );
 }
@@ -935,7 +935,7 @@ export function GovernanceBudgetGuardBar({
             data-tone={statusTone === "neutral" ? undefined : statusTone}
             aria-hidden="true"
           />
-          <span className="truncate text-caption font-medium text-foreground">{"AI 防失控护栏"}</span>
+          <span className="truncate text-caption font-medium text-foreground">{"异常与费用提醒"}</span>
           <span className={`pj-pill ${toneToPillClass(statusTone)} shrink-0`}>{statusText}</span>
           {scopeLabel ? <span className="pj-pill pj-pill-neutral shrink-0" title={scopeLabel}>{scopeLabel}</span> : null}
         </div>
@@ -958,7 +958,7 @@ export function GovernanceBudgetGuardBar({
           ) : null}
           {onOpenGovernance ? (
             <Button variant="secondary" size="compact" leadingIcon={IconArrowRight} onClick={onOpenGovernance}>
-              {"前往门禁"}
+              {"查看检查"}
             </Button>
           ) : null}
           {bridge?.governanceSaveBudget ? (
@@ -985,7 +985,7 @@ export function GovernanceBudgetGuardBar({
           </span>
         </div>
         <div className="pj-guard-metric">
-          <span className="text-micro text-muted-foreground">{"门禁连败"}</span>
+          <span className="text-micro text-muted-foreground">{"连续失败"}</span>
           <span className={"font-mono text-caption tabular-nums " + (breakerTripped ? "pj-tone-error font-semibold" : breakerWarn ? "pj-tone-warn font-semibold" : "text-foreground")}>
             {`${breaker.consecutiveFailures}`}
             <span className="text-micro font-normal text-muted-foreground">{`/${breaker.threshold} 次`}</span>
@@ -993,15 +993,15 @@ export function GovernanceBudgetGuardBar({
         </div>
       </div>
 
-      <Collapse open={showNotice} id={`pj-guard-notice-${project.id}`} aria-label="AI 防失控护栏提醒">
+      <Collapse open={showNotice} id={`pj-guard-notice-${project.id}`} aria-label="异常与费用提醒">
         <div className="pj-guard-notice" data-tone={breakerTripped ? "error" : "warn"}>
           <div className="w-full min-w-0 text-micro leading-relaxed">
             {breakerTripped ? (
-              <span>{`已连续 ${breaker.consecutiveFailures} 次未通过质量门禁，建议暂停自动重试并人工核查根因。`}</span>
+              <span>{`已连续 ${breaker.consecutiveFailures} 次检查失败，建议暂停重试并人工核查。`}</span>
             ) : dailyOver ? (
-              <span>{`今日 API 等价估算 $${spendStats.todayCostUsd.toFixed(2)} 已超出日提醒线 $${policy.maxDailyCostUsd}（订阅套餐不额外扣费），建议收敛任务范围或调高阈值。`}</span>
+              <span>{`今日估算 $${spendStats.todayCostUsd.toFixed(2)}，已超出日提醒线 $${policy.maxDailyCostUsd}。`}</span>
             ) : (
-              <span>{`近 24h 会话「${spendStats.maxSessionTitle}」估算 $${spendStats.maxSessionCostUsd.toFixed(2)} 超出提醒线 $${policy.maxSessionCostUsd}（API 等价估算），可新开干净上下文或调高阈值。`}</span>
+              <span>{`近 24h 会话「${spendStats.maxSessionTitle}」估算 $${spendStats.maxSessionCostUsd.toFixed(2)}，已超出提醒线 $${policy.maxSessionCostUsd}。`}</span>
             )}
           </div>
           <div className="flex w-full flex-wrap items-center justify-end gap-1.5">
@@ -1024,7 +1024,7 @@ export function GovernanceBudgetGuardBar({
             />
             {breakerTripped && onOpenGovernance ? (
               <Button variant="secondary" size="compact" leadingIcon={IconArrowRight} onClick={onOpenGovernance}>
-                {"看门禁"}
+                {"查看检查"}
               </Button>
             ) : bridge?.governanceSaveBudget ? (
               <Button variant="secondary" size="compact" onClick={() => setSheetOpen(true)}>

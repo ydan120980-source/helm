@@ -121,14 +121,14 @@ function ProvenanceInlineRow({
   if (filePath && trace) {
     return (
       <span className="mt-1 inline-block text-micro text-muted-foreground">
-        {"来源：未匹配近期 Agent 编辑步骤（可能为本地手动修改或终端命令写入）"}
+        {"未匹配近期 Agent 编辑记录（可能为手动修改）"}
       </span>
     );
   }
   if (filePath && traceLoading) {
     return (
       <span className="mt-1 inline-block text-micro text-muted-foreground">
-        {"正在回溯修改该文件的关联会话…"}
+        {"正在查找关联会话…"}
       </span>
     );
   }
@@ -189,7 +189,7 @@ function renderCheckDiagnostics(
       })}
       {check.truncated ? (
         <span className="mt-1.5 text-micro text-muted-foreground">
-          {"问题较多，点击「查看详情与日志」可检索完整诊断与脱敏终端输出。"}
+          {"问题较多，点击「详情与日志」查看完整内容。"}
         </span>
       ) : null}
     </div>
@@ -268,12 +268,12 @@ export function GovernanceChecksView({
   const [approvedOpen, setApprovedOpen] = useState(false);
 
   if (loading && !state) {
-    return <EmptyState message="正在读取项目质量门禁状态与历史记录…" />;
+    return <EmptyState message="正在读取检查状态…" />;
   }
   if (error && !state) {
     return (
       <EmptyState
-        message={`质量门禁状态加载失败：${error}`}
+        message={`加载失败：${error}`}
         action={
           onRefresh ? (
             <Button variant="secondary" size="compact" onClick={onRefresh}>
@@ -415,7 +415,7 @@ export function GovernanceChecksView({
               {`已人工批准放行 (${approvedViolations.length})`}
             </span>
             <span className="truncate text-micro text-muted-foreground">
-              {"按当前文件内容哈希精准放行；若文件再次改动将自动恢复拦截"}
+              {"仅放行当前内容；文件再次改动时会自动恢复拦截"}
             </span>
           </span>
           <TreeChevron open={approvedOpen} />
@@ -425,7 +425,7 @@ export function GovernanceChecksView({
             {hooksNeedUpgrade ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-1 px-2.5 py-2 text-micro">
                 <span className="pj-tone-warn">
-                  {"当前仓库 Git Hooks 为旧版本，升级后命令行 git commit 也能识别单文件哈希放行。"}
+                  {"当前 Git Hooks 为旧版本，升级后命令行提交也能识别单文件放行。"}
                 </span>
                 <Button variant="secondary" size="compact" leadingIcon={IconGitBranch} onClick={onOpenHooksSheet}>
                   {"升级 Hooks"}
@@ -437,9 +437,6 @@ export function GovernanceChecksView({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <code className="font-mono text-caption font-medium text-foreground">{item.path}</code>
-                    <code className="pj-pill pj-pill-neutral font-mono">
-                      {`sha256:${item.approval.contentSha256.slice(0, 8)}`}
-                    </code>
                     <span className="text-micro text-muted-foreground tabular-nums">
                       {formatClockTime(item.approval.approvedAt)}
                     </span>
@@ -505,7 +502,7 @@ export function GovernanceChecksView({
                   </span>
                 </div>
                 <span className="text-micro text-muted-foreground">
-                  {"点击文件打开右侧详情抽屉，可查看改动 Diff、溯源会话步骤并决定还原或批准放行"}
+                  {"点击文件查看 Diff、来源会话，并决定还原或放行"}
                 </span>
               </div>
             </div>
@@ -662,7 +659,7 @@ export function GovernanceChecksView({
                 </span>
               </div>
               <span className="text-micro text-muted-foreground">
-                {"点击文件或「查看详情与日志」打开右侧抽屉，支持看 Diff、溯源会话、单文件批准/还原与单项重跑"}
+                {"点击文件或「详情与日志」查看 Diff、来源会话并处理"}
               </span>
             </div>
             <AgentHandoffButton
@@ -777,9 +774,6 @@ export function GovernanceChecksView({
               <span className="pj-gov-legend-dot" data-kind="pass" aria-hidden="true" />
               <span className="text-caption font-semibold text-foreground">
                 {`已通过 (${groupedChecks.passed.length})`}
-              </span>
-              <span className="text-micro text-muted-foreground">
-                {"点击任意项可展开查看执行的命令与详情"}
               </span>
             </div>
           </div>
@@ -1016,7 +1010,7 @@ export function GovernanceRulesView({
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-caption font-semibold text-foreground">{"本次任务范围与验收清单"}</span>
             <span className="text-micro text-muted-foreground">
-              {"划定本轮允许改动的目录与验收项（仅存在 Helm 应用数据目录，不会污染业务仓库）。"}
+              {"限定本轮允许改动的目录与验收项。"}
             </span>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1042,7 +1036,7 @@ export function GovernanceRulesView({
                 loading={clearingContract}
                 onClick={onClearContract}
               >
-                {"结束清除"}
+                {"清除范围"}
               </Button>
             ) : null}
           </div>
@@ -1158,7 +1152,7 @@ export function GovernanceRulesView({
               ) : null}
             </div>
             <span className="text-micro text-muted-foreground">
-              {"改动这些规则、白名单或 CI 文件时会被自动拦截，防止外部 Agent 偷改检查标准。"}
+              {"改动这些受保护的规则或 CI 文件时会被自动拦截，防止外部 Agent 修改检查标准。"}
             </span>
           </div>
           <Button variant="secondary" size="compact" leadingIcon={IconLock} onClick={onOpenPolicySheet}>
@@ -1221,7 +1215,7 @@ export function GovernanceRulesView({
           <div className="pj-gov-section-head">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex items-center gap-2">
-                <span className="text-caption font-semibold text-foreground">{"AI 防失控与熔断护栏"}</span>
+                <span className="text-caption font-semibold text-foreground">{"异常与费用提醒"}</span>
                 <span className={"pj-pill " + (budgetPolicy.enabled ? "pj-pill-ok" : "pj-pill-neutral")}>
                   {budgetPolicy.enabled ? "已开启" : "已关闭"}
                 </span>
@@ -1473,7 +1467,7 @@ export function GovernanceToolsView({
           }
         />
       ) : (
-        <EmptyState message="正在探测当前仓库适用的静态检查与测试工具…" />
+        <EmptyState message="正在检测可用工具…" />
       )}
 
       {ignoredEntries.length > 0 ? (

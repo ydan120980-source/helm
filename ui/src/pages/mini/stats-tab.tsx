@@ -410,7 +410,7 @@ export function MiniStatsTab({
                   model.input !== null ? `入 ${formatMiniTokens(model.input)}` : "入 未报告",
                   model.output !== null ? `出 ${formatMiniTokens(model.output)}` : "出 未报告",
                 ].join(" · ")
-              : "已观测总量"}
+              : "总计"}
           </span>
         </div>
 
@@ -425,7 +425,7 @@ export function MiniStatsTab({
                   model.cacheWrite !== null ? `写 ${formatMiniTokens(model.cacheWrite)}` : "写 未报告",
                   model.cacheRead !== null ? `读 ${formatMiniTokens(model.cacheRead)}` : "读 未报告",
                 ].join(" · ")
-              : "来源未报告缓存"}
+              : "无缓存数据"}
           </span>
         </div>
 

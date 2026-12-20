@@ -58,7 +58,7 @@
     const value = String(raw || '').trim(), target = templateRow(rows, value);
     return !value ? '' : target && pricing.priced(target) ? '每百万 Token：' + pricing.FIELDS.map(field => pricing.LABELS[field] + ' ' + (Number.isFinite(target.rates[field]) ? '$' + target.rates[field] : '未知')).join(' · ') : '目录中没有这个可计价模型。';
   }
-  function money(value) { return !Number.isFinite(value) ? '未计价' : value > 0 && value < .01 ? '<$0.01' : '$' + value.toFixed(2); }
+  function money(value) { return !Number.isFinite(value) ? '未定价' : value > 0 && value < .01 ? '<$0.01' : '$' + value.toFixed(2); }
   function share(coverage) { return !coverage || !coverage.tokens ? '—' : !coverage.counted ? '0%' : view.percent(coverage.counted / coverage.tokens); }
   /** What stays out after a change, one line per reason. */
   function leftLines(left, pricing) { return (left || []).map(row => view.short(row.tokens) + ' Token：' + (row.cause ? pricing.CAUSES[row.cause] || pricing.REASONS['usage-incomplete'] : pricing.REASONS[row.reason] || row.reason)); }
@@ -78,8 +78,8 @@
     return (counted ? '保存后' + counted.detail + '。' + (counted.left.length ? '仍不能计入 ' + counted.left.join('；') + '。' : '') : '') + impact + '。' + estimate + '。保存前不会改变估算。';
   }
   // A rejected probe is the backend's validation verdict, not a transport failure.
-  function probeErrorText(error) { return /PRICE_/.test(String((error && error.message) || '')) ? '请确认模型标识，并填写有效的非负价格。空白缓存费率表示未知。' : '试算不可用，保存仍会由后端校验。'; }
-  function resetErrorText(error) { return String(error?.message).includes('PRICE_TARGET_IN_USE') ? '此费率仍被模型映射或默认模型引用。请先解除对应规则，再移除；输入与原规则保留。' : '撤销未完成，输入与原规则保留；请重试移除。'; }
+  function probeErrorText(error) { return /PRICE_/.test(String((error && error.message) || '')) ? '请确认模型标识，并填写有效的非负价格。空白缓存费率表示未知。' : '暂无法试算，保存时会自动校验。'; }
+  function resetErrorText(error) { return String(error?.message).includes('PRICE_TARGET_IN_USE') ? '此费率仍被模型映射或默认模型引用，请先解除后再移除。' : '移除未完成，请重试。'; }
   /** One Agent's rule as editable text; the default is the actual model at multiplier 1. */
   function billingDraft(billing, agent) { const d = billing.defaults[agent] || { multiplier: 1, mode: 'actual' }; return { mode: d.mode === 'default' ? 'default' : 'actual', multiplier: String(d.multiplier), model: d.model || '' }; }
   /** Blank is not zero; a default model must be a complete priced catalog identifier. */

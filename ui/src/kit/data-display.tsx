@@ -103,7 +103,7 @@ function subscribe(listener: () => void) { listeners.add(listener); return () =>
 export function Toast() {
   const message = useSyncExternalStore(subscribe, () => currentToast), reduced = useReducedMotion(), mode = useMotionSetting();
   return createPortal(<div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center" role="status" aria-live="polite">
-    <AnimatePresence mode="wait">{message ? <motion.div key={message.id} className={"rounded-xl bg-surface-3 p-4 text-body " + (message.tone === "warn" ? "text-warn-text" : "text-foreground")}
+    <AnimatePresence mode="wait">{message ? <motion.div key={message.id} className={"rounded-xl bg-surface-3 p-4 text-body shadow-surface-3 " + (message.tone === "warn" ? "text-warn-text" : "text-foreground")}
       initial={{ opacity: 0, y: reduced || mode !== "full" ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: spring.moderate.exit }} transition={spring.moderate}>{message.message}</motion.div> : null}</AnimatePresence>
   </div>, portalRoot());
 }

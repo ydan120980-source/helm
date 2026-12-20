@@ -13,7 +13,7 @@ test('capability is independent of usage, discovery and account connection; unkn
 test('restart-retained errors and damaged connection cache remain actionable without leaking recovery paths',()=>{
  const cached=projectConnections({catalog:agents,quota:{accounts:[account({status:'cached',errorCode:'RATE_LIMITED'})],executableAvailable:false},now}).rows[0].quota;
  assert.equal(cached.failed,1);assert.equal(cached.connectionState,'attention');assert.match(quotaDescription(cached),/读取失败.*官方 Codex CLI 未就绪/);
- const recovered=projectConnections({catalog:agents,quota:{accounts:[],recovered:{quarantined:'PRIVATE_RECOVERY_PATH'}},now});assert.match(quotaDescription(recovered.rows[0].quota),/缓存已重置/);assert(!JSON.stringify(recovered).includes('PRIVATE_RECOVERY_PATH'));
+ const recovered=projectConnections({catalog:agents,quota:{accounts:[],recovered:{quarantined:'PRIVATE_RECOVERY_PATH'}},now});assert.match(quotaDescription(recovered.rows[0].quota),/已重置/);assert(!JSON.stringify(recovered).includes('PRIVATE_RECOVERY_PATH'));
 });
 test('freshness handles TTL, reset expiry, cached restart, auth failure, busy and future timestamps',()=>{
  assert.equal(quotaFreshness(account(),now).state,'fresh');
@@ -31,7 +31,7 @@ test('mixed accounts preserve per-connection coverage without summing quotas, an
  const accounts=[account({id:'PRIVATE_ID',alias:'PRIVATE_ALIAS',plan:'PRIVATE_PLAN',token:'PRIVATE_TOKEN'}),account({status:'cached'}),account({status:'error',errorCode:'RATE_LIMITED',quota:{fetchedAt:iso(now-3600000),windows:[{}]}}),account({status:'login-required',errorCode:'LOGIN_REQUIRED',quota:null,duplicateKnown:true})];
  const result=projectConnections({catalog:agents,quota:{accounts},now}),q=result.rows[0].quota;
  assert.deepEqual(q.freshness,{fresh:1,stale:1,cached:1,missing:1});assert.equal(q.connections,4);assert.equal(q.loginRequired,1);assert.equal(q.failed,1);assert.equal(q.duplicates,1);assert.equal(q.connectionState,'attention');
- assert.match(quotaDescription(q),/1 个已更新.*1 个缓存已过期.*1 个缓存待验证.*1 个额度未知/);
+ assert.match(quotaDescription(q),/1 个已更新.*1 个数据已过期.*1 个待更新.*1 个额度未知/);
  assert.equal(q.latestSuccess,iso(now-60000));assert.equal(q.oldestSuccess,iso(now-3600000));
  for(const value of ['PRIVATE_ID','PRIVATE_ALIAS','PRIVATE_PLAN','PRIVATE_TOKEN','remainingPercent','usedPercent','windows'])assert(!JSON.stringify(result).includes(value));
 });

@@ -352,7 +352,7 @@ export function StorageTab({
   const selectGroupBuilds = useCallback((artifacts: ArtifactEntry[]) => {
     const candidates = artifacts.filter(a => !a.inUse && a.category !== "deps");
     if (!candidates.length) {
-      toast.show("该工作副本下没有可选的非占用编译产物。");
+      toast.show("该工作树下没有可清理的编译产物。");
       return;
     }
     setSelectedIds(prev => {
@@ -393,7 +393,7 @@ export function StorageTab({
         toast.show(`已彻底清理 ${result.deletedCount} 项，释放 ${formatBytes(result.freedBytes)}`);
       }
     } catch (err) {
-      toast.show(err instanceof Error ? err.message : "清理未完成，请重试。");
+      toast.show(projectErrorMessage(err instanceof Error ? err.message : undefined, "清理未完成，请重试。"), { tone: "warn" });
     } finally {
       setCleaning(false);
     }
@@ -492,16 +492,16 @@ export function StorageTab({
                         <span>
                           {focusedGroupName
                             ? `${focusedGroupName} 产物总计`
-                            : `产物总计 · ${activeStorage.scannedProjects} 个项目 · ${activeStorage.scannedWorktrees} 个副本`}
+                            : `产物总计 · ${activeStorage.scannedProjects} 个项目 · ${activeStorage.scannedWorktrees} 个工作树`}
                         </span>
                         {focusedGroupName ? (
                           <button
                             type="button"
                             className="pj-pill pj-pill-head cursor-pointer"
                             onClick={onClearFocusWorktree}
-                            title="点击返回查看全部副本"
+                            title="点击返回查看全部工作树"
                           >
-                            <span>{"仅看副本：" + focusedGroupName + " ×"}</span>
+                            <span>{"仅看工作树：" + focusedGroupName + " ×"}</span>
                           </button>
                         ) : null}
                       </div>
@@ -528,7 +528,7 @@ export function StorageTab({
                           : `正在扫描 ${project ? project.name : "当前项目"}…`}
                       </span>
                       <span className="text-micro text-muted-foreground">
-                        {"盘点编译产物、依赖目录与并行工作副本占用，请稍候"}
+                        {"正在统计编译产物与依赖目录占用…"}
                       </span>
                     </div>
                   ) : (
@@ -553,7 +553,7 @@ export function StorageTab({
                         label: project ? project.name : "当前项目",
                         count:
                           activeStorage && scope === "project"
-                            ? activeStorage.scannedWorktrees + " 副本"
+                            ? activeStorage.scannedWorktrees + " 工作树"
                             : undefined,
                       },
                       {
@@ -693,12 +693,12 @@ export function StorageTab({
                 </>
               ) : scope === "project" && !project ? (
                 <div className="py-4">
-                  <EmptyState message="请先添加或选择一个本地项目，再扫描项目与并行工作副本内的构建产物。" />
+                  <EmptyState message="请先添加或选择一个本地项目，再扫描构建产物。" />
                 </div>
               ) : (
                 <div className="py-4">
                   <EmptyState
-                    message="点击「开始扫描」按需盘点当前项目及并行工作副本的构建产物占用。"
+                    message="点击「开始扫描」查看构建产物占用。"
                     action={
                       <Button variant="primary" size="compact" leadingIcon={IconRefresh} onClick={onRefresh}>
                         {"开始扫描"}
@@ -737,9 +737,9 @@ export function StorageTab({
                       <SearchField
                         value={query}
                         onChange={setQuery}
-                        placeholder="搜索目录或副本…"
+                        placeholder="搜索目录或工作树…"
                         variant="filled"
-                        aria-label="搜索产物目录或工作副本"
+                        aria-label="搜索产物目录或工作树"
                       />
                     </div>
                     {handoffCtx && (scopedStats.inUseCount > 0 || (lastClean && lastClean.failedCount > 0)) ? (
@@ -832,7 +832,7 @@ export function StorageTab({
                                   size="compact"
                                   onClick={() => selectGroupBuilds(group.artifacts)}
                                 >
-                                  {allGroupBuildsSelected ? "取消本副本" : "选本副本编译产物"}
+                                  {allGroupBuildsSelected ? "取消本工作树" : "选本工作树编译产物"}
                                 </Button>
                               ) : null}
                               <IconButton
@@ -946,7 +946,7 @@ export function StorageTab({
                         message={
                           query || categoryFilter !== "all"
                             ? "当前筛选条件下没有匹配的构建产物目录。"
-                            : "已扫描的项目与并行工作副本下没有发现可清理的构建或依赖产物目录。"
+                            : "没有发现可清理的构建或依赖产物。"
                         }
                       />
                     </div>
@@ -956,10 +956,10 @@ export function StorageTab({
 
               {/* Footer Metadata Strip: Read-only Local Shared Caches */}
               {activeStorage.sharedCaches.length > 0 ? (
-                <footer className="pj-storage-caches" aria-label="本机公共缓存只读监测">
+                <footer className="pj-storage-caches" aria-label="本机公共缓存状态">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-micro font-semibold text-muted-foreground">
-                      {"本机公共缓存 · 只读"}
+                      {"本机公共缓存"}
                     </span>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       {handoffCtx && activeStorage.sharedCaches.some(c => c.status !== "active") ? (
@@ -979,7 +979,7 @@ export function StorageTab({
                         />
                       ) : null}
                       <Button variant="ghost" size="compact" onClick={() => setCacheGuideOpen(true)}>
-                        {"多 Worktree 共享编译缓存指引 (sccache)"}
+                        {"多工作树共享编译缓存 (sccache)"}
                       </Button>
                     </div>
                   </div>
@@ -1041,7 +1041,7 @@ export function StorageTab({
         <Banner tone={selectedIncludesDeps ? "warn" : "info"}>
           <div className="flex flex-col gap-1">
             <span>
-              {`共选中 ${selectedEntries.length} 个目录，预计立即释放 ${formatBytes(selectedBytes)}。清理前会自动复核占用状态与目录边界，跳过链接目录与被占用项。`}
+              {`共选中 ${selectedEntries.length} 个目录，预计释放 ${formatBytes(selectedBytes)}，清理前会自动跳过占用中的目录。`}
             </span>
             {selectedIncludesDeps ? (
               <span className="inline-flex items-center gap-1 text-caption font-medium">
@@ -1079,8 +1079,8 @@ export function StorageTab({
         onOpenChange={setCacheGuideOpen}
         size="lg"
         scrollable
-        title="多 Worktree 共享编译缓存配置指引 (sccache)"
-        description="多并行 Agent Worktree 同时编译 Rust/C++ 时容易重复占满磁盘与内存。下方为按需手动配置命令（Helm 不静默改写全局环境变量）。"
+        title="多工作树共享编译缓存 (sccache)"
+        description="多个工作树同时编译时可共用缓存减少磁盘占用，以下为手动配置参考。"
       >
         {(() => {
           const sccache = activeStorage?.sharedCaches.find(c => c.id === "sccache") ?? null;
@@ -1089,11 +1089,22 @@ export function StorageTab({
           const installCmd = "winget install Mozilla.sccache";
           const copySnippet = async (text: string, label: string) => {
             try {
-              if (window.usageBridge?.copyText) await window.usageBridge.copyText(text);
-              else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+              if (window.usageBridge?.copyText) {
+                const reply = await window.usageBridge.copyText(text);
+                if (!reply?.copied) {
+                  toast.show("复制到剪贴板失败，请重试", { tone: "warn" });
+                  return false;
+                }
+              } else if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+              } else {
+                toast.show("当前环境不支持剪贴板写入", { tone: "warn" });
+                return false;
+              }
               toast.show(`已复制：${label}`);
               return true;
             } catch {
+              toast.show("复制到剪贴板失败，请重试", { tone: "warn" });
               return false;
             }
           };
@@ -1105,7 +1116,7 @@ export function StorageTab({
               >
                 {sccache
                   ? `${sccache.hint}${sccache.path ? `（缓存路径：${sccache.path}）` : ""}`
-                  : "安装并启用 sccache 后，不同并行 Worktree 可直接复用编译产物缓存，大幅减少重复 target 目录体积与构建耗时。"}
+                  : "安装并启用 sccache 后，不同工作树可复用编译缓存，减少重复占用。"}
               </Banner>
 
               <div className="flex flex-col gap-1">

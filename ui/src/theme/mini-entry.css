@@ -28,6 +28,8 @@
   --foreground: var(--ff-foreground);
   --card: var(--ff-card);
   --card-foreground: var(--ff-foreground);
+  --popover: var(--ff-popover);
+  --popover-foreground: var(--ff-foreground);
   --muted: var(--ff-muted);
   --muted-foreground: var(--ff-muted-foreground);
   --track: var(--ff-track);
@@ -86,6 +88,8 @@
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-track: var(--track);

@@ -125,7 +125,7 @@ export function SlideIn({ from, skip = false, children }: { from: "left" | "righ
   // The slide is fully opaque in full-motion mode. Supply the start value
   // so Motion never has to resolve it from the newly mounted page's style.
   const initial = skip ? false : full ? { x: from === "left" ? "-100%" : "100%", opacity: 1 } : fade ? { x: 0, opacity: 0 } : false;
-  return <motion.div className="h-full min-w-0" initial={initial} animate={{ x: 0, opacity: 1 }} transition={full ? spring.slow : reducedFade}>{children}</motion.div>;
+  return <motion.div className="h-full min-w-0" initial={initial} animate={{ x: 0, opacity: 1 }} transition={full ? spring.edge : reducedFade}>{children}</motion.div>;
 }
 /** Cross-fading sub-tab body with subtle spring settle in full motion. */
 export function TabPanel({ panelKey, className, children }: { panelKey: string; className?: string; children: ReactNode }) {

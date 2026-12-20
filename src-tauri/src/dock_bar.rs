@@ -986,7 +986,7 @@ mod win32 {
         let pct_color = |item: &DockItem| {
             if !item.fresh {
                 muted
-            } else if item.remaining <= 20 {
+            } else if item.remaining < 20 {
                 warn
             } else {
                 fg
@@ -997,7 +997,7 @@ mod win32 {
             let item = &snapshot.items[0];
             let ring_col = if !item.fresh {
                 muted
-            } else if item.remaining <= 20 {
+            } else if item.remaining < 20 {
                 warn
             } else {
                 healthy_ring
@@ -1058,7 +1058,7 @@ mod win32 {
             let lowest = first.remaining.min(second.remaining);
             let ring_col = if !first.fresh && !second.fresh {
                 muted
-            } else if lowest <= 20 {
+            } else if lowest < 20 {
                 warn
             } else {
                 healthy_ring

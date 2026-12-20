@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { IconCheck, IconCopy, IconEye, IconRobot, IconShieldCheck } from "@tabler/icons-react";
+import { IconCheck, IconCopy, IconEye, IconRobot } from "@tabler/icons-react";
 import { Button, CheckMark, IconButton, Segmented, Sheet, toast } from "@ui/kit";
 import {
   resolveHandoffView,
@@ -152,29 +152,23 @@ export function AgentHandoffSheet() {
       }}
       size="lg"
       scrollable
-      title={pack?.title ?? "Agent 事实交接单"}
+      title={pack?.title ?? "Agent 交接单"}
       description={pack ? `${pack.subtitle}${pack.summaryLine ? ` · ${pack.summaryLine}` : ""}` : undefined}
       footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-micro text-muted-foreground">
-            <IconShieldCheck size={13} className="shrink-0 text-success" aria-hidden="true" />
-            <span>{"纯测试/审计事实视角 · 不含预设解法 · 仅复制剪贴板"}</span>
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button variant="ghost" size="compact" onClick={closeAgentHandoff}>
-              {"关闭"}
-            </Button>
-            <Button
-              variant="primary"
-              size="compact"
-              leadingIcon={copied ? IconCheck : IconCopy}
-              loading={busy}
-              disabled={!renderedText}
-              onClick={() => void handleCopy()}
-            >
-              {copied ? "已复制交接单" : `复制${detail === "full" ? "完整版" : "精简版"}`}
-            </Button>
-          </div>
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          <Button variant="ghost" size="compact" onClick={closeAgentHandoff}>
+            {"关闭"}
+          </Button>
+          <Button
+            variant="primary"
+            size="compact"
+            leadingIcon={copied ? IconCheck : IconCopy}
+            loading={busy}
+            disabled={!renderedText}
+            onClick={() => void handleCopy()}
+          >
+            {copied ? "已复制交接单" : `复制${detail === "full" ? "完整版" : "精简版"}`}
+          </Button>
         </div>
       }
     >
@@ -234,7 +228,7 @@ export function AgentHandoffSheet() {
 
           {currentView.redacted || currentView.truncationNote ? (
             <div className="pj-handoff-note">
-              {currentView.redacted ? <span>{"已对文本中命中的密钥/凭据形态自动脱敏为 [REDACTED]。"}</span> : null}
+              {currentView.redacted ? <span>{"敏感密钥已自动隐藏。"}</span> : null}
               {currentView.truncationNote ? <span>{currentView.truncationNote}</span> : null}
             </div>
           ) : null}

@@ -67,7 +67,7 @@ export function FailuresTab({ items, turns, turnOf, failures, onGo }: { items: T
         <TurnHead turn={turns[group.turn]} items={items} count={group.entries.length} open={open} onToggle={() => folds.toggle(group.turn)} />
         {open ? group.entries.map(entry => <SideRow key={entry.index} level={1} selected={current === entry.index} title={entry.summary}
           lead={<IconX size={14} className="ff-count-del" aria-hidden />} onClick={() => { setCurrent(entry.index); onGo(entry.index); }} attributes={{ "data-outline-item": String(entry.index) }}
-          actions={<CopyButton size="compact" label="复制这条失败" onCopy={() => host.copyText([entry.summary, entry.said].filter(Boolean).join("\n"))} />}
+          actions={<CopyButton size="compact" label="复制错误" onCopy={() => host.copyText([entry.summary, entry.said].filter(Boolean).join("\n"))} />}
           below={<>
             {entry.summary && entry.summary !== entry.name ? <span className="line-clamp-2 wrap-anywhere font-mono text-muted-foreground">{entry.summary}</span> : null}
             {entry.said ? <span className="ff-count-del line-clamp-2 wrap-anywhere font-mono" data-failure-said>{entry.said}</span> : null}
@@ -112,7 +112,7 @@ export function FilesTab({ files, file, onFile, onAll, cwd, project, sessionKey,
   const positions = useMemo(() => { const map = new Map<FileNode, number>(); const visit = (nodes: FileNode[]) => { for (const node of nodes) { map.set(node, map.size); visit(node.children); } }; visit(tree); return map; }, [tree]);
   const added = useMemo(() => files.reduce((sum, entry) => sum + entry.added, 0), [files]), removed = useMemo(() => files.reduce((sum, entry) => sum + entry.removed, 0), [files]);
   const chosen = file ? files.find(entry => entry.path === file) ?? null : null, open = folds.isOpen(":root"), [flat, setFlat] = useState(flatFiles);
-  if (!files.length) return <EmptyState message="这次会话没有通过编辑工具改文件。" />;
+  if (!files.length) return <EmptyState message="本次会话未改动文件。" />;
   return <section className="flex min-h-full min-w-0 flex-col gap-2" data-reader-side-list="files">
     {project ? <div className="flex min-w-0 shrink-0 items-center gap-2 px-1 py-0.5 text-caption text-foreground" title={cwd ?? project} data-files-workspace><IconFolder size={15} className="shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate font-medium">{project}</span>{cwd ? <SessionOpenWith sessionKey={sessionKey} enabled targetKind="dir" title={"用本机编辑器打开项目目录：" + cwd} /> : null}</div> : null}
     <div className="flex shrink-0 items-center gap-1">

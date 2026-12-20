@@ -227,7 +227,7 @@ export function formatWorktreeGatePill(run: EvidenceLedgerEntry): string {
   if (blocked > 0) return `拦截 ${blocked}`;
   if (failed > 0) return `失败 ${failed}`;
   if (run.overallStatus === "partial") return `已检 ${passed}/${applicable}`;
-  if (run.overallStatus === "pass") return "门禁通过";
+  if (run.overallStatus === "pass") return "检查通过";
   return "未检查";
 }
 
@@ -382,10 +382,10 @@ export function summarizeGovernanceState(
   if (running) {
     return {
       tone: "running",
-      headline: "正在运行质量检查…",
-      subline: "按顺序核对改动边界、架构依赖与静态门禁，完成后自动汇总诊断。",
-      nextStep: "可等待完成，或随时点击右上角「停止检查」取消本次任务。",
-      topbarLabel: "门禁检查中…",
+      headline: "正在检查…",
+      subline: "正在运行改动边界与代码检查。",
+      nextStep: "可等待完成或点击右上角停止。",
+      topbarLabel: "检查中…",
       railTail: "检查中",
       railTone: "running",
       primaryAction: "stop",
@@ -395,10 +395,10 @@ export function summarizeGovernanceState(
   if (!state && error) {
     return {
       tone: "error",
-      headline: "无法读取质量门禁状态",
+      headline: "无法读取检查状态",
       subline: error,
-      nextStep: "请点击「重试」重新探测项目质量门禁状态，或核实当前工作区目录是否可访问。",
-      topbarLabel: "门禁读取失败",
+      nextStep: "点击「重试」或检查当前工作区目录是否可访问。",
+      topbarLabel: "读取失败",
       railTail: "读取失败",
       railTone: "error",
       primaryAction: "run_quick",
@@ -408,10 +408,10 @@ export function summarizeGovernanceState(
   if (!state) {
     return {
       tone: "neutral",
-      headline: "正在读取项目质量门禁状态…",
-      subline: "正在扫描本机已安装的检查工具、受保护规则与历史检查记录。",
-      nextStep: "稍候即可一键运行快速自检。",
-      topbarLabel: "质量门禁",
+      headline: "正在读取检查状态…",
+      subline: "扫描检查工具、规则与历史记录。",
+      nextStep: "稍候即可运行快速自检。",
+      topbarLabel: "代码检查",
       railTail: "",
       railTone: "neutral",
       primaryAction: "run_quick",
@@ -427,8 +427,8 @@ export function summarizeGovernanceState(
     return {
       tone: "error",
       headline: `检测到 ${liveViolations} 处越界或受保护改动`,
-      subline: "当前工作区触碰了受保护文件或超出了本次任务允许范围，提交与 PR 放行前需先核对 Diff 并决定还原或批准。",
-      nextStep: "点击下方违规文件打开右侧详情抽屉，可查看改动 Diff、关联 Agent 会话步骤，并一键还原或按内容哈希精准批准放行。",
+      subline: "改动触碰了受保护文件或超出任务范围，需先确认还原或放行。",
+      nextStep: "点击下方文件查看 Diff，确认后还原或放行。",
       topbarLabel: `越界 ${liveViolations} 处`,
       railTail: `${liveViolations} 越界`,
       railTone: "error",
@@ -453,10 +453,10 @@ export function summarizeGovernanceState(
     const quickReady = tierReadinessCounts(state.doctor, "quick", state.ignoredTools);
     return {
       tone: "neutral",
-      headline: "尚未运行代码体检",
-      subline: `本仓库已有 ${quickReady.ready}/${quickReady.total} 项快速检查可直接运行（含越界守卫与循环依赖扫描）。`,
-      nextStep: "推荐先点「快速自检」花几秒摸底，日常改完代码随手点一次即可。",
-      topbarLabel: "门禁 · 待自检",
+      headline: "尚未运行代码检查",
+      subline: `已有 ${quickReady.ready}/${quickReady.total} 项快速检查就绪。`,
+      nextStep: "点「快速自检」花几秒检查当前改动。",
+      topbarLabel: "待自检",
       railTail: "待自检",
       railTone: "neutral",
       primaryAction: "run_quick",
@@ -471,8 +471,8 @@ export function summarizeGovernanceState(
       tone: "error",
       headline: `${blocked} 项检查被拦截${failed > 0 ? `，另有 ${failed} 项失败` : ""}`,
       subline: `已执行 ${passed + issueCount}/${applicable} 项检查${missing > 0 ? `（${missing} 项缺工具跳过）` : ""}。`,
-      nextStep: "请优先核查下方置顶的红色阻断项，或一键「复制检测报告」交接给 Agent。",
-      topbarLabel: `门禁拦截 ${issueCount} 项`,
+      nextStep: "优先核查下方阻断项，或复制检测报告交接给 Agent。",
+      topbarLabel: `受阻 ${issueCount} 项`,
       railTail: `${issueCount} 问题`,
       railTone: "error",
       primaryAction: latest.fixPrompt ? "copy_fix" : "rerun_quick",
@@ -495,9 +495,9 @@ export function summarizeGovernanceState(
   if (isViewingLatest && !state.latestMatchesHead) {
     return {
       tone: "warn",
-      headline: "工作区有新改动，上次体检已过期",
-      subline: `上次检查（${TIER_META[latest.tier].label}）已检 ${passed} 项全部通过${missing > 0 ? `，另有 ${missing} 项缺工具跳过` : ""}，但之后文件已变化。`,
-      nextStep: "点击「快速自检」重新核对最新改动，避免带入回归问题。",
+      headline: "代码有新改动，上次检查已过期",
+      subline: `上次检查（${TIER_META[latest.tier].label}）已检 ${passed} 项全部通过${missing > 0 ? `，另有 ${missing} 项缺工具跳过` : ""}，之后文件有变动。`,
+      nextStep: "点击「快速自检」重新核对最新改动。",
       topbarLabel: "有改动 · 待重检",
       railTail: "待重检",
       railTone: "warn",
@@ -524,9 +524,9 @@ export function summarizeGovernanceState(
   return {
     tone: "ok",
     headline: `全部 ${passed} 项检查通过`,
-    subline: `${TIER_META[latest.tier].label}已完整覆盖并匹配当前工作区${approvedSuffix}，可放心提交或发起 PR。`,
-    nextStep: latest.tier === "quick" ? "准备提交代码时，建议再跑一次「提交前检查」覆盖类型与单测。" : "当前检查证据已同步至 GitHub 创建 PR 面板。",
-    topbarLabel: `门禁通过 ${passed}/${applicable}`,
+    subline: `${TIER_META[latest.tier].label}已匹配当前代码${approvedSuffix}，可放心提交或发起 PR。`,
+    nextStep: latest.tier === "quick" ? "提交前建议运行「提交前检查」核对类型与测试。" : "本次检查结果已同步至 PR 面板。",
+    topbarLabel: `检查通过 ${passed}/${applicable}`,
     railTail: "通过",
     railTone: "ok",
     primaryAction: "rerun_quick",

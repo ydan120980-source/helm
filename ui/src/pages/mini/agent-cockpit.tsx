@@ -308,8 +308,8 @@ export function AgentCockpit({
                     <MiniEyeToggle
                       pinned={isSecondaryPinned}
                       label={isSecondaryPinned
-                        ? `取消固定 ${secondaryLabel} 到悬浮胶囊`
-                        : `固定 ${secondaryLabel} 到悬浮胶囊`}
+                        ? `从任务栏额度条移除 ${secondaryLabel}`
+                        : `固定 ${secondaryLabel} 到任务栏额度条`}
                       onClick={() => onToggleDockPin(secondaryPercent.key)}
                     />
                   </span>
@@ -413,8 +413,8 @@ export function AgentCockpit({
                     pinned={isPinnedToDock}
                     tipAlign="end"
                     label={isPinnedToDock
-                      ? `取消固定 ${localizeWindowLabel(pinTargetRow.window)} 到悬浮胶囊`
-                      : `固定 ${localizeWindowLabel(pinTargetRow.window)} 到桌面悬浮胶囊`}
+                      ? `从任务栏额度条移除 ${localizeWindowLabel(pinTargetRow.window)}`
+                      : `固定 ${localizeWindowLabel(pinTargetRow.window)} 到任务栏额度条`}
                     onClick={() => onToggleDockPin(pinTargetRow.key)}
                   />
                 ) : null}

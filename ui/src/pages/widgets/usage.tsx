@@ -109,7 +109,9 @@ export function UsageLive({ config }: WidgetProps) {
     const agents = [...new Set(rows.map(row => row.agent))].map(agent => ({ agent, value: tokens(rows.filter(row => row.agent === agent)) })).sort((a, b) => b.value - a.value);
     return { values, agents, total: tokens(rows), latest: [...rows].sort((a, b) => (b.date + String(b.hour).padStart(2, "0")).localeCompare(a.date + String(a.hour).padStart(2, "0")))[0] ?? null, collection: usage.collection };
   }, [usage, config.agent]);
-  const pill = view ? <WidgetPill tone={view.collection.enabled ? "live" : "neutral"}>{view.collection.collecting ? "正在采集" : view.collection.enabled ? "采集中" : "已暂停"}</WidgetPill> : null;
+  const pill = view && (!view.collection.enabled || view.collection.collecting)
+    ? <WidgetPill tone={view.collection.collecting ? "live" : "neutral"}>{view.collection.collecting ? "正在刷新" : "已暂停"}</WidgetPill>
+    : null;
   if (!view) return frame(config, { title: "最近 24 小时" }, <Empty text="还没有记录" />);
   const last = view.values[23], before = view.values[22], tone = config.color === "agent" ? widgetTone("agent", 0, view.agents[0]?.agent ?? null) : widgetTone(config.color, 0);
   return frame(config, { title: "最近 24 小时", meta: pill }, <>

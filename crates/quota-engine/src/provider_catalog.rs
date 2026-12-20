@@ -129,12 +129,12 @@ pub fn capabilities() -> Result<Vec<ProviderCapability>, InvalidCatalog> {
             else { "explicit-token" };
         let login = data.login_contracts.get(id).cloned().unwrap_or_else(|| LoginContract {
             mode: "api-key".to_owned(),
-            label: "复用配置／API key 连接".to_owned(),
-            note: "优先复用已配置的 key。没有 key 时可打开官方页面获取，输入一次后以 Windows 系统加密保存。服务商需要自行创建 key 时会明确提示。".to_owned(),
+            label: "复用配置／API Key 连接".to_owned(),
+            note: "优先复用已配置的 API Key，也可手动输入并加密保存在本机。".to_owned(),
         });
         let reason = data.gaps.get(id).map(String::as_str).unwrap_or(
             if id == "codex" { "通过官方 CLI 独立授权连接。" }
-            else { "验证额度后加密保持连接；服务商未支持的授权方式不伪装为 OAuth。" }
+            else { "连接后加密保存在本机，随时可移除。" }
         );
         Ok(ProviderCapability {
             provider: id.to_owned(), name: field(meta, "name")?.to_owned(), mode: mode.to_owned(),

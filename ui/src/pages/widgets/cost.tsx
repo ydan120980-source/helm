@@ -30,8 +30,8 @@ export function CostMonth({ config }: WidgetProps) {
   }, [usage, config.agent]);
   if (!view) return frame(config, { title: "本月至今" }, <Empty text="本月还没有记录" />);
   const { month } = view, delta = month.delta === null ? null : <WidgetPill>比上月同期 {month.delta >= 0 ? "↑" : "↓"}{Math.abs(Math.round(month.delta * 100))}%</WidgetPill>;
-  return frame(config, { title: "本月至今", meta: delta }, config.size === "s" ? <WidgetFigure size="md" value={month.lower === null ? "未计价" : money(month.lower)} after={upperText(month.lower, month.upper)} /> : <>
-    <WidgetFigure value={month.lower === null ? "未计价" : money(month.lower)} after={upperText(month.lower, month.upper)} />
+  return frame(config, { title: "本月至今", meta: delta }, config.size === "s" ? <WidgetFigure size="md" value={month.lower === null ? "未定价" : money(month.lower)} after={upperText(month.lower, month.upper)} /> : <>
+    <WidgetFigure value={month.lower === null ? "未定价" : money(month.lower)} after={upperText(month.lower, month.upper)} />
     <WidgetMonthLine aria-label="本月累计花费" current={view.current} previous={view.previous} projection={month.projection?.lower ?? null} days={view.days} tone={config.color === "agent" ? "ink:1" : widgetTone(config.color, 0)} />
     <span className="flex justify-between text-micro tabular-nums text-muted-foreground"><span>{md(view.start)}</span><span>{md(view.end)}</span></span>
     <WidgetDetails aria-label="本月明细" rows={[
@@ -58,7 +58,7 @@ export function CostDaily({ config }: WidgetProps) {
     const columns: { key: string; label: string; detail?: ReactNode; under: boolean; segments: { key: string; tone: ChartTone; value: number }[] }[] = dates.map(date => ({ key: date, label: md(date), under: rows.some(row => row.date === date && row.totalTokens > row.pricedTokens), segments: agents.map((agent, index) => ({ key: agent, tone: widgetTone(config.color, index, agent), value: rows.filter(row => row.date === date && row.agent === agent).reduce((s, row) => s + (row.estimatedCostUsd ?? 0), 0) })) }));
     for (const column of columns) {
       const parts = column.segments.filter(segment => segment.value > 0);
-      column.detail = <TipCard title={column.label} aside={money(parts.reduce((s, segment) => s + segment.value, 0))} note={column.under ? "另有未计价的用量" : undefined}
+      column.detail = <TipCard title={column.label} aside={money(parts.reduce((s, segment) => s + segment.value, 0))} note={column.under ? "另有未定价的用量" : undefined}
         rows={parts.map(segment => ({ key: segment.key, label: agentName(segment.key), value: money(segment.value), tone: segment.tone }))} />;
     }
     return { dates, columns, byAgent, lower: sum(rows, "estimatedCostUsd"), upper: sum(rows, "estimatedCostUpperUsd") };
@@ -68,11 +68,11 @@ export function CostDaily({ config }: WidgetProps) {
   const label = view.columns.map(column => column.label + " " + money(column.segments.reduce((s, segment) => s + segment.value, 0))).join("，");
   return frame(config, { title: "每天花费", sub: config.size === "s" ? "近 " + count + " 天 · " + money(view.lower) : undefined, meta: config.size === "s" ? null : grain }, config.size === "s" ?
     <WidgetColumns height={48} columns={view.columns} aria-label={label} /> : <>
-    <WidgetFigure value={view.lower === null ? "未计价" : money(view.lower)} after={upperText(view.lower, view.upper)} />
+    <WidgetFigure value={view.lower === null ? "未定价" : money(view.lower)} after={upperText(view.lower, view.upper)} />
     <WidgetColumns height={112} columns={view.columns} aria-label={label} />
     <span className="flex justify-between text-micro tabular-nums text-muted-foreground"><span>{md(view.dates[0])}</span><span>{md(view.dates.at(-1)!)}</span></span>
     <WidgetDetails aria-label="按 Agent" rows={view.byAgent.map((item, index): DetailRow => ({
-      key: item.agent, tone: widgetTone(config.color, index, item.agent), name: agentName(item.agent), value: item.lower === null ? "未计价" : money(item.lower) + (item.missing ? "+" : ""),
+      key: item.agent, tone: widgetTone(config.color, index, item.agent), name: agentName(item.agent), value: item.lower === null ? "未定价" : money(item.lower) + (item.missing ? "+" : ""),
       share: view.lower && item.lower !== null ? percent(item.lower, view.lower) : undefined, open: config.size === "l" && index === 0,
       sub: [...item.models.slice(0, 4).map(model => ({ key: model, name: model, value: "" })), ...item.missing ? [{ key: "missing", name: "未计入", value: short(item.missing) + " Token" }] : []],
     }))} />

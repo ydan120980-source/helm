@@ -153,8 +153,8 @@ export const shellGlide = {
 // right-summary switches: pure GPU opacity + micro-lift (no scale blur, no exit wait,
 // immediately interruptible, releases compositor layer on finish).
 export const pageTransition = {
-  main: { durationMs: 175, offsetY: 5, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-  summary: { durationMs: 165, offsetY: 4, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-  pane: { durationMs: 155, offsetY: 4, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-  reduced: { durationMs: 130, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  main: { durationMs: 140, offsetY: 4, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  summary: { durationMs: 130, offsetY: 3, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  pane: { durationMs: 120, offsetY: 3, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  reduced: { durationMs: 110, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
 } as const;

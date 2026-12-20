@@ -21,15 +21,15 @@ export interface UpdateBridge {
 declare global { interface Window { updateBridge?: UpdateBridge } }
 
 export const UPDATE_MESSAGES: Record<string, string> = {
-  UPDATE_NOT_CONFIGURED: "当前预览环境不含桌面端更新能力。",
-  UPDATE_NOT_PUBLISHED: "发布仓库目前还没有已发布的版本。",
-  UPDATE_OFFLINE: "连不上 GitHub 更新源，请检查网络或系统代理后重试。",
-  UPDATE_RATE_LIMITED: "GitHub API 暂时限流，请稍后再试或直接打开发布页。",
-  UPDATE_REQUEST_FAILED: "检查更新没有完成，请重试或打开发布页查看。",
-  UPDATE_VERIFY_FAILED: "下载的安装包校验不通过，已删除，请重试。",
+  UPDATE_NOT_CONFIGURED: "当前预览版不支持检查更新。",
+  UPDATE_NOT_PUBLISHED: "暂无已发布的新版本。",
+  UPDATE_OFFLINE: "连不上更新服务器，请检查网络或系统代理后重试。",
+  UPDATE_RATE_LIMITED: "请求过于频繁，请稍后再试或直接打开发布页。",
+  UPDATE_REQUEST_FAILED: "检查更新失败，请重试或打开发布页查看。",
+  UPDATE_VERIFY_FAILED: "安装包校验未通过，已自动删除，请重试。",
   UPDATE_BUSY: "上一步还在进行，请稍等。",
   UPDATE_NOT_READY: "还没有可安装的更新。",
-  UPDATE_INSTALL_FAILED: "无法启动安装程序，请用发布页的安装包覆盖安装。",
+  UPDATE_INSTALL_FAILED: "无法启动安装程序，请前往发布页下载覆盖安装。",
 };
 export const updateMessage = (code: string | null) => code ? UPDATE_MESSAGES[code] ?? UPDATE_MESSAGES.UPDATE_REQUEST_FAILED : "";
 

@@ -11,9 +11,9 @@
   function previewText(value) {
     const next = value.rebuiltTokens + value.retainedTokens;
     return value.files + ' 个文件 · ' + value.records + ' 条重建记录。原有 ' +
-      value.previousTokens.toLocaleString('zh-CN') + ' → ' + next.toLocaleString('zh-CN') + ' token（差额 ' +
+      value.previousTokens.toLocaleString('zh-CN') + ' → ' + next.toLocaleString('zh-CN') + ' Token（差额 ' +
       (next - value.previousTokens).toLocaleString('zh-CN') + '）；其中保留不可重读历史 ' +
-      value.retainedTokens.toLocaleString('zh-CN') + ' token。';
+      value.retainedTokens.toLocaleString('zh-CN') + ' Token。';
   }
   return { previewText };
 });

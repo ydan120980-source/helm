@@ -425,7 +425,7 @@ function StatsSummary({ active = true }: { active?: boolean }) {
               className="text-micro text-muted-foreground tabular-nums"
               title={view.focusPerf?.e2eSpeed ? speedTooltip(view.focusPerf) : undefined}
             >
-              {view.focusPerf?.e2eSpeed ? `${view.focusPerf.e2eSpeed} E2E` : hitText ? `缓存 ${hitText}` : "查看明细"}
+              {view.focusPerf?.e2eSpeed ? `${view.focusPerf.e2eSpeed} 生成` : hitText ? `缓存 ${hitText}` : "查看明细"}
             </span>
           </button>
         </div>
@@ -475,7 +475,7 @@ function StatsSummary({ active = true }: { active?: boolean }) {
           const own = view.baseRows.filter(row => row.date === trendActiveDay);
           const val = own.length ? (trendMetric === "cost" ? cost(own) : tokens(own)) : null;
           const text = val === null
-            ? (own.length && trendMetric === "cost" ? "未计价" : "无记录")
+            ? (own.length && trendMetric === "cost" ? "未定价" : "无记录")
             : trendMetric === "cost" ? money(val) : short(val);
           pointedTitle = `${md(trendActiveDay)} · ${text}`;
         }
@@ -501,7 +501,7 @@ function StatsSummary({ active = true }: { active?: boolean }) {
             onActiveChange={setTrendActiveDay}
             onSelectDay={toggleDayFilter}
             pick={trendMetric === "cost" ? cost : tokens}
-            label={value => value === null ? (trendMetric === "cost" ? "未计价" : "无记录") : trendMetric === "cost" ? money(value) : short(value) + " Token"}
+            label={value => value === null ? (trendMetric === "cost" ? "未定价" : "无记录") : trendMetric === "cost" ? money(value) : short(value) + " Token"}
           />
         </Part>;
       })()}
@@ -525,7 +525,7 @@ function StatsSummary({ active = true }: { active?: boolean }) {
                   agent={row.agent}
                   name={row.model}
                   detail={agentName(row.agent)}
-                  detailTail={speedText ? `${speedText} E2E` : short(row.totalTokens) + " tok"}
+                  detailTail={speedText ? `${speedText} 生成` : short(row.totalTokens) + " tok"}
                   value={formatLogCost(row)}
                   onClick={() => {
                     usageHost.set({ agent: row.agent, model: row.model });
@@ -542,12 +542,12 @@ function StatsSummary({ active = true }: { active?: boolean }) {
       </Part>
 
       {/* Concise Pricing Notices */}
-      {view.missing ? <Note>{short(view.missing) + " Token 未计价，未计入金额"}</Note> : null}
+      {view.missing ? <Note>{short(view.missing) + " Token 未定价，未计入金额"}</Note> : null}
       {coverage?.fallbackTokens ? <Note>{"全部历史中有 " + money(coverage.fallbackUsd) + " 为保底估算"}</Note> : null}
       {coverage?.floorTokens ? <p className="text-caption text-destructive" data-summary-floor>{"全部历史中有 " + money(coverage.floorUsd) + " 仅按已报告字段估算"}</p> : null}
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3.5 pb-2" data-summary-dock-actions>
-        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); }}>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => window.usageHost?.refresh?.()}>
           {"刷新统计"}
         </Button>
         <Button variant="secondary" size="compact" leadingIcon={IconDownload} onClick={() => window.settingsUi?.openExport()}>
@@ -727,14 +727,14 @@ function QuotaSummary() {
         </Part>
       ) : null}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
-        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.quotaUi?.refreshAll(); }}>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => window.quotaUi?.refreshAll()}>
           {"刷新额度"}
         </Button>
         <Button variant="secondary" size="compact" leadingIcon={IconDownload} onClick={() => window.settingsUi?.openExport()}>
           {"导出"}
         </Button>
         {canSync ? (
-          <Button variant="secondary" size="compact" leadingIcon={IconCloudUpload} onClick={() => { void githubActions.syncNow(); }}>
+          <Button variant="secondary" size="compact" leadingIcon={IconCloudUpload} onClick={() => githubActions.syncNow()}>
             {githubState.sync.status === "syncing" ? "同步中…" : "同步"}
           </Button>
         ) : null}
@@ -770,7 +770,7 @@ function SessionsSummary() {
         <Button variant="secondary" size="compact" leadingIcon={IconSearch} onClick={() => { window.dispatchEvent(new Event("quick-switch")); }}>
           {"快速切换"}
         </Button>
-        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.sessionsHost?.load(); }}>
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => window.sessionsHost?.load()}>
           {"刷新会话"}
         </Button>
       </div>
@@ -802,8 +802,8 @@ function SourcesSummary() {
     <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
       <SummaryTodayPulse />
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 pb-2" data-summary-dock-actions>
-        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => { void window.usageHost?.refresh?.(); void window.sourcesHost?.load(true); }}>
-          {"重新采集"}
+        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => Promise.all([window.usageHost?.refresh?.(), window.sourcesHost?.load(true)])}>
+          {"刷新"}
         </Button>
         <Button variant="secondary" size="compact" leadingIcon={IconSettings} onClick={() => showView("settings")}>
           {"设置"}

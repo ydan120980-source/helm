@@ -338,7 +338,7 @@ test('governance run handoff reports facts, missing tools, redaction, toggles, a
   const pack = handoff.buildGovernanceRunHandoff(ctx);
   assert.equal(pack.kind, 'governance_run');
   assert.equal(pack.redacted, true);
-  assert.match(pack.compact, /\[Helm 检测报告 \| 质量门禁·快速自检\]/);
+  assert.match(pack.compact, /\[Helm 检测报告 \| 代码检查·快速自检\]/);
   assert.match(pack.compact, /不包含预设解决方案/);
   assert.match(pack.compact, /npm run lint/);
   assert.match(pack.compact, /退出码 1/);
@@ -458,7 +458,7 @@ test('all project-wide handoffs (snapshot, git, github, session, overview, stora
     body: 'PR description body',
   });
   assert.match(pr.compact, /#77/);
-  assert.match(pr.compact, /本地 Helm 质量门禁证据快照/);
+  assert.match(pr.compact, /本地 Helm 代码检查快照/);
 
   const issue = handoff.buildGithubIssueHandoff(ctx, {
     number: 12,

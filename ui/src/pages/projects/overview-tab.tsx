@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconCheck, IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconChevronUp, IconFileText, IconFolder, IconListTree, IconRefresh, IconSearch, IconTerminal2, IconX } from "@tabler/icons-react";
 import { Banner, Button, CodeBlock, Collapse, CopyButton, EmptyState, FileMark, IconButton, Marquee, Markdown, OpenWithMenu, SearchField, Sheet, SidePanel, SideRow, SplitPane, StackBar, SubTabs, TabPanel, TreeChevron, extractMarkdownHeadings, toast, type ChartTone } from "@ui/kit";
 import { getProjectBridge, projectErrorMessage, useViewActive, type GitState, type ProjectCollaborationState, type ProjectDirNode, type ProjectDocContent, type ProjectDocEntry, type ProjectEntry, type ProjectGovernanceState, type ProjectOverview, type ProjectStackItem } from "@ui/data";
 import { GovernanceOverviewHint } from "./governance-panels";
@@ -16,7 +16,7 @@ type OverviewSubTab = "docs" | "stack" | "plans";
 
 const OVERVIEW_SUBTABS: { id: OverviewSubTab; label: string }[] = [
   { id: "docs", label: "文档与 README" },
-  { id: "stack", label: "架构与技术栈" },
+  { id: "stack", label: "技术栈与目录" },
   { id: "plans", label: "计划与测试" },
 ];
 
@@ -459,7 +459,7 @@ export function OverviewTab({
           <div className="pj-skeleton-block" />
           <div className="pj-skeleton-block" />
         </div>
-        <span className="text-caption text-muted-foreground">{"正在扫描项目架构、技术栈、计划与文档…"}</span>
+        <span className="text-caption text-muted-foreground">{"正在扫描项目信息…"}</span>
       </div>
     );
   }
@@ -597,7 +597,7 @@ export function OverviewTab({
                 ) : null}
                 {govBlockedSeats > 0 && onOpenGovernance ? (
                   <button type="button" className="pj-inline-link pj-st-err" onClick={onOpenGovernance}>
-                    {`${govBlockedSeats} 个工作树门禁受阻 →`}
+                    {`${govBlockedSeats} 个工作树检查受阻 →`}
                   </button>
                 ) : null}
                 {ciOrReviewSeats > 0 && onOpenGithub ? (
@@ -837,7 +837,7 @@ export function OverviewTab({
                       ))}
                     </div>
                   ) : (
-                    <EmptyState message="未识别到已知 package.json / Cargo.toml 依赖。" />
+                    <EmptyState message="未识别到依赖配置。" />
                   )}
                 </div>
               </div>
@@ -902,7 +902,7 @@ export function OverviewTab({
                       ))}
                     </div>
                   ) : (
-                    <EmptyState message="未扫描到单独的 PLAN / AUDIT / AGENTS Markdown 文件。" />
+                    <EmptyState message="未发现计划或规范文档。" />
                   )}
                 </div>
               </div>
@@ -910,7 +910,7 @@ export function OverviewTab({
             second={
               <div className="pj-pane">
                 <div className="pj-subbar">
-                  <span className="text-caption font-semibold text-foreground">{"测试套件与审计报告"}</span>
+                  <span className="text-caption font-semibold text-foreground">{"测试与报告"}</span>
                   <span className="text-micro text-muted-foreground tabular-nums">{overview.tests.length + " 个脚本入口"}</span>
                 </div>
                 <div className="pj-pane-scroll flex flex-col gap-3 p-3">
@@ -927,7 +927,7 @@ export function OverviewTab({
                         <div key={suite.scriptName} className="pj-test-row">
                           <div className="flex min-w-0 items-center justify-between gap-2">
                             <span className="flex min-w-0 items-center gap-1.5">
-                              <IconCheck size={14} className="shrink-0 text-success" aria-hidden="true" />
+                              <IconTerminal2 size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                               <strong className="truncate text-caption font-semibold text-foreground">{suite.scriptName}</strong>
                             </span>
                             <div className="flex shrink-0 items-center gap-1.5">
@@ -946,13 +946,13 @@ export function OverviewTab({
                       ))}
                     </div>
                   ) : (
-                    <EmptyState message="未在根清单中发现测试脚本。" />
+                    <EmptyState message="未发现测试脚本。" />
                   )}
 
                   {detectedReports.length ? (
                     <div className="flex flex-col gap-1 pt-2">
                       <span className="px-1 text-micro font-semibold text-muted-foreground">
-                        {"检测到的测试与审计报告 (" + detectedReports.length + ")"}
+                        {"测试与报告 (" + detectedReports.length + ")"}
                       </span>
                       {detectedReports.map(res => (
                         <SideRow

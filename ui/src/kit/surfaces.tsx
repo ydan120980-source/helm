@@ -23,13 +23,15 @@ interface SheetProps {
   icon?: ReactNode; subtitle?: ReactNode;
   /** Fallback element to restore keyboard focus to when the opening trigger (e.g. a dropdown menu item) has unmounted. */
   returnFocusTo?: HTMLElement | null | (() => HTMLElement | null);
+  /** Optional Escape-key interceptor (runs only when not IME-composing). Call event.preventDefault() to override closing. */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }
 // The widget column (window-shell.js) docks or floats on the right: body.summary-docked / summary-floating.
 const widgetsOpen = () => !document.body.classList.contains("session-reading") && (document.body.classList.contains("summary-docked") || document.body.classList.contains("summary-floating"));
 // Every sheet stays inside the window and scrolls its body (owner 2026-11-01: the price editor's 43 candidates
 // pushed its tabs and save button off-screen); scrollable={false} is the opt-out for a sheet known to be short.
 export function Sheet({ open, onOpenChange, title, description, size = "sm", footer, scrollable = true,
-  placement = "center", dismissDrag = false, floating = false, icon, subtitle, returnFocusTo, children }: SheetProps) {
+  placement = "center", dismissDrag = false, floating = false, icon, subtitle, returnFocusTo, onEscapeKeyDown, children }: SheetProps) {
   const lastOpen = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const presentation = useRef({ placement, size });
   const retained = useRef({ title, description, icon, subtitle, footer, children });
@@ -45,8 +47,17 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);
   const side = shownPlacement !== "center", bounded = scrollable || side, width = Math.min(viewport, floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" ? Math.min(680, Math.max(460, viewport - 48)) : 440) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
   useEffect(() => { const resize = () => setViewport(innerWidth); window.addEventListener("resize", resize); return () => window.removeEventListener("resize", resize); }, []);
-  useLayoutEffect(() => { const write = (value: number) => { if (panel.current) panel.current.style.translate = value + "px 0"; }; write(shift.get()); return shift.on("change", write); }, [shift, open]);
-  useEffect(() => { if (!open || !full) { snap.current?.stop(); shift.set(0); dragging.current = null; } }, [open, full, shift]);
+  useLayoutEffect(() => {
+    if (open) { snap.current?.stop(); shift.set(0); }
+    if (!side) return;
+    const write = (value: number) => { if (panel.current) panel.current.style.translate = value + "px 0"; };
+    write(shift.get());
+    return shift.on("change", write);
+  }, [shift, open, side]);
+  useEffect(() => {
+    if (!full) { snap.current?.stop(); shift.set(0); dragging.current = null; }
+    else if (!open) { snap.current?.stop(); dragging.current = null; }
+  }, [open, full, shift]);
   useEffect(() => () => { snap.current?.stop(); const element = panel.current, id = dragging.current?.id; if (element && id !== undefined && element.hasPointerCapture(id)) element.releasePointerCapture(id); }, []);
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; dragging.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); if (event.type === "pointerup" && (Math.abs(shift.get()) > width / 3 || held.velocity * direction > 500)) { onOpenChange(false); return; } snap.current?.stop(); if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); };
   if (open && !lastOpen.current) {
@@ -55,10 +66,10 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   }
   lastOpen.current = open;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent key={shownPlacement + shownSize} ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl" : "flex h-dvh flex-col" : "ff-sheet-scrollable flex flex-col") : undefined} style={side ? floating ? { width, maxWidth: width, height: "calc(100dvh - 60px)", top: "calc(50% + 22px)", left: shownPlacement === "left" ? 16 + width / 2 : "auto", right: shownPlacement === "right" ? 16 - width / 2 : undefined } : { width, maxWidth: width, left: shownPlacement === "left" ? width / 2 : "auto", right: shownPlacement === "right" ? -width / 2 : undefined } : undefined} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
+    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl" : "flex h-dvh flex-col" : "ff-sheet-scrollable flex flex-col") : undefined} style={side ? floating ? { width, maxWidth: width, height: "calc(100dvh - 60px)", top: "calc(50% + 22px)", left: shownPlacement === "left" ? 16 + width / 2 : "auto", right: shownPlacement === "right" ? 16 - width / 2 : undefined } : { width, maxWidth: width, left: shownPlacement === "left" ? width / 2 : "auto", right: shownPlacement === "right" ? -width / 2 : undefined } : undefined} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
       onPointerDown={event => { if (!side || !dismissDrag || event.button !== 0 || !(event.target as Element).closest("[data-sheet-drag]")) return; snap.current?.stop(); dragging.current = { id: event.pointerId, start: event.clientX, previous: event.clientX, time: performance.now(), velocity: 0 }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; const now = performance.now(); held.velocity = (event.clientX - held.previous) / Math.max(1, now - held.time) * 1000; held.previous = event.clientX; held.time = now; shift.set(direction * Math.max(0, (event.clientX - held.start) * direction)); }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { if (dragging.current) { dragging.current = null; if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); } }}
       // Escape that confirms or cancels an input-method candidate is not a request to close.
-      onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) event.preventDefault(); }}
+      onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) { event.preventDefault(); return; } onEscapeKeyDown?.(event); }}
       // Focus moves to the first control without scrolling: the browser's own scroll-into-view on that
       // focus also scrolls the window behind the fixed sheet when the page is long.
       onOpenAutoFocus={(event: Event) => { const first = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(FOCUSABLE); if (first) { event.preventDefault(); first.focus({ preventScroll: true }); } }}

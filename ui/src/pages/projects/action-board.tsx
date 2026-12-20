@@ -83,7 +83,7 @@ export function ActionBoard({
   if (loading && !snapshot) {
     return (
       <div className="pj-board-empty" data-action-board aria-busy="true">
-        <EmptyState message="正在汇总各项目并行工作树、质量门禁与 PR 状态…" />
+        <EmptyState message="正在加载工作树与任务状态…" />
       </div>
     );
   }

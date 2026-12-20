@@ -561,16 +561,7 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
       >
         {/* Stroke 1.5 → 2 and muted → foreground on hover or selection, with tactile micro-pop on select. */}
         {Icon && (
-          <motion.span
-            className="inline-flex shrink-0"
-            initial={false}
-            animate={
-              isSelected && !reduced
-                ? { scale: [1, 1.15, 1], y: [0, -1, 0] }
-                : { scale: 1, y: 0 }
-            }
-            transition={spring.moderate}
-          >
+          <span className="inline-flex shrink-0">
             <Icon
               size={sizeClasses.icon}
               strokeWidth={isActive ? 2 : 1.5}
@@ -579,7 +570,7 @@ const TabItem = forwardRef<HTMLButtonElement, TabItemProps>(
                 isActive ? "text-foreground" : "text-muted-foreground"
               )}
             />
-          </motion.span>
+          </span>
         )}
         {/* Both stacked spans carry the text-box trim so the invisible bold
             sizer and the visible label keep identical boxes. */}

@@ -27,7 +27,7 @@
     return {state:'fresh',reason:null,fetchedAt};
   }
   function quotaLabel(health) {
-    return health.state==='fresh'?'已更新':health.state==='stale'?'缓存已过期 · 请刷新':health.state==='cached'?'缓存 · 待验证':health.reason==='invalid-time'?'更新时间异常 · 请刷新':'额度未知';
+    return health.state==='fresh'?'已更新':health.state==='stale'?'数据已过期 · 请刷新':health.state==='cached'?'上次记录 · 待更新':health.reason==='invalid-time'?'更新时间异常 · 请刷新':'额度未知';
   }
   function quotaSummary(agent,meta,quota,now) {
     const provider=quota?.providerCapabilities?.find(value=>value.provider===agent);
@@ -57,14 +57,14 @@
     if(quota.capability==='usage-only')return '个人来源提供用量记录，不接入账号额度。';
     if(quota.capability!=='supported')return '当前可统计用量，账号额度尚未接入。';
     if(quota.connectionState==='unknown')return '账号连接状态未检查。';
-    if(quota.cacheRecovered&&!quota.connections)return '连接缓存已重置，请到额度页重新连接。';
+    if(quota.cacheRecovered&&!quota.connections)return '登录信息已重置，请到概览页重新连接。';
     if(!quota.connections)return quota.cliAvailable===false?'未连接账号 · 需先选择官方 Codex CLI。':'尚未连接账号。';
     const parts=[quota.connections+' 个连接'];
     if(quota.loginRequired)parts.push(quota.loginRequired+' 个需重新登录');
     if(quota.failed)parts.push(quota.failed+' 个读取失败');
     if(quota.refreshing)parts.push(quota.refreshing+' 个刷新中');
     if(quota.connectionState==='connecting')parts.push('等待官方授权');
-    for(const [key,label] of [['fresh','已更新'],['stale','缓存已过期'],['cached','缓存待验证'],['missing','额度未知']])if(quota.freshness?.[key])parts.push(quota.freshness[key]+' 个'+label);
+    for(const [key,label] of [['fresh','已更新'],['stale','数据已过期'],['cached','待更新'],['missing','额度未知']])if(quota.freshness?.[key])parts.push(quota.freshness[key]+' 个'+label);
     if(quota.duplicates)parts.push('有重复连接，额度不可叠加');
     if(quota.cliAvailable===false)parts.push('官方 Codex CLI 未就绪');
     return parts.join(' · ');

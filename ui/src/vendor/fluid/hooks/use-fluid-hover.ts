@@ -264,7 +264,8 @@ function enqueueBatchedMeasurement(job: MeasurementJob) {
   pendingMeasurements.add(job);
   if (!batchScheduled) {
     batchScheduled = true;
-    queueMicrotask(flushBatchedMeasurements);
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flushBatchedMeasurements);
+    else queueMicrotask(flushBatchedMeasurements);
   }
 }
 

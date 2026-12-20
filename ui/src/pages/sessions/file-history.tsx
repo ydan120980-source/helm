@@ -7,7 +7,7 @@ import { createSessionsModel, getGlobals, useSessionsHost, type SessionFileHit }
 type Run = { state: "idle" | "loading" | "ready" | "error"; found: SessionFileHit[]; searched: number; total: number; next: number | null };
 export function FileHistory({ sessionKey, path, slot, canOpen, ask }: { sessionKey: string; path: string; slot: number; canOpen: boolean; ask: number }) {
   const host = useSessionsHost(), data = host.get(), agents = getGlobals().agentCatalog.agents, list = data.all ?? data.list;
-  const [run, setRun] = useState<Run>({ state: "idle", found: [], searched: 0, total: 0, next: 0 }), seq = useRef(0), asked = useRef(ask);
+  const [run, setRun] = useState<Run>({ state: "idle", found: [], searched: 0, total: 0, next: null }), seq = useRef(0), asked = useRef(ask);
   const batch = (offset: number, previous: SessionFileHit[]) => {
     const id = ++seq.current;
     setRun(current => ({ ...current, state: "loading", found: previous }));
@@ -27,7 +27,8 @@ export function FileHistory({ sessionKey, path, slot, canOpen, ask }: { sessionK
       <p className="px-2 text-caption text-muted-foreground" role="status" aria-live="polite" data-file-history-status>{status}</p>}
     {rows.length ? <OutlineNav fill={false} aria-label="改过这个文件的会话" active={null} onSelect={open} items={rows.map(({ hit, session }) => ({ key: hit.key,
       lead: <AgentMark agent={session.agent} variant="icon" size={16} />, label: session.name || session.project || model.span(session),
-      meta: [agents[session.agent]?.name ?? session.agent, model.span(session), "+" + hit.added + " −" + hit.removed, hit.exact ? "" : "其他目录的同路径文件"].filter(Boolean).join(" · ") }))} /> : null}
-    {run.next !== null ? <div className="px-2"><Button variant="tertiary" size="compact" loading={run.state === "loading"} disabled={run.state === "loading"} onClick={() => batch(run.next!, run.found)}>{"继续查更早的会话"}</Button></div> : null}
+      meta: [agents[session.agent]?.name ?? session.agent, model.span(session), "+" + hit.added + " −" + hit.removed, hit.exact ? "" : "其他项目同名文件"].filter(Boolean).join(" · ") }))} /> : null}
+    {run.state === "error" ? <div className="px-2"><Button variant="secondary" size="compact" onClick={() => batch(run.next ?? 0, run.found)}>{"重试"}</Button></div> : null}
+    {run.state === "ready" && run.next !== null ? <div className="px-2"><Button variant="tertiary" size="compact" onClick={() => batch(run.next!, run.found)}>{"继续查更早的会话"}</Button></div> : null}
   </div>;
 }

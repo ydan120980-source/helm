@@ -225,21 +225,21 @@
     const title = bucket.hour !== undefined ? bucket.start.slice(5) + ' ' + pad(bucket.hour) + ':00 – ' + pad(bucket.hour + 1) + ':00' :
       bucket.start === bucket.end ? bucket.start : bucket.start + ' 至 ' + bucket.end;
     const missing = !dates(bucket.start, bucket.end).some(day => projection.observed.has(day));
-    if (missing) return { title, aside: '未记录', rows: [], note: '淡线仅连接前后记录，没有此日期的用量数值。' };
+    if (missing) return { title, aside: '无记录', rows: [], note: '这一天没有用量记录。' };
     const points = projection.entries.filter(entry => !state.hidden.includes(entry.key))
       .map(entry => ({ ...entry, value: entry.values[index] ?? null }));
     const summary = chart.tooltipSummary(points.filter(point => state.metric === 'cost' || point.unit !== 'cost'));
-    const value = number => number === null ? '未定价' : state.metric === 'cost' ? display.usd(number) : short(number) + ' token';
+    const value = number => number === null ? '未定价' : state.metric === 'cost' ? display.usd(number) : short(number) + ' Token';
     const rows = summary.entries.slice(0, 6).map(point => ({ key: point.key, label: point.label, value: value(point.value), tone: point.tone }));
     const cost = state.metric === 'tokens' ? points.find(point => point.unit === 'cost') : null;
     if (cost) rows.push({ key: cost.key, label: '已定价估算', value: cost.value === null ? '未定价' : display.usd(cost.value), tone: cost.tone });
-    const empty = summary.entries.length ? '' : summary.total === null ? '记录存在，但用量或价格未报告。' :
-      projection.hourly ? '此时段没有用量记录。' : '此日期的已记录值为零。';
+    const empty = summary.entries.length ? '' : summary.total === null ? '用量或价格未报告。' :
+      projection.hourly ? '此时段没有用量。' : '当天用量为零。';
     const note = empty + (summary.entries.length > 6 ? '另有 ' + (summary.entries.length - 6) + ' 个模型，可在模型明细查看；' : '') +
-      (summary.zeroCount ? summary.zeroCount + ' 项记录为零；' : '') + (summary.unknownCount ? summary.unknownCount + ' 个值未知；' : '') +
-      (projection.entries.some(entry => entry.buckets[index]?.partial) ? '当前聚合含未记录日期；' : '') +
-      (state.display === 'total' ? '当前区间累计值' : projection.hourly ? '每小时记录值 · 本地时间' :
-        state.display === 'average' ? '30 日平均值' : '每日记录值') + (state.metric === 'cost' ? ' · 已定价部分' : '');
+      (summary.zeroCount ? summary.zeroCount + ' 项为零；' : '') + (summary.unknownCount ? summary.unknownCount + ' 项未知；' : '') +
+      (projection.entries.some(entry => entry.buckets[index]?.partial) ? '含无记录日期；' : '') +
+      (state.display === 'total' ? '区间累计' : projection.hourly ? '每小时记录' :
+        state.display === 'average' ? '30 日均值' : '每日记录') + (state.metric === 'cost' ? ' · 已定价部分' : '');
     return { title, aside: summary.total === null ? '数值未知' : '合计 ' + value(summary.total), rows, note };
   }
   function project(input, state, globals) {
@@ -263,18 +263,17 @@
         (range ? ' — ' + display.usd(value.upper) : value.partial || amount.costPartial ? '+' : '');
       const coverage = amount.coverage === null ? '未知' : (amount.coverage * 100).toFixed(1) + '%';
       return { lower, upper: range ? display.usd(value.upper) : null, lowerValue: value.lower, upperValue: value.upper, coverage, bounds,
-        label: label + ' ' + bounds + '；定价覆盖 ' + coverage +
-          '。仅包括已定价部分，未知费用不计为零，API 等价估算不代表订阅账单。' };
+        label: label + ' ' + bounds + ' · 已计价占比 ' + coverage + '（仅供参考，不代表订阅账单）' };
     }
     function categories(items) {
       const mix = math.disjointMix(items), tones = ['category:input', 'category:output', 'category:cacheRead', 'category:cacheWrite', 'category:reasoning'];
       const tiles = insights.categoryView(items, recorded).map((tile, index) => {
         const text = { value: short(tile.value), partial: '≥ ' + short(tile.value), combined: '含在输出中',
-          'not-recorded': '来源不记录' }[tile.state] ?? null;
-        const title = ({ partial: '部分记录未报告' + tile.label + '，显示已报告部分的下限',
-          combined: '来源只记录输出总量，推理已包含其中，无法拆分',
-          'not-recorded': '这些来源的日志没有单独记录' + tile.label + '，相应 token 已计入其他分类，不按零计算',
-          unknown: '这些记录没有报告' + tile.label + '，不按零计算' }[tile.state] || '') + (tile.note ? '；' + tile.note : '');
+          'not-recorded': '未单独记录' }[tile.state] ?? null;
+        const title = ({ partial: '部分记录缺少' + tile.label + '，仅统计已记录部分',
+          combined: '已包含在输出中，无法单独拆分',
+          'not-recorded': '该来源未单独记录' + tile.label,
+          unknown: '暂无' + tile.label + '数据' }[tile.state] || '') + (tile.note ? '；' + tile.note : '');
         return { key: tile.key, label: tile.label, text, title, tone: tones[index],
           value: mix.total ? mix.values[index] : null, state: tile.state };
       });
@@ -321,7 +320,7 @@
     const change = state.period !== 'today' && observed.size > 1 && average > 0 && daily.length && current.total !== null ? current.total / average - 1 : null;
     const labelDay = day => day + ' · ' + weekdays[weekday(day)];
     const bars = strip(filtered, today).map(bar => ({ ...bar, tone: 'ink:1',
-      label: labelDay(bar.key) + '：' + (bar.state === 'unobserved' ? '未观测到记录' :
+      label: labelDay(bar.key) + '：' + (bar.state === 'unobserved' ? '暂无记录' :
         bar.value === null ? '未知' : exact(bar.value) + ' Token') + '，查看明细' }));
     function activityView() {
       const selected = state.selectedDay;
@@ -354,8 +353,8 @@
       const dayAmount = selected ? aggregate(dayRows) : null;
       return {
         calendar: { ...cal, totals: undefined, cells: cal.cells.map(cell => ({ ...cell,
-          label: labelDay(cell.key) + ' · ' + (cell.observed && cell.value !== null ? exact(cell.value) + ' Token' : '未观测到记录'),
-          tip: { title: labelDay(cell.key), aside: !cell.observed ? '未观测到记录' : cell.value === null ? '未知' : exact(cell.value) + ' Token' } })) },
+          label: labelDay(cell.key) + ' · ' + (cell.observed && cell.value !== null ? exact(cell.value) + ' Token' : '暂无记录'),
+          tip: { title: labelDay(cell.key), aside: !cell.observed ? '暂无记录' : cell.value === null ? '未知' : exact(cell.value) + ' Token' } })) },
         activity: { rangeLabel: '星期 × 小时 · ' + (state.heatRange === '365' ? '最近一年' : state.heatRange + ' 年') +
             (scope === '全部 Agent' ? '' : ' · ' + scope),
           cells: timeCells, empty: grid.max || slotPartial.size ? '' : '当前范围暂无按小时的用量。',
@@ -364,7 +363,7 @@
             { label: '当前连续', value: runs.current + ' 天' }, { label: '最长连续', value: runs.longest.length + ' 天',
               title: runs.longest.from ? runs.longest.from + ' 至 ' + runs.longest.to : '' },
             ...(peak ? [{ label: '高峰', value: pad(peak.start) + '–' + (peak.end ? pad(peak.end) : '24') + ' 点',
-              title: '最集中的三个小时，占范围内 ' + (peak.share * 100).toFixed(0) + '% 的 token' }] : [])],
+              title: '最集中的三个小时，占范围内 ' + (peak.share * 100).toFixed(0) + '% 的 Token' }] : [])],
           facts: [{ label: '最集中的时段', value: grid.peak ? slotName(grid.peak.weekday, grid.peak.hour) : null },
             { label: '最活跃的星期', value: grid.peakWeekday === null ? null : weekdays[grid.peakWeekday] },
             { label: '有用量的时段', value: grid.active + ' / 168' }],

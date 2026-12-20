@@ -187,7 +187,7 @@ export function Activity({ host, snapshot }: { host: UsageHost; snapshot: UsageS
               <ScrollArea maxHeight="lg" aria-label="当日 Agent 与模型性能明细">
                 <Clients items={day.clients} host={host} />
               </ScrollArea>
-            </> : <EmptyState message="未观测到该日记录" />}
+            </> : <EmptyState message="这一天没有记录" />}
         </Card>
       </section> : null}
   </section>;

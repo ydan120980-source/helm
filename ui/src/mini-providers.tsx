@@ -10,7 +10,7 @@ export function MiniProviders({ children }: { children: ReactNode }) {
   const mode = useMotionMode();
   MotionGlobalConfig.skipAnimations = mode === "off";
   return (
-    <MotionConfig reducedMotion={mode === "full" ? "never" : "always"}>
+    <MotionConfig reducedMotion={mode === "full" ? "user" : "always"}>
       <ShapeProvider defaultShape="rounded">
         <SizeProvider defaultSize="default">
           <IconProvider icons={tablerIcons}>{children}</IconProvider>

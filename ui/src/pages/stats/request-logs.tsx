@@ -94,7 +94,7 @@ function rowBreakdownParts(row: RequestLogRow): BreakdownPart[] {
   return [
     {
       key: "input",
-      label: "非缓输入",
+      label: "输入",
       tone: "vivid:input",
       share: shareOf(row.inputUncached),
       value: <Value value={row.inputUncached !== null ? row.inputUncached.toLocaleString() : null} unknown="未报告" />,
@@ -165,7 +165,58 @@ export function RequestLogsPane({ active }: { active: boolean }) {
     if (!active) return;
     const fn = window.usageBridge?.requestLogs;
     if (!fn) {
-      setData(null);
+      const sampleRows: RequestLogRow[] = [];
+      const usageRows = window.usageData?.rows?.() ?? [];
+      const seenAgents = new Map<string, number>();
+      const needle = debouncedSearch.trim().toLowerCase();
+      for (const row of usageRows.slice(0, 60)) {
+        if (uState.agent !== "all" && row.agent !== uState.agent) continue;
+        if (uState.model !== "all" && row.model !== uState.model) continue;
+        if (uState.selectedDay && row.date !== uState.selectedDay) continue;
+        if (needle && !`${row.agent} ${row.model} ${row.provider}`.toLowerCase().includes(needle)) continue;
+        seenAgents.set(row.agent, (seenAgents.get(row.agent) ?? 0) + 1);
+        if (sampleRows.length >= 12) continue;
+        const idx = sampleRows.length;
+        const denom = (row.inputUncached ?? 0) + (row.cacheRead ?? 0);
+        const hit = row.inputUncached !== null && row.cacheRead !== null && denom > 0 ? Math.round((row.cacheRead / denom) * 100) : null;
+        const out = Math.max(120, Math.round((row.output ?? 800) / Math.max(1, row.records)));
+        const firstTokenMs = 680 + idx * 95;
+        const durationMs = firstTokenMs + Math.round((out / (52 + (idx % 4) * 14)) * 1000);
+        const e2eTps = Math.round((out / (durationMs / 1000)) * 10) / 10;
+        const decodeTps = durationMs - firstTokenMs >= 1000 ? Math.round((out / ((durationMs - firstTokenMs) / 1000)) * 10) / 10 : null;
+        sampleRows.push({
+          id: `demo-req-${row.date}-${row.agent}-${idx}`,
+          timestamp: `${row.date}T${String(10 + (idx % 12)).padStart(2, "0")}:${String((idx * 11) % 60).padStart(2, "0")}:18.000Z`,
+          agent: row.agent,
+          provider: row.provider || "示例服务",
+          model: row.model,
+          entry: row.entry ?? null,
+          sessionKey: null,
+          inputUncached: row.inputUncached !== null ? Math.round(row.inputUncached / Math.max(1, row.records)) : null,
+          output: out,
+          reasoning: row.reasoning !== null ? Math.round(row.reasoning / Math.max(1, row.records)) : null,
+          cacheRead: row.cacheRead !== null ? Math.round(row.cacheRead / Math.max(1, row.records)) : null,
+          cacheWrite: row.cacheWrite !== null ? Math.round(row.cacheWrite / Math.max(1, row.records)) : null,
+          totalTokens: Math.max(1, Math.round(row.totalTokens / Math.max(1, row.records))),
+          cacheHitPct: hit,
+          costLower: row.estimatedCostUsd !== null ? row.estimatedCostUsd / Math.max(1, row.records) : null,
+          costUpper: row.estimatedCostUpperUsd !== null ? row.estimatedCostUpperUsd / Math.max(1, row.records) : null,
+          firstTokenMs,
+          durationMs,
+          decodeTps,
+          e2eTps,
+        });
+      }
+      setData(sampleRows.length ? {
+        total: sampleRows.length,
+        page: 1,
+        pageSize: PAGE_SIZE,
+        totalPages: 1,
+        providers: new Set(sampleRows.map(r => r.provider)).size,
+        models: new Set(sampleRows.map(r => r.model)).size,
+        agents: [...seenAgents.entries()].map(([id, count]) => ({ id, count })),
+        rows: sampleRows,
+      } : null);
       return;
     }
     const currentReq = ++reqIdRef.current;
@@ -231,18 +282,17 @@ export function RequestLogsPane({ active }: { active: boolean }) {
               {data ? <span>{`${data.providers} 个供应商 · ${data.models} 个模型`}</span> : null}
             </div>
             <Reveal
-              aria-label="速度口径说明"
+              aria-label="速度说明"
               trigger={
                 <span className="inline-flex items-center gap-1 text-micro text-muted-foreground">
                   <IconHelpCircle size={13} aria-hidden="true" />
-                  <span>速度口径</span>
+                  <span>速度说明</span>
                 </span>
               }
               content={
                 <span className="flex max-w-64 flex-col gap-1 text-left">
-                  <strong className="font-semibold text-foreground">端到端输出速度（E2E）</strong>
-                  <span>默认显示端到端输出速度（输出 ≥ 100 token 且耗时 ≥ 1s，含推理 token；有首字记录时计入首字等待，无首字来源如 Claude 仅按总耗时计算）。</span>
-                  <span>点击任意请求可查看完整分项、去首字流式速度（流式 ≥ 1s）并一键打开原对话。</span>
+                  <strong className="font-semibold text-foreground">生成速度</strong>
+                  <span>按整次请求总耗时估算每秒输出量（含推理 Token）；点开请求可查看除去首字等待后的持续速度。</span>
                 </span>
               }
             />
@@ -261,7 +311,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                 <span>应用与模型</span>
                 <span className="text-right">输入 / 缓存</span>
                 <span className="text-right">输出</span>
-                <span className="request-logs-speed text-right">端到端 / 耗时</span>
+                <span className="request-logs-speed text-right">速度 / 耗时</span>
                 <span className="text-right">估算</span>
               </div>
               <div className="flex flex-col gap-0.5">
@@ -277,7 +327,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                     row.project || row.sessionTitle || null,
                   ].filter(Boolean).join(" · ");
                   const cacheText = row.cacheRead !== null && row.cacheRead > 0
-                    ? `缓 ${formatTokenCount(row.cacheRead)}${row.cacheHitPct !== null ? ` · ${Math.round(row.cacheHitPct)}%` : ""}`
+                    ? `缓存 ${formatTokenCount(row.cacheRead)}${row.cacheHitPct !== null ? ` · ${Math.round(row.cacheHitPct)}%` : ""}`
                     : null;
                   return (
                     <div
@@ -312,7 +362,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                       <span className="flex min-w-0 flex-col items-end text-right leading-tight">
                         <span className="font-medium text-foreground">{formatTokenCount(row.output)}</span>
                         {row.reasoning !== null && row.reasoning > 0 ? (
-                          <span className="text-micro text-muted-foreground">{"推 " + formatTokenCount(row.reasoning)}</span>
+                          <span className="text-micro text-muted-foreground">{"推理 " + formatTokenCount(row.reasoning)}</span>
                         ) : null}
                       </span>
                       <span className="request-logs-speed flex min-w-0 flex-col items-end text-right leading-tight" title={speedTip}>
@@ -430,13 +480,13 @@ export function RequestLogsPane({ active }: { active: boolean }) {
 
             <dl className="grid grid-cols-3 gap-2">
               <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2" title={requestE2eTileTooltip(inspected)}>
-                <dt className="text-micro text-muted-foreground">端到端速度</dt>
+                <dt className="text-micro text-muted-foreground">生成速度</dt>
                 <dd className="text-caption font-semibold text-foreground tabular-nums">
                   {formatTps(inspected.e2eTps) ?? "—"}
                 </dd>
               </div>
               <div className="flex flex-col gap-0.5 rounded-xl bg-hover px-2.5 py-2" title={requestDecodeTileTooltip(inspected)}>
-                <dt className="text-micro text-muted-foreground">流式速度</dt>
+                <dt className="text-micro text-muted-foreground">持续速度</dt>
                 <dd className="text-caption font-semibold text-foreground tabular-nums">
                   {formatTps(inspected.decodeTps) ?? "—"}
                 </dd>
@@ -468,10 +518,6 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                   <span className="min-w-0 truncate text-right text-foreground">{inspected.sessionTitle}</span>
                 </div>
               ) : null}
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="shrink-0 text-muted-foreground">记录 ID</span>
-                <code className="min-w-0 truncate font-mono text-micro text-muted-foreground">{inspected.id}</code>
-              </div>
             </section>
           </div>
         ) : null}

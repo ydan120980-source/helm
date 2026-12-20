@@ -477,8 +477,8 @@ export function buildGovernanceRunHandoff(
       );
       const liveViolations = gov?.liveViolations ?? [];
       lines.push(
-        ...buildContextHeader(ctx, "质量门禁·现状审计快照", [
-          `状态：尚未执行体检（实时越界 ${liveViolations.length} 处 · 本机缺失工具 ${missingTools.length} 项）`,
+        ...buildContextHeader(ctx, "代码检查·现状快照", [
+          `状态：尚未执行检查（实时越界 ${liveViolations.length} 处 · 本机缺失工具 ${missingTools.length} 项）`,
         ]),
       );
 
@@ -502,7 +502,7 @@ export function buildGovernanceRunHandoff(
 
       const setupGaps = collectSetupGaps(gov);
       if (setupGaps.length) {
-        lines.push("", "【仓库治理基建审计缺口】", ...setupGaps);
+        lines.push("", "【仓库规范与提交钩子缺口】", ...setupGaps);
       }
 
       if (includeBoundaries) {
@@ -512,7 +512,7 @@ export function buildGovernanceRunHandoff(
       lines.push(
         "",
         "【复测验收条件】",
-        "- 在当前工作区运行 Helm 质量门禁体检后，适用检测项可正常执行且无失败或越界阻断。",
+        "- 在当前工作区运行 Helm 代码检查后，适用检测项可正常执行且无失败或越界阻断。",
       );
       return { text: lines.join("\n"), redacted: tracker.redacted, truncationNote: tracker.truncationNote };
     }
@@ -520,12 +520,12 @@ export function buildGovernanceRunHandoff(
     const cov = run.coverage;
     const staleNote =
       !isViewingHistory && gov && !gov.latestMatchesHead
-        ? " | 注意：当前工作区较本次体检时已有新改动"
+        ? " | 注意：当前工作区较本次检查时已有新改动"
         : isViewingHistory
-          ? " | 注意：此为历史体检快照"
+          ? " | 注意：此为历史检查快照"
           : "";
     lines.push(
-      ...buildContextHeader(ctx, `质量门禁·${tierLabel(run.tier)}`, [
+      ...buildContextHeader(ctx, `代码检查·${tierLabel(run.tier)}`, [
         `状态：${OVERALL_LABEL[run.overallStatus] ?? run.overallStatus}${staleNote}`,
         `执行覆盖：${cov.executed}/${cov.applicable} 项（通过 ${cov.passed} · 失败 ${cov.failed} · 受阻 ${cov.blocked} · 缺工具未检 ${cov.missing}）`,
         ...(detail === "full" ? [`记录编号：\`${run.runId}\` · 耗时 ${run.durationMs}ms · 完成时间 ${run.finishedAt}`] : []),
@@ -590,7 +590,7 @@ export function buildGovernanceRunHandoff(
     if (detail === "full") {
       const passed = run.checks.filter(c => c.status === "pass" || c.status === "cached");
       if (passed.length) {
-        lines.push("", "【本次已通过的检查项（参考基线）】");
+        lines.push("", "【本次已通过的检查项】");
         for (const c of passed) {
           const display = getCheckDisplay(c.id, c.name, c.layer);
           const cmdPart = c.commandPreview ? ` · \`${cleanTrack(c.commandPreview, tracker)}\`` : "";
@@ -624,7 +624,7 @@ export function buildGovernanceRunHandoff(
     {
       id: `gov-run:${run?.runId ?? "current"}`,
       kind: "governance_run",
-      title: run ? `质量门禁检测报告 · ${tierLabel(run.tier)}` : "质量门禁现状审计报告",
+      title: run ? `代码检查报告 · ${tierLabel(run.tier)}` : "代码检查现状报告",
       subtitle: subtitleOf(ctx),
       summaryLine: `包含 ${issueCount} 项异常/越界 · ${missingCount} 项工具缺口`,
       supportsMissingToolsToggle: true,
@@ -655,7 +655,7 @@ export function buildGovernanceCheckHandoff(
     ({ detail }) => {
       const tracker: RenderTracker = { redacted: false };
       const exitPart = check.exitCode !== null && check.exitCode !== undefined ? `退出码 ${check.exitCode}` : "无退出码";
-      const lines = buildContextHeader(ctx, `质量门禁单项检查·${display.title}`, [
+      const lines = buildContextHeader(ctx, `代码检查单项·${display.title}`, [
         `检查项：[${check.layer}] ${display.title}${display.toolTag ? ` (${display.toolTag})` : ""}`,
         `观测结果：${GATE_STATUS_LABEL[check.status]} · ${exitPart} · 耗时 ${check.durationMs}ms`,
       ]);
@@ -851,7 +851,7 @@ export function buildGovernanceViolationHandoff(
     {
       id: `gov-violations:${violations.length}`,
       kind: "governance_violations",
-      title: `边界越界观测报告（${violations.length} 处）`,
+      title: `边界越界报告（${violations.length} 处）`,
       subtitle: subtitleOf(ctx),
       summaryLine: violations.slice(0, 2).map(v => v.path).join("、") + (violations.length > 2 ? ` 等 ${violations.length} 处` : ""),
     },
@@ -1051,7 +1051,7 @@ export function buildGovernanceSetupGapHandoff(
         ? "协作规范 AGENTS.md 缺失"
         : target === "hooks"
           ? "终端提交钩子 (Git Hooks) 未同步"
-          : "仓库治理基建审计缺口";
+          : "仓库规范与提交钩子缺口";
 
   return makePack(
     {
@@ -1059,16 +1059,16 @@ export function buildGovernanceSetupGapHandoff(
       kind: "governance_setup",
       title: targetTitle,
       subtitle: subtitleOf(ctx),
-      summaryLine: "仓库级规范文件或提交钩子审计事实",
+      summaryLine: "仓库级规范文件或提交钩子状态",
     },
     ({ detail }) => {
       const tracker: RenderTracker = { redacted: false };
       const stacks = gov?.doctor?.stacks?.length ? gov.doctor.stacks.join(", ") : "未识别";
-      const lines = buildContextHeader(ctx, `治理基建审计·${targetTitle}`, [
+      const lines = buildContextHeader(ctx, `仓库规范检查·${targetTitle}`, [
         `识别技术栈：${stacks}`,
       ]);
 
-      lines.push("", "【探测到的治理基建状态】");
+      lines.push("", "【仓库规范与钩子状态】");
       if (target === "review" || target === "all") {
         lines.push(
           gov?.doctor.docs.hasReviewMd
@@ -1101,7 +1101,7 @@ export function buildGovernanceSetupGapHandoff(
       lines.push(
         "",
         "【复测验收条件】",
-        "- 在 Helm「质量门禁」刷新状态后，上述基建项探测状态转为已就绪或已同步。",
+        "- 在 Helm「代码检查」刷新状态后，上述规范项状态转为已就绪或已同步。",
       );
       return { text: lines.join("\n"), redacted: tracker.redacted };
     },
@@ -1163,7 +1163,7 @@ export function buildProjectSnapshotHandoff(ctx: ProjectHandoffContext): AgentHa
       }
 
       if (gov) {
-        lines.push("", "【质量门禁观测摘要】");
+        lines.push("", "【代码检查摘要】");
         if (gov.liveViolations.length) {
           lines.push(`- 实时边界越界：${gov.liveViolations.length} 处（${gov.liveViolations.slice(0, 4).map(v => v.path).join("、")}）`);
         }
@@ -1224,19 +1224,19 @@ export function buildGitConflictsHandoff(
     {
       id: `git-conflicts:${opts.targetFile ?? "matrix"}`,
       kind: "git_conflicts",
-      title: opts.targetFile ? `争用文件冲突报告 · ${opts.targetFile}` : "多 Worktree 冲突检测报告",
+      title: opts.targetFile ? `冲突文件报告 · ${opts.targetFile}` : "多工作树冲突检测报告",
       subtitle: subtitleOf(ctx),
-      summaryLine: `${targetRows.length} 个争用文件 · ${anomalies.length} 项拓扑异常`,
+      summaryLine: `${targetRows.length} 个冲突文件 · ${anomalies.length} 项状态异常`,
     },
     ({ detail }) => {
       const tracker: RenderTracker = { redacted: false };
-      const label = opts.targetFile ? `单文件冲突·${opts.targetFile}` : `多 Worktree 冲突矩阵 (${targetRows.length} 文件)`;
+      const label = opts.targetFile ? `单文件冲突·${opts.targetFile}` : `多工作树冲突检测 (${targetRows.length} 文件)`;
       const lines = buildContextHeader(ctx, `Git 冲突检测·${label}`, [
-        `检测范围：${ctx.git?.worktrees.length ?? 0} 个并行 Worktree · 命中 ${targetRows.length} 个争用文件${anomalies.length ? ` · ${anomalies.length} 项目录/分支异常` : ""}`,
+        `检测范围：${ctx.git?.worktrees.length ?? 0} 个并行工作树 · 命中 ${targetRows.length} 个冲突文件${anomalies.length ? ` · ${anomalies.length} 项目录/分支异常` : ""}`,
       ]);
 
       if (targetRows.length) {
-        lines.push("", "【观测到的文件争用事实】");
+        lines.push("", "【同时改动的文件】");
         const cap = detail === "full" ? 60 : 20;
         for (const row of targetRows.slice(0, cap)) {
           lines.push(`- \`${row.file}\`（类型：${CONFLICT_KIND_LABEL[row.primaryKind] ?? row.primaryKind}；级别：${row.severity}）`);
@@ -1247,12 +1247,12 @@ export function buildGitConflictsHandoff(
           }
         }
         if (targetRows.length > cap) {
-          lines.push(`- …其余 ${targetRows.length - cap} 个争用文件未展开`);
+          lines.push(`- …其余 ${targetRows.length - cap} 个冲突文件未展开`);
         }
       }
 
       if (anomalies.length) {
-        lines.push("", "【其他 Worktree 拓扑异常】");
+        lines.push("", "【其他工作树状态异常】");
         for (const a of anomalies) {
           lines.push(`- [${CONFLICT_KIND_LABEL[a.kind] ?? a.kind}] ${cleanTrack(a.summary, tracker)}`);
         }
@@ -1263,7 +1263,7 @@ export function buildGitConflictsHandoff(
       lines.push(
         "",
         "【复测验收条件】",
-        "- 刷新 Git 与工作树状态后，上述争用文件与未合并冲突清零，各并行 Worktree 修改集合保持正交。",
+        "- 刷新 Git 与工作树状态后，上述冲突文件与未合并冲突清零，各并行工作树修改文件互不重叠。",
       );
       return { text: lines.join("\n"), redacted: tracker.redacted };
     },
@@ -1449,7 +1449,7 @@ export function buildGithubPrHandoff(
         const r = ctx.governance.latestRun;
         lines.push(
           "",
-          "【本地 Helm 质量门禁证据快照】",
+          "【本地 Helm 代码检查快照】",
           `- 档位：${tierLabel(r.tier)} · 结论：${OVERALL_LABEL[r.overallStatus] ?? r.overallStatus}`,
           `- 覆盖：执行 ${r.coverage.executed}/${r.coverage.applicable} 项（通过 ${r.coverage.passed} · 失败 ${r.coverage.failed} · 受阻 ${r.coverage.blocked} · 缺工具 ${r.coverage.missing}）`,
           `- 校验提交：\`${r.headSha?.slice(0, 8) ?? "unborn"}\`${ctx.governance.latestMatchesHead ? "（匹配当前本地 HEAD）" : "（本地工作区后续已有变动）"}`,
@@ -1557,7 +1557,7 @@ export function buildSessionCleanHandoff(
         }
         if (gov?.circuitBreaker) {
           lines.push(
-            `- 门禁连败计数：${gov.circuitBreaker.consecutiveFailures}/${gov.circuitBreaker.threshold} 次（状态：${gov.circuitBreaker.level}）`,
+            `- 连续失败计数：${gov.circuitBreaker.consecutiveFailures}/${gov.circuitBreaker.threshold} 次（状态：${gov.circuitBreaker.level}）`,
           );
           if (gov.circuitBreaker.repeatedErrorFingerprints.length) {
             lines.push(`- 重复错误指纹：${gov.circuitBreaker.repeatedErrorFingerprints.map(fp => cleanTrack(fp, tracker)).join(", ")}`);
@@ -1593,7 +1593,7 @@ export function buildSessionCleanHandoff(
         const failed = r.checks.filter(c => c.status === "fail" || c.status === "blocked");
         lines.push(
           "",
-          "【最近质量门禁现场】",
+          "【最近代码检查现场】",
           `- ${tierLabel(r.tier)}：${OVERALL_LABEL[r.overallStatus] ?? r.overallStatus}（通过 ${r.coverage.passed}/${r.coverage.applicable}，失败 ${r.coverage.failed}，受阻 ${r.coverage.blocked}，缺工具 ${r.coverage.missing}）`,
         );
         if (failed.length) {
@@ -1738,7 +1738,7 @@ export function buildStorageIssueHandoff(
     {
       id: `storage-issue:${locked.length}:${failed.length}:${caches.length}`,
       kind: "storage_issue",
-      title: opts.focusLabel ? `空间环境报告 · ${opts.focusLabel}` : "空间与产物环境观测报告",
+      title: opts.focusLabel ? `空间环境报告 · ${opts.focusLabel}` : "空间与产物环境报告",
       subtitle: subtitleOf(ctx),
       summaryLine: `占用 ${locked.length} 项 · 清理失败 ${failed.length} 项 · 缓存缺口 ${caches.length} 项`,
     },
@@ -1933,7 +1933,7 @@ export function buildScopeOverlapHandoff(
     ({ detail, includeBoundaries }) => {
       const tracker: RenderTracker = { redacted: false };
       const lines = buildContextHeader(ctx, "多工作树任务目录重叠观测", [
-        `重叠组数：${overlaps.length} 组（基于各工作树已冻结的 TaskContract 允许路径推导）`,
+        `重叠组数：${overlaps.length} 组（基于各工作树设定的任务范围推导）`,
       ]);
 
       lines.push("", "【观测到的目录边界交集】");

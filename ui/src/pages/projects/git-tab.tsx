@@ -566,7 +566,7 @@ export function GitTab({
           <div className="pj-skeleton-block" />
           <div className="pj-skeleton-block" />
         </div>
-        <span className="text-caption text-muted-foreground">{"正在读取 Git 提交图谱、分支与 Worktree 冲突状态…"}</span>
+        <span className="text-caption text-muted-foreground">{"正在加载 Git 状态…"}</span>
       </div>
     );
   }
@@ -624,7 +624,7 @@ export function GitTab({
               })
             }
           >
-            <span>{"时间线与成本归因"}</span>
+            <span>{"动态与费用"}</span>
             <IconArrowRight size={12} aria-hidden="true" />
           </button>
         ) : null}
@@ -666,6 +666,7 @@ export function GitTab({
                         onQueryChange(val);
                         if (!val) void onReloadGit({ q: "" });
                       }}
+                      onSubmit={val => void onReloadGit({ q: val })}
                       placeholder="搜提交说明 / SHA…"
                       variant="filled"
                       aria-label="搜索提交"
@@ -935,7 +936,7 @@ export function GitTab({
                       ))}
                     </div>
                   ) : (
-                    <EmptyState message="当前 Worktree 工作区非常干净，没有未提交修改。" />
+                    <EmptyState message="当前工作树暂无未提交改动。" />
                   )
                 ) : git.stashes.length ? (
                   <div className="flex min-w-0 flex-col gap-1.5">
@@ -1008,7 +1009,7 @@ export function GitTab({
           minFirst={300}
           minSecond={320}
           storageKey="qd.projects.wt.v1"
-          ariaLabel="调整并行 Worktree 与多 Agent 冲突矩阵宽度"
+          ariaLabel="调整并行工作树与冲突检测宽度"
           first={
             <div className="pj-pane">
               <div className="pj-subbar">
@@ -1030,7 +1031,7 @@ export function GitTab({
                       onChange={setWtQuery}
                       placeholder="搜分支 / 路径…"
                       variant="filled"
-                      aria-label="搜索 Worktree"
+                      aria-label="搜索工作树"
                     />
                   </div>
                   {onScanStorage ? (
@@ -1074,8 +1075,8 @@ export function GitTab({
                       }
                     >
                       {removedWtHint.bytes > 0
-                        ? `移除前该工作树含约 ${formatBytes(removedWtHint.bytes)} 构建/依赖产物，可前往「空间与产物」复扫清理其他闲置副本或残留缓存。`
-                        : "建议前往「空间与产物」复扫确认无孤立构建产物与临时 target 残留。"}
+                        ? `移除前该工作树含约 ${formatBytes(removedWtHint.bytes)} 构建或依赖产物，可前往「空间与产物」检查清理。`
+                        : "可前往「空间与产物」确认是否有残留的构建产物。"}
                     </Banner>
                   </div>
                 ) : null}
@@ -1131,7 +1132,7 @@ export function GitTab({
                                     type="button"
                                     className="pj-pill pj-pill-error shrink-0 cursor-pointer tabular-nums"
                                     onClick={onOpenGovernance}
-                                    title="前往质量门禁处理越界改动"
+                                    title="前往代码检查处理越界改动"
                                   >
                                     {`越界 ${governance.liveViolations.length}`}
                                   </button>
@@ -1140,7 +1141,7 @@ export function GitTab({
                                     type="button"
                                     className={`pj-pill ${statusPillClass(governance.latestRun.overallStatus)} shrink-0 cursor-pointer`}
                                     onClick={onOpenGovernance}
-                                    title="前往质量门禁查看详情"
+                                    title="前往代码检查查看详情"
                                   >
                                     {formatWorktreeGatePill(governance.latestRun)}
                                   </button>
@@ -1189,7 +1190,7 @@ export function GitTab({
                                 data-worktree-storage-pill={wt.id}
                                 className="pj-pill pj-pill-neutral shrink-0 cursor-pointer tabular-nums"
                                 onClick={() => onOpenStorage?.(wt.id)}
-                                title="查看并清理该并行工作副本的构建产物"
+                                title="查看并清理该工作树的构建产物"
                               >
                                 <IconDatabase size={11} className="shrink-0" aria-hidden="true" />
                                 <span>{formatBytes(storageByWorktreeId[wt.id])}</span>
@@ -1301,7 +1302,7 @@ export function GitTab({
                     })}
                   </div>
                 ) : (
-                  <EmptyState message="当前筛选条件没有匹配的 Worktree。" />
+                  <EmptyState message="没有匹配的工作树。" />
                 )}
               </div>
             </div>
@@ -1310,18 +1311,15 @@ export function GitTab({
             <div className="pj-pane">
               <div className="pj-subbar">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="text-caption font-semibold text-foreground">{"多 Agent 冲突检测矩阵"}</span>
-                  <span className="text-micro text-muted-foreground">
-                    {"文件 × 工作树 × Agent 并发改动拓扑"}
-                  </span>
+                  <span className="text-caption font-semibold text-foreground">{"冲突检测"}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-micro text-muted-foreground tabular-nums">
                     {conflictMatrix.fileRows.length
-                      ? `${conflictMatrix.fileRows.length} 个争用文件`
+                      ? `${conflictMatrix.fileRows.length} 个冲突文件`
                       : git.conflicts.length
                         ? `${git.conflicts.length} 项提醒`
-                        : "工作树隔离正常"}
+                        : "暂无冲突"}
                   </span>
                   {visibleMatrixRows.length > 0 || conflictMatrix.anomalies.length > 0 ? (
                     <AgentHandoffButton
@@ -1344,7 +1342,7 @@ export function GitTab({
 
               <div className="pj-matrix-summary" aria-label="冲突检测汇总指标">
                 <div className="pj-matrix-kpi">
-                  <span className="text-micro text-muted-foreground">{"交叉修改文件"}</span>
+                  <span className="text-micro text-muted-foreground">{"同时改动的文件"}</span>
                   <span className="pj-matrix-kpi-value">{conflictMatrix.fileRows.length}</span>
                 </div>
                 <div className="pj-matrix-kpi">
@@ -1371,7 +1369,7 @@ export function GitTab({
                     className="pj-matrix-pair-btn"
                     onClick={() => setSelectedPairKey("all")}
                   >
-                    <span>{"全部争用文件"}</span>
+                    <span>{"全部冲突文件"}</span>
                     <span className="font-mono tabular-nums">{conflictMatrix.fileRows.length}</span>
                   </button>
                   {conflictMatrix.pairs.map(pair => (
@@ -1397,7 +1395,7 @@ export function GitTab({
                   <div className="flex flex-col gap-2 px-3 pt-3" data-scope-overlap-section>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-caption font-semibold text-foreground">
-                        {`事前任务目录重叠预警 (${scopeOverlaps.length})`}
+                        {`目录范围重叠 (${scopeOverlaps.length})`}
                       </span>
                       <AgentHandoffButton
                         variant="ghost"
@@ -1416,7 +1414,7 @@ export function GitTab({
                             <span className="pj-seat-dot" data-tone="warn" aria-hidden="true" />
                             <span className="truncate font-mono">{ov.branches.join(" ↔ ")}</span>
                           </span>
-                          <span className="pj-pill pj-pill-warn shrink-0">{"事前边界交集"}</span>
+                          <span className="pj-pill pj-pill-warn shrink-0">{"范围重叠"}</span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {ov.overlappingPatterns.map(pat => (
@@ -1537,7 +1535,7 @@ export function GitTab({
                   </div>
                 ) : scopeOverlaps.length === 0 ? (
                   <div className="p-6">
-                    <EmptyState message="各并行 Worktree 修改的文件集合完全正交，未检测到跨工作树文件冲突。" />
+                    <EmptyState message="各并行工作树互不重叠，暂无冲突。" />
                   </div>
                 ) : null}
               </div>
@@ -1552,7 +1550,7 @@ export function GitTab({
           if (!next) setConfirmRemoveWt(null);
         }}
         title={confirmRemoveWt ? `确认移除工作树「${confirmRemoveWt.name}」` : "确认移除工作树"}
-        description="仅在人工确认后执行 git worktree remove，不会删除主工作树或远端分支。"
+        description="确认后将移除该工作树，不影响主工作树和远端分支。"
       >
         {confirmRemoveWt ? (
           <div className="flex flex-col gap-3">

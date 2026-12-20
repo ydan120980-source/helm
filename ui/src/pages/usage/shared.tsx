@@ -21,7 +21,7 @@ export function Price({ value, size, animated = true }: { value: UsagePrice; siz
         <>
           <Value value={value.bounds} />
           <span>
-            {"定价覆盖 "}
+            {"已计价占比 "}
             <Value value={value.coverage} />
           </span>
         </>
@@ -80,14 +80,14 @@ export function Clients({ items, host, today = false }: { items: UsageClient[]; 
   return (
     <div className="min-w-0" data-usage-clients>
       <div className="usage-clients-grid border-b border-border/40 pb-2 text-caption font-medium text-muted-foreground">
-        <span>模型</span>
-        <span className="usage-clients-share text-right">占比</span>
-        <span className="text-right">输出</span>
-        <span className="text-right">缓存命中</span>
-        <span className="text-right">端到端速度</span>
-        <span className="text-right">首字 / 耗时</span>
-        <span className="text-right">Token</span>
-        <span className="text-right">估算</span>
+        <span className="whitespace-nowrap">模型</span>
+        <span className="usage-clients-share whitespace-nowrap text-right">占比</span>
+        <span className="whitespace-nowrap text-right">输出</span>
+        <span className="whitespace-nowrap text-right">缓存命中</span>
+        <span className="whitespace-nowrap text-right">生成速度</span>
+        <span className="whitespace-nowrap text-right">首字 / 耗时</span>
+        <span className="whitespace-nowrap text-right">Token</span>
+        <span className="whitespace-nowrap text-right">估算</span>
       </div>
       <div className="flex flex-col">
         {items.map((client, clientIndex) => (

@@ -403,8 +403,8 @@ body.dark .mini-qbar-track {
 
 .mini-a1-split {
   display: grid;
-  grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.54fr) minmax(0, 1.02fr);
+  gap: 12px;
   align-items: stretch;
 }
 
@@ -452,9 +452,11 @@ body.dark .mini-qbar-track {
 
 .mini-a1-quota-readout {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  column-gap: 6px;
+  row-gap: 4px;
 }
 
 .mini-a1-hero-num-wrap {
@@ -578,12 +580,29 @@ body.dark .mini-qbar-track {
   border-radius: 13px;
   corner-shape: var(--corner);
   box-shadow: var(--card-edge);
-  padding: 11px 12px;
+  padding: 10px 10px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
+}
+
+@media (max-width: 410px) {
+  .mini-a1-hero-num {
+    font-size: 24px;
+  }
+  .mini-a1-kpis {
+    gap: 6px;
+  }
+  .mini-a1-kpi-val {
+    font-size: 14px;
+    line-height: 19px;
+  }
+  .mini-a1-fact-row {
+    gap: 4px;
+    font-size: 11px;
+  }
 }
 
 .mini-a1-acct-top {
@@ -612,7 +631,7 @@ body.dark .mini-qbar-track {
 }
 
 .mini-a1-plan-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 14px;
   font-weight: 600;
   padding: 2px 7px;
@@ -711,6 +730,8 @@ body.dark .mini-qbar-track {
 
 .mini-a1-fact-label {
   color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mini-a1-fact-val {
@@ -924,28 +945,12 @@ body.dark .mini-qbar-track {
   width: 100%;
 }
 
-/* Atmospheric left-edge dissolve + true 1:1 square rounded tiles matching reference close-up. */
+/* True 1:1 square rounded tiles — full historical range visible without left-edge fade clipping. */
 .mini-hm-grid {
   display: grid;
   grid-template-rows: repeat(7, auto);
   grid-auto-flow: column;
   gap: 3.5px;
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    rgb(0 0 0 / 0.02) 0%,
-    rgb(0 0 0 / 0.34) 9%,
-    rgb(0 0 0 / 0.84) 19%,
-    black 30%,
-    black 100%
-  );
-  mask-image: linear-gradient(
-    90deg,
-    rgb(0 0 0 / 0.02) 0%,
-    rgb(0 0 0 / 0.34) 9%,
-    rgb(0 0 0 / 0.84) 19%,
-    black 30%,
-    black 100%
-  );
 }
 
 .mini-hm-cell {
@@ -1006,7 +1011,7 @@ body.dark .mini-hm-cell[data-level="4"] {
 .mini-hm-months {
   display: grid;
   gap: 3.5px;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 14px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -1196,7 +1201,7 @@ body.dark .mini-hm-cell[data-level="4"] {
 }
 
 .mini-a1-credit-tag {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 14px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -1232,7 +1237,7 @@ body.dark .mini-hm-cell[data-level="4"] {
 }
 
 .mini-a1-credit-sub {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 14px;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -1326,7 +1331,7 @@ body.dark .mini-hm-cell[data-level="4"] {
   border-radius: 999px;
   background: var(--surface-2);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
@@ -1365,7 +1370,7 @@ body.dark .mini-hm-cell[data-level="4"] {
 }
 .mini-a1-recent-meta {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -1654,7 +1659,7 @@ body.dark .mini-st-bar-seg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 14px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;

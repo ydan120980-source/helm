@@ -70,9 +70,38 @@
   }
 
 
- const host={get:()=>state,demo,available:Boolean(bridge||demo),catalog:()=>agents,load,change,add,
+  function addDemoPath(agent, pathName) {
+    if (!demo || !agent || !pathName) return;
+    state.discovery ||= demoDiscovery();
+    const target = state.discovery.sources.find(s => s.agent === agent);
+    if (!target) return;
+    const clean = String(pathName).trim();
+    if (!clean) return;
+    const existing = target.paths.find(p => p.path === clean || p.display === clean);
+    if (existing) {
+      existing.state = 'included';
+    } else {
+      target.paths.push({
+        path: clean,
+        display: clean,
+        origin: 'added',
+        state: target.enabled ? 'included' : 'stopped',
+        exists: true,
+        kind: 'dir',
+        files: 6,
+        issues: [],
+      });
+      target.files = (target.files || 0) + 6;
+      target.installed = true;
+    }
+    target.enabled = true;
+    render();
+  }
+
+
+ const host={get:()=>state,demo,available:Boolean(bridge||demo),catalog:()=>agents,load,change,add,addDemoPath,
  update(statuses){if(arguments.length)state.statuses=statuses;render();},collection(value){state.collection=value;render();},notice(value){state.notice=value;render();},retry(){if(!state.busy)return state.retry?.();},
- async reveal(file){try{await bridge.revealSourcePath(file);}catch{toast('这个位置已经不在了，请重新检查');}},
+ async reveal(file){if(!bridge){toast('浏览器预览不打开本机文件夹；桌面端将在资源管理器中定位该目录。');return;}try{await bridge.revealSourcePath(file);}catch{toast('这个位置已经不在了，请重新检查');}},
  async copyText(text){if(navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(text);toast('已复制完整路径：'+text);return true;}catch{ /* desktop fallback */ }}if(bridge?.copyText){await bridge.copyText(text);toast('已复制完整路径：'+text);return true;}throw Error('COPY_UNAVAILABLE');}
  };
  window.sourcesHost=host;
@@ -144,15 +173,21 @@
  host.managerEdit=id=>{if(busy)return;clearPreview();editing=id;render();};host.managerDiscard=()=>{clearPreview();message='预览已取消，未修改。';render();};host.managerInvalidate=()=>{clearPreview();render();};
  host.managerAction=(action,values)=>task(async()=>{if(action==='reload')return load();if(action==='import'){clearPreview();const result=await invoke('import',{id:view.id});if(result.canceled)message='已取消导入，未修改。';else showPreview(result.preview);}else if(action==='preview'){clearPreview();showPreview((await invoke('preview',{id:view.id,action:'edit',row:editing,patch:window.sourcesModel.editPatch(values)})).preview);}else if(action==='toggle'){clearPreview();showPreview((await invoke('preview',{id:view.id,action:'toggle',...values})).preview);}else if(action==='apply'){if(preview)await finishWrite('apply',{id:preview.id});}else if(action==='undo')await finishWrite('undo');});
  })();
- (()=>{let draft=null,editing=false,step=0,busy=false,preview=null,message='',fields=[],sampleInfo='最多 200 行 / 1 MiB；不展示正文或原始身份。',form=null,location='尚未选择';
+ (()=>{let draft=null,editing=false,step=0,busy=false,preview=null,message='',fields=[],sampleInfo='最多 200 行 / 1 MiB；不展示正文或原始身份。',form=null,location='尚未选择',sniffHint='';
  const render=()=>window.dispatchEvent(new Event('sources-host-change'));
- function fill(value){draft=value;editing=Boolean(value.selected);step=0;preview=null;const def=value.definition;form={name:def.name,template:def.template,mode:def.mode,input:def.inputSemantics||'',reason:typeof def.outputIncludesReasoning==='boolean'?(def.outputIncludesReasoning?'yes':'no'):'',time:def.timeUnit||'iso',filters:JSON.stringify(def.filters||[],null,2),mapping:{...def.mapping}};fields=[];location=value.selected?'已有确认的读取位置：'+value.locations.join('；'):'尚未选择';sampleInfo='最多 200 行 / 1 MiB；不展示正文或原始身份。';message='';render();}
+ function fill(value){draft=value;editing=Boolean(value.selected);step=0;preview=null;const def=value.definition;form={name:def.name,template:def.template,mode:def.mode,input:def.inputSemantics||'',reason:typeof def.outputIncludesReasoning==='boolean'?(def.outputIncludesReasoning?'yes':'no'):'',time:def.timeUnit||'iso',filters:JSON.stringify(def.filters||[],null,2),mapping:{...def.mapping}};fields=[];location=value.selected?'已有确认的读取位置：'+value.locations.join('；'):'尚未选择';sampleInfo='最多 200 行 / 1 MiB；不展示正文或原始身份。';sniffHint='';message='';render();}
  async function run(action){if(busy)return;busy=true;message='正在处理…';render();try{await action();message='';}catch(error){message=window.sourcesModel.failure(error);}finally{busy=false;render();}}
- host.custom=()=>({draft,editing,step,busy,preview,message,fields,sampleInfo,form,location});
+ function detectTemplate(sampled){
+  const paths=new Set((sampled||[]).map(item=>item.path));
+  if(paths.has('message.usage.input_tokens')||paths.has('message.usage.output_tokens'))return 'claude';
+  if(paths.has('usage.input_tokens')||paths.has('usage.inputTokens')||paths.has('totalTokens')||paths.has('tokens'))return 'standard';
+  return null;
+ }
+ host.custom=()=>({draft,editing,step,busy,preview,message,fields,sampleInfo,form,location,sniffHint});
  host.openCustom=async(id=null)=>{if(!bridge?.customDraft)return;try{fill(await bridge.customDraft(id));window.dispatchEvent(new Event('sources-custom-open'));}catch(error){host.notice(window.sourcesModel.failure(error));}};
- host.closeCustom=()=>{if(busy)return false;draft=null;form=null;preview=null;fields=[];render();return true;};
+ host.closeCustom=()=>{if(busy)return false;draft=null;form=null;preview=null;fields=[];sniffHint='';render();return true;};
  host.customField=(key,value)=>{if(busy||!form)return;preview=null;form={...form,...(key.startsWith('mapping:')?{mapping:{...form.mapping,[key.slice(8)]:value}}:{[key]:value})};render();};
- host.customAction=action=>run(async()=>{if(action==='import'){const result=await bridge.customImport();if(!result.canceled)fill(result);}else if(action==='choose'){const result=await bridge.customChoose(draft.token);if(!result.canceled){draft.selected=true;preview=null;location='已确认 '+result.count+' 个读取目录：'+result.locations.join('；');}}else if(action==='sample'){const result=await bridge.customSample(draft.token);fields=result.fields;sampleInfo='已检查 '+result.rows+' 行，发现 '+result.fields.length+' 个字段；选择字段路径，不展示正文。';}else if(action==='back')step--;else if(action==='next'){if(window.uiKeyboard.isComposing())return;if(step===0&&(!draft.selected||!form.name.trim()))throw Error('CUSTOM_CONFIG_INVALID');if(step===2)preview=await bridge.customPreview(draft.token,window.sourcesModel.customConfig(form));if(step===4){if(!preview)throw Error('CUSTOM_PREVIEW_STALE');await bridge.customApply(preview.id);draft=null;form=null;window.dispatchEvent(new Event('sources-custom-close'));await load();return;}step++;}});
+ host.customAction=action=>run(async()=>{if(action==='import'){const result=await bridge.customImport();if(!result.canceled)fill(result);}else if(action==='choose'){const result=await bridge.customChoose(draft.token);if(!result.canceled){draft.selected=true;preview=null;location='已确认 '+result.count+' 个读取目录：'+result.locations.join('；');sniffHint='';try{if(bridge.customSample){const sampled=await bridge.customSample(draft.token);fields=sampled.fields||[];sampleInfo='已检查 '+sampled.rows+' 行，发现 '+fields.length+' 个字段；选择字段路径，不展示正文。';const guessed=detectTemplate(fields);if(guessed==='claude'){if(!editing&&form.template==='standard')form={...form,template:'claude'};sniffHint=form.template==='claude'?'已自动识别为 Claude JSONL 格式（检测到 '+fields.length+' 个字段），可直接预览。':'检测到 Claude JSONL 字段（'+fields.length+' 个），当前仍保留所选格式；若解析为 0 可切换为 Claude JSONL。';}else if(guessed==='standard'){sniffHint=form.template==='standard'?'已识别到标准用量事件结构（检测到 '+fields.length+' 个字段），可直接预览。':'检测到标准用量事件结构（'+fields.length+' 个字段），当前仍保留所选格式。';}else if(fields.length){sniffHint='已发现 '+fields.length+' 个字段；若当前格式解析为 0，可切换「自定义字段映射」。';}}}catch{/* Optional auto-sniff never blocks choosing. */}}}else if(action==='sample'){const result=await bridge.customSample(draft.token);fields=result.fields;sampleInfo='已检查 '+result.rows+' 行，发现 '+result.fields.length+' 个字段；选择字段路径，不展示正文。';}else if(action==='back'){step=form?.template!=='mapped'&&step===3?0:step-1;}else if(action==='next'){if(window.uiKeyboard.isComposing())return;if(step===0&&(!draft.selected||!form.name.trim()))throw Error('CUSTOM_CONFIG_INVALID');if(step===0&&form.template!=='mapped'){preview=await bridge.customPreview(draft.token,window.sourcesModel.customConfig(form));step=3;return;}if(step===2)preview=await bridge.customPreview(draft.token,window.sourcesModel.customConfig(form));if(step===4){if(!preview)throw Error('CUSTOM_PREVIEW_STALE');await bridge.customApply(preview.id);draft=null;form=null;sniffHint='';window.dispatchEvent(new Event('sources-custom-close'));await load();return;}step++;}});
  host.customChange=async(id,action,value)=>{try{await bridge.customChange(id,action,value);await load();}catch(error){host.notice(window.sourcesModel.failure(error));}};
  host.customExport=id=>bridge.customExport(id).catch(error=>host.notice(window.sourcesModel.failure(error)));
  })();

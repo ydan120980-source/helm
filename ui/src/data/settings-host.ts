@@ -71,10 +71,10 @@ export function setMotionPreference(value: MotionPreference) { window.uiMotion?.
 /** Whether page-level movement (smooth scrolling) is allowed right now. */
 export function motionAllowed(): boolean { return (window.uiMotion?.mode ?? document.body.dataset.motion) === "full"; }
 
-import type { ViewName } from "./types";
+import type { UsageRow, ViewName } from "./types";
 
 // Legacy navigation and the sources page's entry point.
-type UsageData = { view(name: string): void; toast(message: string): void };
+type UsageData = { view(name: string): void; toast(message: string): void; rows?(): UsageRow[] };
 type SourcesUi = { focus(agent: string): void; openAttention?(kind?: string): void; openSetup?(agent: string): void };
 declare global { interface Window { usageData?: UsageData; sourcesUi?: SourcesUi } }
 export function showView(name: ViewName | "usage" | "cost" | "workbench") { window.usageData?.view(name); }

@@ -57,7 +57,7 @@ function SelectionIndicator({
     };
     // ResizeObserver runs naturally post-layout & pre-paint (zero forced reflow, same-frame placement).
     if (typeof ResizeObserver === "undefined") measure();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     if (observer) {
       observer.observe(root);
       for (const child of root.children) if (child.tagName === "BUTTON") observer.observe(child);

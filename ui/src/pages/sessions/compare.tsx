@@ -60,7 +60,7 @@ export function ComparePanel({ sessionKey, others, onChange, canOpen }: { sessio
   }, [signature]);
   const record = (pick: (value: TranscriptFacts) => ReactNode) => rows.map(({ session }) => {
     const read = reads[session.key];
-    return typeof read === "object" ? pick(read) : <span className="text-muted-foreground">{read === "failed" ? "失败" : read === "unsupported" ? "—" : "…"}</span>;
+    return typeof read === "object" ? pick(read) : <span className="text-muted-foreground">{read === "failed" ? "读取失败" : read === "unsupported" ? "—" : "…"}</span>;
   });
   const shared = useMemo(() => {
     const seen = new Map<string, Map<string, { added: number; removed: number }>>();

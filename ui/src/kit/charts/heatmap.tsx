@@ -49,8 +49,9 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
   const cellRx = variant === "calendar" ? Number(Math.min(3, Math.max(2, cellWidth * 0.24)).toFixed(2)) : 3.5;
   const ringRx = variant === "calendar" ? Number(Math.min(4.5, Math.max(3, cellWidth * 0.34)).toFixed(2)) : 5.5;
   const hasEdgeFade = variant === "calendar" && cols >= 20;
-  const fadeGradId = `${id}-edge-grad`;
-  const fadeMaskId = `${id}-edge-mask`;
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const fadeGradId = `${safeId}-edge-grad`;
+  const fadeMaskId = `${safeId}-edge-mask`;
   const fillOf = (cell: Cell) => chartTone(cell.level === null ? "heat:0" : `heat:${marking && !cell.highlighted && cell.level > 0 ? 0 : cell.level}`).fill;
   const ring = (cell: Cell, kind: "hover" | "mark") => <rect key={kind + cell.key} data-heat-ring={kind} aria-hidden="true" pointerEvents="none" x={gridLeft + cell.col * (cellWidth + gap) - 2.5} y={gridTop + cell.row * (cellHeight + gap) - 2.5} width={cellWidth + 5} height={cellHeight + 5} rx={ringRx} fill="none" strokeWidth={1.5} className={(kind === "mark" ? "stroke-foreground" : "stroke-muted-foreground") + " kit-heat-ring"}/>;
   const activeCell = active !== null ? (cellByKey.get(active)?.disabled ? undefined : cellByKey.get(active)) : undefined;
@@ -66,7 +67,7 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
     const cell = cellByKey.get(key);
     return cell ? { cell, el } : null;
   };
-  const hiddenEntry = plot.mode !== "off" && !plot.entered;
+  const hiddenEntry = false;
   const renderedCells = useMemo(() => {
     if (plot.width <= 0) return null;
     return cells.map(cell => (
@@ -89,7 +90,7 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
         className={fillOf(cell) + " kit-heat-cell outline-none focus-visible:stroke-ring"}
         style={{
           ["--c" as string]: cell.col,
-          fillOpacity: cell.level !== null ? undefined : cell.disabled ? .32 : .72,
+          fillOpacity: cell.level !== null ? undefined : cell.disabled ? .48 : .85,
         }}
       />
     ));

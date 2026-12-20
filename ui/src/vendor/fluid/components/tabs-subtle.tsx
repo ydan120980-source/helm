@@ -292,8 +292,15 @@ const TabsSubtleItem = forwardRef<HTMLButtonElement, TabsSubtleItemProps>(
       // Only collapsing icon labels use this width. Ordinary tabs already have
       // their natural text width and must not force a layout to measure a copy.
       if (!el || !activeLabel) return;
-      const update = () => setLabelWidth(el.offsetWidth);
-      update();
+      let frame = 0;
+      const update = () => {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          setLabelWidth(el.offsetWidth);
+        });
+      };
+      setLabelWidth(el.offsetWidth);
       labelRoRef.current = new ResizeObserver(update);
       labelRoRef.current.observe(el);
     }, [activeLabel]);

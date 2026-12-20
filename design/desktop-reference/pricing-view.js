@@ -40,13 +40,13 @@
     if (!value?.candidates?.length) return null;
     return {
       title: '匹配建议 · ' + value.total + ' 个候选',
-      note: (value.ambiguous ? '存在多个候选，尚未选择。' : '尚未应用此候选。') + '请核对服务商与版本，选择后仍需明确保存。映射不能补齐来源缺失的用量。',
+      note: (value.ambiguous ? '有多个候选模型，' : '') + '请核对服务商与版本后保存。',
       candidates: value.candidates.map(candidate => ({
         target: candidate.target, reason: candidate.reason,
-        provenance: '服务商 ' + candidate.provider + ' · 依据 ' + candidate.origin + (candidate.source ? ' · ' + candidate.source : ''),
+        provenance: '服务商 ' + candidate.provider,
         rates: 'USD / 百万 Token：' + [['inputUncached', '输入'], ['output', '输出'], ['cacheRead', '缓存读取'], ['cacheWrite', '缓存写入']].map(([field, label]) => label + ' ' + (Number.isFinite(candidate.rates[field]) ? usd(candidate.rates[field]) : '未知')).join(' · ')
       })),
-      more: value.total > value.candidates.length ? '显示前 ' + value.candidates.length + ' 个标识匹配；可在计费模型中搜索完整目录。没有按价格排序。' : null
+      more: value.total > value.candidates.length ? '仅显示前 ' + value.candidates.length + ' 个匹配项，可在计费模型中搜索全部。' : null
     };
   }
   /**
@@ -73,7 +73,7 @@
   }
   /** The coverage legend for the three meter segments; unknown stays out, never 0. */
   function coverageLegend(value, totals) {
-    if (!value || value.ratio === null) return { empty: '采集后显示定价覆盖。', items: [], total: '' };
+    if (!value || value.ratio === null) return { empty: '有数据后显示已计价占比。', items: [], total: '' };
     const items = [{ kind: 'priced', label: '已定价', tokens: short(value.priced) }];
     if (totals.fixable > 0) items.push({ kind: 'fixable', label: '可设置价格', tokens: short(totals.fixable) });
     if (totals.incomplete > 0) items.push({ kind: 'incomplete', label: '来源未报告完整', tokens: short(totals.incomplete) });
@@ -83,12 +83,12 @@
   function catalogLine(data, pricing) {
     if (!data) return '';
     const counts = data.counts || {};
-    return '价格目录 ' + (String(data.version || '').includes('models-dev') ? 'models.dev 与官方价目' : '内置官方价目') + ' · 更新于 ' + pricing.formatStamp(data.obtainedAt) +
+    return '公开价格目录 · 更新于 ' + pricing.formatStamp(data.obtainedAt) +
       (Number.isFinite(counts.models) ? ' · ' + pricing.formatCount(counts.models) + ' 个模型' : '') + ' · USD / 百万 Token';
   }
   function catalogTitle(data) {
     if (!data) return '';
-    return ['版本 ' + (data.version || '未知'), data.sha256 && '目录 ' + String(data.sha256).slice(0, 10), data.overrideSha256 && '手动规则 ' + String(data.overrideSha256).slice(0, 10)].filter(Boolean).join(' · ');
+    return data.version ? '版本 ' + data.version : '';
   }
   function countsText(models, list) {
     if (!models || !models.length) return '';

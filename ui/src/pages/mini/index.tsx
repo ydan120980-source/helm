@@ -171,7 +171,7 @@ export function MiniApp() {
   const lightweightMode = snapshot?.lightweightMode ?? true;
   const updatedClock = formatUpdatedClock(usage?.collectedAt ?? rows[0]?.fetchedAt ?? null);
   // Only append live RAM beside 「极致轻量」 when the main window is actually closed in lightweight residency.
-  const showLightweightRam = lightweightMode && snapshot?.mainOpen === false && snapshot?.memoryMb != null;
+  const showLightweightRam = lightweightMode && snapshot?.mainOpen === false && typeof snapshot?.memoryMb === "number" && Number.isFinite(snapshot.memoryMb);
   const ramLabel = showLightweightRam ? `${snapshot.memoryMb!.toFixed(0)} MB` : null;
 
   return (

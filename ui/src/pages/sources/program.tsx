@@ -21,7 +21,7 @@ export function Program({
   >
     <ListRow
       title={row.name}
-      meta={<span>{row.route} · {model.label(row)}{row.version ? row.managed ? " · 本应用管理" : " · 外部安装 · 未执行" : ""}{row.updateAvailable ? " · 有新版本 " + row.latest : ""}</span>}
+      meta={<span>{model.label(row)}{row.version ? (row.managed ? " · Helm 管理" : " · 系统安装") : ""}{row.updateAvailable ? " · 可更新至 " + row.latest : ""}</span>}
     />
     {row.busy || waiting ? <>
       <p role="status">
@@ -43,7 +43,6 @@ export function Program({
         }]}
         aria-label="安装进度"
       />
-      {progress === null ? <Value value={null} /> : null}
     </> : null}
     {row.message ? <p className="text-caption text-muted-foreground">{row.message}</p> : null}
     <div className="flex flex-wrap gap-2">

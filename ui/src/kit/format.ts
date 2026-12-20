@@ -14,7 +14,7 @@ export function compactTokens(value: number | null | undefined, { trimZeros = fa
 export function formatUsdSummary(
   value: number | null | undefined,
   usd: (n: number) => string,
-  unknown = "未计价",
+  unknown = "未定价",
 ): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return unknown;
   return value > 0 && value < 0.005 ? "<$0.01" : usd(value);

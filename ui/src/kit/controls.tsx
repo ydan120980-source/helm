@@ -160,12 +160,16 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
 });
 
 // variant "filled": a full-width grey search bar, as the old sessions toolbar (owner 2026-10-29).
-export function SearchField({ value, onChange, placeholder, maxLength, variant = "plain", "aria-label": label }: { value: string; onChange: (value: string) => void; placeholder: string; maxLength?: number; variant?: "plain" | "filled"; "aria-label": string }) {
+export function SearchField({ value, onChange, onSubmit, placeholder, maxLength, variant = "plain", "aria-label": label }: { value: string; onChange: (value: string) => void; onSubmit?: (value: string) => void; placeholder: string; maxLength?: number; variant?: "plain" | "filled"; "aria-label": string }) {
   const id = useId();
   const clear = () => { onChange(""); document.getElementById(id)?.focus(); };
   return <div className={variant === "filled" ? "ff-search-filled flex w-full items-center gap-1 rounded-xl bg-surface-2" + (value ? " pr-1" : "") : "flex items-center gap-2"}>
     <div className={variant === "filled" ? "min-w-0 flex-1" : "contents"}><InputGroup className={variant === "filled" ? "w-full" : undefined}><InputField id={id} index={0} value={value} onChange={onChange} label={label} labelHidden placeholder={placeholder} icon={IconSearch} maxLength={maxLength} className={variant === "filled" ? "w-full" : undefined}
-      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => { if (event.key !== "Escape" || !value) return; event.preventDefault(); if (!isComposing(event)) clear(); }} /></InputGroup></div>
+      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+        if (isComposing(event)) return;
+        if (event.key === "Enter" && onSubmit) { event.preventDefault(); onSubmit(value); return; }
+        if (event.key === "Escape" && value) { event.preventDefault(); clear(); }
+      }} /></InputGroup></div>
     {value ? <IconButton icon={IconX} label="清空搜索" size={variant === "filled" ? "compact" : "default"} onClick={clear} /> : null}
   </div>;
 }

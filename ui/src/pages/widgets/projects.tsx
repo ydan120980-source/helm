@@ -66,7 +66,7 @@ export function ProjectsBoard({ config }: WidgetProps) {
     return frame(
       config,
       { title: "工作区看板", meta: openBtn },
-      <Empty text={loading ? "正在读取项目…" : error ? "读取工作区状态失败，稍后自动重试" : "还没有添加项目工作区"} />,
+      <Empty text={loading ? "正在读取项目…" : error ? "暂时无法读取工作区状态" : "还没有添加项目"} />,
     );
   }
 
@@ -118,13 +118,13 @@ export function ProjectsGovernance({ config }: WidgetProps) {
     if (project) projectNavigation.focusProject({ projectId: project.id, tab: "governance" });
     openProjects();
   };
-  const openBtn = <IconButton icon={IconArrowUpRight} size="compact" label="打开质量门禁" onClick={openGov} />;
+  const openBtn = <IconButton icon={IconArrowUpRight} size="compact" label="打开代码检查" onClick={openGov} />;
 
   if (!project || !governance) {
     return frame(
       config,
-      { title: "治理与门禁", meta: openBtn },
-      <Empty text={loading ? "正在读取治理状态…" : project && error ? "读取治理状态失败，稍后自动重试" : "添加项目后可查看 AI 工程门禁与覆盖率"} />,
+      { title: "代码检查", meta: openBtn },
+      <Empty text={loading ? "正在加载…" : project && error ? "暂时无法读取检查状态" : "添加项目后可查看代码检查状态"} />,
     );
   }
 
@@ -133,7 +133,7 @@ export function ProjectsGovernance({ config }: WidgetProps) {
   const pct = coverage ? Math.round(coverage.coveragePct) : (governance.doctor.applicableCount > 0
     ? Math.round((governance.doctor.installedCount / governance.doctor.applicableCount) * 100)
     : 0);
-  const verdict = latest ? (OVERALL_STATUS_LABELS[latest.overallStatus] ?? latest.verdictLabel) : "待体检";
+  const verdict = latest ? (OVERALL_STATUS_LABELS[latest.overallStatus] ?? latest.verdictLabel) : "未检查";
   const ringTone: ChartTone = latest?.overallStatus === "fail" || latest?.overallStatus === "blocked"
     ? "warn"
     : widgetTone(config.color, 0, "antigravity");
@@ -144,7 +144,7 @@ export function ProjectsGovernance({ config }: WidgetProps) {
       value: pct,
       tone: ringTone,
       state: latest ? "normal" as const : "stale" as const,
-      label: "门禁覆盖 " + pct + "%",
+      label: "检查覆盖 " + pct + "%",
     },
     ...(coverage && coverage.executed > 0 ? [{
       key: "pass",
@@ -184,17 +184,17 @@ export function ProjectsGovernance({ config }: WidgetProps) {
   return frame(
     config,
     {
-      title: "治理与门禁",
+      title: "代码检查",
       sub: project.name,
       meta: tripped
         ? <WidgetPill tone="warn">{BREAKER_LEVEL_LABELS[governance.circuitBreaker.level]}</WidgetPill>
         : openBtn,
     },
     config.size === "s" ? (
-      <WidgetRingSummary rings={rings.slice(0, 1)} centerValue={pct + "%"} centerSub={verdict} metrics={metrics.slice(0, 2)} aria-label="治理覆盖率" />
+      <WidgetRingSummary rings={rings.slice(0, 1)} centerValue={pct + "%"} centerSub={verdict} metrics={metrics.slice(0, 2)} aria-label="代码检查覆盖率" />
     ) : (
       <>
-        <WidgetRingSummary rings={rings} centerValue={pct + "%"} centerSub={latest ? "覆盖率" : "就绪度"} metrics={metrics} aria-label="门禁体检与覆盖率" />
+        <WidgetRingSummary rings={rings} centerValue={pct + "%"} centerSub={latest ? "覆盖率" : "工具就绪"} metrics={metrics} aria-label="代码检查与覆盖率" />
         {matrixCells.length ? <WidgetDotMatrix cells={matrixCells} aria-label="门禁检查项状态矩阵" /> : null}
         {config.size === "l" && latest?.checks.length ? (
           <WidgetDetails
@@ -240,9 +240,9 @@ export function ProjectsGithub({ config }: WidgetProps) {
 
   const tiles = [
     { key: "prs", label: "活跃 PR", value: String(prSeats.length), unit: "个", tone: widgetTone(config.color, 0, "codex") },
-    { key: "ci", label: "CI 告警", value: String(ciFailed), unit: ciPending > 0 ? "+" + ciPending + "等待" : "项", tone: "warn" as ChartTone, warn: ciFailed > 0 },
-    { key: "reviews", label: "未解决评审", value: String(unresolved), unit: "条", tone: widgetTone(config.color, 2, "claude"), warn: unresolved > 0 },
-    { key: "days", label: "已同步天", value: gh.sync.days !== null ? String(gh.sync.days) : String(gh.repositories?.length ?? 0), unit: gh.sync.days !== null ? "天" : "仓", tone: widgetTone(config.color, 1, "antigravity") },
+    { key: "ci", label: "CI 失败", value: String(ciFailed), unit: ciPending > 0 ? "+" + ciPending + " 进行中" : "项", tone: "warn" as ChartTone, warn: ciFailed > 0 },
+    { key: "reviews", label: "待处理评审", value: String(unresolved), unit: "条", tone: widgetTone(config.color, 2, "claude"), warn: unresolved > 0 },
+    { key: "days", label: "已同步", value: gh.sync.days !== null ? String(gh.sync.days) : String(gh.repositories?.length ?? 0), unit: gh.sync.days !== null ? "天" : "仓", tone: widgetTone(config.color, 1, "antigravity") },
   ];
 
   const cells = prSeats.flatMap(seat => {

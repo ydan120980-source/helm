@@ -195,7 +195,7 @@ body.dark img[src*='/ui/'] {
   height: 16px;
 }
 .status.partial {
-  color: #936526;
+  color: var(--badge-warn-text);
 }
 .wide {
   width: 100%;
@@ -212,14 +212,14 @@ body.dark img[src*='/ui/'] {
   background: var(--text);
   color: var(--card);
   border-radius: 10px;
-  box-shadow: 0 6px 25px #0002;
+  box-shadow: var(--pop-shadow);
   font-size: 12px;
   max-width: 90vw;
 }
 body.dark #toast {
-  background: var(--surface-3);
-  color: var(--foreground);
-  border: 1px solid var(--border);
+  background: var(--ff-surface-4);
+  color: var(--ff-foreground);
+  border: 1px solid var(--ff-border);
 }
 body:has([data-sheet-placement="right"]) #toast,
 body:has([data-sheet-placement="left"]) #toast {
@@ -778,7 +778,7 @@ main > section {
   left: var(--sidebar-rail);
 }
 body[data-motion='full'].integrated-titlebar main {
-  transition: background-color var(--motion-theme) var(--motion-ease);
+  transition: none;
 }
 .summary-panel[hidden] {
   display: none;
@@ -1114,10 +1114,10 @@ body[data-motion='full'] .motion-indicator[data-animated='true'] {
   transform: rotate(225deg);
 }
 body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) button:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)), :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) select:not(:where([data-ui-root] *, [data-ui-portal] *)) {
-  transition-property: background-color, color, border-color, opacity, transform;
+  transition-property: opacity, transform;
 }
 body, .topbar, .card, :where(.topbar, .app-titlebar, #quotaCards, .quota-drag-portal, #quotaCardsBar, #quotaHiddenLine, #toast) input:not(:where([data-ui-root] *, [data-ui-portal] *)) {
-  transition: background-color var(--motion-theme) var(--motion-ease), color var(--motion-theme) var(--motion-ease), border-color var(--motion-theme) var(--motion-ease);
+  transition: none;
 }
 #toast {
   transition: opacity 120ms var(--motion-ease), display 120ms allow-discrete;
@@ -1321,7 +1321,7 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
   padding: var(--space-5) var(--space-5) var(--space-3);
   border-radius: var(--radius-sheet);
   overflow: hidden;
-  box-shadow: var(--card-edge), inset 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: var(--card-edge);
 }
 #quotaCards {
   position: relative;
@@ -1429,7 +1429,7 @@ body.is-sorting, body.is-sorting * {
 }
 [data-sortable] [data-sort-key] > * {
   transition: box-shadow var(--drag-feedback) var(--drag-ease), border-color var(--drag-feedback) ease;
-  border-radius: var(--radius-sheet);
+  border-radius: 16px;
 }
 [data-sortable] [data-sort-key]:not([data-sort-placeholder]):hover > * {
   transform: none;
@@ -2646,6 +2646,7 @@ body.dark .sidebar-profile .profile-edit img {
 .integrated-titlebar.summary-docked.session-reading:not(.shell-gliding) .panel-frame { right: var(--panel-inset); }
 .integrated-titlebar.session-reading main { padding-top: var(--space-4); padding-bottom: var(--space-4); padding-inline: var(--space-6); height: calc(100dvh - 44px - var(--panel-inset)); min-height: 0; overflow: hidden; box-sizing: border-box; }
 .session-reading main > section, .session-reading main > section > [data-ui-root] { max-width: none; height: 100%; }
+body:not(.integrated-titlebar).session-reading main { max-width: none; padding: var(--space-3); height: 100dvh; min-height: 0; overflow: hidden; box-sizing: border-box; }
 
 /* Full-bleed Projects IDE workbench: reclaims the right summary dock and fills viewport height with internal pane scrolling. */
 .projects-workbench .summary-panel, .projects-workbench #windowSummary { display: none; }

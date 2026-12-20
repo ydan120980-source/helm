@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { currentView, getGlobals, type Billing, type PriceCoverage, type PriceEntry, type PricePlan, type PriceTry, type PriceRow, type PriceSuggestion, type Pricing, type PricingGap, type UsedModel } from "@ui/data";
+import { getDemoPricingBridge } from "./demo-pricing";
 
 // Settings and the model detail sheets share the pricing catalog. Reads are
 // serialized with one queued follow-up. A save keeps its own result if reloading fails.
@@ -18,7 +19,7 @@ const names = () => Object.fromEntries(Object.entries(getGlobals().agentCatalog.
 let state: PricingState = { available: false, data: null, rows: [], billing: { autoSync: true, defaults: {}, mappings: {} }, models: [], gaps: [], names: {}, result: "", syncing: false, savingBilling: false, editor: { open: false, key: null, serial: 0, probe: false }, fixOpen: false, undo: null, active: null };
 const listeners = new Set<() => void>();
 function set(patch: Partial<PricingState>) { state = { ...state, ...patch }; for (const listener of listeners) listener(); }
-function bridge() { return window.usageBridge!; }
+function bridge() { return window.usageBridge ?? getDemoPricingBridge()!; }
 
 let loading = false, stale = true, reloadQueued = false, loadPromise: Promise<void> | null = null, editorRequest = 0, savedNotice = "";
 function saved(text: string) { savedNotice = text; set({ result: text }); }
@@ -49,7 +50,7 @@ async function read() {
     window.dispatchEvent(new Event("pricing-change"));
   } catch {
     stale = true;
-    set({ result: savedNotice ? savedNotice + " 价格显示暂未刷新，请重新进入设置重试。" : "价格读取失败，已保存的规则保留；请重新进入设置重试。" });
+    set({ result: savedNotice ? savedNotice + " 价格显示暂未刷新，请重新进入设置重试。" : "价格读取失败，请重新进入设置重试。" });
   } finally { loading = false; if (reloadQueued) { reloadQueued = false; void load(); } }
 }
 
@@ -70,7 +71,7 @@ export async function saveConfig(next: Billing, text: string, target: "panel" | 
   set({ savingBilling: true }); savedNotice = "";
   try { await bridge().saveBilling(next); saved(text); await load(); return { ok: true, message: text }; }
   catch {
-    const message = "配置未保存，输入已保留。请核对完整计费模型与 0–1000 的倍率，或重试保存。";
+    const message = "配置未保存，请核对计费模型与 0–1000 倍率后重试。";
     if (target === "panel") set({ result: message });
     return { ok: false, message };
   } finally { set({ savingBilling: false }); }
@@ -78,19 +79,19 @@ export async function saveConfig(next: Billing, text: string, target: "panel" | 
 export async function setAutoSync(value: boolean) { try { await bridge().autoPrices(value); await load(); } catch { set({ result: "自动同步设置未保存。" }); } }
 export async function syncNow() {
   set({ syncing: true });
-  try { await bridge().syncPrices(); set({ result: "最新模型价格已同步，手动规则和映射保留。" }); }
-  catch { set({ result: "价格同步未完成，现有价格与手动规则保留。" }); }
+  try { await bridge().syncPrices(); set({ result: "最新模型价格已同步。" }); }
+  catch { set({ result: "价格同步失败，请稍后重试。" }); }
   finally { await load(); set({ syncing: false }); }
 }
 export async function savePrice(entry: PriceEntry): Promise<string | null> {
   savedNotice = "";
-  try { await bridge().savePrice(entry); saved("手动规则已保存，全部历史按新规则重算。"); closeEditor(); await load(); return null; }
-  catch { return "保存失败，输入已保留。请检查模型标识与非负价格，或重试保存；原规则保留。"; }
+  try { await bridge().savePrice(entry); saved("已保存，历史费用将按新价格重算。"); closeEditor(); await load(); return null; }
+  catch { return "保存失败，请检查模型标识与价格后重试。"; }
 }
 export async function resetPrice(entry: PriceEntry): Promise<string | null> {
   savedNotice = "";
-  try { await bridge().resetPrice(entry); saved("手动规则已撤销，恢复目录规则；没有目录规则时恢复未定价。"); closeEditor(); await load(); return null; }
-  catch (error) { set({ result: "撤销未完成，原规则保留。" }); return getGlobals().pricingEditorModel.resetErrorText(error); }
+  try { await bridge().resetPrice(entry); saved("已移除手动价格。"); closeEditor(); await load(); return null; }
+  catch (error) { set({ result: "移除未完成，请重试。" }); return getGlobals().pricingEditorModel.resetErrorText(error); }
 }
 export function probePrice(entry: PriceEntry) { return bridge().probePrice(entry); }
 export function tryPrice(key: string, targets: string[]): Promise<PriceTry> { return bridge().tryPrice({ key, targets }); }
@@ -114,7 +115,8 @@ let started = false;
 export function startPricing() {
   if (started) return; started = true;
   const { uiPricing, uiPricingView, pricingEditorModel } = getGlobals();
-  if (!window.usageBridge || !uiPricing || !uiPricingView || !pricingEditorModel) return;
+  const activeBridge = window.usageBridge ?? getDemoPricingBridge();
+  if (!activeBridge || !uiPricing || !uiPricingView || !pricingEditorModel) return;
   set({ available: true, names: names() });
   // For the cost page: open the sheet for a used model, and how that model is priced now.
   window.uiPricingEditor = Object.freeze({
@@ -140,8 +142,8 @@ export function startPricing() {
     if (shown()) { rebuild({ names: names() }); void load(); }
     else set({ names: names() });
   });
-  const stop = bridge().onUpdate(() => { stale = true; if (shown()) void load(); });
-  window.addEventListener("pagehide", stop);
+  const stop = bridge().onUpdate?.(() => { stale = true; if (shown()) void load(); });
+  if (stop) window.addEventListener("pagehide", stop);
   if (shown()) void load();
 }
 

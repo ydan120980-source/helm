@@ -43,7 +43,7 @@ export function InstallSheet({
     </>}
   >
     <p>直接安装与升级；官方下载网页始终保留为备用入口。</p>
-    <p className="text-caption text-muted-foreground">CLI 安装在本应用独立目录；需要 Node.js 时自动准备私有环境。旧的本机专用维护记录需通过手动本机工具处理。桌面安装包核验后打开安装界面，完成后需复检。安装不会自动登录或连接额度。</p>
+    <p className="text-caption text-muted-foreground">CLI 安装在 Helm 独立目录中，桌面应用会打开官方安装程序；安装后不会自动登录。</p>
     {installers.snapshot?.rows.map(row => <Program
       key={row.agent}
       active={open}

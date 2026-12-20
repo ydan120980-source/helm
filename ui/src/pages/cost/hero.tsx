@@ -59,7 +59,7 @@ function MonthHero({ month, host }: { month: CostMonthHero | null; host: CostHos
   const day = month.days.find(day => day.key === (active ?? pinned));
   const max = Math.max(month.projection?.upper ?? 0, month.upper ?? 0, .01) * 1.08;
   return <Card>
-    <p className="text-caption text-muted-foreground">{"本月 · "}{month.title}{" · 不随所选范围变化"}</p>
+    <p className="text-caption text-muted-foreground">{"本月 · "}{month.title}</p>
     <div className="flex flex-wrap items-center justify-between gap-6" data-pointing={day ? "" : undefined}>
       <div className="flex flex-col gap-3">
         <Lead
@@ -69,11 +69,11 @@ function MonthHero({ month, host }: { month: CostMonthHero | null; host: CostHos
           upper={!day ? month.upperText : ""}
           sub={day ? <>
             <b className="font-semibold text-foreground">{day.title}</b>{" · "}
-            {day.value !== null ? "当天已计价" + (day.partial ? "，另有未计入" : "") : day.used ? "有用量，没有可计价的部分" : "没有记录，不按 0 计"}
+            {day.value !== null ? "当天已计价" + (day.partial ? "，另有未计入" : "") : day.used ? "有用量，暂无价格" : "当天没有记录"}
           </> : <Subline text={month.sub} />} />
         <div className="flex flex-wrap items-center gap-2">
           <Coverage value={month.coverage} host={host} />
-          {day && day.used ? <Button variant="ghost" size="compact" onClick={() => openDayInUsage(day.date)}>{"在用量页查看当日明细 ›"}</Button> : null}
+          {day && day.used ? <Button variant="ghost" size="compact" onClick={() => openDayInUsage(day.date)}>{"查看当日用量 ›"}</Button> : null}
         </div>
       </div>
       <RingChart

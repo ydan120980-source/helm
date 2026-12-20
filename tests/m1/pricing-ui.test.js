@@ -107,11 +107,12 @@ test('the sheet status, catalog provenance and counts never fabricate coverage',
   const legend = view.coverageLegend({ tokens: 10e6, priced: 5e6, ratio: .5 }, { fixable: 3e6, incomplete: 2e6 });
   assert.deepEqual(legend.items.map(item => item.label + ' ' + item.tokens), ['已定价 5.0M', '可设置价格 3.0M', '来源未报告完整 2.0M']);
   assert.equal(legend.total, '共 10.0M Token');
-  assert.equal(view.coverageLegend({ tokens: 0, priced: 0, ratio: null }, { fixable: 0, incomplete: 0 }).empty, '采集后显示定价覆盖。');
+  assert.equal(view.coverageLegend({ tokens: 0, priced: 0, ratio: null }, { fixable: 0, incomplete: 0 }).empty, '有数据后显示已计价占比。');
   const data = { version: 'official-review-2026-10-04+models-dev/1', obtainedAt: '2026-10-03T14:11:58.758Z', sha256: 'abcdef0123456789', overrideSha256: '99887766aabbccdd', counts: { models: 100 } };
-  assert.match(view.catalogLine(data, pricing), /models\.dev 与官方价目 · 更新于 .* · 100 个模型/);
+  assert.match(view.catalogLine(data, pricing), /公开价格目录 · 更新于 .* · 100 个模型/);
   assert.equal(/abcdef/.test(view.catalogLine(data, pricing)), false, 'digests stay out of the sentence');
-  assert.match(view.catalogTitle(data), /目录 abcdef0123 · 手动规则 99887766aa/);
+  assert.equal(view.catalogTitle(data), '版本 official-review-2026-10-04+models-dev/1');
+  assert.equal(/abcdef|998877/.test(view.catalogTitle(data)), false, 'digests stay out of the tooltip');
   assert.equal(view.catalogLine(null, pricing), '');
   assert.equal(view.countsText([{}, {}], gaps), '2 个已用模型 · 2 个有未计入估算的用量');
   assert.equal(view.countsText([{}], []), '1 个已用模型 · 全部已定价');
@@ -129,9 +130,9 @@ test('gap source actions keep IDs paired with displayed names when token ranks d
 test('alias suggestions are offered for review, unsorted by price, and never applied', () => {
   assert.equal(view.suggestions('a/b', null), null);
   const value = view.suggestions('route/auto', { total: 3, ambiguous: true, candidates: [{ target: 'openai/gpt-4.1', reason: '同名', provider: 'openai', origin: 'models-dev', source: null, rates: { inputUncached: 2, output: 8, cacheRead: null, cacheWrite: 0 } }] });
-  assert.equal(value.title, '匹配建议 · 3 个候选'); assert.match(value.note, /存在多个候选，尚未选择。.*选择后仍需明确保存/);
+  assert.equal(value.title, '匹配建议 · 3 个候选'); assert.match(value.note, /有多个候选模型，请核对服务商与版本后保存/);
   assert.equal(value.candidates[0].rates, 'USD / 百万 Token：输入 $2 · 输出 $8 · 缓存读取 未知 · 缓存写入 $0');
-  assert.match(value.more, /没有按价格排序/);
+  assert.match(value.more, /可在计费模型中搜索全部/);
 });
 
 test('template options only offer usable catalog and manual prices', () => {

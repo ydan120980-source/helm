@@ -29,13 +29,13 @@ const ACTIONS = Object.freeze({
 const RECOVERY = Object.freeze({
   AGY_EXECUTABLE_REQUIRED: ['runtime-required', '没有可核验的 CLI 路径', '重新扫描官方安装位置和 PATH；桌面程序和启动脚本不能代替 agy.exe。'],
   AGY_OUTPUT_LIMIT: ['output-limit', 'CLI 输出超出限制', '保留读取限制，查看官方排查指南；不要把完整输出或登录信息粘贴到应用。'],
-  AGY_PROTOCOL_INVALID: ['protocol-invalid', '无法确认 /usage 返回格式', '等待适配器核对该 CLI 的结构化输出；重新安装不能证明兼容。'],
-  AGY_REQUEST_FAILED: ['request-failed', '/usage 读取失败，原因尚未确认', '在自己的终端检查 CLI 登录、网络、账号权限和服务限制；应用没有从通用失败推断未登录、会员到期或额度为零。'],
-  AGY_MODEL_TURN_DETECTED: ['model-turn-detected', '检测到模型调用，已停止发布本次额度', '等待适配器复核 /usage 的无模型调用约定；不要自动重试。'],
-  AGY_NO_TURN_UNVERIFIED: ['no-turn-unverified', '无法证明本次读取未调用模型', '等待适配器复核；不要自动重试，也不要把未知用量当作零。'],
-  AGY_TIMEOUT: ['timeout', 'CLI 读取超时', '检查网络和服务状态后由用户决定是否再次读取；重新扫描只检查文件位置，不会重试 /usage。'],
-  AGY_CANCELED: ['canceled', '本次读取已取消', '保留已有数据；重新扫描不会恢复或重试已取消的请求。'],
-  AGY_CLEANUP_FAILED: ['cleanup-unconfirmed', '无法确认子进程已清理', '暂停额度读取，检查残留进程并重启应用；不要自动重试或强行安装覆盖。'],
+  AGY_PROTOCOL_INVALID: ['protocol-invalid', '暂无法识别 /usage 输出格式', '请更新 Helm 后再试。'],
+  AGY_REQUEST_FAILED: ['request-failed', '读取额度失败', '请在终端确认 CLI 已登录且网络正常后重试。'],
+  AGY_MODEL_TURN_DETECTED: ['model-turn-detected', '检测到异常调用，已停止读取', '请更新 Helm 后再试。'],
+  AGY_NO_TURN_UNVERIFIED: ['no-turn-unverified', '暂无法确认本次读取状态', '请更新 Helm 后再试。'],
+  AGY_TIMEOUT: ['timeout', 'CLI 读取超时', '请检查网络后重试。'],
+  AGY_CANCELED: ['canceled', '已取消本次读取', '原有数据已保留。'],
+  AGY_CLEANUP_FAILED: ['cleanup-unconfirmed', '后台进程尚未完全退出', '请重启 Helm 后再试。'],
   AGY_BINARY_CHANGED: ['binary-changed', 'CLI 文件在核验后发生变化', '重新扫描并重新核验文件和版本；扫描不会执行新文件。'],
   AGY_HOST_UNAVAILABLE: ['host-unavailable', '读取运行环境不可用', '查看官方排查指南及应用进程环境；检查执行权限和文件占用，不要自动提权或更改执行策略。']
 });
@@ -57,7 +57,7 @@ function projectSetup({ revision = 0, discovery = null, scanError = false, probe
     } else if (discovery.status === 'not-found' || discovery.status === 'desktop-only') {
       install = true; reason = discovery.status === 'desktop-only' ? 'desktop-only' : 'cli-missing';
       title = discovery.status === 'desktop-only' ? '已发现桌面版，还缺少 CLI' : '未在已扫描位置发现 CLI';
-      steps = ['打开官方指南，在 PowerShell 中自行执行官方安装命令。', '安装后重新打开应用以更新 PATH，再点击重新扫描；默认目录也会自动扫描。', '终端中的 agy --version 可帮助确认安装；登录由用户在官方 CLI 中完成，应用不读取认证文件。', `官方安装器安装当前版本；若高于已复核上限 ${MAX_REVIEWED_VERSION}，仍需等待适配器更新。`];
+      steps = ['打开官方指南，在 PowerShell 中执行安装命令。', '安装完成后重新打开 Helm，点击重新扫描即可识别。', '可在终端运行 agy --version 确认安装并完成登录。'];
     } else if (discovery.status === 'launcher-only') {
       reason = 'launcher-only'; title = '只发现启动脚本'; steps = ['当前读取器需要官方 agy.exe；检查官方安装目录与 PATH 后重新扫描，应用不会执行 .cmd 或 .ps1 启动脚本。'];
     } else {
@@ -70,7 +70,7 @@ function projectSetup({ revision = 0, discovery = null, scanError = false, probe
       if (probe.errorCode === 'AGY_VERSION_UNSUPPORTED') {
         if (!probe.cliVersion || supportedVersion(probe.cliVersion)) { reason = 'version-unrecognized'; title = '无法确认 CLI 版本兼容性'; steps = ['等待核对版本输出和兼容性判定；不要根据此结果要求用户升级或降级。']; }
         else if (numericVersion(probe.cliVersion) < numericVersion(MIN_VERSION)) { reason = 'version-too-old'; title = 'CLI 版本早于已支持范围'; steps = [`按官方指南更新 CLI 后重新扫描；最低已支持版本为 ${MIN_VERSION}，更新后的版本仍需核验。`]; }
-        else { reason = 'version-unreviewed'; title = 'CLI 版本尚未复核'; steps = [`当前适配器仅复核至 ${MAX_REVIEWED_VERSION}；等待适配器更新，不要求用户降级或重复安装。`]; }
+        else { reason = 'version-unreviewed'; title = 'CLI 版本较新，暂未适配'; steps = [`当前支持至 ${MAX_REVIEWED_VERSION}，请等待 Helm 更新。`]; }
       } else if (RECOVERY[probe.errorCode]) {
         [reason, title] = RECOVERY[probe.errorCode]; steps = [RECOVERY[probe.errorCode][2]];
       }

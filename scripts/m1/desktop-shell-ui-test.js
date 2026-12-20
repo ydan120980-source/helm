@@ -48,11 +48,11 @@ const low = reading => { const copy = JSON.parse(JSON.stringify(reading)); copy.
     if (await others.count()) { await others.click(); await settle(page); }
     assert.ok(await page.locator('[data-guide-agent]').count() >= 10, 'all Agents with quota are here');
     assert.equal(await page.locator('[data-guide-agent="codex"]').count(), 1);
-    // Connecting steps aside for its own sheet and comes back.
+    // Connecting transitions inside the single onboarding container and Escape steps back cleanly.
     await page.locator('[data-guide-agent="opencode"] [data-guide-connect] button').click();
-    await until(page, () => !document.querySelector('[data-guide]') && document.querySelector('[role="dialog"]'));
+    await until(page, () => document.querySelector('[data-guide]')?.getAttribute('data-guide-step') === 'connect');
     await page.keyboard.press('Escape');
-    await page.locator('[data-guide]').waitFor();
+    await until(page, () => document.querySelector('[data-guide]')?.getAttribute('data-guide-step') === 'discover');
     await page.locator('[data-guide-finish] button').click();
     await until(page, () => !document.querySelector('[data-guide]'));
     assert.equal((await page.evaluate(() => window.shellBridge.get())).guided, true, 'finishing is remembered');

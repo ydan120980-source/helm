@@ -45,7 +45,7 @@ export function Projects() {
   return <div data-cost-projects className="flex flex-col gap-6" aria-busy={busy}>
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex flex-wrap items-end gap-4">
-        <Field label="预算周期（自然日历）">
+        <Field label="预算周期">
           <Select
             value={snapshot.period}
             onChange={period => void host.select({ period })}
@@ -63,7 +63,7 @@ export function Projects() {
             aria-label="费用项目" />
         </Field>
         {view ? <span data-cost-project-range className={note}>
-          {view.range.from || "已保存历史开始"}{" 至 "}{view.range.to}{" · "}{view.timezone}
+          {view.range.from || "全部历史"}{" 至 "}{view.range.to}
         </span> : null}
       </div>
       <div className="flex gap-2">
@@ -76,10 +76,10 @@ export function Projects() {
     {view ? <>
       <div data-cost-project-totals className="pj-budget-totals" aria-label="当前范围汇总">
         {[
-          ["API 等价估算 · 已计价部分", f.cost(view.total), ""],
-          ["已观测 Token", f.count(view.total.totalTokens), ""],
+          ["估算费用（已计价）", f.cost(view.total), ""],
+          ["总 Token", f.count(view.total.totalTokens), ""],
           [
-            "计价覆盖",
+            "已计价记录",
             view.total.records
               ? view.total.pricedRecords.toLocaleString("zh-CN") + " / " + view.total.records.toLocaleString("zh-CN")
               : "暂无数据",
@@ -133,10 +133,10 @@ export function Projects() {
                   detail={" · " + (f.budgetLabels[row.state] || "状态未知")}
                   value={"预算 " + f.budgetMoney(row.limitUsd!)} />}>
                 <div className="flex flex-col gap-2">
-                  <p className={note}>{row.range.from || "已保存历史开始"}{" 至 "}{row.range.to}{" · "}{view.timezone}</p>
+                  <p className={note}>{row.range.from || "全部历史"}{" 至 "}{row.range.to}</p>
                   <p className={note}>{f.budgetStates[row.state] || "当前预算状态未知。"}</p>
                   <Facts>
-                    <span>{total.records ? "已估算 " + f.cost(total) : "暂无观测费用"}</span>
+                    <span>{total.records ? "已估算 " + f.cost(total) : "暂无费用"}</span>
                     <span>{f.count(total.records)}{" 条记录"}</span>
                     <span>{"未定价 "}{f.count(total.unpricedTokens)}{" Token"}</span>
                   </Facts>
@@ -177,6 +177,6 @@ export function Projects() {
         </div>
       </Card>
       <AttentionNotice kind="budget" />
-    </> : snapshot.error ? null : <EmptyState message="项目与诊断暂不可用，请重试。" />}
+    </> : snapshot.error ? null : <EmptyState message="项目与预算暂不可用，请重试。" />}
   </div>;
 }

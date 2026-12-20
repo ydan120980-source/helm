@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
 import { AnimatePresence, animate, motion, useMotionValue } from "motion/react";
 import { IconArrowsDiagonal, IconArrowsDiagonalMinimize2, IconLayoutSidebar, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { portalRoot } from "@/lib/portal-root";
@@ -23,7 +23,7 @@ export function ActionBar({ open, "aria-label": label, children }: { open: boole
     {open ? <motion.div key="bar" role="toolbar" aria-label={label} data-action-bar className="ff-action-bar sticky bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-2xl px-3 py-2"
       initial={full ? { opacity: 0, y: 16 } : fade ? { opacity: 0 } : false} animate={{ opacity: 1, y: 0 }}
       exit={full ? { opacity: 0, y: 16, transition: spring.moderate.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
-      transition={full ? spring.slow : reducedFade}>{children}</motion.div> : null}
+      transition={full ? spring.edge : reducedFade}>{children}</motion.div> : null}
   </AnimatePresence>;
 }
 /** Things side by side: a label column, then one column each. Rows are made of cells on one shared grid. */
@@ -47,7 +47,7 @@ export function Ticket({ tone, title, figure, caption, muted = false }: { tone: 
 type Pane = { key: string; title: string; node: ReactNode; actions?: ReactNode; fixed?: boolean };
 function PaneSurface({ pane, collapsed, narrow, wide, onToggle }: { pane: Pane; collapsed: boolean; narrow: boolean; wide: boolean; onToggle: () => void }) {
   const { full } = useKitMotion(), grow = useMotionValue(collapsed && !narrow ? 0 : 1);
-  useLayoutEffect(() => { const target = collapsed && !narrow ? 0 : 1; if (!full) { grow.set(target); return; } const control = animate(grow, target, spring.slow); return () => control.stop(); }, [collapsed, narrow, full, grow]);
+  useLayoutEffect(() => { const target = collapsed && !narrow ? 0 : 1; if (!full) { grow.set(target); return; } const control = animate(grow, target, spring.edge); return () => control.stop(); }, [collapsed, narrow, full, grow]);
   const expanded = narrow || !collapsed, actionLabel = collapsed ? "展开" + pane.title : wide ? "恢复两栏" : "把" + pane.title + "放大到整行";
   return <motion.section data-pane={pane.key} data-collapsed={collapsed && !narrow || undefined} className="relative flex min-w-0 flex-col gap-3" style={{ flexGrow: grow, flexBasis: 0, minWidth: narrow ? 0 : 56 }}>
     <div className={expanded ? "flex min-h-9 items-center gap-3" : "absolute inset-0 flex flex-col items-center gap-4 rounded-2xl bg-surface-3 py-4"}>
@@ -62,16 +62,18 @@ export function PaneGroup({ panes, collapsed, onCollapsedChange }: { panes: Pane
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
+    let frame = 0;
     const resize = new ResizeObserver(([entry]) => {
       const width = Math.round(entry.contentRect.width);
       if (width <= 0) return;
       const next = width <= 760;
       if (measuredNarrow.current === next) return;
       measuredNarrow.current = next;
-      flushSync(() => setNarrow(next));
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { frame = 0; setNarrow(next); });
     });
     resize.observe(element);
-    return () => resize.disconnect();
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); };
   }, []);
   return <div ref={root} data-pane-group data-narrow={narrow || undefined} className={"flex items-stretch gap-4 " + (narrow ? "flex-col" : "flex-row")}>{panes.map(pane => <PaneSurface key={pane.key} pane={pane} narrow={narrow} wide={Boolean(collapsed && collapsed !== pane.key)} collapsed={collapsed === pane.key} onToggle={() => onCollapsedChange(collapsed && collapsed !== pane.key ? null : panes.find(item => item.key !== pane.key)?.key ?? null)}/>)}</div>;
 }

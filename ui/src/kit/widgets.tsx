@@ -30,7 +30,7 @@ export function widgetTone(mode: WidgetColorMode, index: number, agent?: string 
 /** Where a widget sits on the home board (owner 2026-10-29, Apple-style interaction): its place in the
  * entrance order and what opening it does. Outside the board (library previews) a widget is still. */
 export const WidgetPlace = createContext<{ order?: number; onOpen?: () => void }>({});
-const pressed = { scale: 0.98 };
+const pressed = { scale: 0.985, transition: spring.fast };
 
 /** One widget: a card on the window ground with its title row. Background and accent are theme rules (theme/widgets.css).
  * On the board it rises into place in order (spring.slow, faded under reduced motion), deepens its shadow under the
@@ -40,7 +40,7 @@ export function WidgetCard({ type, title, sub, meta, surface = "plain", accent, 
 }) {
   const { order, onOpen } = useContext(WidgetPlace), { full, fade } = useKitMotion(), settled = useSettled();
   const enter = settled || order === undefined || (!full && !fade) ? false : full ? { opacity: 0, y: 12 } : { opacity: 0 };
-  const settle = settled || order === undefined ? spring.slow : { ...spring.slow, delay: staggerDelay(order) };
+  const settle = settled || order === undefined ? spring.edge : { ...spring.edge, delay: staggerDelay(order) };
   const open = (event: MouseEvent<HTMLElement>) => { if (!onOpen || (event.target as Element).closest(INTERACTIVE) || String(window.getSelection?.() || "")) return; onOpen(); };
   const key = (event: KeyboardEvent<HTMLElement>) => { if (onOpen && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpen(); } };
   return <motion.section className={"flex min-w-0 flex-col gap-3 rounded-2xl p-4 text-foreground shadow-card outline-none focus-visible:ring-1 focus-visible:ring-ring" + (onOpen ? " cursor-pointer" : "")} data-widget={type}

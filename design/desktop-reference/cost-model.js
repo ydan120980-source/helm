@@ -207,7 +207,7 @@
     const span = mins => mins === 10080 ? '每周' : mins === 1440 ? '每天' : Number.isFinite(mins) && mins % 60 === 0 ? mins / 60 + ' 小时' : Number.isFinite(mins) ? mins + ' 分钟' : null;
     const parts = windows.slice(0, 2).map(w => { const name = span(w.durationMins) || String(w.label || '额度').split(/ · |（/)[0]; return Number.isFinite(w.remainingPercent) ? name + ' 剩 ' + Math.round(w.remainingPercent) + '%' : name + ' 未知'; });
     const balance = !parts.length ? pools.flatMap(pool => pool.balances || []).find(b => b.id === 'total') || pools.flatMap(pool => pool.balances || [])[0] : null;
-    const text = parts.length ? parts.join(' · ') : balance ? '余额 ' + (balance.remaining ?? '未知') + (balance.currency ? ' ' + balance.currency : '') : '尚无额度观测';
+    const text = parts.length ? parts.join(' · ') : balance ? '余额 ' + (balance.remaining ?? '未知') + (balance.currency ? ' ' + balance.currency : '') : '暂无额度数据';
     return text + (accounts.length > 1 ? ' · 共 ' + accounts.length + ' 个账号' : '');
   }
   const niceStep=raw=>{if(!(raw>0)||!Number.isFinite(raw))return 1;const exp=Math.floor(Math.log10(raw)),base=raw/10**exp;return(base<=1?1:base<=2?2:base<=2.5?2.5:base<=5?5:10)*10**exp;};
@@ -297,7 +297,7 @@
     const bucket=index===null?null:trend.buckets[index],partial=bucket?bucket.partial:trend.buckets.some(b=>b.partial);
     const read=trend.series.map(s=>{const value=bucket?(state.trend==='cumulative'?series.find(v=>v.key===s.key)?.values[index]??null:bucket.values[s.key]??null):totals.get(s.key)??null;return{key:s.key,label:s.name,tone:'series:'+s.key,hidden:state.hidden.has(s.key),disabled:!totals.has(s.key),value:value===null?bucket&&!bucket.used.has(s.key)?'没有记录':'未计入':money(value)};});
     const sum=bucket?series.some(s=>s.values[index]!==null)?series.reduce((n,s)=>n+(s.values[index]??0),0):null:[...totals].filter(([k])=>!state.hidden.has(k)).reduce((n,[,v])=>n+v,0);
-    const rangeWhen = trend.hourly ? md(trend.buckets[0].date) + ' · 按小时已计价合计' : md(trend.buckets[0].date)+' – '+md(trend.buckets.at(-1).end)+' · 已计价合计';
+    const rangeWhen = trend.hourly ? md(trend.buckets[0].date) + ' · 当日合计' : md(trend.buckets[0].date)+' – '+md(trend.buckets.at(-1).end)+' · 合计';
     return {series,drawn,ticks,legend:read,known:totals.size>0,when:bucket?bucket.title:rangeWhen,total:sum===null?null:money(sum)+(partial?'+':''),note:bucket?bucket.unpriced.length?bucket.unpriced.join('、')+' 未计入':'':partial?'另有未计入的用量':''};
   }
   let monthProjection=null;

@@ -1,51 +1,70 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Form, Sheet, TextField } from "@ui/kit";
 import { useSourcesHost } from "@ui/data";
+
 export function DemoSheet({
   open,
   onClose,
-  demoAgent
+  demoAgent,
 }: {
   open: boolean;
   onClose(): void;
   demoAgent: string;
 }) {
   const host = useSourcesHost(open),
-    [demoName, setDemoName] = useState('本地用量目录'),
+    agentName = host.catalog()[demoAgent]?.name ?? demoAgent,
+    [demoName, setDemoName] = useState(""),
     demoInput = useRef<HTMLInputElement>(null);
-  return <Sheet
-    open={open}
-    onOpenChange={open => {
-      if (!open) onClose();
-    }}
-    title="选择本地来源"
-  >
-    <p>{host.catalog()[demoAgent]?.name} · 选择只读的用量来源目录。</p>
-    <Form
-      onInvalid={() => demoInput.current?.setCustomValidity("请输入演示目录名称")}
-      onSubmit={() => {
-        if (!demoName.trim()) return;
-        onClose();
-        window.usageData?.toast("已应用演示目录名称；没有读取或保存本机路径。");
+
+  useEffect(() => {
+    if (!open) return;
+    setDemoName(demoAgent ? `~/.${demoAgent}/sessions` : "~/work/agent-logs");
+    const frame = requestAnimationFrame(() => demoInput.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, demoAgent]);
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={next => {
+        if (!next) onClose();
       }}
+      title={"添加示例读取位置 · " + agentName}
+      size="sm"
     >
-      <TextField
-        ref={demoInput}
-        label="演示目录名称"
-        value={demoName}
-        onChange={value => {
-          setDemoName(value);
-          demoInput.current?.setCustomValidity("");
+      <Form
+        onInvalid={() => demoInput.current?.setCustomValidity("请输入目录路径或名称")}
+        onSubmit={() => {
+          const clean = demoName.trim();
+          if (!clean) return;
+          host.addDemoPath?.(demoAgent, clean);
+          onClose();
+          window.usageData?.toast("已将 “" + clean + "” 加入 " + agentName + " 示例来源列表。");
         }}
-        required
-        maxLength={40}
-        pattern=".*\S.*"
-      />
-      <p>正式版使用系统目录选择器，只读用量文件。此处不会打开或读取目录。</p>
-      <Button
-        variant="primary"
-        type="submit"
-      >应用演示选择</Button>
-    </Form>
-  </Sheet>;
+      >
+        <div className="flex flex-col gap-4">
+          <p className="text-caption text-muted-foreground">
+            添加后会立即出现在 {agentName} 的读取位置列表中，支持开关、移除与重置，不会访问真实本机磁盘。
+          </p>
+          <TextField
+            ref={demoInput}
+            label="示例目录路径"
+            value={demoName}
+            onChange={value => {
+              setDemoName(value);
+              demoInput.current?.setCustomValidity("");
+            }}
+            placeholder="例如：~/work/sessions"
+            required
+            maxLength={80}
+            pattern=".*\S.*"
+          />
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" type="button" onClick={onClose}>取消</Button>
+            <Button variant="primary" type="submit">添加到来源列表</Button>
+          </div>
+        </div>
+      </Form>
+    </Sheet>
+  );
 }

@@ -22,8 +22,8 @@ interface ShellSnapshot {
 let snapshot: ShellSnapshot = {
   ready: false, view: "stats", statsTab: readStatsTab(), dark: false, toast: "",
   visit: { restoreTop: 0 },
-  profile: { name: "本机用户", bio: "记录每一次 AI 协作", tone: "indigo", photo: null },
-  historyStart: "", updated: "最近采集 14:32", collectionState: "采集开启 · 示例状态",
+  profile: { name: "本机用户", bio: "", tone: "indigo", photo: null },
+  historyStart: "", updated: "", collectionState: "",
   notice: { text: "界面预览", hidden: true }, badges: {},
 };
 const listeners = new Set<() => void>();

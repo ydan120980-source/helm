@@ -92,7 +92,7 @@ export function Trend({ host, snapshot }: { host: UsageHost; snapshot: UsageSnap
               {topDayModel ? <span className="truncate text-muted-foreground">{"主力 "}
                 <strong className="font-medium text-foreground">{topDayModel}</strong>
               </span> : null}
-            </> : <span className="text-muted-foreground">{"当日无观测记录"}</span>}
+            </> : <span className="text-muted-foreground">{"这一天没有记录"}</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Segmented
@@ -204,7 +204,7 @@ export function Trend({ host, snapshot }: { host: UsageHost; snapshot: UsageSnap
       <Facts items={trend.facts} onDay={host.selectDay} />
       {state.metric === "cost" ?
         <span className="text-caption text-muted-foreground">
-          {"定价覆盖 "}
+          {"已计价占比 "}
           <Value value={trend.coverage} />
         </span> : null}
     </Card>

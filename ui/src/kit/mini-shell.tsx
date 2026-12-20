@@ -113,13 +113,13 @@ export function MiniTabPanel({
 }) {
   const { mode, full } = useKitMotion();
   const off = mode === "off";
-  const enter = off ? instant : full ? spring.moderate : reducedFade;
+  const enter = off ? instant : full ? { type: "spring" as const, duration: 0.16, bounce: 0 } : reducedFade;
   return (
     <motion.div
       key={tabKey}
       className={cn("flex min-h-0 flex-1 flex-col gap-3", className)}
       data-mini-tab-panel={tabKey}
-      initial={off ? false : full ? { opacity: 0.72, y: 5 } : { opacity: 0.85 }}
+      initial={off ? false : full ? { opacity: 0.78, y: 3 } : { opacity: 0.85 }}
       animate={{ opacity: 1, y: 0 }}
       transition={enter}
     >
@@ -154,6 +154,7 @@ export function MiniInteractiveRow({
       transition={spring.fast}
       onClick={onClick}
       onKeyDown={event => {
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onClick();
@@ -277,7 +278,12 @@ export function MiniAgentPillBar({
     else if (event.key === "End") next = items.length - 1;
     if (next !== undefined) {
       event.preventDefault();
-      onChange(items[next].id);
+      const targetId = items[next].id;
+      onChange(targetId);
+      const tablist = event.currentTarget;
+      requestAnimationFrame(() => {
+        tablist.querySelector<HTMLButtonElement>(`[role="tab"][data-mini-pill="${CSS.escape(targetId)}"]`)?.focus({ preventScroll: true });
+      });
     }
   };
 
@@ -730,13 +736,21 @@ export function MiniEyeToggle({
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
     window.addEventListener("scroll", close, true);
     window.addEventListener("blur", close);
     window.addEventListener("pointerdown", close, true);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("blur", close);
       window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open]);
 
@@ -796,6 +810,9 @@ export function MiniEyeToggle({
           if (event.currentTarget.matches(":focus-visible")) setOpen(true);
         }}
         onBlur={() => setOpen(false)}
+        onKeyDown={event => {
+          if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+        }}
         onClick={event => {
           event.stopPropagation();
           setOpen(false);

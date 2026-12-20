@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { animate, motion, useMotionValue } from "motion/react";
-import { flushSync } from "react-dom";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { project, reducedFade, rubberband, spring, velocityTracker } from "@ui/design/motion";
 import { CarouselDots, IconButton } from "./controls";
@@ -20,21 +19,29 @@ export function Carousel({ slides, index, onIndexChange, "aria-label": label }: 
   useLayoutEffect(() => { x.set(0); }, [restIndex, x]);
   useLayoutEffect(() => {
     const viewport = viewportRef.current, slide = track.current?.children[current]; if (!viewport) return;
+    let frame = 0, pendingWidth: number | undefined, pendingSize: number | undefined;
     const resize = new ResizeObserver(entries => {
-      let width: number | undefined, size: number | undefined;
       for (const entry of entries) {
         if (entry.target === viewport && entry.contentRect.width > 0) {
           const next = Math.round(entry.contentRect.width);
-          if (next !== measured.current.width) { width = next; measured.current.width = next; }
+          if (next !== measured.current.width) { pendingWidth = next; measured.current.width = next; }
         }
         if (entry.target === slide && entry.contentRect.height > 0) {
           const next = Math.round(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height);
-          if (next !== measured.current.height) { size = next; measured.current.height = next; }
+          if (next !== measured.current.height) { pendingSize = next; measured.current.height = next; }
         }
       }
-      if (width !== undefined || size !== undefined) flushSync(() => { if (width !== undefined) setWidth(width); if (size !== undefined) setSize(size); });
+      if ((pendingWidth !== undefined || pendingSize !== undefined) && !frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          const w = pendingWidth, s = pendingSize;
+          pendingWidth = undefined; pendingSize = undefined;
+          if (w !== undefined) setWidth(w);
+          if (s !== undefined) setSize(s);
+        });
+      }
     });
-    resize.observe(viewport); if (slide) resize.observe(slide); return () => resize.disconnect();
+    resize.observe(viewport); if (slide) resize.observe(slide); return () => { cancelAnimationFrame(frame); resize.disconnect(); };
   }, [current, slides.length]);
   useLayoutEffect(() => { if (!full || !height.get()) { height.set(size); return; } const control = animate(height, size, spring.slow); return () => control.stop(); }, [size, full, height]);
   useEffect(() => { if (drag.current?.live || !width) return; movement.current?.stop(); if (!full) { x.set(0); setRestIndex(current); if (fade && current !== restIndex && track.current) animate(track.current, { opacity: [0, 1] }, reducedFade); return; } if (current === restIndex && x.get() === 0) return; const target = -(current - restIndex) * width, velocity = handoff.current; handoff.current = 0; const control = animate(x, target, velocity ? { ...spring.momentum, velocity } : spring.slow); movement.current = control; void control.then(() => { setRestIndex(current); }); return () => control.stop(); }, [current, restIndex, width, full, x]);

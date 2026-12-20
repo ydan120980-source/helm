@@ -38,7 +38,7 @@ async function inject(app,value){
   try{
     await keepVisible(app);await isolatePointer(app);const page=await app.firstWindow();
     page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
-    await showView(page,'sources');await until(page,()=>!document.querySelector('[data-source-attention]').textContent.includes('正在读取诊断'));
+    await showView(page,'sources');await until(page,()=>!document.querySelector('[data-source-attention]').textContent.includes('正在检查'));
     assert.equal(await page.locator('[data-attention-collection]').count(),0,'no item while collection has no error');
     assert.equal(await page.locator('#dataBadge').isVisible(),false);
     for(const c of CASES){

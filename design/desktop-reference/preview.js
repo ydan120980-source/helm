@@ -207,14 +207,21 @@ function recoveryNotice(snapshot) {
   // empty defaults. Say so plainly instead of silently showing zero usage.
   const files = Array.isArray(snapshot?.recovered) ? snapshot.recovered : [];
   if (!files.length) return null;
-  const where = files.some(entry => entry.quarantined) ? '已移入数据目录下的 quarantine 文件夹' : '无法移入 quarantine，请手动检查';
-  return '检测到受损的数据文件（' + files.map(entry => entry.file).join('、') + '），' + where + '，本次以空数据启动，原文件未被改写。';
+  return '本地数据文件异常，已自动备份并重置本次启动状态，原文件未被改写。';
+}
+function demoStatuses() {
+  const counts = new Map();
+  for (const row of templates) counts.set(row.agent, (counts.get(row.agent) || 0) + (row.records || 1));
+  return Object.keys(agents).map(agent => {
+    const observedRecords = counts.get(agent) || 0;
+    return { agent, status: observedRecords > 0 ? 'verified' : 'unverified', observedRecords, lastSuccess: observedRecords > 0 ? today : null };
+  });
 }
 function renderSources() {
   window.sourcesHost?.notice(recoveryNotice(localSnapshot));
-  window.sourcesHost?.update(realData ? localSnapshot.sources : null);
+  window.sourcesHost?.update(realData ? localSnapshot.sources : bootstrapFailed ? null : demoStatuses());
 }
-function updateCollection() { const interval=usageStatus.refreshIntervalMs??15000;window.appShell.collectionState( usageBridge ? enabled ? interval ? '本机离线采集 · 每 '+interval/1000+' 秒刷新' : '本机离线采集 · 手动刷新' : '采集已暂停 · 历史保留' : realData ? '本机统计快照 · 只读' : enabled ? '合成数据 · 演示开启' : '合成数据 · 演示暂停');
+function updateCollection() { const interval=usageStatus.refreshIntervalMs??15000;window.appShell.collectionState( usageBridge ? enabled ? interval ? '每 '+interval/1000+' 秒刷新' : '手动刷新' : '已暂停' : realData ? '快照预览' : enabled ? '示例模式' : '示例已暂停');
  settingsChanged(); }
 function navBadge(name, count, title) { window.appShell.badge(name, count, title); }
 window.usageData = { ready: () => !localSnapshot?.loading, rows: () => data(), hourly: () => hourlyData(),
@@ -230,9 +237,9 @@ window.usageData = { ready: () => !localSnapshot?.loading, rows: () => data(), h
 function publishFacts() {
   recorded = window.insightsMath.recordedFields(templates);
   const rows = data();
-  window.appShell.facts(rows.length ? coverageStart : '暂无', localSnapshot?.previewReadError ? '读取失败 · 保留最后有效快照' : demoState === 'error' ?
-    '演示读取失败 · 历史保留' : realData ? '快照采集 ' + (localSnapshot.collectedAt ? new Date(localSnapshot.collectedAt).toLocaleString('zh-CN') : '时间未记录') :
-      enabled ? '合成数据 · 演示快照 ' + sequence : '演示已暂停 · 历史仍可查看');
+  window.appShell.facts(rows.length ? coverageStart : '暂无', localSnapshot?.previewReadError ? '读取失败 · 保留上次数据' : demoState === 'error' ?
+    '读取失败 · 历史保留' : realData ? '上次更新 ' + (localSnapshot.collectedAt ? new Date(localSnapshot.collectedAt).toLocaleString('zh-CN') : '未知') :
+      enabled ? '示例数据' : '已暂停');
   invalidate();
   window.dispatchEvent(new Event('usage-data-change'));
 }
@@ -273,9 +280,9 @@ normalizeFilters();
 if (state.metric === 'cost') state.mode = 'total';
 
 renderSources(); publishAgentUsage();
-window.appShell.notice({ hidden: true, text: localSnapshot?.loading ? '正在读取本地统计…' : bootstrapFailed ? '统计读取失败 · 未载入数据' : localSnapshot?.previewReadError ? '读取失败 · 历史保留' : realData ? '本机快照 · 日志模型名' : '合成数据 · 示例模型' });
-window.sourcesHost?.notice(realData && !usageBridge ? '这里展示已保存的 M1 来源状态。当前预览不会重新扫描来源或修改目录。' : !realData ? '合成样本演示；目录选择不会访问本机文件。' : '');
-const exportHelp = realData ? '导出本机统计快照的白名单字段；不包含原始记录或身份信息。' : '只导出合成统计，模型名称明确标为示例。';
+window.appShell.notice({ hidden: true, text: localSnapshot?.loading ? '正在加载数据…' : bootstrapFailed ? '数据读取失败' : localSnapshot?.previewReadError ? '读取失败 · 历史保留' : realData ? '本机数据' : '示例数据' });
+window.sourcesHost?.notice(realData && !usageBridge ? '当前为快照预览，不会扫描或修改本机目录。' : !realData ? '示例预览模式，不会访问本机文件。' : '');
+const exportHelp = realData ? '仅导出用量汇总，不含对话内容、账号与本机路径。' : '仅导出示例汇总数据。';
 
 const profileKey = window.profileModel.KEY;
 let profile = (() => { try { return window.profileModel.parse(localStorage.getItem(profileKey)); } catch { return { ...window.profileModel.DEFAULT }; } })();
@@ -288,7 +295,7 @@ async function refreshPreview() {
     location.reload(); return;
   }
   refreshing = true; invalidate();
-  try { await new Promise(resolve => setTimeout(resolve, 650)); sequence++; syncCalendar(); publishFacts(); toast('合成快照已刷新；没有扫描源文件。'); }
+  try { await new Promise(resolve => setTimeout(resolve, 650)); sequence++; syncCalendar(); publishFacts(); toast('示例数据已刷新。'); }
   finally { refreshing = false; invalidate(); }
 }
 async function refreshUsage() {

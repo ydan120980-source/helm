@@ -17,12 +17,12 @@ export interface ManagerSelection { agent: string; scope: string; kind: string }
 export interface Manager { selection?: ManagerSelection; view: { id: string; target: string; enabled: boolean | null; rows: { id: number; name: string; enabled: boolean }[] } | null; preview: { id: string; summary: string; normalization: boolean } | null; undoAvailable: boolean; editing: number | null; busy: boolean; message: string }
 export interface CustomForm { name: string; template: string; mode: string; input: string; reason: string; time: string; filters: string; mapping: Record<string, string> }
 export interface CustomSummary { records: number; totalTokens: number; errors: string[]; [key: string]: unknown }
-export interface Custom { editing: boolean; draft: { selected: boolean } | null; step: number; busy: boolean; preview: { summary: CustomSummary } | null; form: CustomForm | null; fields: { path: string; type: string; example: string | null }[]; message: string; sampleInfo: string; location: string }
+export interface Custom { editing: boolean; draft: { selected: boolean } | null; step: number; busy: boolean; preview: { summary: CustomSummary } | null; form: CustomForm | null; fields: { path: string; type: string; example: string | null }[]; message: string; sampleInfo: string; location: string; sniffHint?: string }
 export type QuotaConnection = ConnectionRow["quota"];
 export interface SourceConnections { snapshot: { rows: { agent: string; quota: QuotaConnection }[] }; stale: boolean }
 export interface SourcesHost {
  get(): SourcesState; demo: boolean; available: boolean; catalog(): AgentCatalog["agents"]; load(collect?: boolean): Promise<void>; change(name: string, agent: string | null, value?: string | boolean): Promise<void>;
- add(agent: string): Promise<void>; update(statuses?: SourceReadStatus[] | null): void; collection(value: SourcesState["collection"]): void; notice(value: string): void; retry(): Promise<void> | void; reveal(path: string): Promise<void>; copyText(text: string): Promise<boolean>;
+ add(agent: string): Promise<void>; addDemoPath?(agent: string, pathName: string): void; update(statuses?: SourceReadStatus[] | null): void; collection(value: SourcesState["collection"]): void; notice(value: string): void; retry(): Promise<void> | void; reveal(path: string): Promise<void>; copyText(text: string): Promise<boolean>;
  installers(): Installers; loadInstallers(): Promise<void>; installAction(agent: string, action: string): Promise<void>;
  setup(): Setup; openSetup(agent: string): Promise<void>; closeSetup(): void; setupAction(actionId: string): Promise<void>;
  connections(): SourceConnections; loadConnections(): Promise<void>; config(): Config; loadConfig(updated?: unknown): Promise<void>; configAction(name: string, agent: string, scope: string): Promise<void>; configCancel(): Promise<void> | void;

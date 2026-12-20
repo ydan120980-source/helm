@@ -56,7 +56,7 @@ test('known probe failures give bounded recovery and unknown auth, expiry, netwo
     const state = f.setup.state(); assert.notEqual(state.reason, 'verification-required'); assert.equal(state.installation.command, null);
     assert(!JSON.stringify(state).includes('PRIVATE_AUTH_TOKEN')); assert(!JSON.stringify(state).includes('remaining'));
     assert(!state.actions.some(a => a.id === 'copy-install-command')); assert.equal(state.quota.ready, false);
-    if (errorCode === 'AGY_REQUEST_FAILED') { assert.match(state.steps.join(''), /原因|通用失败/); assert(state.actions.some(a => a.id === 'authentication-guide')); }
+    if (errorCode === 'AGY_REQUEST_FAILED') { assert.match(state.steps.join(''), /确认 CLI 已登录|网络正常/); assert(state.actions.some(a => a.id === 'authentication-guide')); }
   }
   assert.equal(f.setup.recordProbeFailure({ ok: false, errorCode: 'PRIVATE_AUTH_TOKEN' }, f.setup.state().revision), false);
   assert.equal(f.setup.recordProbeFailure({ ok: false, errorCode: 'AGY_TIMEOUT' }, -1), false);

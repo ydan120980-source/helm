@@ -1,6 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useSharedChartTooltip } from "./charts/common";
-import { flushSync } from "react-dom";
 
 // The whole of a long document at once: one bar per part, as long as the part is, with flags and search hits
 // marked; pointing shows which part, pressing or dragging goes there. It works from weights rather than the
@@ -15,14 +14,16 @@ export function PositionRail({ marks, active, onPick, "aria-label": label }: { m
   const box = useRef<HTMLDivElement>(null), [height, setHeight] = useState(0), measuredHeight = useRef(0), last = useRef<string | null>(null), tip = useSharedChartTooltip();
   useLayoutEffect(() => {
     const element = box.current; if (!element) return;
+    let frame = 0;
     const observer = new ResizeObserver(([entry]) => {
       const next = Math.round(entry.contentRect.height);
       if (next <= 0 || next === measuredHeight.current) return;
       measuredHeight.current = next;
-      flushSync(() => setHeight(next));
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { frame = 0; setHeight(next); });
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, []);
   const bars = useMemo(() => {
     if (!height) return [];

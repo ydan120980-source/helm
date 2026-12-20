@@ -47,7 +47,7 @@ function Pricing({ detail, host }: { detail: CostDetail; host: CostHost }) {
   const fixable = detail.item.gaps.some(gap => gap.fixable), incomplete = detail.item.gaps.some(gap => !gap.fixable);
   const byModel = host.state().by === "model";
   useEffect(() => { if (byModel) void ensurePricing(); }, [byModel]);
-  return <Part title={byModel ? "计价" : "计价覆盖"} aside={byModel && priced?.priced ? priced.basis : undefined} pricing>
+  return <Part title={byModel ? "计价" : "已计价占比"} aside={byModel && priced?.priced ? priced.basis : undefined} pricing>
     {!byModel ?
       <p className="text-caption text-muted-foreground">{"已计入 "}
         <b className="font-semibold text-foreground tabular-nums">{host.model.pct(detail.item.coverage)}</b>{" 的 Token"}
@@ -86,10 +86,10 @@ function Pricing({ detail, host }: { detail: CostDetail; host: CostHost }) {
 /** Usage composition parts: cost share as the segments, inline Token count, cost, and rich hover insights. */
 const vivid: Record<string, ChartTone> = { "cost:input": "vivid:input", "cost:output": "vivid:output", "cost:read": "vivid:read", "cost:write": "vivid:write" };
 const fieldExplain: Record<string, string> = {
-  input: "未被提示词缓存命中的常规输入 Token，按标准输入单价计费。",
-  output: "模型生成的文本与推理 Token，通常是单价最高的部分。",
-  read: "命中上下文缓存的输入 Token，单价远低于常规输入，是主要省费来源。",
-  write: "首次写入上下文缓存的 Token，后续轮次复用时可转为缓存读取。",
+  input: "未命中缓存的常规输入",
+  output: "模型生成的文本与推理内容",
+  read: "复用缓存的输入，单价更低",
+  write: "写入缓存的输入，供后续复用",
 };
 function compositionParts(detail: CostDetail, host: CostHost): BreakdownPart[] {
   const share = (key: string) => detail.mix.find(part => part.key === key)?.value ?? null;
@@ -115,13 +115,13 @@ function compositionParts(detail: CostDetail, host: CostHost): BreakdownPart[] {
       value: <Value value={field.cost} unknown="未计入" />,
       sub: field.tokens !== null ? <>{field.tokens}{" Token"}</> : <Value value={null} unknown="未报告" />,
       detail: insights,
-      summary: field.tokens === null ? "当前来源日志未记录该分项字段，不按 0 估算。" : fieldExplain[field.key],
+      summary: field.tokens === null ? "该来源未记录此分项。" : fieldExplain[field.key],
     };
   });
   if ((detail.item.spread ?? 0) > 0) parts.push({
     key: "range", label: "估算区间", note: detail.rangeReason, tone: "muted", hatched: true, share: share("range"),
     value: "至多 +" + host.model.money(detail.item.spread),
-    summary: "存在部分记录未拆分缓存或推理明细，该区间表示理论上限浮动。",
+    summary: "部分记录未拆分明细，费用可能在此区间内。",
   });
   return parts;
 }

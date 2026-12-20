@@ -134,21 +134,21 @@ export interface GithubBridge {
 declare global { interface Window { githubBridge?: GithubBridge } }
 
 export const GITHUB_MESSAGES: Record<string, string> = {
-  GITHUB_NOT_CONFIGURED: "当前预览环境未启用桌面端 GitHub 桥接。",
+  GITHUB_NOT_CONFIGURED: "当前预览版暂不支持连接 GitHub。",
   GITHUB_OFFLINE: "连不上 GitHub，请检查网络或系统代理后重试。",
   GITHUB_RATE_LIMITED: "GitHub 暂时限制了请求，请稍后再试。",
-  GITHUB_AUTH_REQUIRED: "Token 或授权已失效，请重新连接。",
-  GITHUB_FORBIDDEN: "没有这个仓库的写入权限，请确认 Token 具备 repo 权限或仓库授权。",
+  GITHUB_AUTH_REQUIRED: "登录状态或 Token 已失效，请重新连接。",
+  GITHUB_FORBIDDEN: "没有这个仓库的写入权限，请确认已授予仓库权限。",
   GITHUB_REQUEST_FAILED: "GitHub 请求没有完成，请重试。",
   GITHUB_DENIED: "你在 GitHub 上取消了授权。",
   GITHUB_CODE_EXPIRED: "验证码已过期，请重新连接。",
-  GITHUB_SECURE_STORAGE_REQUIRED: "这台电脑无法使用 DPAPI 加密保存凭据，所以没有连接。",
-  GITHUB_REPOSITORY_INVALID: "请输入有效的仓库名或选择一个你有写入权限的私有仓库。",
+  GITHUB_SECURE_STORAGE_REQUIRED: "系统加密存储不可用，无法安全保存登录信息，已取消连接。",
+  GITHUB_REPOSITORY_INVALID: "请输入有效的仓库名，或选择一个有写入权限的私有仓库。",
   GITHUB_NOT_CONNECTED: "请先连接 GitHub。",
   GITHUB_BUSY: "上一步还在进行，请稍等。",
-  GITHUB_SYNC_CONFLICT: "同步文件发生冲突，请重新同步。若反复出现，请检查仓库里的同名文件。",
-  GITHUB_GH_NOT_INSTALLED: "未检测到 GitHub CLI (gh)，请使用 Personal Access Token 连接。",
-  GITHUB_GH_NOT_LOGGED_IN: "本机 gh CLI 尚未登录，请先运行 gh auth login 或改用 Token 连接。",
+  GITHUB_SYNC_CONFLICT: "同步发生冲突，请重试；若反复出现，请检查仓库中的同名文件。",
+  GITHUB_GH_NOT_INSTALLED: "未检测到 GitHub CLI (gh)，可改用 Token 连接。",
+  GITHUB_GH_NOT_LOGGED_IN: "本机 gh CLI 尚未登录，请先登录或改用 Token 连接。",
 };
 export const githubMessage = (code: string | null) => code ? GITHUB_MESSAGES[code] ?? GITHUB_MESSAGES.GITHUB_REQUEST_FAILED : "";
 

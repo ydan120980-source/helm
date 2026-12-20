@@ -105,14 +105,14 @@ test('original model identity colours survive reordered data and filtering', () 
 test('full trend TipCard preserves ranking, hidden entries, known zero, unknown and separate priced estimate', () => {
   const projected = model.trend([{ ...base, inputUncached: 5, output: null, cacheRead: 8, cacheWrite: 0 }], [], context, state, math, chart);
   const card = model.trendTooltip(projected, { ...state, hidden: [] }, 1, chart, display);
-  assert.equal(card.title, base.date); assert.equal(card.aside, '合计 13 token');
+  assert.equal(card.title, base.date); assert.equal(card.aside, '合计 13 Token');
   assert.deepEqual(card.rows.map(row => row.key), ['cacheRead', 'inputUncached', 'cost']);
   assert.equal(card.rows[0].tone, 'measure:cacheRead'); assert.equal(card.rows.at(-1).value, '$2.00');
-  assert.match(card.note, /1 项记录为零/); assert.match(card.note, /1 个值未知/);
+  assert.match(card.note, /1 项为零/); assert.match(card.note, /1 项未知/);
   const hidden = model.trendTooltip(projected, { ...state, hidden: ['cacheRead', 'cost'] }, 1, chart, display);
-  assert.equal(hidden.aside, '合计 5 token'); assert.deepEqual(hidden.rows.map(row => row.key), ['inputUncached']);
+  assert.equal(hidden.aside, '合计 5 Token'); assert.deepEqual(hidden.rows.map(row => row.key), ['inputUncached']);
   const missing = model.trendTooltip(projected, { ...state, hidden: [] }, 0, chart, display);
-  assert.equal(missing.aside, '未记录'); assert.deepEqual(missing.rows, []); assert.match(missing.note, /没有此日期的用量数值/);
+  assert.equal(missing.aside, '无记录'); assert.deepEqual(missing.rows, []); assert.match(missing.note, /这一天没有用量记录/);
 });
 
 test('TipCard caps six known rows and preserves unknown cost without zero fabrication', () => {
@@ -122,11 +122,11 @@ test('TipCard caps six known rows and preserves unknown cost without zero fabric
       values: [index + 1], buckets: [bucket], tone: model.modelTone('m' + index) })) };
   const card = model.trendTooltip(projection, { ...state, metric: 'cost', hidden: [] }, 0, chart, display);
   assert.equal(card.rows.length, 6); assert.equal(card.rows[0].key, '7'); assert.match(card.note, /另有 2 个模型/);
-  assert.match(card.note, /当前聚合含未记录日期/); assert.equal(card.aside, '合计 $36.00');
+  assert.match(card.note, /含无记录日期/); assert.equal(card.aside, '合计 $36.00');
   projection.entries.forEach(entry => { entry.values = [null]; });
   const unknown = model.trendTooltip(projection, { ...state, metric: 'cost', hidden: [] }, 0, chart, display);
   assert.equal(unknown.aside, '数值未知'); assert.equal(unknown.rows.length, 0);
-  assert.match(unknown.note, /价格未报告/); assert.match(unknown.note, /8 个值未知/);
+  assert.match(unknown.note, /价格未报告/); assert.match(unknown.note, /8 项未知/);
 });
 
 test('page projection keeps partial today records, zero/unknown calendar and non-clipping dual numeric scales', () => {
