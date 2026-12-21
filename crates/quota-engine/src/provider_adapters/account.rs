@@ -1200,6 +1200,8 @@ fn qoder_status_availability(block: &Value) -> Option<&'static str> {
         || status.eq_ignore_ascii_case("disabled")
         || status.eq_ignore_ascii_case("unavailable")
         || status.eq_ignore_ascii_case("suspended")
+        || status.eq_ignore_ascii_case("inactive")
+        || status.eq_ignore_ascii_case("none")
     {
         Some("unavailable")
     } else if status.eq_ignore_ascii_case("active") || status.eq_ignore_ascii_case("available") {
@@ -1464,8 +1466,32 @@ fn qoder_parse_pool(
     };
     let time_iso = time_raw.and_then(qoder_reset_iso);
     let label = kind.label();
+    let used_raw = qoder_pick(summary, &["used_value", "usedValue", "used"]);
+    let rem_raw = if unlimited {
+        None
+    } else {
+        qoder_pick(
+            summary,
+            &[
+                "remaining_value",
+                "remainingValue",
+                "remaining",
+                "available",
+                "available_value",
+                "availableValue",
+            ],
+        )
+    };
+    let pool_availability = qoder_status_availability(summary)
+        .or_else(|| if wrapped { qoder_status_availability(block) } else { None });
+    let zero_allocated = !unlimited
+        && total_raw.is_some()
+        && qoder_is_zero_value(total_raw)
+        && qoder_is_zero_value(used_raw)
+        && qoder_is_zero_value(rem_raw);
+    let inactive_pool = pool_availability == Some("unavailable") || zero_allocated;
     let mut balances = Vec::new();
-    if let Some(bal) = qoder_build_balance(
+    if let Some(mut bal) = qoder_build_balance(
         "credits",
         label,
         kind.balance_kind(),
@@ -1473,11 +1499,17 @@ fn qoder_parse_pool(
         if wrapped { Some(block) } else { None },
         time_iso.as_deref(),
     )? {
+        if inactive_pool {
+            if let Some(obj) = bal.as_object_mut() {
+                obj.entry("availability".to_owned())
+                    .or_insert_with(|| json!("unavailable"));
+            }
+        }
         balances.push(bal);
     }
     let mut windows = Vec::new();
     if let Some(pct) = pct_raw {
-        if kind != QoderPoolKind::Addon || balances.is_empty() {
+        if !inactive_pool && (kind != QoderPoolKind::Addon || balances.is_empty()) {
             windows.push(json!({
                 "id": "cycle",
                 "label": format!("{label}周期"),

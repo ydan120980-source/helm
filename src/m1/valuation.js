@@ -7,7 +7,7 @@ const {signature,keywordKey,keywordSignatures}=require('./model-aliases');
 const UNVERIFIED=['reference-unverified','official-thirdparty-unverified'];
 // Two sources disagreeing, or a record contradicting itself, gives no field to trust: never a floor.
 const NO_FLOOR=['conflict','invalid-cache','invalid-reasoning'];
-const OFFICIAL_VENDORS=new Map([['google',0],['openai',1],['anthropic',2],['deepseek',3],['xiaomi',4],['zai',5],['minimax',6],['tencent-tokenhub',7],['opencode-go',8],['opencode',9],['kenari',10],['kilo/google',11],['kilo',12]]);
+const OFFICIAL_VENDORS=new Map([['google',0],['openai',1],['anthropic',2],['deepseek',3],['xiaomi',4],['mimo',5],['zai',6],['minimax',7],['tencent-tokenhub',8],['opencode-go',9],['opencode',10],['kenari',11],['kilo/google',12],['kilo',13]]);
 function createPricing({overrides,modelCatalog,billing}) {
   let caseCatalog, kwCatalog;
   function inferredVendor(model){
@@ -75,6 +75,9 @@ function createPricing({overrides,modelCatalog,billing}) {
     // Never fuzzy-match versions or guess what an auto/free route resolved to.
     const vendor = /^(gpt-|o[1-9])/i.test(record.model) ? 'openai' : /^claude-/i.test(record.model) ? 'anthropic' : /^gemini-/i.test(record.model) ? 'google' : /^mimo-/i.test(record.model) ? 'xiaomi' : /^deepseek-/i.test(record.model) ? 'deepseek' : /^glm-/i.test(record.model) ? 'zai' : /^minimax-/i.test(record.model) ? 'minimax' : /^hy[0-9]/i.test(record.model) ? 'tencent-tokenhub' : /^space-bunny/i.test(record.model) ? 'opencode-go' : null;
     let candidate = modelCatalog[record.model] ? record.model : vendor && vendor + '/' + record.model;
+    if (vendor === 'xiaomi' && (!candidate || !modelCatalog[candidate]) && modelCatalog['mimo/' + record.model]) {
+      candidate = 'mimo/' + record.model;
+    }
     if(candidate && !modelCatalog[candidate]) {
       if(!caseCatalog){caseCatalog=new Map();for(const id of Object.keys(modelCatalog)){const lower=id.toLowerCase();caseCatalog.set(lower,caseCatalog.has(lower)?null:id);}}
       candidate=caseCatalog.get(candidate.toLowerCase()) || candidate;

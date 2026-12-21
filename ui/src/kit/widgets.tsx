@@ -30,7 +30,8 @@ export function widgetTone(mode: WidgetColorMode, index: number, agent?: string 
 /** Where a widget sits on the home board (owner 2026-10-29, Apple-style interaction): its place in the
  * entrance order and what opening it does. Outside the board (library previews) a widget is still. */
 export const WidgetPlace = createContext<{ order?: number; onOpen?: () => void }>({});
-const pressed = { scale: 0.985, transition: spring.fast };
+const pressed = { scale: 0.988, transition: spring.fast };
+const hovered = { y: -1.5, transition: spring.fast };
 
 /** One widget: a card on the window ground with its title row. Background and accent are theme rules (theme/widgets.css).
  * On the board it rises into place in order (spring.slow, faded under reduced motion), deepens its shadow under the
@@ -45,7 +46,7 @@ export function WidgetCard({ type, title, sub, meta, surface = "plain", accent, 
   const key = (event: KeyboardEvent<HTMLElement>) => { if (onOpen && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpen(); } };
   return <motion.section className={"flex min-w-0 flex-col gap-3 rounded-2xl p-4 text-foreground shadow-card outline-none focus-visible:ring-1 focus-visible:ring-ring" + (onOpen ? " cursor-pointer" : "")} data-widget={type}
     data-widget-open={onOpen ? "" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={open} onKeyDown={key}
-    initial={enter} animate={{ opacity: 1, y: 0 }} transition={settle} whileTap={onOpen && full ? pressed : undefined}
+    initial={enter} animate={{ opacity: 1, y: 0 }} transition={settle} whileHover={order !== undefined && full ? hovered : undefined} whileTap={onOpen && full ? pressed : undefined}
     data-widget-bg={surface} data-widget-accent={accent && hasAgentTone(accent) ? accent : "none"} aria-label={label ?? title}>
     <header className="flex min-h-6 items-center justify-between gap-2">
       <h3 className="flex min-w-0 items-baseline gap-2 truncate text-body font-semibold">{title}{sub ? <span className="truncate text-caption font-normal text-muted-foreground">{sub}</span> : null}</h3>

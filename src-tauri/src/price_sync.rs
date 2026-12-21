@@ -17,6 +17,7 @@ use usage_engine::{
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const QUICK_RETRY_MS: i64 = 2 * 60 * 1000;
 const RETRY_MS: i64 = 60 * 60 * 1000;
 type Outcome = Result<Value, String>;
 type Reply = watch::Receiver<Option<Outcome>>;
@@ -26,6 +27,7 @@ struct State {
     flight: Option<Reply>,
     last_attempt: Option<String>,
     error: Option<String>,
+    fail_streak: u32,
     next_attempt: Option<i64>,
     closed: bool,
 }
@@ -134,9 +136,13 @@ fn install_candidate(store: &mut Store, catalog: &Value) -> Result<(), String> {
     if model_count(catalog) * 2 < store.remote_catalog.as_ref().map_or(0, model_count) {
         return Err("PRICE_DOWNLOAD_INCOMPLETE".to_owned());
     }
-    store
-        .install_catalog(catalog)
-        .map_err(|_| "PRICE_DOWNLOAD_SCHEMA".to_owned())
+    store.install_catalog(catalog).map_err(|err| {
+        if err == "PRICE_TARGET_IN_USE" {
+            err
+        } else {
+            "PRICE_DOWNLOAD_SCHEMA".to_owned()
+        }
+    })
 }
 
 async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
@@ -176,7 +182,14 @@ async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
     .await;
     if let Ok(mut state) = reader.price_sync.state.lock() {
         state.error = result.as_ref().err().cloned();
-        state.next_attempt = Some(now_ms() + if result.is_ok() { DAY_MS } else { RETRY_MS });
+        if result.is_ok() {
+            state.fail_streak = 0;
+            state.next_attempt = Some(now_ms() + DAY_MS);
+        } else {
+            state.fail_streak = state.fail_streak.saturating_add(1);
+            let wait = if state.fail_streak == 1 { QUICK_RETRY_MS } else { RETRY_MS };
+            state.next_attempt = Some(now_ms() + wait);
+        }
         let _ = complete.send(Some(result));
         state.flight = None;
     }
@@ -243,7 +256,7 @@ pub(super) fn start(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
         loop {
             let reader = app.state::<Reader>();
             let wake = &reader.price_sync.changed;

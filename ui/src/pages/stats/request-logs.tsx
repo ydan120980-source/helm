@@ -306,12 +306,12 @@ export function RequestLogsPane({ active }: { active: boolean }) {
             <EmptyState message="当前筛选条件下没有可展示的请求记录。" />
           ) : (
             <div className="min-w-0" data-request-logs-table>
-              <div className="request-logs-grid pb-2 text-caption font-medium text-muted-foreground">
+              <div className="request-logs-grid px-2 pb-2 text-caption font-medium text-muted-foreground">
                 <span>时间</span>
                 <span>应用与模型</span>
                 <span className="text-right">输入 / 缓存</span>
                 <span className="text-right">输出</span>
-                <span className="request-logs-speed text-right">速度 / 耗时</span>
+                <span className="request-logs-speed justify-end text-right">速度 / 耗时</span>
                 <span className="text-right">估算</span>
               </div>
               <div className="flex flex-col gap-0.5">

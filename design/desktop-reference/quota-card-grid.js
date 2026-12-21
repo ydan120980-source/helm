@@ -74,7 +74,7 @@
     const fact = (name, value, warn) => '<div><dt>' + icon('history') + '<span>' + name + '</span></dt><dd' + (warn ? ' class="is-blocked"' : '') + '>' + esc(value) + '</dd></div>';
     return '<div class="quota-single" data-key="' + esc(entry.pool.id + '/' + item.id) + '"><div class="quota-meter-head"><b>' + esc(entry.label) + '</b><strong class="quota-figure is-strong' + (word ? ' is-word' : '') + (stale ? ' is-muted' : '') + '">' + (prefs().measure === 'used' ? '<small>' + p.word + ' </small>' : '') + esc(p.text) + (word ? '' : '%') + '</strong></div>' + bar(entry, 1) + (item.state === 'unlimited' ? '' : '<div class="quota-split"><span>已用<b>' + esc(figure(used)) + '</b></span><span>剩余<b>' + esc(figure(remaining)) + '</b></span></div>') + '<dl class="quota-facts">' + (note ? fact(item.resetsAt && !blocked && !stale ? '重置时间' : '状态', note, blocked || stale) : '') + (Number.isSafeInteger(view.resetCredits) ? fact('重置次数', view.resetCredits + 'x') : '') + '</dl></div>';
   }
-  // Further windows as compact rows under the first (the Cursor reference's API / model rows).
+  // Further windows as clean two-line micro-meters under the hero window so long labels never collide with stubby bars.
   function subrow(entry) {
     const p = percentOf(entry.item);
     const label = String(entry.label || '');
@@ -83,7 +83,7 @@
     const labelHtml = sep > 0 && tail.length > 0 && tail.length <= 10
       ? '<span class="quota-subrow-name">' + esc(label.slice(0, sep)) + '</span><span class="quota-subrow-cadence"> · ' + esc(tail) + '</span>'
       : esc(label);
-    return '<div class="quota-subrow" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '"><span>' + labelHtml + '</span>' + bar(entry, 16, true) + '<b>' + esc(p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%') + '</b></div>';
+    return '<div class="quota-subrow" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '"><div class="quota-subrow-head"><span class="quota-subrow-label" title="' + esc(label) + '">' + labelHtml + '</span><b>' + esc(p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%') + '</b></div>' + bar(entry, 16, true) + '</div>';
   }
   function row(entry) {
     const note = moneyNote(entry), detail = [entry.detail, note].filter(Boolean).join(' · ');
@@ -115,7 +115,7 @@
     const complete = account.row?.adapter === 'workbuddy-desktop' && account.quota?.incomplete === false;
     // 2026-10-27 (owner): no explanatory small print on cards. A partial list still says so; the
     // details sheet lists what expires.
-    const meta = state ? '<span class="quota-badge is-warn">' + esc(state) + '</span>' : sum && !complete ? '<span class="quota-pocket-meta">部分 · ' + sum.reported.length + ' 个积分包</span>' : '';
+    const meta = state ? '<span class="quota-badge is-warn">' + esc(state) + '</span>' : sum?.item?.id === 'addon-sum' ? '<span class="quota-pocket-meta">' + esc(sum.detail) + '</span>' : sum && !complete ? '<span class="quota-pocket-meta">部分 · ' + sum.reported.length + ' 个积分包</span>' : '';
     let bar = '';
     if (sum) { const steps = ladder(sum); if (steps) bar = steps; }
     else {
@@ -128,7 +128,8 @@
   // A slip carries only its name and amount, as in the reference; when it runs out is in its tooltip.
   function ticket(entry, index) {
     const soon = expiryOf(entry) - Date.now() <= 7 * DAY, note = moneyNote(entry);
-    return '<div class="quota-ticket' + (index ? ' is-second' : ' is-first' + (soon ? ' is-soon' : '')) + '" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '" title="' + esc([entry.item.label || entry.label, note].filter(Boolean).join(' · ')) + '"><span><em>' + esc(entry.label) + '</em></span><b title="' + esc(exactAmount(entry.item)) + '">' + esc(cash(entry.item)) + '</b></div>';
+    const title = entry.detail || entry.label;
+    return '<div class="quota-ticket' + (index ? ' is-second' : ' is-first' + (soon ? ' is-soon' : '')) + '" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '" title="' + esc([entry.item.label || title, note].filter(Boolean).join(' · ')) + '"><span><em>' + esc(title) + '</em></span><b title="' + esc(exactAmount(entry.item)) + '">' + esc(cash(entry.item)) + '</b></div>';
   }
   function wallet(account, money, compact) {const v=model.bodyView(account,compact);if(v.kind==='money-rows')return{html:'<div class="quota-wallet is-rows"><div class="quota-wallet-rows">'+v.rows.map(row).join('')+'</div></div>',more:v.more};const{sum,total,tickets}=v;const front=tickets.length?pocketFigure(total,account,sum,tickets):figure(sum&&sum.soon?{...total,label:total.label+' · 7 天内到期 '+sum.soon+' 积分'}:total,sum&&!compact?ladder(sum):'');return{html:'<div class="quota-wallet'+(tickets.length?' is-pocket':'')+'">'+(tickets.length?'<div class="quota-tickets">'+tickets.map(ticket).join('')+'</div>':'')+front+'</div>',more:v.more};}
   // A window as one line and a thin bar (OpenCode Go's monthly window in the owner's reference).
@@ -247,19 +248,19 @@
   // landing spring. The card still follows the pointer, because that is the person's own hand.
   const still = () => { const mode = window.uiMotion?.mode; return mode === 'off' || mode === 'reduced'; };
 
-  // Match ui/src/design/motion.ts exact physics (`dragSpring` and `dragSettle`) across every phase.
+  // Match ui/src/design/motion.ts exact physics (`dragSpring` 320/29 and `dragSettle` 360/32) across every phase.
   const SPRING_DROP = {
-    omega0: Math.sqrt(155 / 1.05),
-    zeta: 21 / (2 * Math.sqrt(155 * 1.05)),
+    omega0: Math.sqrt(320),
+    zeta: 29 / (2 * Math.sqrt(320)),
   };
   SPRING_DROP.omegad = SPRING_DROP.omega0 * Math.sqrt(1 - SPRING_DROP.zeta * SPRING_DROP.zeta);
 
   const SPRING_SETTLE = {
-    stiffness: 175,
-    damping: 22,
+    stiffness: 360,
+    damping: 32,
     mass: 1,
-    omega0: Math.sqrt(175),
-    zeta: 22 / (2 * Math.sqrt(175)),
+    omega0: Math.sqrt(360),
+    zeta: 32 / (2 * Math.sqrt(360)),
   };
   SPRING_SETTLE.omegad = SPRING_SETTLE.omega0 * Math.sqrt(1 - SPRING_SETTLE.zeta * SPRING_SETTLE.zeta);
 
@@ -391,13 +392,19 @@
     kickNeighborSprings(before, others);
   }
 
-  function pickUp() {
+  function pickUp(curX, curY) {
     if (!press) return;
     const { card: moving, id, x, y } = press; press = null;
     const grid = $('quotaCards');
     if (!grid) return;
 
+    const pointerX = typeof curX === 'number' ? curX : x;
+    const pointerY = typeof curY === 'number' ? curY : y;
+    const initDx = pointerX - x;
+    const initDy = pointerY - y;
+
     // 1. 测量记录网格中所有卡片当前的固定文档几何槽位 (Document-space Slot Geometry)
+    // Neutralize any :active / :hover CSS transform before measuring so flying card & placeholder keep exact 1:1 grid dimensions.
     const sx = window.scrollX;
     const sy = window.scrollY;
     const cards = [...grid.querySelectorAll('.quota-card:not(.is-flying):not([data-sort-placeholder])')];
@@ -406,6 +413,8 @@
     const originalIndex = initialKeys.indexOf(movingKey);
     if (originalIndex === -1) return;
 
+    moving.style.transition = 'none';
+    moving.style.transform = 'none';
     const slots = cards.map(el => {
       const b = el.getBoundingClientRect();
       return {
@@ -419,10 +428,11 @@
         cy: b.top + sy + b.height / 2,
       };
     });
+    moving.style.transition = '';
 
     const rect = slots[originalIndex];
 
-    // 2. 创建 1:1 45° 斑马对角斜纹占位槽 (Solid border & fine diagonal stripes)
+    // 2. 创建 45° 对角微斜纹占位槽（带纯 GPU 柔入动画）
     placeholder = document.createElement('div');
     placeholder.className = 'ff-drag-placeholder quota-card';
     placeholder.dataset.sortPlaceholder = 'true';
@@ -442,10 +452,11 @@
     moving.style.zIndex = '9999';
     moving.style.pointerEvents = 'none';
     moving.style.margin = '0';
-    moving.style.transform = 'translate3d(0, 0, 0) scale(' + (still() ? 1 : 1.025) + ')';
+    const startScale = still() ? 1 : 0.992;
+    moving.style.transform = 'translate3d(' + initDx.toFixed(2) + 'px, ' + initDy.toFixed(2) + 'px, 0) scale(' + startScale.toFixed(4) + ')';
 
-    trackerX.reset(x);
-    trackerY.reset(y);
+    trackerX.reset(pointerX);
+    trackerY.reset(pointerY);
 
     drag = {
       card: moving,
@@ -462,16 +473,60 @@
       currentOrder: [...initialKeys],
       lastSwapAt: 0,
       tilt: 0,
-      dx: 0,
-      dy: 0,
+      scale: startScale,
+      scaleV: 0,
+      dx: initDx,
+      dy: initDy,
+      lastFrameAt: performance.now(),
+      raf: 0,
     };
 
     document.body.classList.add('quota-dragging');
+    // Trigger smooth shadow bloom on the next frame after portal append so box-shadow transitions instead of snapping.
+    requestAnimationFrame(() => {
+      if (drag && drag.card === moving) moving.classList.add('is-lifted');
+    });
+    startDragLoop();
+  }
+
+  function startDragLoop() {
+    if (!drag || drag.raf) return;
+    const tick = now => {
+      if (!drag) return;
+      drag.raf = 0;
+      const d = drag;
+      const dt = Math.min(0.032, Math.max(0.001, (now - d.lastFrameAt) / 1000));
+      d.lastFrameAt = now;
+
+      // Frame-rate-independent pickup scale spring (0.992 -> 1.028) & smooth velocity tilt decay to 0 when hand pauses.
+      const targetScale = still() ? 1 : 1.028;
+      if (still()) {
+        d.scale = 1;
+        d.scaleV = 0;
+        d.tilt = 0;
+      } else {
+        const subDt = dt * 0.5;
+        for (let i = 0; i < 2; i++) {
+          const a = -420 * (d.scale - targetScale) - 32 * d.scaleV;
+          d.scaleV += a * subDt;
+          d.scale += d.scaleV * subDt;
+        }
+        const vx = trackerX.velocity();
+        const targetTilt = Math.max(-4.5, Math.min(4.5, (vx / 1000) * 11));
+        const alpha = 1 - Math.exp(-dt * 14);
+        d.tilt += (targetTilt - d.tilt) * alpha;
+      }
+
+      d.card.style.transform =
+        'translate3d(' + d.dx.toFixed(2) + 'px, ' + d.dy.toFixed(2) + 'px, 0) rotate(' + d.tilt.toFixed(2) + 'deg) scale(' + d.scale.toFixed(4) + ')';
+      d.raf = requestAnimationFrame(tick);
+    };
+    drag.raf = requestAnimationFrame(tick);
   }
 
   function follow(x, y) {
     if (!drag) return;
-    const { card: moving, movingKey, startX, startY, originLeft, originTop, width, height, slots } = drag;
+    const { movingKey, startX, startY, originLeft, originTop, width, height, slots } = drag;
     const now = performance.now();
     trackerX.add(x, now);
     trackerY.add(y, now);
@@ -481,13 +536,9 @@
     drag.dx = dx;
     drag.dy = dy;
 
-    // 动态速率侧倾 (Velocity-based Dynamic Tilt)
-    const vx = trackerX.velocity();
-    const targetTilt = still() ? 0 : Math.max(-5, Math.min(5, (vx / 1000) * 14));
-    drag.tilt = (drag.tilt || 0) * 0.75 + targetTilt * 0.25;
-    const tilt = still() ? '0' : drag.tilt.toFixed(2);
-
-    moving.style.transform = 'translate3d(' + dx + 'px, ' + dy + 'px, 0) rotate(' + tilt + 'deg) scale(' + (still() ? 1 : 1.025) + ')';
+    // Keep pointer translation immediately crisp; RAF loop keeps scale/tilt silky across 60–300Hz.
+    drag.card.style.transform =
+      'translate3d(' + dx.toFixed(2) + 'px, ' + dy.toFixed(2) + 'px, 0) rotate(' + (still() ? '0' : drag.tilt.toFixed(2)) + 'deg) scale(' + (still() ? '1' : drag.scale.toFixed(4)) + ')';
 
     // 靠近磁吸平滑让位 + 空间滞回（防止边缘轻微晃动时跨行卡片反复乱冲）
     const grid = $('quotaCards');
@@ -511,7 +562,7 @@
           flyingCx <= targetSlot.docLeft + targetSlot.width - padX &&
           flyingCy >= targetSlot.docTop + padY &&
           flyingCy <= targetSlot.docTop + targetSlot.height - padY;
-        if (!(insideCore || distances[toIndex] < curDist * 0.68) || now - drag.lastSwapAt < 45) {
+        if (!(insideCore || distances[toIndex] < curDist * 0.68) || now - drag.lastSwapAt < 36) {
           return;
         }
         drag.lastSwapAt = now;
@@ -529,10 +580,16 @@
           el.style.transform = '';
         }
 
-        // 按新顺序排布 DOM 元素
+        // 按新顺序排布 DOM 元素，并使用纯合成 WAAPI 柔和显入斜纹槽（零同步回流）
         for (const k of nextOrder) {
           const el = (k === movingKey) ? placeholder : cardMap.get(k);
           if (el) grid.appendChild(el);
+        }
+        if (placeholder && !still() && typeof placeholder.animate === 'function') {
+          placeholder.animate(
+            [{ opacity: 0.45, transform: 'scale(0.984)' }, { opacity: 1, transform: 'scale(1)' }],
+            { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          );
         }
 
         // 连续携带既有速度按 dragSettle 阻尼弹簧滑入新槽位
@@ -543,7 +600,8 @@
 
   function drop(save, immediate = false) {
     if (!drag) return;
-    const { card: moving, movingKey, id, originLeft, originTop, dx, dy, tilt, currentOrder, initialKeys } = drag;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
+    const { card: moving, movingKey, id, originLeft, originTop, dx, dy, tilt, scale: curScale, currentOrder, initialKeys } = drag;
     drag = null;
     landing = true;
     suppressClick = !immediate;
@@ -558,7 +616,7 @@
       abortLanding = null;
       if (grid && moving.parentNode !== grid) grid.appendChild(moving);
       clearDragPortal();
-      moving.classList.remove('is-flying');
+      moving.classList.remove('is-flying', 'is-lifted');
       moving.style.position = '';
       moving.style.left = '';
       moving.style.top = '';
@@ -609,17 +667,18 @@
     const vx = save ? clampVel(trackerX.velocity()) : 0;
     const vy = save ? clampVel(trackerY.velocity()) : 0;
 
-    // 标记 settling，柔和收拢阴影
+    // 标记 settling，柔和收拢阴影并同步淡出斜纹底槽
     moving.dataset.settling = 'true';
+    placeholder.dataset.settling = 'true';
 
-    // 与 Sortable 完全一致的双弹簧解析求解器：x/y 使用 dragSpring (155/21/1.05)，rotate/scale 使用 dragSettle (175/22/1)
+    // 与 Sortable 完全一致的双弹簧解析求解器：x/y 使用 dragSpring (320/29/1)，rotate/scale 使用 dragSettle (360/32/1)
     const x0 = dx - targetDx;
     const y0 = dy - targetDy;
     const r0 = Number(tilt) || 0;
-    const s0 = still() ? 0 : 0.025; // scale 从 1.025 回归到 1.0
+    const s0 = still() ? 0 : Math.max(0, (Number(curScale) || 1.028) - 1);
 
     const startTime = performance.now();
-    const maxDurationSec = 1.2; // 安全上限，自然收敛优先于硬截断
+    const maxDurationSec = 0.65; // 自然收敛上限，避免长时间锁死
     let settleRaf = 0;
     let finished = false;
 
@@ -636,8 +695,8 @@
       const [offS, velS] = evalSpring(s0, 0, SPRING_SETTLE, t);
 
       if (
-        Math.hypot(offX, offY) < 0.4 &&
-        Math.hypot(velX, velY) < 1.5 &&
+        Math.hypot(offX, offY) < 0.35 &&
+        Math.hypot(velX, velY) < 2.0 &&
         Math.abs(curR) < 0.05 &&
         Math.abs(velR) < 0.5 &&
         Math.abs(offS) < 0.001 &&
@@ -676,7 +735,7 @@
       placeholder = null;
       clearDragPortal();
 
-      moving.classList.remove('is-flying');
+      moving.classList.remove('is-flying', 'is-lifted');
       delete moving.dataset.settling;
       moving.style.position = '';
       moving.style.left = '';
@@ -726,9 +785,16 @@
   }
 
   $('quotaCards').addEventListener('pointerdown', event => {
-    const target = event.target.closest('.quota-card');
-    if (!target || event.button !== 0 || drag || landing || event.target.closest('button, input, a, textarea, select, summary, [role="button"], [role="switch"], [role="slider"], [contenteditable]')) return;
-    press = { card: target, id: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(pickUp, 350) };
+    // Interruptible landing: finalize any active landing synchronously, then re-hit-test live DOM so the card under the pointer grabs immediately.
+    let hitTarget = event.target;
+    if (landing && abortLanding && event.button === 0) {
+      abortLanding();
+      const liveHit = document.elementFromPoint(event.clientX, event.clientY);
+      if (liveHit) hitTarget = liveHit;
+    }
+    const target = hitTarget?.closest?.('.quota-card');
+    if (!target || event.button !== 0 || drag || landing || hitTarget?.closest?.('button, input, a, textarea, select, summary, [role="button"], [role="switch"], [role="slider"], [contenteditable]')) return;
+    press = { card: target, id: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(() => pickUp(), 260) };
   });
   window.addEventListener('pointermove', event => {
     if (press && event.pointerId === press.id) {
@@ -737,7 +803,7 @@
       // of hand shake must not turn a tap into a drag.
       if (dist >= DRAG_SLOP) {
         clearTimeout(press.timer);
-        pickUp();
+        pickUp(event.clientX, event.clientY);
       }
     }
     if (drag && event.pointerId === drag.id) {

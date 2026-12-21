@@ -45,7 +45,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   const shownPlacement = presentation.current.placement, shownSize = presentation.current.size;
   const shown = open ? { title, description, icon, subtitle, footer, children } : retained.current;
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);
-  const side = shownPlacement !== "center", bounded = scrollable || side, width = Math.min(viewport, floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" ? Math.min(680, Math.max(460, viewport - 48)) : 440) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
+  const side = shownPlacement !== "center", bounded = scrollable || side, integratedBar = typeof document !== "undefined" && document.body.classList.contains("integrated-titlebar"), width = Math.min(viewport - (floating && side ? 32 : 0), floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" ? Math.min(680, Math.max(460, viewport - 48)) : 460) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
   useEffect(() => { const resize = () => setViewport(innerWidth); window.addEventListener("resize", resize); return () => window.removeEventListener("resize", resize); }, []);
   useLayoutEffect(() => {
     if (open) { snap.current?.stop(); shift.set(0); }
@@ -65,14 +65,38 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
     trigger.current = activeEl && !activeEl.closest('[role="menu"]') ? activeEl : null;
   }
   lastOpen.current = open;
+  const sideStyle = side
+    ? floating
+      ? {
+          width,
+          maxWidth: width,
+          height: integratedBar ? "calc(100dvh - 60px)" : "calc(100dvh - 32px)",
+          top: integratedBar ? "calc(50% + 22px)" : "50%",
+          left: shownPlacement === "left" ? 16 + width / 2 : "auto",
+          right: shownPlacement === "right" ? 16 - width / 2 : undefined,
+        }
+      : {
+          width,
+          maxWidth: width,
+          height: integratedBar ? "calc(100dvh - 44px)" : "100dvh",
+          top: integratedBar ? "calc(50% + 22px)" : "50%",
+          left: shownPlacement === "left" ? width / 2 : "auto",
+          right: shownPlacement === "right" ? -width / 2 : undefined,
+        }
+    : undefined;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl" : "flex h-dvh flex-col" : "ff-sheet-scrollable flex flex-col") : undefined} style={side ? floating ? { width, maxWidth: width, height: "calc(100dvh - 60px)", top: "calc(50% + 22px)", left: shownPlacement === "left" ? 16 + width / 2 : "auto", right: shownPlacement === "right" ? 16 - width / 2 : undefined } : { width, maxWidth: width, left: shownPlacement === "left" ? width / 2 : "auto", right: shownPlacement === "right" ? -width / 2 : undefined } : undefined} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
+    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl overflow-hidden" : "flex flex-col rounded-none rounded-l-2xl overflow-hidden" : "ff-sheet-scrollable flex flex-col") : undefined} style={sideStyle} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
       onPointerDown={event => { if (!side || !dismissDrag || event.button !== 0 || !(event.target as Element).closest("[data-sheet-drag]")) return; snap.current?.stop(); dragging.current = { id: event.pointerId, start: event.clientX, previous: event.clientX, time: performance.now(), velocity: 0 }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; const now = performance.now(); held.velocity = (event.clientX - held.previous) / Math.max(1, now - held.time) * 1000; held.previous = event.clientX; held.time = now; shift.set(direction * Math.max(0, (event.clientX - held.start) * direction)); }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { if (dragging.current) { dragging.current = null; if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); } }}
       // Escape that confirms or cancels an input-method candidate is not a request to close.
       onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) { event.preventDefault(); return; } onEscapeKeyDown?.(event); }}
-      // Focus moves to the first control without scrolling: the browser's own scroll-into-view on that
-      // focus also scrolls the window behind the fixed sheet when the page is long.
-      onOpenAutoFocus={(event: Event) => { const first = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(FOCUSABLE); if (first) { event.preventDefault(); first.focus({ preventScroll: true }); } }}
+      // Focus moves to the first text input or the dialog itself without scrolling or showing a jarring button focus outline on click.
+      onOpenAutoFocus={(event: Event) => {
+        const container = event.currentTarget as HTMLElement | null;
+        if (!container) return;
+        const textInput = container.querySelector<HTMLElement>('input:not([disabled]):not([type="hidden"]), textarea:not([disabled])');
+        const first = textInput ?? container.querySelector<HTMLElement>(FOCUSABLE);
+        if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
+      }}
       onCloseAutoFocus={event => {
         const fallback = typeof returnFocusTo === "function" ? returnFocusTo() : returnFocusTo;
         const target = trigger.current?.isConnected ? trigger.current : fallback;
@@ -85,7 +109,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
         {shown.icon ? <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">{shown.icon}</span> : null}
         <div className="flex min-w-0 flex-col gap-0.5"><DialogTitle title={shown.title} className="truncate">{shown.title}</DialogTitle>{shown.subtitle ? <span className="truncate text-caption text-muted-foreground">{shown.subtitle}</span> : null}</div>
       </div> : <DialogTitle title={shown.title} className="truncate pr-8">{shown.title}</DialogTitle>}{shown.description ? <DialogDescription>{shown.description}</DialogDescription> : null}</DialogHeader>
-      <div data-sheet-body className={"flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
+      <div data-sheet-body className={"flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-6 ff-scrollbar-hidden" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
       {shown.footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{shown.footer}</DialogFooter> : null}
     </DialogContent>
   </Dialog>;

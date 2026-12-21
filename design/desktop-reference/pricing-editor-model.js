@@ -38,7 +38,7 @@
   }
   /** Models with left-out usage head the table; one line says how many and where to look. */
   function attentionText(gaps, totals) { return gaps.length ? gaps.length + ' 个模型有 ' + view.short(totals.fixable + totals.incomplete) + ' Token 未计入估算' : ''; }
-  function syncText(sync, pricing) { return sync?.syncing ? '正在更新价格目录…' : sync?.error ? '同步失败，继续使用上次有效价格' : sync?.lastSuccess ? '上次同步 ' + pricing.formatStamp(sync.lastSuccess) : '内置价格可离线使用'; }
+  function syncText(sync, pricing) { return sync?.syncing ? '正在更新价格目录…' : sync?.error === 'PRICE_TARGET_IN_USE' ? '部分自定义映射引用的模型已下线，继续使用上次有效价格' : sync?.error ? '同步失败，继续使用上次有效价格' : sync?.lastSuccess ? '上次同步 ' + pricing.formatStamp(sync.lastSuccess) : '内置价格可离线使用'; }
   // A row priced through a rule (mapped, default, fallback, matched by id) has no catalog price of its own to bill by.
   function priceTargets(rows, pricing) { return (rows || []).filter(row => pricing.scope(row) === 'priced' && !['mapped', 'default-model', 'fallback', 'model-id'].includes(row.origin)).map(row => row.provider + '/' + row.model); }
   function templateRow(rows, key) { return (rows || []).find(row => row.provider + '/' + row.model === key) || null; }

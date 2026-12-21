@@ -13,9 +13,16 @@ body {
   --shell-glide: 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Prevent 11px horizontal layout jump between scrollable pages and full-bleed pages. */
+/* Hide intrusive root viewport scrollbar in integrated desktop mode so no track cuts across .right-rail
+   and switching between scrollable and full-bleed pages never produces horizontal gutter jump. */
 html:has(body.integrated-titlebar) {
-  scrollbar-gutter: stable;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html:has(body.integrated-titlebar)::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 body.integrated-titlebar {
   overflow-x: clip;
@@ -502,6 +509,7 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   margin-bottom: 6px;
 }
 .right-rail-credit-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -514,6 +522,9 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   cursor: pointer;
   transition: background-color var(--motion-feedback) var(--ease-out), transform var(--motion-feedback) var(--ease-out);
 }
+.right-rail-credit-btn.is-busy svg {
+  animation: right-rail-spin 1.8s linear infinite;
+}
 .right-rail-credit-btn:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }
@@ -524,7 +535,7 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 .right-rail-credit-arc {
-  stroke: var(--accent);
+  stroke: var(--task-accent, var(--accent));
   transition: stroke var(--motion-feedback) var(--ease-out);
 }
 .right-rail-credit-btn[data-tone='warn'] .right-rail-credit-arc {
@@ -535,13 +546,13 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   top: 0;
   right: calc(100% + 10px);
   z-index: 45;
-  width: 296px;
-  max-height: min(420px, calc(100dvh - 80px));
+  width: 312px;
+  max-height: min(460px, calc(100dvh - 80px));
   padding: 12px;
-  border-radius: 14px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--card) 97%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
-  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(24px) saturate(1.25);
+  backdrop-filter: blur(24px) saturate(1.25);
   box-shadow: var(--pop-shadow);
   color: var(--text);
   font-family: var(--ui-font);
@@ -552,14 +563,97 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   transform-origin: top right;
 }
 body.dark .right-rail-credit-popover {
-  background: color-mix(in srgb, var(--card) 95%, transparent);
+  background: color-mix(in srgb, var(--card) 96%, transparent);
 }
 .right-rail-credit-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 0 2px;
+}
+.right-rail-credit-head-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.right-rail-hub-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.right-rail-hub-refresh:hover {
+  background: var(--ff-hover);
+  color: var(--text);
+}
+.right-rail-hub-refresh.is-busy svg {
+  animation: right-rail-spin 900ms linear infinite;
+}
+.right-rail-hub-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+.right-rail-hub-tab {
+  flex: 1 1 0;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-caption2);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.right-rail-hub-tab:hover {
+  color: var(--text);
+}
+.right-rail-hub-tab[data-active='true'] {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--card-edge);
+}
+.right-rail-credit-note[data-tone='warn'] {
+  color: var(--warn-text);
+}
+.right-rail-credit-val[data-tone='busy'] {
+  color: var(--task-accent, var(--accent));
+}
+.right-rail-hub-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.right-rail-credit-ghost {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-caption2);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.right-rail-credit-ghost:hover {
+  background: var(--ff-hover);
+  color: var(--text);
 }
 .right-rail-credit-title {
   font-size: var(--fs-caption);
@@ -1074,11 +1168,7 @@ body[data-motion='reduced'] .right-rail-indicator[data-animated='true'] {
 .integrated-titlebar .summary-panel[data-summary-mode='dock']:has([data-page-summary][data-fill]) .summary-panel-scroll { display: flex; flex-direction: column; height: 100%; }
 .integrated-titlebar .summary-panel[data-summary-mode='dock'] .summary-panel-scroll > [data-ui-root]:has([data-page-summary][data-fill]) { display: flex; flex-direction: column; min-height: 100%; }
 
-/* 概览's Agent cards answer the pointer the Apple way (owner 2026-10-29): the shadow deepens under it,
-   a press gives a little and springs back on release. A drag's own transform wins. */
-#quotaCards .quota-card { transition: box-shadow var(--drag-feedback) var(--drag-ease), border-color var(--drag-feedback) ease; }
-#quotaCards .quota-card:hover:not(.is-dragging):not(.is-flying) { box-shadow: var(--drag-hover); }
-#quotaCards .quota-card:active:not(.is-flying) { transform: none; transition: none; }
+/* 概览's Agent cards answer the pointer smoothly via app-layout.css (--drag-hover, tactile press, spring lift). */
 
 /* Vertical fade mask for rolling odometer digits so entering/exiting glyphs soften cleanly. */
 .odometer-digit {
@@ -1402,6 +1492,7 @@ body.dark .sidebar-account-popover {
   }
   .request-logs-speed {
     display: flex;
+    justify-content: flex-end;
   }
 }
 .request-logs-row {
@@ -1493,7 +1584,8 @@ body[data-motion='reduced'] .right-rail-indicator::before {
   transition: none;
 }
 body[data-motion='reduced'] .right-rail-btn.is-busy svg,
-body[data-motion='reduced'] .right-rail-pop-ctrl.is-busy svg {
+body[data-motion='reduced'] .right-rail-credit-btn.is-busy svg,
+body[data-motion='reduced'] .right-rail-hub-refresh.is-busy svg {
   animation: none;
 }
 body[data-motion='off'],
@@ -1503,7 +1595,7 @@ body[data-motion='off'] *::after {
   transition-property: none;
   transition-duration: 0s;
 }
-body[data-motion='off'] :is(.topbar .brand, .titlebar-status, .profile-avatar, .topbar nav button, .topbar .sidebar-profile, .sidebar-resizer-tip, .app-titlebar .window-icon, .app-titlebar .window-icon.window-summary, .window-summary-pane, #quotaCards .quota-card, [data-widget-bg], .cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-profile-dots, .topbar .sidebar-profile .profile-edit, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .sidebar-group-head, .sidebar-group-caret, .sidebar-list-item, .right-rail-ring-btn, .right-rail-ring-arc, .right-rail-btn, .right-rail-pop-link, .right-rail-pop-fill, .right-rail-pop-chip, .right-rail-pop-session, .right-rail-pop-ctrl, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
+body[data-motion='off'] :is(.topbar .brand, .titlebar-status, .profile-avatar, .topbar nav button, .topbar .sidebar-profile, .sidebar-resizer-tip, .app-titlebar .window-icon, .app-titlebar .window-icon.window-summary, .window-summary-pane, #quotaCards .quota-card, [data-widget-bg], .cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-profile-dots, .topbar .sidebar-profile .profile-edit, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .sidebar-group-head, .sidebar-group-caret, .sidebar-list-item, .right-rail-ring-btn, .right-rail-ring-arc, .right-rail-btn, .right-rail-credit-btn, .right-rail-hub-refresh, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
   transition: none;
 }
 body[data-motion='off'] .sidebar-resizer::after,
@@ -1511,14 +1603,15 @@ body[data-motion='off'] .right-rail-indicator::before {
   transition: none;
 }
 body[data-motion='off'] .right-rail-btn.is-busy svg,
-body[data-motion='off'] .right-rail-pop-ctrl.is-busy svg,
+body[data-motion='off'] .right-rail-credit-btn.is-busy svg,
+body[data-motion='off'] .right-rail-hub-refresh.is-busy svg,
 body[data-motion='reduced'] .topbar nav button > span,
 body[data-motion='reduced'] .sidebar-identity,
 body[data-motion='reduced'] .sidebar-workspace {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.topbar nav button, .topbar .sidebar-profile, .sidebar-resizer-tip, .app-titlebar .window-icon, .app-titlebar .window-icon.window-summary, .window-summary-pane, #quotaCards .quota-card, [data-widget-bg], .cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-profile-dots, .topbar .sidebar-profile .profile-edit, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .sidebar-group-head, .sidebar-group-caret, .sidebar-list-item, .right-rail-ring-btn, .right-rail-ring-arc, .right-rail-btn, .right-rail-pop-link, .right-rail-pop-fill, .right-rail-pop-chip, .right-rail-pop-session, .right-rail-pop-ctrl, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
+  :is(.topbar nav button, .topbar .sidebar-profile, .sidebar-resizer-tip, .app-titlebar .window-icon, .app-titlebar .window-icon.window-summary, .window-summary-pane, #quotaCards .quota-card, [data-widget-bg], .cost-detail-row, .usage-clients-row, .request-logs-row, .sidebar-profile-dots, .topbar .sidebar-profile .profile-edit, .sidebar-hub-link, .sidebar-hub-summary, .sidebar-account-item, .sidebar-group-head, .sidebar-group-caret, .sidebar-list-item, .right-rail-ring-btn, .right-rail-ring-arc, .right-rail-btn, .right-rail-credit-btn, .right-rail-hub-refresh, .summary-tile, .summary-line-btn, .ff-reader-img-thumb, .ff-reader-img-thumb > img) {
     transition: none;
   }
   .sidebar-resizer::after,
@@ -1526,7 +1619,8 @@ body[data-motion='reduced'] .sidebar-workspace {
     transition: none;
   }
   .right-rail-btn.is-busy svg,
-  .right-rail-pop-ctrl.is-busy svg,
+  .right-rail-credit-btn.is-busy svg,
+  .right-rail-hub-refresh.is-busy svg,
   .topbar nav button > span,
   .sidebar-identity,
   .sidebar-workspace {

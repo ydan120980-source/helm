@@ -1333,19 +1333,30 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
   cursor: pointer;
   user-select: none;
 }
-/* Drag physics (owner 2026-11-16): a card keeps still on hover and only deepens its shadow, lifts
-   while held, and the slot it left behind is a striped outline. Values are the --drag-* tokens. */
+/* Drag physics: smooth tactile hover lift + instant subtle press feedback; never transition transform on JS-spring flying/reordering cards. */
 #quotaCards .quota-card {
   cursor: grab;
-  transition: box-shadow var(--drag-feedback) var(--drag-ease), border-color var(--drag-feedback) ease;
 }
-#quotaCards .quota-card:hover:not(.is-flying) {
-  transform: none;
+#quotaCards .quota-card:not(.is-flying):not(.is-reordering):not([data-sort-placeholder]) {
+  transition: transform var(--drag-feedback) var(--drag-ease), box-shadow var(--drag-feedback) var(--drag-ease);
+}
+#quotaCards .quota-card.is-reordering {
+  box-shadow: var(--drag-hover);
+  transition: box-shadow var(--drag-feedback) var(--drag-ease);
+}
+body:not(.quota-dragging) #quotaCards .quota-card:hover:not(.is-flying):not(.is-reordering):not([data-sort-placeholder]) {
+  transform: translateY(-1.5px);
   box-shadow: var(--drag-hover);
 }
-#quotaCards .quota-card:active:not(.is-flying) {
+body:not(.quota-dragging) #quotaCards .quota-card:active:not(.is-flying):not(.is-reordering):not([data-sort-placeholder]) {
+  transform: scale(0.988);
+  transition: transform 90ms var(--drag-ease), box-shadow 90ms var(--drag-ease);
+}
+body[data-motion='reduced'] #quotaCards .quota-card:hover:not(.is-flying),
+body[data-motion='reduced'] #quotaCards .quota-card:active:not(.is-flying),
+body[data-motion='off'] #quotaCards .quota-card:hover:not(.is-flying),
+body[data-motion='off'] #quotaCards .quota-card:active:not(.is-flying) {
   transform: none;
-  transition: none;
 }
 /* A card is reachable with Tab (Alt + arrows move it), so it draws the same focus ring as its own
    controls. It never lifts or scales - only the outline appears. */
@@ -1365,13 +1376,16 @@ html:has(body.dark)::-webkit-scrollbar-thumb:hover {
   z-index: 9999 !important;
   pointer-events: none !important;
   margin: 0 !important;
-  box-shadow: var(--drag-lift);
+  box-shadow: var(--drag-hover);
   border-radius: var(--radius-sheet);
   overflow: clip;
   user-select: none;
   transform-origin: center center;
   will-change: transform, box-shadow;
   transition: box-shadow var(--drag-lift-time) var(--drag-ease);
+}
+:is(#quotaCards, .quota-drag-portal) .quota-card.is-flying.is-lifted {
+  box-shadow: var(--drag-lift);
 }
 :is(#quotaCards, .quota-drag-portal) .quota-card.is-flying[data-settling="true"] {
   box-shadow: var(--drag-land);
@@ -1390,31 +1404,65 @@ body.is-sorting, body.is-sorting * {
   cursor: grabbing !important;
   user-select: none !important;
 }
-
-/* The slot a picked-up card left behind: a micro-outlined box with 45° zebra stripes. */
-.ff-drag-placeholder {
-  border: 1.5px solid var(--drag-slot-edge);
-  border-radius: var(--radius-sheet);
-  background-color: var(--drag-slot-fill);
-  background-image: repeating-linear-gradient(
-    45deg,
-    var(--drag-slot-stripe) 0px,
-    var(--drag-slot-stripe) 1.5px,
-    transparent 1.5px,
-    transparent 10px
-  );
-  box-sizing: border-box;
+body.quota-dragging #quotaCards .quota-card,
+body.is-sorting [data-sortable] [data-sort-key] {
   pointer-events: none;
 }
 
-/* The card in hand: lifted, tilted by its own velocity, settling back onto its shadow before it lands. */
+/* The slot a picked-up card left behind: soft hairline recessed slot with diagonal micro-stripes and GPU entrance/fadeout. */
+@keyframes ff-drag-slot-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.ff-drag-placeholder {
+  border: 1px dashed var(--drag-slot-edge);
+  border-radius: var(--drag-radius, var(--radius-sheet));
+  background-color: var(--drag-slot-fill);
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--drag-slot-stripe) 0px,
+    var(--drag-slot-stripe) 1.5px,
+    transparent 1.5px,
+    transparent 9px
+  );
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: 1;
+  animation: ff-drag-slot-in 160ms var(--drag-ease) both;
+  transition: opacity 150ms var(--drag-ease), transform 150ms var(--drag-ease);
+}
+.ff-drag-placeholder[data-settling="true"] {
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: auto;
+  cursor: grab;
+}
+body[data-motion='off'] .ff-drag-placeholder,
+body[data-motion='reduced'] .ff-drag-placeholder {
+  animation: none;
+}
+
+/* The card in hand: lifts smoothly from hover shadow into elevated drag shadow, then softens on settle. */
 .ff-drag-flying {
-  box-shadow: var(--drag-lift);
-  border-radius: var(--radius-sheet);
+  box-shadow: var(--drag-hover);
+  border-radius: var(--drag-radius, var(--radius-sheet));
   pointer-events: none;
   transform-origin: center center;
   will-change: transform, box-shadow;
   transition: box-shadow var(--drag-lift-time) var(--drag-ease);
+}
+[data-widget-board] .ff-drag-placeholder,
+[data-sort-flying] .ff-drag-flying {
+  --drag-radius: var(--panel-radius);
+}
+.ff-drag-flying.is-lifted {
+  box-shadow: var(--drag-lift);
 }
 .ff-drag-flying[data-settling="true"] {
   box-shadow: var(--drag-land);
@@ -1423,21 +1471,15 @@ body.is-sorting, body.is-sorting * {
   margin-bottom: 0;
 }
 
-/* Draggable widgets follow the same rules as the cards. */
+/* Draggable widgets: Framer Motion owns transform (whileHover/whileTap/layout), CSS owns only smooth shadow elevation (zero transform fighting, zero double shadow). */
 [data-sortable] [data-sort-key] {
   cursor: grab;
 }
-[data-sortable] [data-sort-key] > * {
-  transition: box-shadow var(--drag-feedback) var(--drag-ease), border-color var(--drag-feedback) ease;
-  border-radius: 16px;
+[data-sortable] [data-sort-key]:not([data-sort-placeholder]) [data-widget] {
+  transition: box-shadow var(--drag-feedback) var(--drag-ease), background-color 180ms ease;
 }
-[data-sortable] [data-sort-key]:not([data-sort-placeholder]):hover > * {
-  transform: none;
+body:not(.is-sorting) [data-sortable] [data-sort-key]:not([data-sort-placeholder]):hover [data-widget] {
   box-shadow: var(--drag-hover);
-}
-[data-sortable] [data-sort-key]:not([data-sort-placeholder]):active > * {
-  transform: none;
-  transition: none;
 }
 [data-sortable] [data-sort-key] button,
 [data-sortable] [data-sort-key] a,
@@ -1574,10 +1616,14 @@ body.dark .quota-card-mark {
 }
 /* A window with others under it: the figure gives its name the room, so the card stays square (owner 2026-11-05). */
 .quota-card-content:has(.quota-subrows) .quota-figure:not(.is-compact, .is-strong) {
-  font-size: calc(var(--text-quota) * .8);
+  font-size: calc(var(--text-quota) * .78);
 }
 .quota-card-content:has(.quota-subrows) .quota-meter-name b {
   font-size: var(--app-leaf-body);
+}
+.quota-card-content:has(.quota-subrows) .quota-segments:not(.is-mini) {
+  height: 8px;
+  margin-top: 6px;
 }
 .quota-meter-name b {
   font-size: var(--text-title3);
@@ -2252,21 +2298,32 @@ body.dark .quota-ticket.is-second {
 }
 .quota-subrows {
   display: grid;
-  gap: 6px;
-  margin-top: 2px;
+  gap: 8px;
+  margin-top: 4px;
   padding-top: var(--space-2);
   border-top: var(--hairline-width) solid var(--hairline);
 }
 .quota-subrow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(28px, 38px) minmax(34px, auto);
-  align-items: center;
-  column-gap: 6px;
-  font-size: var(--text-caption2);
-  line-height: 1.35;
-}
-.quota-subrow > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
+}
+.quota-subrow-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-caption2);
+  line-height: 1.25;
+}
+.quota-subrow-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--text);
 }
@@ -2276,10 +2333,16 @@ body.dark .quota-ticket.is-second {
   white-space: nowrap;
 }
 .quota-subrow b {
+  flex: none;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
+  color: var(--text);
+}
+.quota-subrow .quota-segments.is-mini {
+  height: 5px;
+  margin: 0;
 }
 .quota-rings {
   align-items: flex-start;

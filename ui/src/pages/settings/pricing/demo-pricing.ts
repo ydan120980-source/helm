@@ -33,6 +33,16 @@ export function getDemoPricingBridge(): DemoPricingBridge | null {
     "示例模型 · Cursor": { inputUncached: 2.5, output: 10.0, cacheRead: 0.25, cacheWrite: 2.5 },
     "示例模型 · Gemini CLI": { inputUncached: 1.25, output: 10.0, cacheRead: 0.31, cacheWrite: 1.56 },
     "示例模型 · OpenCode": { inputUncached: 2.0, output: 8.0, cacheRead: 0.2, cacheWrite: 2.0 },
+    "示例模型 · MiMo Code": { inputUncached: 0.09, output: 0.28, cacheRead: 0.009, cacheWrite: 0.09 },
+    "示例模型 · ZCode": { inputUncached: 0.6, output: 2.2, cacheRead: 0.06, cacheWrite: 0.6 },
+    "示例模型 · GitHub Copilot": { inputUncached: 2.0, output: 8.0, cacheRead: 0.2, cacheWrite: 2.0 },
+    "示例模型 · Cline": { inputUncached: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
+    "示例模型 · Continue": { inputUncached: 2.0, output: 8.0, cacheRead: 0.2, cacheWrite: 2.0 },
+    "示例模型 · Kilo Code": { inputUncached: 2.0, output: 8.0, cacheRead: 0.2, cacheWrite: 2.0 },
+    "示例模型 · Qwen Code": { inputUncached: 0.4, output: 1.2, cacheRead: 0.04, cacheWrite: 0.4 },
+    "示例模型 · Kimi Code": { inputUncached: 0.6, output: 2.5, cacheRead: 0.06, cacheWrite: 0.6 },
+    "示例模型 · Pi": { inputUncached: 1.5, output: 6.0, cacheRead: 0.15, cacheWrite: 1.5 },
+    "示例模型 · Qoder": { inputUncached: 1.2, output: 4.8, cacheRead: 0.12, cacheWrite: 1.2 },
   };
 
   function modelRows(): { observed: Pricing["observed"]; models: PriceRow[] } {
@@ -56,7 +66,7 @@ export function getDemoPricingBridge(): DemoPricingBridge | null {
         rates: override
           ? { inputUncached: override.inputUncached, output: override.output, cacheRead: override.cacheRead, cacheWrite: override.cacheWrite }
           : base ?? {},
-        origin: override ? "manual" : mappedTarget ? "mapped" : base ? "catalog" : "unpriced",
+        origin: override ? "manual" : mappedTarget ? "mapped" : base ? "models-dev" : "unpriced",
         source: override ? "手动设置" : base ? "示例价目库" : null,
         target: mappedTarget,
         observed: true,
@@ -110,7 +120,7 @@ export function getDemoPricingBridge(): DemoPricingBridge | null {
                 reason: "同档位通用编程模型参考价",
                 provider: "synthetic",
                 model: "示例模型 · Codex",
-                origin: "catalog",
+                origin: "models-dev",
                 source: "示例价目库",
                 rates: baseRates["示例模型 · Codex"],
               },

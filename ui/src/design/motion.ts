@@ -81,25 +81,30 @@ export function velocityTracker(window = 100) {
   };
 }
 
-// Drag drop physics tokens (video 1:1 calm tactile drop). omega0 = 12.2, zeta = 0.84, the same
-// pair the native card grid solves analytically across 580 ms so the dragged card settles smoothly
-// into its hatched slot without harsh snapback.
+// Drag drop physics tokens (Apple HIG direct-manipulation feel): responsive ~300ms settle with
+// slight physical momentum (zeta ~0.81 on drop, ~0.84 on neighbor FLIP) so cards feel glued to the
+// hand and never drag sluggishly or lock follow-up clicks.
 export const dragSpring = {
   type: "spring" as const,
-  stiffness: 155,
-  damping: 21,
-  mass: 1.05,
-  restDelta: 0.4,
-  restSpeed: 1.5,
+  stiffness: 320,
+  damping: 29,
+  mass: 1,
+  restDelta: 0.35,
+  restSpeed: 2,
 } as const;
 
 export const dragSettle = {
   type: "spring" as const,
-  stiffness: 175,
-  damping: 22,
+  stiffness: 360,
+  damping: 32,
   mass: 1,
-  restDelta: 0.4,
-  restSpeed: 1.5,
+  restDelta: 0.35,
+  restSpeed: 2,
+} as const;
+
+export const dragSlotPulse = {
+  duration: 150,
+  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
 } as const;
 
 export const numberRoll = {
@@ -157,4 +162,12 @@ export const pageTransition = {
   summary: { durationMs: 130, offsetY: 3, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   pane: { durationMs: 120, offsetY: 3, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   reduced: { durationMs: 110, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+} as const;
+
+// In-flow task stage expansion & single-surface activity disclosure: critically damped (bounce: 0),
+// faster exit fade on collapse so rows never squish under the closing edge.
+export const taskStage = {
+  panel: { type: "spring" as const, duration: 0.34, bounce: 0, exit: { duration: 0.22 } },
+  content: { type: "spring" as const, duration: 0.24, bounce: 0, exit: { duration: 0.14 } },
+  popover: { type: "spring" as const, duration: 0.22, bounce: 0, exit: { duration: 0.14 } },
 } as const;

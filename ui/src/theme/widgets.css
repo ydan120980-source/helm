@@ -1,11 +1,14 @@
 /* The widget sidebar's surfaces (owner decision 2026-10-27, UI-PALETTE-QUOTA-SUMMARY-PROPOSAL-20261027.md
    section 4): default card, light grey, a tint of the widget's Agent colour, or inverted. A change of
    background or colour fades in 0.2s. Hatching marks stale readings and Token that could not be priced. */
-[data-widget-bg] { background: var(--card); }
+[data-widget-bg] {
+  background: var(--card);
+  transition: box-shadow var(--drag-feedback) var(--drag-ease), background-color 180ms ease;
+}
 body[data-motion='off'] [data-widget-bg] { transition: none; }
 @media (prefers-reduced-motion: reduce) { [data-widget-bg] { transition: none; } }
-/* On the home board a widget that opens its page deepens its shadow under the pointer (no lift). */
-[data-widget-open]:hover { box-shadow: var(--pop-shadow); }
+/* Hover elevation for widgets outside [data-sortable] (smooth, unified with --drag-hover, zero double shadow). */
+body:not(.is-sorting) [data-widget-open]:hover { box-shadow: var(--drag-hover); }
 [data-widget-bg="soft"] { background: var(--surface-2); }
 [data-widget-bg="tint"] { background: color-mix(in srgb, var(--widget-accent) 14%, var(--card)); }
 [data-widget-bg="inv"] {

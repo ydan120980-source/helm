@@ -152,7 +152,7 @@ export function SessionsPage() {
   const notice = insights.notices("sessions"), status = insights.get();
   const chooseScope = (next: SearchScope) => { setScope(next); setContent(next === "content" && query.trim() ? query.trim() : null); reset(); };
   const searchKey = (event: KeyboardEvent<HTMLDivElement>) => { if (scope === "content" && event.key === "Enter" && !event.nativeEvent.isComposing && query.trim()) { event.preventDefault(); setContent(query.trim()); } };
-  if (data.reading) return <ViewContent active={active}><SlideIn key="reader" from="right"><SessionReader siblings={readableSiblings} /></SlideIn></ViewContent>;
+  if (data.reading) return <ViewContent active={active}><SlideIn key="reader" from="right"><SessionReader active={active} siblings={readableSiblings} /></SlideIn></ViewContent>;
   const stopPicking = () => { setPicking(false); setPicked(new Map()); };
   const chosen = [...picked.values()], readable = chosen.filter(session => host.readable(session.agent));
   const each = async (patch: Parameters<typeof host.label>[1], keys = chosen.map(session => session.key)) => { for (const key of keys) await host.label(key, patch); };

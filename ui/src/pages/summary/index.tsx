@@ -84,9 +84,14 @@ function Line({ agent, name, detail, detailTail, value, valueTone = "default", s
   }
   return <div className="flex w-full min-w-0 flex-col gap-1.5" data-summary-line>{inner}</div>;
 }
-function WindowGroup({ agent, name, children }: { agent: string; name: string; children: ReactNode }) {
+function WindowGroup({ agent, name, meta, action, children }: { agent: string; name: string; meta?: string; action?: ReactNode; children: ReactNode }) {
   return <div className="flex flex-col gap-2" data-summary-group={name}>
-    <div className="flex min-w-0 items-center gap-2"><AgentMark agent={agent} variant="icon" size={16} /><span className="min-w-0 flex-1 break-words text-body font-semibold text-foreground">{name}</span></div>
+    <div className="flex min-w-0 items-center gap-2">
+      <AgentMark agent={agent} variant="icon" size={16} />
+      <span className="min-w-0 flex-1 truncate text-body font-semibold text-foreground">{name}</span>
+      {meta ? <span className="shrink-0 text-micro tabular-nums text-muted-foreground">{meta}</span> : null}
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
     {children}
   </div>;
 }
@@ -642,35 +647,72 @@ function QuotaSummary() {
     && githubState.sync.enabled
     && Boolean(githubState.sync.repository);
   const dials = grid.hero?.now?.dials ?? [], warned = grid.live.filter(entry => entry.warn);
-  const dialLabels = useMemo(() => {
+  const walletTiles = useMemo(() => {
+    const tiles = grid.hero?.wallets?.tiles ?? [];
+    return tiles.filter(tile => !tile.empty && tile.value);
+  }, [grid.hero?.wallets?.tiles]);
+  const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
+  const agentWindowGroups = useMemo(() => {
     const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
-    const accountsByAgent = new Map<string, Set<string>>();
+    const accountsByAgent = new Map<string, string[]>();
     for (const dial of dials) {
-      let set = accountsByAgent.get(dial.agent);
-      if (!set) accountsByAgent.set(dial.agent, set = new Set());
-      set.add(dial.account);
+      let arr = accountsByAgent.get(dial.agent);
+      if (!arr) accountsByAgent.set(dial.agent, arr = []);
+      if (!arr.includes(dial.account)) arr.push(dial.account);
     }
-    const ordinals = new Map<string, Map<string, number>>();
-    return dials.map(dial => {
-      const multi = (accountsByAgent.get(dial.agent)?.size ?? 0) > 1;
-      let acctTag = "";
-      if (multi) {
-        let ordMap = ordinals.get(dial.agent);
-        if (!ordMap) ordinals.set(dial.agent, ordMap = new Map());
-        if (!ordMap.has(dial.account)) ordMap.set(dial.account, ordMap.size + 1);
-        const ord = ordMap.get(dial.account)!;
-        const rawAlias = accountById.get(dial.account)?.alias?.trim() ?? "";
-        const distinct =
-          rawAlias &&
-          rawAlias.toLowerCase() !== dial.name.trim().toLowerCase() &&
-          rawAlias.toLowerCase() !== dial.agent.trim().toLowerCase()
-            ? rawAlias
-            : `账号 ${ord}`;
-        acctTag = distinct;
+    const grouped = new Map<string, {
+      agent: string;
+      name: string;
+      accountCount: number;
+      rows: { key: string; account: string; label: string; when?: string; value: string; share?: number | null; rank: number }[];
+    }>();
+    for (const dial of dials) {
+      const accIds = accountsByAgent.get(dial.agent) ?? [dial.account];
+      const multiAcc = accIds.length > 1;
+      const ord = accIds.indexOf(dial.account) + 1;
+      const rawAlias = accountById.get(dial.account)?.alias?.trim() ?? "";
+      const acctTag = multiAcc
+        ? (rawAlias && rawAlias.toLowerCase() !== dial.name.trim().toLowerCase() && rawAlias.toLowerCase() !== dial.agent.trim().toLowerCase() ? rawAlias : `账号 ${ord}`)
+        : "";
+      const poolShort = dial.sub ? dial.sub.replace(/\s*models$/i, "").replace(/Claude and GPT/i, "Claude/GPT") : "";
+      let entry = grouped.get(dial.agent);
+      if (!entry) {
+        entry = { agent: dial.agent, name: dial.name, accountCount: accIds.length, rows: [] };
+        grouped.set(dial.agent, entry);
       }
-      return [dial.name, acctTag, dial.sub].filter(Boolean).join(" · ");
+      for (const win of dial.windows) {
+        const label = [acctTag, poolShort, win.label].filter(Boolean).join(" · ");
+        const rank = win.state === "out" ? -1 : win.state === "ok" && win.remaining !== null ? win.remaining : win.state === "stale" ? 102 : 101;
+        entry.rows.push({
+          key: `${dial.account}:${dial.sub}:${win.label}`,
+          account: dial.account,
+          label,
+          when: win.at ? m.clock(win.at) : undefined,
+          value: win.state === "stale" ? "待刷新" : win.text,
+          share: win.state === "ok" || win.state === "out" ? (win.value ?? null) === null ? null : Math.max(0, Math.min(1, win.value! / 100)) : undefined,
+          rank,
+        });
+      }
+    }
+    // For multi-account/multi-pool Agents (e.g. Antigravity 2 accounts × 4 windows), collapse to 1 tightest row per account
+    // by default so one Agent never floods the right summary rail, while keeping every window 1 click away.
+    return [...grouped.values()].map(group => {
+      if (group.rows.length <= 2) {
+        return { ...group, compactRows: group.rows, extraCount: 0 };
+      }
+      const perAccountLead: typeof group.rows = [];
+      const seenAcc = new Set<string>();
+      const byTightest = [...group.rows].sort((a, b) => a.rank - b.rank);
+      for (const row of byTightest) {
+        if (!seenAcc.has(row.account)) {
+          seenAcc.add(row.account);
+          perAccountLead.push(row);
+        }
+      }
+      const compactRows = perAccountLead.slice(0, Math.max(2, group.accountCount));
+      return { ...group, compactRows, extraCount: Math.max(0, group.rows.length - compactRows.length) };
     });
-  }, [dials, grid.list]);
+  }, [dials, grid.list, m]);
   const connected = host.get().state.accounts.length || host.get().providerState?.accounts.length;
   const recentSessions = useMemo(() => {
     if (!list?.sessions?.length) return [];
@@ -692,11 +734,43 @@ function QuotaSummary() {
   return <Frame title="额度" sub={grid.live.length + " 个连接"}>
     {next ? <Lead figure={m.clock(next.at).match(/\d{1,2}:\d{2}$/)?.[0] ?? m.clock(next.at)} caption={"下一次恢复 · " + next.who + " " + next.label + " · " + m.span(next.at - Date.now()) + "后"} />
       : <Note>{connected ? "没有额度窗口" : "还没有连接额度"}</Note>}
-    {dials.length ? <Part title="额度窗口" action={<span className="text-caption text-muted-foreground" data-summary-measure>{host.get().prefs.measure === "used" ? "已用" : "剩余"}</span>}>
-      <div className="flex flex-col gap-4">{dials.map((dial, idx) => <WindowGroup key={dial.account + dial.sub} agent={dial.agent} name={dialLabels[idx]}>
-        {dial.windows.map(window => <WindowRow key={window.label} label={window.label} when={window.at ? m.clock(window.at) : undefined} value={window.state === "stale" ? "待刷新" : window.text}
-          share={window.state === "ok" || window.state === "out" ? (window.value ?? null) === null ? null : Math.max(0, Math.min(1, window.value! / 100)) : undefined} shareTone={tone(dial.agent, 0)} />)}
-      </WindowGroup>)}</div>
+    {agentWindowGroups.length ? <Part title="额度窗口" action={<span className="text-caption text-muted-foreground" data-summary-measure>{host.get().prefs.measure === "used" ? "已用" : "剩余"}</span>}>
+      <div className="flex flex-col gap-4">
+        {agentWindowGroups.map(group => {
+          const isExpanded = Boolean(expandedAgents[group.agent]);
+          const shownRows = isExpanded ? group.rows : group.compactRows;
+          return <WindowGroup
+            key={group.agent}
+            agent={group.agent}
+            name={group.name}
+            meta={group.extraCount > 0 ? `${group.rows.length} 窗口` : undefined}
+            action={group.extraCount > 0 ? (
+              <Button variant="ghost" size="compact" onClick={() => setExpandedAgents(prev => ({ ...prev, [group.agent]: !prev[group.agent] }))}>
+                {isExpanded ? "收起" : `展开 +${group.extraCount}`}
+              </Button>
+            ) : undefined}
+          >
+            {shownRows.map(row => (
+              <WindowRow key={row.key} label={row.label} when={row.when} value={row.value} share={row.share} shareTone={tone(group.agent, 0)} />
+            ))}
+          </WindowGroup>;
+        })}
+      </div>
+    </Part> : null}
+    {walletTiles.length ? <Part title="积分与余额">
+      <div className="flex flex-col gap-0.5">
+        {walletTiles.slice(0, 5).map(tile => (
+          <Line
+            key={`${tile.agent}:${tile.account}`}
+            agent={tile.agent}
+            name={tile.name}
+            detail={tile.note}
+            value={tile.unit === "USD" ? "$" + tile.value : tile.unit === "CNY" ? "¥" + tile.value : tile.value + (tile.unit ? " " + tile.unit : "")}
+            valueTone={tile.warn ? "warn" : "default"}
+            onClick={() => window.quotaUi?.openDetails?.(tile.agent, tile.account)}
+          />
+        ))}
+      </div>
     </Part> : null}
     <Part title="连接">
       {warned.length ? warned.slice(0, 4).map(entry => <Line key={entry.key} agent={entry.item.agent} name={m.displayName(entry.key, entry.capability.name)} detail={m.brief(entry.item.status.title || entry.item.status.text)} value="需要处理" />) : null}
@@ -749,9 +823,21 @@ function SessionsSummary() {
   const view = useMemo(() => {
     if (!list) return null;
     const all = [...list.sessions].sort((a, b) => b.end.localeCompare(a.end));
-    const agents = Object.entries(counts?.agents ?? {}).map(([agent, count]) => ({ agent, count })).sort((a, b) => b.count - a.count);
+    let count = counts?.count ?? null;
+    let agentMap = counts?.agents ?? null;
+    if (count === null) {
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const todaySessions = all.filter(s => s.end.slice(0, 10) === todayKey || s.days.some(d => d.date === todayKey));
+      const basis = todaySessions.length ? todaySessions : all;
+      count = basis.length;
+      const nextAgents: Record<string, number> = {};
+      for (const s of basis) nextAgents[s.agent] = (nextAgents[s.agent] ?? 0) + 1;
+      agentMap = nextAgents;
+    }
+    const agents = Object.entries(agentMap ?? {}).map(([agent, c]) => ({ agent, count: c })).sort((a, b) => b.count - a.count);
     return {
-      count: counts?.count ?? null,
+      count,
       agents,
       recent: all.slice(0, 4).map(session => {
         const priced = session.days.filter(day => day.estimatedCostUsd !== null);

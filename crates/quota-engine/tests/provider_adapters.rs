@@ -260,4 +260,23 @@ fn empty_and_failed_observations_preserve_the_electron_error_contract() {
     .expect("qoder minimal live nested payload");
     assert_eq!(qoder_minimal["pools"].as_array().unwrap().len(), 1);
     assert_eq!(qoder_minimal["pools"][0]["id"], "personal");
+
+    let qoder_expired = parse(
+        "qoder-cn-web",
+        json!({
+            "plan_quota": { "quota_summary": { "used_value": 0, "limit_value": 0, "remaining_value": 0, "usage_percentage": 0 }, "quota_detail": [] },
+            "resource_package_quota": {
+                "quota_detail": [
+                    { "id": "daily", "name": "每日资源包", "status": "ACTIVE", "limit_value": 100, "used_value": 65, "remaining_value": 35 },
+                    { "id": "pack-a", "name": "累计资源包", "status": "ACTIVE", "limit_value": 1000, "used_value": 200, "remaining_value": 800 }
+                ]
+            }
+        }),
+    )
+    .expect("qoder expired membership with active resource packs");
+    assert_eq!(qoder_expired["pools"].as_array().unwrap().len(), 2);
+    assert_eq!(qoder_expired["pools"][0]["id"], "personal");
+    assert_eq!(qoder_expired["pools"][0]["windows"], json!([]));
+    assert_eq!(qoder_expired["pools"][0]["balances"][0]["availability"], "unavailable");
+    assert_eq!(qoder_expired["pools"][1]["balances"].as_array().unwrap().len(), 2);
 }

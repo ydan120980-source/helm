@@ -9,7 +9,7 @@ import { AttentionList, IdleList, QuotaFootnote } from "./summary";
 import { QuotaDetails } from "./details";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { CodexConnection, ProviderConnection } from "./connections";
-import { FirstRunGuide, openGuide } from "./guide";
+import { FirstRunGuide } from "./guide";
 
 const FLASH_MS = 1800;
 const smooth = () => document.body.dataset.motion === "full" ? "smooth" as const : "auto" as const;
@@ -49,13 +49,10 @@ function Notices({ host }: { host: QuotaHost }) {
       <Banner
         tone="info"
         action={
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="compact" onClick={() => { openGuide(); }}>体验首次引导</Button>
-            {!host.available ? <Button variant="ghost" size="compact" onClick={host.toggleExample}>切换空白态</Button> : null}
-          </div>
+          !host.available ? <Button variant="ghost" size="compact" onClick={host.toggleExample}>切换空白态</Button> : undefined
         }
       >
-        正在体验示例数据，所有卡片、统计、会话与引导均可直接操作
+        正在体验示例数据，所有卡片、统计与会话均可直接操作；可在「设置 → 常规」随时体验全功能引导
       </Banner>
     ) : null}
     {recovered ? <Banner tone="warn">{recovered}</Banner> : null}

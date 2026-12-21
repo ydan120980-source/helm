@@ -349,6 +349,23 @@ test('Qoder quota routes (qoder-web & qoder-cn-web) meter separate credit pools,
   }, TIME);
   assert.deepEqual(liveMinimal.pools.map(p => p.id), ['personal']);
 
+  // Expired membership (0-credit personal pool + usage_percentage: 0) must NOT emit a fake 100% cycle window
+  const expiredWithPacks = fromProvider('qoder-cn-web', {
+    plan_quota: { quota_summary: { used_value: 0, limit_value: 0, remaining_value: 0, usage_percentage: 0 }, quota_detail: [] },
+    resource_package_quota: {
+      quota_detail: [
+        { id: 'daily', name: '每日资源包', status: 'ACTIVE', limit_value: 100, used_value: 65, remaining_value: 35 },
+        { id: 'pack-a', name: '赠送资源包', status: 'ACTIVE', limit_value: 500, used_value: 100, remaining_value: 400 },
+        { id: 'pack-b', name: '购买资源包', status: 'ACTIVE', limit_value: 1000, used_value: 0, remaining_value: 1000 },
+        { id: 'pack-old', name: '已到期资源包', status: 'EXPIRED', limit_value: 200, used_value: 0, remaining_value: 200 },
+      ],
+    },
+  }, TIME);
+  assert.deepEqual(expiredWithPacks.pools.map(p => p.id), ['personal', 'addon']);
+  assert.equal(expiredWithPacks.pools[0].windows.length, 0, 'expired 0-credit membership must not fabricate a 100% window');
+  assert.equal(expiredWithPacks.pools[0].balances[0].availability, 'unavailable');
+  assert.equal(expiredWithPacks.pools[1].balances.length, 4);
+
   assert.throws(() => fromProvider('qoder-web', { code: 500, data: {} }, TIME), /PROVIDER_RESPONSE_INVALID/);
   assert.throws(() => fromProvider('qoder-web', { code: 0, data: {} }, TIME), /PROVIDER_QUOTA_UNAVAILABLE/);
 });

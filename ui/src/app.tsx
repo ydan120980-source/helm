@@ -1,4 +1,4 @@
-import { Suspense, createElement, lazy, memo, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Suspense, createElement, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
 import { Segmented } from "@ui/kit";
@@ -9,6 +9,7 @@ import { reducedFade, sidebarPopover } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
 import { isComposing } from "./kit/ime";
 import { startPricing, usePricing } from "./pages/settings/pricing/store";
+import { PRODUCT_TOUR_EVENT } from "./pages/tour/trigger";
 import { QuotaPage, QuotaAfter } from "./pages/quota";
 import { TitleReadout } from "./pages/widgets";
 import { PageSummary } from "./pages/summary";
@@ -44,6 +45,7 @@ const Settings = preloadableLazy(() => import("./pages/settings").then(m => ({ d
 const QuickSwitch = preloadableLazy(() => import("./pages/sessions/quick-switch").then(m => ({ default: m.QuickSwitch })));
 const PriceEditorSheet = preloadableLazy(() => import("./pages/settings/pricing/editor-sheet").then(m => ({ default: m.PriceEditorSheet })));
 const QuickFixSheet = preloadableLazy(() => import("./pages/settings/pricing/quick-fix-sheet").then(m => ({ default: m.QuickFixSheet })));
+const HelmProductTour = preloadableLazy(() => import("./pages/tour/helm-tour").then(m => ({ default: m.HelmProductTour })));
 
 function drainWhenReady(queueRef: { current: (() => void)[] }, isReady: () => boolean): (() => void) | undefined {
   if (!queueRef.current.length) return undefined;
@@ -68,8 +70,20 @@ const PricingOverlay = memo(function PricingOverlay() {
   if (!everOpened) return null;
   return <div data-ui-root="" className="contents"><Suspense fallback={null}><PriceEditorSheet /><QuickFixSheet /></Suspense></div>;
 });
+
+const ProductTourOverlay = memo(function ProductTourOverlay() {
+  const [everOpened, setEverOpened] = useState(false);
+  useEffect(() => {
+    const wake = () => setEverOpened(true);
+    window.addEventListener(PRODUCT_TOUR_EVENT, wake);
+    return () => window.removeEventListener(PRODUCT_TOUR_EVENT, wake);
+  }, []);
+  if (!everOpened) return null;
+  return <div data-ui-root="" className="contents"><Suspense fallback={null}><HelmProductTour /></Suspense></div>;
+});
 function Image({ name }: { name: string }) { return <img src={"assets/ui/" + name + ".svg"} alt="" />; }
 
+/** Quiet collection-only indicator in the titlebar. Quota connections & sync hub live inside the rightmost utility rail. */
 const CollectionStatusButton = memo(function CollectionStatusButton({
   ready,
   noticeHidden,
@@ -80,12 +94,31 @@ const CollectionStatusButton = memo(function CollectionStatusButton({
   onOpenSources: () => void;
 }) {
   const collection = useCollection(ready);
-  const status = !collection ? null : !collection.enabled ? ["paused", "统计已暂停", "历史数据已保留；可在 Agent 管理或设置中恢复"] : collection.collecting ?
-    ["busy", "正在刷新…", "正在读取本机用量记录"] : collection.checkedAt ?
-      ["ok", "已同步 · " + ago(collection.checkedAt), "上次更新于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })] :
-      ["idle", "等待统计", "还没有读取到用量记录"];
-  return <button id="collectionStatus" className="titlebar-status" hidden={!status || !noticeHidden} data-tone={status?.[0]}
-    title={status ? status[2] + " · 打开 Agent 管理" : undefined} aria-label={status ? "统计状态：" + status[1] : undefined} onClick={onOpenSources}><i aria-hidden="true" /><span>{status?.[1]}</span></button>;
+  const status: ["busy" | "ok" | "paused" | "idle", string, string] | null = !collection
+    ? null
+    : !collection.enabled
+      ? ["paused", "统计已暂停", "历史数据已保留；可在 Agent 管理或设置中恢复"]
+      : collection.collecting
+        ? ["busy", "正在采集…", "正在同步本机用量记录"]
+        : collection.checkedAt
+          ? ["ok", "已采集 · " + ago(collection.checkedAt), "上次更新于 " + new Date(collection.checkedAt).toLocaleString(undefined, { hour12: false })]
+          : ["idle", "等待统计", "还没有读取到用量记录"];
+
+  return (
+    <button
+      id="collectionStatus"
+      type="button"
+      hidden={!status || !noticeHidden}
+      data-tone={status?.[0] ?? "idle"}
+      aria-label={status ? "采集状态：" + status[1] : "采集状态"}
+      title={status?.[2]}
+      onClick={onOpenSources}
+      className="titlebar-status"
+    >
+      <i aria-hidden="true" />
+      <span>{status?.[1] ?? ""}</span>
+    </button>
+  );
 });
 
 const RightUtilityRailWithCollection = memo(function RightUtilityRailWithCollection({
@@ -710,6 +743,7 @@ export function App() {
     />
     {state.ready ? <RightUtilityRailWithCollection ready={state.ready} visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} onSelectLens={handleSelectLens} onNavigate={navigateAndReset} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
     {state.ready ? <PricingOverlay /> : null}
+    {state.ready ? <ProductTourOverlay /> : null}
     <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
   </>;
 }

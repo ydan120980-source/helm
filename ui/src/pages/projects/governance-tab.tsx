@@ -18,8 +18,10 @@ import {
   Select,
   StackBar,
   TabPanel,
+  TaskStageCard,
   toast,
   type ChartTone,
+  type TaskStageItem,
 } from "@ui/kit";
 import {
   getProjectBridge,
@@ -656,6 +658,38 @@ export function GovernanceTab({
     ? formatRunFreshness(inspectedRun.finishedAt, Boolean(state?.latestMatchesHead))
     : null;
 
+  const govStages: TaskStageItem[] = useMemo(() => {
+    const checks = inspectedRun?.checks ?? [];
+    if (running) {
+      const tierLabel = runningTier ? TIER_META[runningTier].label : "代码检查";
+      return [
+        { id: "snap", label: "读取工作区", detail: branchText, status: "done" },
+        { id: "run", label: `执行${tierLabel}`, detail: "正在顺序跑通检查项…", status: "active" },
+        { id: "rules", label: "核对保护规则", detail: "检查受保护目录与契约", status: "pending" },
+        { id: "ledger", label: "写入证据账本", detail: "完成后自动归档", status: "pending" },
+      ];
+    }
+    return checks.slice(0, 5).map(check => ({
+      id: check.id,
+      label: check.name,
+      detail: check.summary ? cleanPlainText(check.summary) : check.status === "pass" || check.status === "cached" ? "已通过" : "需要处理",
+      duration: check.durationMs > 0 ? formatDurationMs(check.durationMs) : undefined,
+      status: check.status === "pass" || check.status === "cached"
+        ? "done"
+        : check.status === "fail" || check.status === "blocked"
+          ? "fail"
+          : "pending",
+    }));
+  }, [running, runningTier, branchText, inspectedRun]);
+
+  const govPhase: "idle" | "running" | "done" | "fail" = running
+    ? "running"
+    : !inspectedRun
+      ? "idle"
+      : inspectedRun.overallStatus === "fail" || inspectedRun.overallStatus === "blocked"
+        ? "fail"
+        : "done";
+
   return (
     <div className="pj-gov-canvas" data-project-governance={project.id}>
       <div className="pj-gov-inner">
@@ -855,6 +889,29 @@ export function GovernanceTab({
                 </div>
               ) : null}
             </div>
+
+            {/* In-flow dot-matrix execution card for live & latest governance check pipeline */}
+            {running || govStages.length > 0 ? (
+              <TaskStageCard
+                data-task-stage="governance-run"
+                surface="inset"
+                layout="governance"
+                title={running ? `正在运行${runningTier ? TIER_META[runningTier].label : "检查"}` : `检查流水线 · ${inspectedRun ? TIER_META[inspectedRun.tier].label : "最近结果"}`}
+                badge={inspectedRun?.headSha ? inspectedRun.headSha.slice(0, 7) : undefined}
+                subtitle={running
+                  ? "逐项执行并实时点亮检查阶段，完成后自动收起"
+                  : inspectedRun
+                    ? `共 ${inspectedRun.checks.length} 项 · 耗时 ${formatDurationMs(inspectedRun.durationMs)} · 点击左侧点阵图可展开明细`
+                    : "选择下方检查档位即可运行"}
+                phase={govPhase}
+                stages={govStages}
+                action={running ? (
+                  <Button variant="secondary" size="compact" leadingIcon={IconPlayerStop} onClick={onCancel}>{"停止"}</Button>
+                ) : (
+                  <Button variant="secondary" size="compact" leadingIcon={IconPlayerPlay} onClick={() => handleRunTier(inspectedRun?.tier ?? "quick")}>{"重跑"}</Button>
+                )}
+              />
+            ) : null}
 
             {/* Three Human-Friendly Tier Action Cards */}
             <div className="pj-gov-tier-grid" role="group" aria-label="选择检查档位">

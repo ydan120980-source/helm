@@ -256,25 +256,32 @@ pub fn decode_catalog_body(bytes: &[u8], content_encoding: Option<&str>) -> Resu
     }
 }
 
-/// A fixed public request. It accepts no paths, credentials, or caller URL.
-pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
-    let client = apply_system_proxy(
-        Client::builder()
-            .redirect(Policy::custom(|attempt| {
-                if attempt.previous().len() >= 3 {
-                    attempt.error("too many redirects")
-                } else if attempt.url().scheme() != "https" {
-                    attempt.error("non-https redirect")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(30)),
-    )
-    .build()
-    .map_err(|_| "PRICE_DOWNLOAD_FAILED")?;
+fn build_price_catalog_client(use_system_proxy: bool) -> Result<Client, String> {
+    let builder = Client::builder()
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                attempt.error("too many redirects")
+            } else if attempt.url().scheme() != "https" {
+                attempt.error("non-https redirect")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30));
+    let builder = if use_system_proxy {
+        apply_system_proxy(builder)
+    } else {
+        builder.no_proxy()
+    };
+    builder
+        .build()
+        .map_err(|_| "PRICE_DOWNLOAD_FAILED".to_owned())
+}
+
+async fn fetch_price_catalog_once(use_system_proxy: bool) -> Result<Vec<u8>, String> {
+    let client = build_price_catalog_client(use_system_proxy)?;
     let mut response = client
         .get(runtime_catalog::URL)
         .header("Accept", "application/json")
@@ -282,7 +289,7 @@ pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
         .header("User-Agent", "AgentUsage-prices/1")
         .send()
         .await
-        .map_err(|_| "PRICE_DOWNLOAD_FAILED")?;
+        .map_err(|_| "PRICE_DOWNLOAD_FAILED".to_owned())?;
     if response.status() != reqwest::StatusCode::OK {
         return Err("PRICE_DOWNLOAD_FAILED".to_owned());
     }
@@ -295,7 +302,7 @@ pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
     while let Some(bytes) = response
         .chunk()
         .await
-        .map_err(|_| "PRICE_DOWNLOAD_FAILED")?
+        .map_err(|_| "PRICE_DOWNLOAD_FAILED".to_owned())?
     {
         if body.len() + bytes.len() > LIMIT {
             return Err("PRICE_DOWNLOAD_FAILED".to_owned());
@@ -303,6 +310,21 @@ pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
         body.extend_from_slice(&bytes);
     }
     decode_catalog_body(&body, encoding.as_deref())
+}
+
+/// A fixed public request. It accepts no paths, credentials, or caller URL.
+/// Retries once on transient failures and falls back to direct connection if a stale Windows proxy fails.
+pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
+    if let Ok(bytes) = fetch_price_catalog_once(true).await {
+        return Ok(bytes);
+    }
+    if resolve_proxy_for_host("models.dev").is_some() {
+        if let Ok(bytes) = fetch_price_catalog_once(false).await {
+            return Ok(bytes);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    fetch_price_catalog_once(true).await
 }
 
 const UPDATE_METADATA_LIMIT: usize = 512 * 1024;

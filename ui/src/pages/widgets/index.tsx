@@ -21,7 +21,7 @@ function Widget({ config }: { config: WidgetConfig }) {
 function WidgetSettings({ config, onClose }: { config: WidgetConfig | null; onClose: () => void }) {
   const model = widgetModel(), type = config ? model.TYPES[config.type] : null, set = (patch: Partial<WidgetConfig>) => { if (config) changeWidgets((m, s) => m.update(s, config.key, patch)); };
   const agents = Object.entries(getGlobals().agentCatalog.agents).filter(([, meta]) => !meta.custom).map(([id, meta]) => ({ value: id, label: meta.name }));
-  return <Sheet open={Boolean(config)} onOpenChange={open => { if (!open) onClose(); }} title={type?.name ?? "小组件"} placement="right" size="sm"
+  return <Sheet open={Boolean(config)} onOpenChange={open => { if (!open) onClose(); }} title={type?.name ?? "小组件"} placement="right" size="sm" floating
     footer={config ? <Button variant="secondary" onClick={() => { changeWidgets((m, s) => m.remove(s, config.key)); onClose(); }}>移除这个小组件</Button> : null}>
     {config && type ? <div className="flex flex-col gap-5" data-widget-settings={config.type}>
       <label className="flex flex-col gap-2"><span className="text-caption text-muted-foreground">尺寸</span>
@@ -43,29 +43,33 @@ function WidgetSettings({ config, onClose }: { config: WidgetConfig | null; onCl
 function Gallery({ open, onClose }: { open: boolean; onClose: () => void }) {
   const model = widgetModel(), [category, setCategory] = useState<string>("all"), state = useWidgetState(), layout = model.activeLayout(state);
   const types = (Object.keys(model.TYPES) as WidgetType[]).filter(type => category === "all" || model.TYPES[type].category === category), full = layout.widgets.length >= model.MAX_WIDGETS;
-  return <Sheet open={open} onOpenChange={value => { if (!value) onClose(); }} title="添加小组件" placement="right" size="lg" scrollable>
-    {model.PRESETS?.length ? <div className="flex flex-col gap-2 pb-2" data-widget-presets>
-      <span className="text-caption font-medium text-muted-foreground">一键切换场景组合</span>
-      <div className="grid grid-cols-2 gap-2">
-        {model.PRESETS.map(preset => (
-          <Button key={preset.id} variant="secondary" size="compact" onClick={() => changeWidgets((m, s) => m.applyPreset ? m.applyPreset(s, preset.id) : s)}>
-            {preset.name}
-          </Button>
-        ))}
+  return <Sheet open={open} onOpenChange={value => { if (!value) onClose(); }} title="添加小组件" placement="right" size="lg" floating scrollable>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {model.PRESETS?.length ? <div className="flex shrink-0 flex-col gap-2" data-widget-presets>
+        <span className="text-caption font-medium text-muted-foreground">一键切换场景组合</span>
+        <div className="grid grid-cols-2 gap-2">
+          {model.PRESETS.map(preset => (
+            <Button key={preset.id} variant="secondary" size="compact" onClick={() => changeWidgets((m, s) => m.applyPreset ? m.applyPreset(s, preset.id) : s)}>
+              {preset.name}
+            </Button>
+          ))}
+        </div>
+      </div> : null}
+      <div className="shrink-0">
+        <Segmented value={category} onChange={setCategory} aria-label="小组件分类" items={[{ value: "all", label: "全部" }, ...model.CATEGORIES.map(([value, label]) => ({ value, label }))]} />
       </div>
-    </div> : null}
-    <Segmented value={category} onChange={setCategory} aria-label="小组件分类" items={[{ value: "all", label: "全部" }, ...model.CATEGORIES.map(([value, label]) => ({ value, label }))]} />
-    <div className="flex flex-col gap-6 pt-2" data-widget-gallery>
-      {types.map(type => {
-        const count = layout.widgets.filter(item => item.type === type).length;
-        return <div key={type} className="flex flex-col gap-2" data-gallery-type={type}>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-body font-semibold">{model.TYPES[type].name}<span className="pl-2 text-caption font-normal text-muted-foreground">{model.CATEGORIES.find(([key]) => key === model.TYPES[type].category)?.[1]}</span></span>
-            <Button variant={count ? "secondary" : "primary"} size="compact" leadingIcon={IconPlus} disabled={full} onClick={() => changeWidgets((m, s) => m.add(s, type))}>{count ? "再添加一个" : "添加"}</Button>
-          </div>
-          <div inert className="w-full max-w-80"><Widget config={{ key: "preview-" + type, type, size: "m", color: "agent", background: "plain", agent: "all", period: model.TYPES[type].periods[0] ?? null, readout: false }} /></div>
-        </div>;
-      })}
+      <div className="ff-scrollbar-hidden flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto pt-2 pb-6" data-widget-gallery>
+        {types.map(type => {
+          const count = layout.widgets.filter(item => item.type === type).length;
+          return <div key={type} className="flex flex-col gap-2" data-gallery-type={type}>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-body font-semibold">{model.TYPES[type].name}<span className="pl-2 text-caption font-normal text-muted-foreground">{model.CATEGORIES.find(([key]) => key === model.TYPES[type].category)?.[1]}</span></span>
+              <Button variant={count ? "secondary" : "primary"} size="compact" leadingIcon={IconPlus} disabled={full} onClick={() => changeWidgets((m, s) => m.add(s, type))}>{count ? "再添加一个" : "添加"}</Button>
+            </div>
+            <div inert className="w-full max-w-80"><Widget config={{ key: "preview-" + type, type, size: "m", color: "agent", background: "plain", agent: "all", period: model.TYPES[type].periods[0] ?? null, readout: false }} /></div>
+          </div>;
+        })}
+      </div>
     </div>
   </Sheet>;
 }

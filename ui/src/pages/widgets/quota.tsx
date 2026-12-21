@@ -10,7 +10,32 @@ const RANGES: Record<string, { span: number; axis: string[] }> = {
   "24h": { span: 864e5, axis: ["现在", "12 小时", "24 小时"] },
   "7d": { span: 7 * 864e5, axis: ["现在", "3 天", "7 天"] },
 };
-const dialsOf = (grid: QuotaGrid, agent: string) => (grid.hero?.now?.dials ?? []).filter(dial => agent === "all" || dial.agent === agent);
+const dialScore = (dial: QuotaDial) => Math.min(...dial.windows.map(w => w.state === "out" ? -1 : w.state === "ok" && w.remaining !== null ? w.remaining : 101));
+/** Balance dials across distinct Agents (round-robin, tightest pool per Agent first) so multi-pool Agents like Antigravity never monopolize the widget. */
+function balancedDials(grid: QuotaGrid, agent: string): QuotaDial[] {
+  const raw = (grid.hero?.now?.dials ?? []).filter(dial => agent === "all" || dial.agent === agent);
+  if (agent !== "all" || raw.length <= 2) return raw;
+  const buckets = new Map<string, QuotaDial[]>();
+  for (const dial of raw) {
+    let list = buckets.get(dial.agent);
+    if (!list) buckets.set(dial.agent, list = []);
+    list.push(dial);
+  }
+  for (const list of buckets.values()) list.sort((a, b) => dialScore(a) - dialScore(b));
+  const out: QuotaDial[] = [];
+  let added = true;
+  for (let round = 0; added; round++) {
+    added = false;
+    for (const list of buckets.values()) {
+      if (round < list.length) {
+        out.push(list[round]);
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+const dialsOf = (grid: QuotaGrid, agent: string) => balancedDials(grid, agent);
 const time = (at: number) => { const value = new Date(at); return String(value.getHours()).padStart(2, "0") + ":" + String(value.getMinutes()).padStart(2, "0"); };
 const dialName = (dial: QuotaDial) => dial.name + (dial.sub ? " · " + dial.sub : "");
 

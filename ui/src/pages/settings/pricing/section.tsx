@@ -29,8 +29,12 @@ function PricingPanel() {
       render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-start gap-1"><Badge tone={row.scope === "priced" ? "neutral" : "warn"}>{row.basis}</Badge>{row.routedTo ? <span className="text-caption text-muted-foreground">按 {row.routedTo}</span> : null}</span>; } },
     { key: "rates", label: "每百万 Token 价格", headerTitle: "输入 · 输出 · 缓存读取 · 缓存写入", title: (item: UsedModel) => view.rates(item.row, pricing).title || undefined,
       render: (item: UsedModel) => { const rates = view.rates(item.row, pricing); return rates.priced ? <span className="tabular-nums">{rates.values.map((value, index) => <Fragment key={index}>{index ? " · " : ""}<Value value={value} /></Fragment>)}</span> : <Value value={null} unknown="未定价" />; } },
-    { key: "usage", label: "用量", align: "right" as const, title: (item: UsedModel) => view.row(item, table.byGap[item.key], pricing).leftOut?.title,
-      render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-end gap-1 tabular-nums"><span>{row.tokens}</span>{row.leftOut ? <span className={"text-caption " + (row.leftOut.fixable ? "text-warn-text" : "text-muted-foreground")}>{row.leftOut.text}</span> : row.share ? <span className="text-caption text-muted-foreground">{row.share}</span> : null}</span>; } },
+    { key: "usage", label: "用量", align: "right" as const, title: (item: UsedModel) => {
+        const left = view.row(item, table.byGap[item.key], pricing).leftOut;
+        if (!left) return undefined;
+        return left.fixable ? left.title : left.title + "（原记录未报告输入/输出拆分，仅含总 Token，补价格无法覆盖）";
+      },
+      render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-end gap-1 tabular-nums"><span>{row.tokens}</span>{row.leftOut ? <span className={"text-caption " + (row.leftOut.fixable ? "text-warn-text" : "text-muted-foreground")}>{row.leftOut.fixable ? row.leftOut.text : "来源缺字段 · " + row.leftOut.text}</span> : row.share ? <span className="text-caption text-muted-foreground">{row.share}</span> : null}</span>; } },
   ];
   return <>
     <Block>
@@ -49,12 +53,12 @@ function PricingPanel() {
               {store.active?.floorTokens ? <p className="text-caption text-destructive" data-fix-active="floor">{"其中 " + view.short(store.active.floorTokens) + " Token 只算了已报告字段，实际至少 " + model.money(store.active.floorUsd)}</p> : null}
               {store.undo ? <div className="flex flex-wrap items-center gap-3" data-fix-undo><span className="text-caption text-muted-foreground">刚才的一键处理</span><Button variant="tertiary" size="compact" loading={store.savingBilling} disabled={store.savingBilling} onClick={() => void undoFix()}>撤销</Button>{!gaps.length ? <Button variant="tertiary" size="compact" onClick={openFix}>调整</Button> : null}</div> : null}
             </div>
-            <div className="flex flex-col items-end gap-2">
-              <p className="text-caption text-muted-foreground" role="status" data-sync-state>{model.syncText(store.syncing ? { enabled: store.billing.autoSync, syncing: true } : data?.sync, pricing)}</p>
+            <div className="flex shrink-0 flex-col items-end gap-2.5 pt-0.5">
               <div className="flex items-center gap-3">
                 <Switch checked={store.billing.autoSync} onChange={value => void setAutoSync(value)} label="自动同步" />
                 <Button variant="secondary" size="compact" loading={Boolean(store.syncing || data?.sync?.syncing)} disabled={store.syncing || Boolean(data?.sync?.syncing)} onClick={() => void syncNow()}>立即同步</Button>
               </div>
+              <p className={"text-caption " + (!store.syncing && data?.sync?.error ? "text-warn-text" : "text-muted-foreground")} role="status" data-sync-state>{model.syncText(store.syncing ? { enabled: store.billing.autoSync, syncing: true } : data?.sync, pricing)}</p>
             </div>
           </div>
         </div>

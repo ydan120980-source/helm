@@ -74,25 +74,48 @@ function clock(value, now = Date.now()) {
 const SPAN_LABELS = { '1h': '每小时', hourly: '每小时', 'hourly limit remaining': '每小时', '5h': '5 小时', 'five hour limit remaining': '5 小时', day: '每天', daily: '每天', 'daily limit remaining': '每天', week: '每周', weekly: '每周', 'weekly limit remaining': '每周', month: '每月', monthly: '每月', 'monthly limit remaining': '每月' };
 function windowLabel(window, pool, index, pools = 1) {
     const span = duration(window.durationMins), prefix = index > 0 || pools > 1 ? short(pool.label) : '';
-    // A window with a name of its own (a model, 高级请求) says it; one that only describes its span ("7 天订阅窗口") says the span.
+    // A window with a name of its own (a model, 高级请求, or already "Model · 每周") keeps it; one that only describes its span says the span.
     const rawOwn = short(window.label).replace(/\s*周窗口$/, '');
     const own = SPAN_LABELS[rawOwn.toLowerCase()] || rawOwn;
+    if (own && own.includes(' · ')) return own;
     if (own && !/小时|每[周天月]|\d\s*天|窗口/.test(own) && pools <= 1) return own;
+    const period = span || own;
     const base = span || (pool.modelIds?.length ? pool.modelIds.join(' · ') : '') || own || short(pool.label) || '额度';
-    return span && prefix ? prefix + ' · ' + span : base;
+    if (period && prefix && period !== prefix && !period.startsWith(prefix + ' ')) return prefix + ' · ' + period;
+    return base;
   }
 function fromV1(quota, plan) {
     if (!quota) return null;
     return { fetchedAt: quota.fetchedAt, resetCredits: quota.resetCredits ?? null, partial: false, entitlement: { plan: plan || null, validUntil: null, verificationRequired: false },
       pools: [{ id: 'codex', label: 'Codex', modelIds: [], balances: [], windows: (quota.windows || []).map((w, i) => ({ id: 'w' + i, label: w.name === 'codex' ? null : w.name, role: i ? 'secondary' : 'primary', durationMins: w.durationMins ?? null, unit: 'percent', remainingPercent: w.remainingPercent ?? null, usedPercent: w.usedPercent ?? null, resetsAt: w.resetsAt ?? null, state: Number.isFinite(w.remainingPercent) ? 'available' : 'unknown', freshness: null })) }] };
   }
+function isDeadZeroPool(pool) {
+    const bals = pool?.balances || [];
+    if (!bals.length) return false;
+    return bals.every(b => b.availability === 'unavailable' || b.state === 'expired'
+      || (known(b.total) && Number(b.total) === 0 && (!known(b.remaining) || Number(b.remaining) === 0)));
+  }
 function parts(quota) {
     const percent = [], money = [], pools = quota?.pools || [];
+    const hasOtherUsable = pools.some(p => (p.balances || []).some(b => !BLOCKING.has(b.state) && b.availability !== 'unavailable' && (!known(b.total) || Number(b.total) > 0 || (known(b.remaining) && Number(b.remaining) > 0))));
     pools.forEach((pool, index) => {
       const named = pools.length > 1 && short(pool.label);
       const label = item => named ? named : itemName(item);
+      const deadPool = isDeadZeroPool(pool);
       // A recurring amount says when it resets, which already tells it from a one-off package.
-      for (const window of pool.windows || []) (window.unit === 'percent' ? percent.push({ pool, index, item: window, label: windowLabel(window, pool, index, pools.length) }) : money.push({ pool, index, item: window, label: named || windowLabel(window, pool, index), detail: named && !window.resetsAt ? itemName(window) : '' }));
+      for (const window of pool.windows || []) {
+        if (window.unit === 'percent') {
+          // Guard cached expired-membership payloads (e.g. Qoder 0/0 personal pool reporting 0% used -> fake 100%).
+          if (deadPool && (window.usedPercent === 0 || window.remainingPercent === 100)) {
+            if (hasOtherUsable) continue;
+            percent.push({ pool, index, item: { ...window, state: 'expired', remainingPercent: 0, usedPercent: 100 }, label: windowLabel(window, pool, index, pools.length) });
+            continue;
+          }
+          percent.push({ pool, index, item: window, label: windowLabel(window, pool, index, pools.length) });
+        } else {
+          money.push({ pool, index, item: window, label: named || windowLabel(window, pool, index), detail: named && !window.resetsAt ? itemName(window) : '' });
+        }
+      }
       for (const balance of pool.balances || []) money.push({ pool, index, item: balance, label: label(balance), detail: named ? itemName(balance) : '' });
     });
     percent.sort((a, b) => (ROLE[a.item.role] ?? 2) - (ROLE[b.item.role] ?? 2) || a.index - b.index);
@@ -136,6 +159,32 @@ function addDecimals(values) {
     const scale = Math.max(0, ...parsed.map(match => (match[2] || '').length));
     const sum = parsed.reduce((total, match) => total + BigInt(match[1] + (match[2] || '').padEnd(scale, '0')), 0n).toString().padStart(scale + 1, '0');
     return scale ? sum.slice(0, -scale) + '.' + sum.slice(-scale) : sum;
+  }
+function addonCreditTotal(account, money) {
+    if (account.agent !== 'qoder') return null;
+    const addonEntries = money.filter(entry => entry.pool.id === 'addon');
+    if (addonEntries.length < 2) return null;
+    const counted = addonEntries.filter(entry => SPENDABLE(entry.item)), reported = counted.filter(entry => known(entry.item.remaining));
+    if (reported.length < 2) return null;
+    const remaining = addDecimals(reported.map(entry => entry.item.remaining)); if (remaining === null) return null;
+    const total = reported.every(entry => known(entry.item.total)) ? addDecimals(reported.map(entry => entry.item.total)) : null;
+    const unknown = counted.length - reported.length;
+    const expiredPersonal = money.some(entry => entry.pool.id === 'personal' && (entry.item.availability === 'unavailable' || entry.item.state === 'expired' || (known(entry.item.total) && Number(entry.item.total) === 0)));
+    return {
+      pool: { id: 'addon' },
+      item: {
+        id: 'addon-sum',
+        unit: 'credits',
+        state: Number(remaining) > 0 ? 'available' : 'exhausted',
+        remaining,
+        total,
+        label: '共 ' + reported.length + ' 个有效资源包累计' + (unknown ? '，另有 ' + unknown + ' 个余量未知' : '') + (addonEntries.length > counted.length ? '；不含已到期或不可用包' : ''),
+      },
+      label: '累计资源包',
+      detail: (expiredPersonal ? '会员已到期 · ' : '') + reported.length + ' 个有效资源包',
+      reported,
+      expiredPersonal,
+    };
   }
 function creditTotal(account, money) {
     if (account.agent !== 'workbuddy' || new Set(money.map(entry => entry.pool.id)).size < 2) return null;
@@ -229,7 +278,7 @@ function lanesOf(shown, names) {
       const ends = money.filter(entry => usable(entry) && Number.isFinite(Date.parse(entry.item.expiresAt)) && Date.parse(entry.item.expiresAt) > now);
       if (ends.length) {
         const byDay = new Map(); for (const entry of ends) { const day = new Date(entry.item.expiresAt); day.setHours(0, 0, 0, 0); const list = byDay.get(+day) || []; list.push(entry); byDay.set(+day, list); }
-        const sum = creditTotal(item, money), unit = unitOf(ends[0].item);
+        const sum = creditTotal(item, money) || addonCreditTotal(item, money), unit = unitOf(ends[0].item);
         // What stays after each day's expiry: the summed packages that end later or never.
         const marks = [...byDay].sort((a, b) => a[0] - b[0]).map(([, list]) => {
           const at = Math.max(...list.map(expiryOf)), value = addDecimals(list.filter(entry => known(entry.item.remaining)).map(entry => entry.item.remaining));
@@ -259,7 +308,7 @@ function tileOf(item) {
     const { percent, money } = parts(item.quota);
     if (!item.quota) return { value: null, unit: '', note: '还没有读到额度', empty: true };
     if (!money.length) return percent.length ? null : { value: '没有额度项', unit: '', note: '没有额度项', title: '服务没有返回额度项，这不代表额度为 0', empty: true };
-    const sum = creditTotal(item, money), lead = sum || figureOf(money) || money.find(usable) || money[0], it = lead.item, unit = unitOf(it);
+    const sum = creditTotal(item, money) || addonCreditTotal(item, money), lead = sum || figureOf(money) || money.find(usable) || money[0], it = lead.item, unit = unitOf(it);
     const value = it.state === 'unlimited' ? '无限' : known(it.remaining) ? decimal(it.remaining, it.unit === 'currency') : null, blocked = BLOCKING.has(it.state) || it.availability === 'unavailable';
     const note = blocked ? LIFECYCLE[it.state] || '不可用' : known(it.total) ? '共 ' + withUnit(decimal(it.total, it.unit === 'currency'), unit) : money.length > 1 && !sum ? '另 ' + (money.length - 1) + ' 项' : moneyNote(lead);
     let ladderParts = null;
@@ -331,7 +380,7 @@ function summary() {
       if (context.prefs.hidden.includes(key) && !context.showHidden) continue;
       const { percent, money } = parts(item.quota), name = displayName(key, caps.get(item.agent)?.name || item.agent);
       const values = [...percent.map(entry => { const p = percentOf(entry.item), note = windowNote(entry.item); return entry.label + ' ' + (p.unknown ? '未知' : p.word + ' ' + p.text + (entry.item.state === 'unlimited' ? '' : '%')) + (note ? '（' + note + '）' : ''); }), ...money.map(entry => (entry.detail ? entry.label + ' ' + entry.detail : entry.label) + ' ' + amount(entry.item))];
-      const sum = creditTotal(item, money); if (sum) values.unshift(sum.item.label + ' ' + amount(sum.item));
+      const sum = creditTotal(item, money) || addonCreditTotal(item, money); if (sum) values.unshift(sum.item.label + ' ' + amount(sum.item));
       if (item.members.length > 1 || item.row.duplicateKnown) values.push(sharedNote(item));
       lines.push(name + (item.members.length < 2 && item.alias && item.alias !== name ? ' · ' + item.alias : '') + '：' + (values.join('；') || '暂无额度数据') + ' — ' + age(item.quota));
     }
@@ -353,7 +402,7 @@ function resourceView(entry,grouped=false){
  return{item,p,value,facts,share,fraction:share===null?null:share/100};
 }
 function factsView(account){
- const {percent,money}=parts(account.quota),now=Date.now(),total=figureOf(money)||creditTotal(account,money),leadPercent=percent[0]&&percentOf(percent[0].item);
+ const {percent,money}=parts(account.quota),now=Date.now(),total=figureOf(money)||creditTotal(account,money)||addonCreditTotal(account,money),leadPercent=percent[0]&&percentOf(percent[0].item);
  const leading=percent[0]?[percent[0].label,leadPercent.unknown||percent[0].item.state==='unlimited'?leadPercent.text:leadPercent.word+' '+leadPercent.text+'%']:total?[total.detail||total.label,remainingText(total.item)]:['额度',account.quota?'没有额度项':'尚未读取'];
  const events=[...percent.filter(entry=>!isStale(entry.item)&&Date.parse(entry.item.resetsAt)>now).map(entry=>({at:Date.parse(entry.item.resetsAt),text:entry.label+(BLOCKING.has(entry.item.state)?' 恢复':' 重置')})),...money.filter(entry=>Date.parse(entry.item.resetsAt)>now).map(entry=>({at:Date.parse(entry.item.resetsAt),text:entry.label+' 重置'})),...money.filter(entry=>usable(entry)&&expiryOf(entry)>now&&expiryOf(entry)<Infinity).map(entry=>({at:expiryOf(entry),text:entry.label+' 到期'}))].sort((a,b)=>a.at-b.at);
  return{leading,events};
@@ -368,10 +417,11 @@ function bodyView(account,compact){
   const spanOnly=entry=>entry.label===duration(entry.item.durationMins),inside=percent.filter(entry=>!spanOnly(entry)&&entry.item.durationMins&&percent.some(other=>spanOnly(other)&&other.item.durationMins===entry.item.durationMins)).slice(0,2);
   const rest=percent.filter(entry=>!inside.includes(entry)),timed=rest.every(entry=>entry.item.durationMins),sorted=timed?[...rest].sort((a,b)=>b.item.durationMins-a.item.durationMins):rest;
   if(sorted.length===1&&!inside.length&&!money.length)return{kind:'single',entry:sorted[0],resetCredits:quota.resetCredits??null,more:0};
-  const meters=(sorted.length>2?sorted.slice(0,1):sorted.slice(0,2)).map(entry=>({...entry,inside:inside.filter(part=>part.item.durationMins===entry.item.durationMins)})),rows=sorted.length>2?sorted.slice(1,3):[],meterPools=new Set(meters.map(entry=>entry.pool.id)),extra=rows.length?null:money.find(entry=>!meterPools.has(entry.pool.id)&&usable(entry))||money.find(entry=>!meterPools.has(entry.pool.id))||money[0];
-  return{kind:'windows',thick:account.agent==='zcode',meters,rows,extra,more:percent.length-inside.length-meters.length-rows.length+money.length-(extra?1:0)};
+  const meters=(sorted.length>2?sorted.slice(0,1):sorted.slice(0,2)).map(entry=>({...entry,inside:inside.filter(part=>part.item.durationMins===entry.item.durationMins)})),rows=sorted.length>2?sorted.slice(1,3):[],meterPools=new Set(meters.map(entry=>entry.pool.id)),addonSum=addonCreditTotal(account,money),extra=rows.length?null:(addonSum&&!meterPools.has('addon')?addonSum:money.find(entry=>!meterPools.has(entry.pool.id)&&usable(entry))||money.find(entry=>!meterPools.has(entry.pool.id))||money[0]);
+  const hiddenMoney=extra&&addonSum&&extra===addonSum?Math.max(0,money.length-addonSum.reported.length):money.length-(extra?1:0);
+  return{kind:'windows',thick:account.agent==='zcode',meters,rows,extra,more:percent.length-inside.length-meters.length-rows.length+hiddenMoney};
  }
- const sum=creditTotal(account,money),total=figureOf(money)||sum,rest=money.filter(entry=>entry!==total);
+ const sum=creditTotal(account,money)||addonCreditTotal(account,money),total=figureOf(money)||sum,rest=money.filter(entry=>entry!==total);
  if(!total){const rows=rest.slice(0,compact?1:3);return{kind:'money-rows',rows,more:rest.length-rows.length};}
  const tickets=compact?[]:rest.filter(entry=>usable(entry)||!usable(total)).sort((a,b)=>expiryOf(a)-expiryOf(b)).slice(0,2);
  const filled=tickets.filter(part=>Number(part.item.remaining)>0),all=filled.reduce((n,part)=>n+Number(part.item.remaining),0),composition={title:'组成：'+tickets.map(part=>part.label+' '+remainingText(part.item)).join('，'),segments:filled.map(part=>({key:part.pool.id+'/'+part.item.id,value:all?Number(part.item.remaining)/all:0,label:part.label+' '+remainingText(part.item)}))};return{kind:'wallet',sum,total,tickets,composition,more:rest.length-tickets.length};
@@ -405,7 +455,7 @@ function barView(entry,mini=false){const item=entry.item,p=percentOf(item),stale
 function meterView(entry){const item=entry.item,p=percentOf(item),rhythm=pace(item),note=windowNote(item),stale=note==='待刷新',blocked=BLOCKING.has(item.state),word=p.unknown||item.state==='unlimited';return{item,p,rhythm,note,stale,blocked,word,noteTitle:item.resetsAt?'重置 '+at(item.resetsAt):note};}
 function nowView(m,w){return{until:w.at===null?'':m.span(w.at-Date.now()),when:w.at===null?'':m.clock(w.at)+(w.state==='out'?' 恢复':' 重置'),timePercent:w.time===null?null:w.time*100,timeFraction:w.time,quotaFraction:w.value===null?null:w.value/100,timeText:w.time===null?'':Math.round(w.time*100)+'%'};}
 
-return Object.freeze({parsePrefs,logo,dateFormat,timeFormat,at,LIFECYCLE,FRESHNESS,BLOCKING,UNITS,NAMES,KINDS,DAY,STALE_AFTER,RANGES,FILTERS,WEEKDAYS,unitOf,known,exactAmount,remainingText,short,itemName,ROLE,isStale,SPENDABLE,expiryOf,usable,outdated,brief,idleKey,displayName,withUnit,decimal,amount,duration,clock,windowLabel,fromV1,parts,percentOf,windowNote,moneyNote,timeLeft,pace,addDecimals,creditTotal,figureOf,age,providerStatus,capabilities,accounts,cardsOf,duplicateNote,sharedNote,ordered,span,lanesOf,ticksOf,heroWindow,tileOf,heroModel,summary,ladderView,resourceView,factsView,bodyView,resourcesView,gridView,mergeOrder,needleView,stepLabels,creditRead,fixView,toolbarView,barView,meterView,nowView});}
+return Object.freeze({parsePrefs,logo,dateFormat,timeFormat,at,LIFECYCLE,FRESHNESS,BLOCKING,UNITS,NAMES,KINDS,DAY,STALE_AFTER,RANGES,FILTERS,WEEKDAYS,unitOf,known,exactAmount,remainingText,short,itemName,ROLE,isStale,SPENDABLE,expiryOf,usable,outdated,brief,idleKey,displayName,withUnit,decimal,amount,duration,clock,windowLabel,fromV1,parts,percentOf,windowNote,moneyNote,timeLeft,pace,addDecimals,addonCreditTotal,creditTotal,figureOf,age,providerStatus,capabilities,accounts,cardsOf,duplicateNote,sharedNote,ordered,span,lanesOf,ticksOf,heroWindow,tileOf,heroModel,summary,ladderView,resourceView,factsView,bodyView,resourcesView,gridView,mergeOrder,needleView,stepLabels,creditRead,fixView,toolbarView,barView,meterView,nowView});}
 function createControls(context,window){const {example,bridge}=context;
 const statuses = { ready: '已更新', cached: '上次记录', refreshing: '正在刷新', error: '读取失败 · 保留上次结果', 'login-required': '需要重新登录', 'login-failed': '登录未完成', connecting: '等待官方授权' };
 const errors = { LOGIN_REQUIRED: '需要重新登录', CODEX_REQUEST_TIMEOUT: '读取超时', RATE_LIMITED: '服务限流 · 15 分钟冷却', CODEX_EXECUTABLE_REQUIRED: '请选择官方 CLI', CODEX_PROCESS_UNAVAILABLE: 'CLI 无法启动', SYSTEM_CREDENTIAL_STORE_REQUIRED: '系统凭据存储不可用', CODEX_PROTOCOL_INVALID: '服务响应无效', CODEX_PROTOCOL_LIMIT: '服务响应超限', CODEX_REQUEST_FAILED: '服务读取失败 · 60 秒冷却' };

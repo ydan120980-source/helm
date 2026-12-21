@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Avatar, Badge, Button, Card, CopyButton, Disclosure, Select, SettingRow, Switch, TextField } from "@ui/kit";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Avatar, Badge, Button, Card, CopyButton, Disclosure, Select, SettingRow, Switch, TaskStageCard, TextField, type TaskStageItem } from "@ui/kit";
 import { projectNavigation, useViewActive } from "@ui/data";
+import { isInteractiveDemoMode } from "@ui/data/demo-mode";
 import { githubActions, githubMessage, useGithub } from "@ui/data/github-host";
 import { Block, Section } from "./search";
 
@@ -22,9 +23,92 @@ export function AccountSection({ active }: { active: boolean }) {
   const [newRepoName, setNewRepoName] = useState("helm-usage-sync");
   const [creatingRepo, setCreatingRepo] = useState(false);
   const [showCreateRepo, setShowCreateRepo] = useState(false);
+  const [demoSyncStep, setDemoSyncStep] = useState(-1);
+  const demoSyncTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const checking = useRef(false);
   const connected = connection.status === "connected", repository = sync.repository;
   const syncing = sync.status === "syncing";
+  const demoSyncAvailable = !configured && isInteractiveDemoMode();
+
+  useEffect(() => () => { if (demoSyncTimer.current) clearInterval(demoSyncTimer.current); }, []);
+  const stopDemoSync = () => {
+    if (demoSyncTimer.current) { clearInterval(demoSyncTimer.current); demoSyncTimer.current = null; }
+    setDemoSyncStep(-1);
+  };
+  const startDemoSync = () => {
+    if (demoSyncTimer.current) clearInterval(demoSyncTimer.current);
+    setDemoSyncStep(0);
+    let step = 0;
+    demoSyncTimer.current = setInterval(() => {
+      step += 1;
+      if (step >= 4) {
+        if (demoSyncTimer.current) { clearInterval(demoSyncTimer.current); demoSyncTimer.current = null; }
+        setDemoSyncStep(4);
+      } else {
+        setDemoSyncStep(step);
+      }
+    }, 850);
+  };
+
+  const syncStages: TaskStageItem[] = useMemo(() => {
+    const specs = [
+      { id: "agg", label: "汇总每日用量", run: "合并本地按日记录", done: sync.days !== null ? `${sync.days} 天汇总` : "42 天汇总", dur: "0.8s" },
+      { id: "mask", label: "白名单脱敏校验", run: "过滤路径与密钥", done: "100% 脱敏", dur: "0.9s" },
+      { id: "push", label: "写入私有仓库", run: "推送结构化快照", done: repository ?? "helm-usage-sync", dur: "0.9s" },
+      { id: "check", label: "校验远端一致", run: "回读提交摘要", done: "远端已最新", dur: "0.8s" },
+    ];
+    if (demoSyncStep >= 0) {
+      return specs.map((spec, idx) => ({
+        id: spec.id,
+        label: spec.label,
+        detail: idx < demoSyncStep ? spec.done : idx === demoSyncStep ? spec.run : "等待执行",
+        duration: idx < demoSyncStep ? spec.dur : undefined,
+        status: idx < demoSyncStep ? "done" : idx === demoSyncStep ? "active" : "pending",
+      }));
+    }
+    const failed = Boolean(sync.error);
+    const done = sync.status === "ok" || Boolean(sync.lastSuccess);
+    return specs.map((spec, idx) => ({
+      id: spec.id,
+      label: spec.label,
+      detail: syncing
+        ? idx === 0 ? spec.done : idx === 1 ? spec.run : "等待执行"
+        : failed && idx === 2
+          ? githubMessage(sync.error!)
+          : done
+            ? spec.done
+            : "仅同步按日汇总",
+      status: syncing
+        ? idx === 0 ? "done" : idx === 1 ? "active" : "pending"
+        : failed
+          ? idx < 2 ? "done" : idx === 2 ? "fail" : "pending"
+          : done
+            ? "done"
+            : "pending",
+    }));
+  }, [demoSyncStep, sync.days, sync.error, sync.status, sync.lastSuccess, syncing, repository]);
+
+  const demoSyncRunning = demoSyncStep >= 0 && demoSyncStep < 4;
+  const demoSyncDone = demoSyncStep === 4;
+  const syncPhase: "idle" | "running" | "done" | "fail" =
+    syncing || demoSyncRunning
+      ? "running"
+      : sync.error
+        ? "fail"
+        : demoSyncDone || sync.status === "ok" || Boolean(sync.lastSuccess)
+          ? "done"
+          : "idle";
+  const syncSubtitle = demoSyncRunning
+    ? `演示同步中 · 第 ${demoSyncStep + 1} / 4 步`
+    : demoSyncDone
+      ? "示例汇总已同步 · 42 天数据 · 耗时 3.4s"
+      : sync.error
+        ? githubMessage(sync.error)
+        : syncing
+          ? "正在同步…"
+          : sync.lastSuccess
+            ? "最近同步 " + when(sync.lastSuccess) + (sync.days !== null ? " · " + sync.days + " 天的数据" : "")
+            : "点击后同步每日用量汇总。";
 
   useEffect(() => {
     if (visible && connected) void githubActions.repositories();
@@ -176,9 +260,30 @@ export function AccountSection({ active }: { active: boolean }) {
             </div>
             <Button variant="primary" size="compact" loading={creatingRepo} disabled={busy || !newRepoName.trim()} onClick={() => { void createSyncRepo(); }}>创建并启用同步</Button>
           </div> : null}
-          <SettingRow title="立即同步"
-            description={sync.error ? githubMessage(sync.error) : sync.status === "syncing" ? "正在同步…" : sync.lastSuccess ? "最近同步 " + when(sync.lastSuccess) + (sync.days !== null ? " · " + sync.days + " 天的数据" : "") : "点击后同步每日用量汇总。"}
-            control={<Button variant="secondary" size="compact" loading={syncing} disabled={!sync.enabled || !connected || !selected || busy} onClick={() => { void githubActions.syncNow(); }}>立即同步</Button>} />
+          <div className="my-2">
+            <TaskStageCard
+              data-task-stage="github-sync"
+              surface="inset"
+              layout="sync"
+              title="立即同步"
+              badge={repository ?? undefined}
+              subtitle={syncSubtitle}
+              phase={syncPhase}
+              stages={syncStages}
+              action={<div className="flex flex-wrap items-center gap-2">
+                {demoSyncRunning ? (
+                  <Button variant="secondary" size="compact" onClick={stopDemoSync}>取消</Button>
+                ) : <>
+                  <Button variant="secondary" size="compact" loading={syncing} disabled={!sync.enabled || !connected || !selected || busy} onClick={() => { void githubActions.syncNow(); }}>立即同步</Button>
+                  {demoSyncAvailable ? (
+                    <Button variant="ghost" size="compact" onClick={startDemoSync}>
+                      {demoSyncDone ? "重播同步流程" : "体验同步流程"}
+                    </Button>
+                  ) : null}
+                </>}
+              </div>}
+            />
+          </div>
         </div>
         <Disclosure flush summary="会同步什么">
           <div className="flex flex-col gap-1 text-caption text-muted-foreground" data-github-sync-scope>

@@ -67,14 +67,14 @@
     ["2025-08-07", "gpt-5"]
   ],
   "aliasRules": {
-    "vendors": ["openai", "anthropic", "google", "deepseek", "xiaomi", "zai", "minimax"],
+    "vendors": ["openai", "anthropic", "google", "deepseek", "xiaomi", "mimo", "zai", "minimax"],
     "extraVendors": [
-      "openai", "anthropic", "google", "deepseek", "xiaomi", "zai", "minimax",
+      "openai", "anthropic", "google", "deepseek", "xiaomi", "mimo", "zai", "minimax",
       "tencent", "tencent-tokenhub", "opencode", "opencode-go", "google-antigravity", "unknown"
     ],
     "antigravityFamilies": ["gemini-", "claude-", "gpt-", "deepseek-", "qwen", "glm-", "minimax-", "mimo-", "hy"],
     "effortSuffixes": ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-fast", "-thinking", "-reasoning"],
-    "channelTiers": ["-flash", "-pro", "-lite", "-mini", "-sol", "-luna", "-opus", "-sonnet", "-haiku"],
+    "channelTiers": ["-flash", "-pro", "-lite", "-mini", "-sol", "-luna", "-opus", "-sonnet", "-haiku", "-preview"],
     "exactGroups": [
       {
         "match": ["hy4free", "hy4-free", "hy4-flash-free", "hy4flashfree"],
@@ -85,7 +85,8 @@
       "neon": ["gemini-4-neon"],
       "argon": ["gemini-4-argon"],
       "hydrogen": ["gemini-4-hydrogen"],
-      "carbon": ["gemini-4-carbon"]
+      "carbon": ["gemini-4-carbon"],
+      "helium": ["gemini-helium", "gemini-4-helium"]
     },
     "geminiRoleTokens": ["worker", "agy", "orchestrator", "subagent"],
     "geminiRoleFallbacks": {

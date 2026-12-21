@@ -913,13 +913,19 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     </Sheet>
   </section>;
 }
-// The body takes the page while conversations are open: the widget column steps aside and the outer menu folds.
-export function useReadingChrome() {
-  // A layout effect, so the page is back to its full height before the list restores its scroll position.
+// The body takes the page while conversations are open AND the sessions view is visible:
+// switching away to 概览 / 统计 must release session-reading immediately so normal scrolling & summary stay intact.
+export function useReadingChrome(active = true) {
+  // A layout effect, so the page is back to its full height before the list or destination view restores its scroll position.
   useLayoutEffect(() => {
+    if (!active) {
+      document.body.classList.remove("session-reading");
+      window.uiShell?.reading(false);
+      return;
+    }
     document.body.classList.add("session-reading"); window.uiShell?.reading(true);
     return () => { document.body.classList.remove("session-reading"); window.uiShell?.reading(false); };
-  }, []);
+  }, [active]);
 }
 type PaneSource = { kind: "pane"; slot: number } | { kind: "session"; session: SessionRow };
 const PLACES: Record<Exclude<PaneEdge, "center">, string> = { left: "放到左边", right: "放到右边", top: "放到上方", bottom: "放到下方" };
@@ -939,7 +945,7 @@ function useColumnTarget() {
   }, []);
   return [element, attach] as const;
 }
-export function SessionReader({ siblings }: { siblings: SessionRow[] }) {
+export function SessionReader({ active = true, siblings }: { active?: boolean; siblings: SessionRow[] }) {
   const host = useSessionsHost(), data = host.get(), panes = data.reading ? [data.reading, ...data.also] : [], root = useRef<HTMLDivElement>(null), catalog = getGlobals().agentCatalog.agents;
   const [focused, setFocused] = useState<number | null>(() => data.reading?.slot ?? null), [width, setWidth] = useState(innerWidth);
   // How the conversations are arranged; a session dropped somewhere waits here until the host has opened it.
@@ -963,7 +969,7 @@ export function SessionReader({ siblings }: { siblings: SessionRow[] }) {
   const setNav = (open: boolean) => { if (open) last.current = "nav"; setNavShown(open); try { localStorage.setItem(NAV_KEY, open ? "open" : "closed"); } catch { /* This visit only. */ } };
   const setSide = (open: boolean) => { if (open) last.current = "side"; rememberSide(open); setSideShown(open); };
   const openNav = (tab: NavTab) => { setNavTab(tab); setNav(true); };
-  useReadingChrome();
+  useReadingChrome(active);
   useEffect(() => host.holdAll(), []);
   useLayoutEffect(() => {
     const initial = root.current?.clientWidth;
@@ -1026,7 +1032,7 @@ export function SessionReader({ siblings }: { siblings: SessionRow[] }) {
   </>, end = <span title={sideUp ? "隐藏这次会话" : "这次会话"} data-reader-side-toggle><IconButton icon={IconLayoutSidebarRight} size="compact" label={sideUp ? "隐藏这次会话" : "这次会话"} onClick={() => setSide(!sideUp)} /></span>;
   const startBar = document.getElementById("titlebarPageStart"), endBar = document.getElementById("titlebarPageEnd"), inTitle = Boolean(window.windowBridge && startBar && endBar);
   return <div ref={root} className="relative flex h-full min-w-0 flex-col" data-reader-panes={panes.length} data-reader-columns={placed.length}>
-    {inTitle ? <>{createPortal(start, startBar!)}{createPortal(end, endBar!)}</> : <div className="flex shrink-0 items-center gap-1 pb-2">{start}<span className="flex-1" />{end}</div>}
+    {inTitle ? (active ? <>{createPortal(start, startBar!)}{createPortal(end, endBar!)}</> : null) : <div className="flex shrink-0 items-center gap-1 pb-2">{start}<span className="flex-1" />{end}</div>}
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <SidePanel open={navUp && !navOver}><ResizableBox storageKey="agentusage.reader.nav-width.v1" initial={NAV_WIDTH} min={200} max={360} edge="right" className="pr-3" aria-label="调整左栏宽度">{nav}</ResizableBox></SidePanel>
       <SlideOver open={navUp && navOver} from="left" className="absolute inset-y-0 left-0 z-30 flex w-72"><div className="flex min-w-0 flex-1 rounded-2xl bg-card p-3 shadow-surface-5">{nav}</div></SlideOver>

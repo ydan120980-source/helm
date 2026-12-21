@@ -395,11 +395,60 @@ body:not([data-motion="full"]) [data-landed] { animation: none; }
     [role="tab"]
   ) { corner-shape: var(--corner); }
 }
-/* A filled search bar's ring and active surface belong to the whole bar, never an inner sub-box. */
-.ff-search-filled { box-shadow: inset 0 0 0 1px var(--input); transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out); }
-.ff-search-filled .ring-1 { border-radius: 12px; width: 100%; background: transparent; box-shadow: none; }
-.ff-search-filled:hover { background: color-mix(in srgb, var(--surface-2) 72%, var(--hover)); }
-.ff-search-filled:has(input:focus) { background: var(--card); box-shadow: inset 0 0 0 1px var(--focus-ring); }
+/* Unified Apple-grade borderless recessed tonal search bar across every page & sheet (zero harsh 1px wireframe boxes). */
+.ff-search-bar {
+  background: color-mix(in srgb, var(--surface-2) 92%, var(--text) 2.5%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 3%, transparent);
+  transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out);
+}
+:where(.dark) .ff-search-bar {
+  background: color-mix(in srgb, var(--surface-2) 86%, var(--text) 4.5%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 4%, transparent);
+}
+.ff-search-bar:hover {
+  background: color-mix(in srgb, var(--surface-2) 78%, var(--hover));
+}
+.ff-search-bar:focus-within {
+  background: var(--card);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--task-accent, var(--focus-ring)) 22%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--task-accent, var(--focus-ring)) 52%, transparent);
+}
+.ff-search-icon {
+  color: var(--muted-foreground);
+  transition: color var(--motion-feedback) var(--ease-out);
+}
+.ff-search-bar:hover .ff-search-icon,
+.ff-search-bar:focus-within .ff-search-icon {
+  color: var(--foreground);
+}
+.ff-search-input {
+  border: 0;
+  padding: 0;
+  height: 100%;
+  font: inherit;
+  font-size: var(--fs-body, 13px);
+  line-height: 1.4;
+}
+.ff-search-input:focus-visible {
+  outline: none;
+}
+.ff-search-clear {
+  border: 0;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.ff-search-clear:hover {
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+  color: var(--foreground);
+}
+.ff-search-clear:focus-visible {
+  outline: 1.5px solid var(--task-accent, var(--focus-ring));
+  outline-offset: 1px;
+}
+body[data-motion="off"] :is(.ff-search-bar, .ff-search-icon, .ff-search-clear) { transition: none; }
+@media (prefers-reduced-motion: reduce) { :is(.ff-search-bar, .ff-search-icon, .ff-search-clear) { transition: none; } }
 /* Keep TextField inputs aligned full-width with Select rows inside the provider connection dialog. */
 [data-provider-connect] [data-provider-field] > div {
   width: 100%;
@@ -479,4 +528,200 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 [data-ui-portal] [role="dialog"]:has([data-agent-handoff-sheet]) {
   width: min(calc(100vw - 32px), 660px);
   max-width: calc(100vw - 32px);
+}
+
+/* ── Borderless in-flow TaskStageCard (tokens declared in design/desktop-reference/tokens.css) ── */
+.ff-task-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 176px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+@media (max-width: 640px) {
+  .ff-task-workspace {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+.ff-task-well {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  min-height: 224px;
+}
+.ff-task-sheet {
+  width: 140px;
+  height: 186px;
+  background: var(--task-sheet-bg);
+  box-shadow: var(--card-edge);
+  overflow: hidden;
+}
+.ff-task-thumb {
+  width: 30px;
+  height: 40px;
+  background: var(--task-sheet-bg);
+  box-shadow: var(--card-edge);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.ff-task-timeline {
+  position: relative;
+  padding: 4px 0 4px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ff-task-spine {
+  position: absolute;
+  left: 3px;
+  top: 14px;
+  bottom: 18px;
+  width: 14px;
+  height: calc(100% - 32px);
+  overflow: visible;
+  pointer-events: none;
+}
+@keyframes ff-dot5-ripple {
+  0%, 100% { fill: var(--task-dot-idle); opacity: 0.55; }
+  45% { fill: var(--task-accent); opacity: 1; }
+}
+@keyframes ff-dot5-check {
+  from { fill: var(--task-dot-ghost); }
+  to { fill: var(--task-good); }
+}
+.ff-dot5-active {
+  animation: ff-dot5-ripple 920ms ease-in-out infinite;
+  animation-delay: calc(var(--d, 0) * 52ms);
+}
+.ff-dot5-check {
+  animation: ff-dot5-check 130ms ease both;
+  animation-delay: calc(var(--cd, 0) * 22ms);
+}
+body[data-motion='reduced'] .ff-dot5-active { animation: none; fill: var(--task-accent); opacity: 0.9; }
+body[data-motion='reduced'] .ff-dot5-check { animation: none; fill: var(--task-good); }
+body[data-motion='off'] .ff-dot5-active,
+body[data-motion='off'] .ff-dot5-check { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .ff-dot5-active { animation: none; fill: var(--task-accent); opacity: 0.9; }
+  .ff-dot5-check { animation: none; fill: var(--task-good); }
+}
+
+/* ── In-Flow TaskStageCard Row Grid ── */
+.ff-task-stage-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+}
+
+/* ── Interactive Multi-Page Product Tour (Driver.js / Onborda SVG spotlight + Apple frosted popover) ── */
+.ff-tour-root {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+.ff-tour-scrim {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ff-tour-scrim-fill {
+  fill: var(--tour-scrim);
+}
+.ff-tour-spotlight {
+  fill: none;
+  stroke: var(--tour-ring);
+  stroke-width: 1.5px;
+  pointer-events: none;
+}
+.ff-tour-card {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 92;
+  width: min(376px, calc(100vw - 24px));
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  box-shadow: var(--pop-shadow);
+}
+body.dark .ff-tour-card {
+  background: color-mix(in srgb, var(--card) 95%, transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ff-tour-card {
+    background: var(--card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+.ff-tour-chapter {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.ff-tour-tip-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  margin-top: 7px;
+  flex-shrink: 0;
+  background: var(--blue);
+  opacity: 0.78;
+}
+.ff-tour-dot {
+  height: 6px;
+  width: 6px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--task-spine-track);
+  transition: background-color var(--motion-feedback) var(--motion-ease), opacity var(--motion-feedback) var(--motion-ease);
+}
+.ff-tour-dot:hover {
+  background: var(--muted-foreground);
+}
+.ff-tour-dot[data-done="true"] {
+  background: color-mix(in srgb, var(--blue) 45%, var(--task-spine-track));
+}
+.ff-tour-dot[aria-current="step"] {
+  width: 22px;
+  background: var(--blue);
+}
+.ff-tour-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-motion='reduced'] .ff-tour-dot,
+body[data-motion='off'] .ff-tour-dot {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-tour-dot {
+    transition: none;
+  }
 }

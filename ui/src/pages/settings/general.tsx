@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Avatar, Button, Card, Select, SettingRow, Switch } from "@ui/kit";
 import { useDesktopShell } from "@ui/data/shell-host";
 import { openGuide } from "../quota/guide";
+import { openProductTour } from "../tour/trigger";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { getGlobals, getSettingsHost, setMotionPreference, showView, useMotionPreference, useProfile, useTheme, type MotionPreference, type ThemePreference } from "@ui/data";
 import { Block, Section } from "./search";
@@ -21,15 +22,24 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
   const changeStart = (value: string) => { setStart(value); try { localStorage.setItem(START_KEY, value); } catch { /* Stays the default next time. */ } };
   const canOpenGuide = Boolean(window.usageBridge || isInteractiveDemoMode());
   return <Section name="general" title="常规">
-    {canOpenGuide ? <Block keywords="引导 首次 连接 Agent 快速开始">
+    <Block keywords="引导 首次 教程 使用 说明 连接 Agent 快速开始">
       <Card title="快速开始">
-        <SettingRow
-          title="连接你的 Agent"
-          description="扫描本机已安装的 Agent 并一步步连接额度账号"
-          control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"打开引导"}</Button></span>}
-        />
+        <div>
+          <SettingRow
+            title="体验首次引导"
+            description="逐页演练概览、统计、项目、会话、Agent 管理与设置的核心用法"
+            control={<span data-settings-tour><Button variant="primary" size="compact" onClick={() => { openProductTour(); }}>{"体验首次引导"}</Button></span>}
+          />
+          {canOpenGuide ? (
+            <SettingRow
+              title="连接你的 Agent"
+              description="扫描本机已安装的 Agent 并一步步连接额度账号"
+              control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"连接额度账号"}</Button></span>}
+            />
+          ) : null}
+        </div>
       </Card>
-    </Block> : null}
+    </Block>
     <Block keywords={themes.map(item => item.label).join(" ") + " " + motions.map(item => item.label).join(" ")}>
       <Card title="外观与显示">
         <div>

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   IconAppWindow,
@@ -13,7 +13,7 @@ import {
   IconUpload,
 } from "@tabler/icons-react";
 import { AgentMark } from "@ui/kit";
-import { projectNavigation, useProjectSelection } from "@ui/data";
+import { getGlobals, projectNavigation, useProjectSelection } from "@ui/data";
 import { useSessions, useWidgetQuota } from "@ui/data/widget-data";
 import { data as dataMotion, instant, reducedFade, sidebarDisclosure, sidebarPopover, spring } from "./design/motion";
 import { useKitMotion } from "./kit/motion-mode";
@@ -392,6 +392,17 @@ interface AgentRailRing {
   minPct: number;
 }
 
+interface RailConnectionItem {
+  key: string;
+  agent: string;
+  account: string;
+  name: string;
+  statusText: string;
+  metric: string;
+  state: "running" | "warn" | "done";
+  percent: number | null;
+}
+
 interface RailCreditItem {
   key: string;
   agent: string;
@@ -445,6 +456,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
   const creditAnchorRef = useRef<HTMLDivElement>(null);
   const [refreshPulse, setRefreshPulse] = useState(false);
   const [creditOpen, setCreditOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<"connections" | "credits">("connections");
   const [hoveredTip, setHoveredTip] = useState<{ ring: AgentRailRing; top: number } | null>(null);
 
   useEffect(() => {
@@ -548,23 +560,78 @@ export const RightUtilityRail = memo(function RightUtilityRail({
     return out;
   }, [grid]);
 
-  // Collect all connected credit & currency-balance Agent accounts for the top original ring popover.
+  const formatCreditVal = useCallback((raw: string, unit?: string): string => {
+    if (!raw) return "未知";
+    if (unit === "USD" || raw.endsWith(" USD")) {
+      const num = raw.replace(/\s*USD$/, "").trim();
+      return num.startsWith("$") ? num : "$" + num;
+    }
+    if (unit === "CNY" || raw.endsWith(" CNY")) {
+      const num = raw.replace(/\s*CNY$/, "").trim();
+      return num.startsWith("¥") ? num : "¥" + num;
+    }
+    return unit && !raw.includes(unit) ? `${raw} ${unit}` : raw;
+  }, []);
+
+  // Unified connected quota accounts list embedded directly into the right utility rail's top hub.
+  const connectionItems = useMemo<RailConnectionItem[]>(() => {
+    const accounts = grid.list;
+    const perAgentTotal = new Map<string, number>();
+    for (const acc of accounts) perAgentTotal.set(acc.agent, (perAgentTotal.get(acc.agent) ?? 0) + 1);
+    const perAgentOrd = new Map<string, number>();
+    const agentsCatalog = getGlobals().agentCatalog?.agents ?? {};
+    return accounts.map(acc => {
+      const ord = (perAgentOrd.get(acc.agent) ?? 0) + 1;
+      perAgentOrd.set(acc.agent, ord);
+      const multi = (perAgentTotal.get(acc.agent) ?? 1) > 1;
+      const parts = acc.quota ? quotaHost.model.parts(acc.quota) : null;
+      const meter = parts?.percent?.[0] ?? null;
+      const pct = meter ? quotaHost.model.percentOf(meter.item) : null;
+      const addonSum = parts ? (quotaHost.model.addonCreditTotal?.(acc, parts.money) ?? null) : null;
+      const creditSum = parts ? (quotaHost.model.creditTotal(acc, parts.money) ?? addonSum) : null;
+      const leadMoney = creditSum ?? (parts ? (quotaHost.model.figureOf(parts.money) ?? parts.money[0] ?? null) : null);
+      const state: RailConnectionItem["state"] = acc.busy ? "running" : acc.status.warn ? "warn" : "done";
+      const pctDisplay = pct && !pct.unknown
+        ? (meter?.item.state === "unlimited" || pct.text.endsWith("%") ? pct.text : pct.text + "%")
+        : null;
+      const rawMoney = leadMoney ? (quotaHost.model.remainingText(leadMoney.item) || quotaHost.model.amount(leadMoney.item)) : "";
+      const moneyDisplay = leadMoney ? formatCreditVal(rawMoney, leadMoney.item.currency || undefined) : "";
+      const metric = state === "running"
+        ? "同步中"
+        : pctDisplay
+          ? pctDisplay
+          : moneyDisplay || "已连接";
+      const providerName = agentsCatalog[acc.agent]?.name || acc.agent;
+      const aliasTrim = acc.alias?.trim() || "";
+      const aliasSame = !aliasTrim || aliasTrim.toLowerCase() === acc.agent.toLowerCase() || aliasTrim.toLowerCase() === providerName.toLowerCase();
+      const displayName = aliasSame
+        ? (multi ? `${providerName} · 账号 ${ord}` : providerName)
+        : `${providerName} · ${aliasTrim}`;
+      const statusText = state === "running"
+        ? "正在同步最新额度…"
+        : acc.status.warn
+          ? quotaHost.model.brief(acc.status.title || acc.status.text)
+          : acc.quota
+            ? quotaHost.model.age(acc.quota)
+            : acc.status.text || "已连接";
+      return {
+        key: `${acc.agent}::${acc.id}`,
+        agent: acc.agent,
+        account: acc.id,
+        name: displayName,
+        statusText,
+        metric,
+        state,
+        percent: pct && !pct.unknown ? pct.value : null,
+      };
+    });
+  }, [grid.list, quotaHost, formatCreditVal]);
+
+  // Collect all connected credit & currency-balance Agent accounts for the top hub popover.
   const creditItems = useMemo<RailCreditItem[]>(() => {
     const out: RailCreditItem[] = [];
     const seen = new Set<string>();
     const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
-    const formatCreditVal = (raw: string, unit?: string): string => {
-      if (!raw) return "未知";
-      if (unit === "USD" || raw.endsWith(" USD")) {
-        const num = raw.replace(/\s*USD$/, "").trim();
-        return num.startsWith("$") ? num : "$" + num;
-      }
-      if (unit === "CNY" || raw.endsWith(" CNY")) {
-        const num = raw.replace(/\s*CNY$/, "").trim();
-        return num.startsWith("¥") ? num : "¥" + num;
-      }
-      return unit && !raw.includes(unit) ? `${raw} ${unit}` : raw;
-    };
     const tiles = grid.hero?.wallets?.tiles ?? [];
     for (const tile of tiles) {
       const k = `${tile.agent}::${tile.account}`;
@@ -595,11 +662,11 @@ export const RightUtilityRail = memo(function RightUtilityRail({
       const { money } = quotaHost.model.parts(acc.quota);
       if (!money.length) continue;
       seen.add(k);
-      const sum = quotaHost.model.creditTotal(acc, money);
+      const sum = quotaHost.model.creditTotal(acc, money) ?? quotaHost.model.addonCreditTotal?.(acc, money) ?? null;
       const lead = sum ?? quotaHost.model.figureOf(money) ?? money[0];
       if (!lead) continue;
       const valueText = quotaHost.model.remainingText(lead.item) || quotaHost.model.amount(lead.item) || "未知";
-      const note = quotaHost.model.moneyNote(lead) || "";
+      const note = sum?.detail || quotaHost.model.moneyNote(lead) || "";
       const rem = Number(lead.item.remaining);
       const tot = Number(lead.item.total);
       const ratio = Number.isFinite(rem) && Number.isFinite(tot) && tot > 0 ? Math.max(0, Math.min(1, rem / tot)) : null;
@@ -619,7 +686,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
       });
     }
     return out;
-  }, [grid, quotaHost]);
+  }, [grid, quotaHost, formatCreditVal]);
 
   if (!visible) return null;
 
@@ -648,14 +715,32 @@ export const RightUtilityRail = memo(function RightUtilityRail({
 
   const TOP_R = 8.5;
   const TOP_C = 2 * Math.PI * TOP_R;
+  const connWarnCount = connectionItems.filter(i => i.state === "warn").length;
+  const connRunningCount = connectionItems.filter(i => i.state === "running").length;
   const creditRatios = creditItems.map(i => i.ratio).filter((r): r is number => r !== null);
-  const creditPct = creditItems.length === 0
+  const creditPct = connectionItems.length === 0 && creditItems.length === 0
     ? 0
     : creditRatios.length > 0
-      ? Math.max(8, Math.round(Math.min(...creditRatios) * 100))
-      : 72;
-  const creditWarn = creditItems.some(i => i.warn);
+      ? Math.max(12, Math.round(Math.min(...creditRatios) * 100))
+      : connectionItems.length > 0
+        ? Math.max(18, Math.round(((connectionItems.length - connWarnCount) / connectionItems.length) * 100))
+        : 72;
+  const creditWarn = connWarnCount > 0 || creditItems.some(i => i.warn);
   const topOffset = TOP_C * (1 - creditPct / 100);
+  const topTone = connectionItems.length === 0 && creditItems.length === 0 ? "idle" : connRunningCount > 0 || busy ? "busy" : creditWarn ? "warn" : "ok";
+  const topLabel = connectionItems.length > 0
+    ? `已连接 ${connectionItems.length} 个额度${connWarnCount ? ` · ${connWarnCount} 项待处理` : ""}`
+    : "额度连接与余额";
+  const effectiveHubTab = creditItems.length === 0 ? "connections" : hubTab;
+
+  const jumpToConnectQuota = () => {
+    setCreditOpen(false);
+    if (currentView !== "quota") onNavigate("quota");
+    requestAnimationFrame(() => {
+      const target = document.getElementById("quotaIdleTitle") ?? document.getElementById("quotaCards");
+      target?.scrollIntoView({ block: "start", behavior: document.body.dataset.motion === "full" ? "smooth" : "auto" });
+    });
+  };
 
   const SINGLE_R = 11;
   const SINGLE_C = 2 * Math.PI * SINGLE_R;
@@ -672,16 +757,16 @@ export const RightUtilityRail = memo(function RightUtilityRail({
 
   return (
     <aside className="right-rail" aria-label="右侧工具栏">
-      {/* Top: original clean design circular ring — click shows all Agent credits & balances */}
+      {/* Top: unified Quota Connections + Sync + Credits hub embedded directly in the right utility rail */}
       <div ref={creditAnchorRef} className="right-rail-credit-anchor">
         <button
           type="button"
-          className="right-rail-credit-btn"
-          data-tone={creditItems.length === 0 ? "idle" : creditWarn ? "warn" : "ok"}
+          className={connRunningCount > 0 || busy ? "right-rail-credit-btn is-busy" : "right-rail-credit-btn"}
+          data-tone={topTone}
           aria-expanded={creditOpen}
           aria-haspopup="dialog"
-          aria-label={creditItems.length ? `积分与余额额度（${creditItems.length} 项），点击查看` : "积分与余额额度，点击查看"}
-          title={creditItems.length ? `积分与余额额度 · ${creditItems.length} 项` : "积分与余额额度"}
+          aria-label={topLabel}
+          title={topLabel + "，点击查看"}
           onClick={() => {
             setHoveredTip(null);
             setCreditOpen(open => !open);
@@ -689,7 +774,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
         >
           <svg viewBox="0 0 22 22" width="22" height="22" fill="none" aria-hidden="true">
             <circle className="right-rail-ring-track" cx="11" cy="11" r={TOP_R} strokeWidth="2.3" />
-            {creditItems.length > 0 ? (
+            {connectionItems.length > 0 || creditItems.length > 0 ? (
               full ? (
                 <motion.circle
                   className="right-rail-credit-arc"
@@ -719,13 +804,14 @@ export const RightUtilityRail = memo(function RightUtilityRail({
               )
             ) : null}
           </svg>
+          {connWarnCount > 0 ? <i className="right-rail-dot" aria-hidden="true" /> : null}
         </button>
 
         <AnimatePresence>
           {creditOpen ? (
             <motion.div
               role="dialog"
-              aria-label="各 Agent 积分与余额额度"
+              aria-label="额度连接与余额"
               className="right-rail-credit-popover"
               data-rail-credit-popover
               initial={full ? { opacity: 0, x: 6, scale: 0.98 } : fade ? { opacity: 0 } : false}
@@ -734,10 +820,87 @@ export const RightUtilityRail = memo(function RightUtilityRail({
               transition={popTransition}
             >
               <div className="right-rail-credit-head">
-                <span className="right-rail-credit-title">{"积分与余额额度"}</span>
-                <span className="right-rail-credit-count">{creditItems.length + " 项"}</span>
+                <div className="right-rail-credit-head-text">
+                  <span className="right-rail-credit-title">{"额度连接"}</span>
+                  <span className="right-rail-credit-count">
+                    {connRunningCount > 0
+                      ? `同步中 · ${connRunningCount} 项`
+                      : connectionItems.length > 0
+                        ? `已连接 ${connectionItems.length} 个${connWarnCount ? ` · ${connWarnCount} 待处理` : ""}`
+                        : "未连接"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={busy ? "right-rail-hub-refresh is-busy" : "right-rail-hub-refresh"}
+                  aria-label="刷新全部额度"
+                  title="刷新全部额度"
+                  onClick={() => {
+                    setRefreshPulse(true);
+                    void window.quotaUi?.refreshAll();
+                    onRefresh();
+                  }}
+                >
+                  <IconRefresh size={14} stroke={1.8} aria-hidden="true" />
+                </button>
               </div>
-              {creditItems.length > 0 ? (
+
+              {connectionItems.length > 0 && creditItems.length > 0 ? (
+                <div className="right-rail-hub-tabs" role="tablist" aria-label="额度视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveHubTab === "connections"}
+                    className="right-rail-hub-tab"
+                    data-active={effectiveHubTab === "connections" ? "true" : undefined}
+                    onClick={() => setHubTab("connections")}
+                  >
+                    {`全部连接 ${connectionItems.length}`}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveHubTab === "credits"}
+                    className="right-rail-hub-tab"
+                    data-active={effectiveHubTab === "credits" ? "true" : undefined}
+                    onClick={() => setHubTab("credits")}
+                  >
+                    {`积分与余额 ${creditItems.length}`}
+                  </button>
+                </div>
+              ) : null}
+
+              {effectiveHubTab === "connections" ? (
+                connectionItems.length > 0 ? (
+                  <div className="right-rail-credit-list">
+                    {connectionItems.map(item => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="right-rail-credit-row"
+                        onClick={() => openAgentQuota(item.agent, item.account)}
+                      >
+                        <span className="right-rail-credit-icon" data-ui-root="" aria-hidden="true">
+                          <AgentMark agent={item.agent} variant="icon" size={16} />
+                        </span>
+                        <span className="right-rail-credit-meta">
+                          <span className="right-rail-credit-name">{item.name}</span>
+                          <span className="right-rail-credit-note" data-tone={item.state === "warn" ? "warn" : undefined}>
+                            {item.statusText}
+                          </span>
+                        </span>
+                        <span className="right-rail-credit-val" data-tone={item.state === "warn" ? "warn" : item.state === "running" ? "busy" : "ok"}>
+                          {item.metric}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="right-rail-credit-empty">
+                    <span>{"暂未连接额度账号"}</span>
+                  </div>
+                )
+              ) : (
                 <div className="right-rail-credit-list">
                   {creditItems.map(item => (
                     <button
@@ -759,21 +922,23 @@ export const RightUtilityRail = memo(function RightUtilityRail({
                     </button>
                   ))}
                 </div>
-              ) : (
-                <div className="right-rail-credit-empty">
-                  <span>{"暂未连接积分或余额类 Agent"}</span>
-                  <button
-                    type="button"
-                    className="right-rail-credit-link"
-                    onClick={() => {
-                      setCreditOpen(false);
-                      onNavigate("quota");
-                    }}
-                  >
-                    {"前往概览查看"}
-                  </button>
-                </div>
               )}
+
+              <div className="right-rail-hub-foot">
+                <button type="button" className="right-rail-credit-link" onClick={jumpToConnectQuota}>
+                  {grid.idle.length > 0 ? `连接新额度 (${grid.idle.length})` : "查看全部额度"}
+                </button>
+                <button
+                  type="button"
+                  className="right-rail-credit-ghost"
+                  onClick={() => {
+                    setCreditOpen(false);
+                    onNavigate("sources");
+                  }}
+                >
+                  {"Agent 管理"}
+                </button>
+              </div>
             </motion.div>
           ) : null}
         </AnimatePresence>

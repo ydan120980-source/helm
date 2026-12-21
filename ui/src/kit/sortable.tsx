@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue } from "motion/react";
-import { dragSettle, dragSpring, reducedFade, velocityTracker } from "@ui/design/motion";
+import { dragSettle, dragSlotPulse, dragSpring, reducedFade, spring, velocityTracker } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
 import { isComposing } from "./ime";
 import { ForceSettled } from "./settled";
@@ -74,7 +74,12 @@ export function Sortable({
   const track = useRef({ x: velocityTracker(), y: velocityTracker() });
   const thrown = useRef({ x: 0, y: 0 });
   const tiltSmooth = useRef(0);
+  const tiltRaf = useRef(0);
+  const tiltLastAt = useRef(0);
   const focusBack = useRef<string | null>(null);
+  const placeholderRef = useRef<HTMLDivElement>(null);
+  const [lifted, setLifted] = useState(false);
+  const [swapTick, setSwapTick] = useState(0);
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -127,8 +132,11 @@ export function Sortable({
     const sy = window.scrollY;
     held.startScrollX = sx;
     held.startScrollY = sy;
-    held.slots = nodes().map(item => {
-      const b = item.getBoundingClientRect();
+    const allLive = [...root.current?.querySelectorAll<HTMLElement>("[data-sort-key]") ?? []];
+    const byDomKey = new Map(allLive.map(el => [el.dataset.sortKey!, el]));
+    held.slots = held.original.map(k => {
+      const item = byDomKey.get(k);
+      const b = item ? item.getBoundingClientRect() : held.initialRect;
       return {
         left: b.left,
         top: b.top,
@@ -153,15 +161,22 @@ export function Sortable({
     y.set(held.dy);
     tiltSmooth.current = 0;
     rotate.set(0);
-    // Same rule as the native card grid: a lifted card is decorative feedback, so reduced motion
-    // gets the same shape without the lift.
-    scale.set(full ? 1.025 : 1);
+    setLifted(false);
+    setSwapTick(0);
+    // Smooth Apple pickup lift spring (0.992 -> 1.028) instead of abrupt jump; reduced/off motion stays 1.
+    if (full) {
+      scale.set(0.992);
+      animate(scale, 1.028, spring.fast);
+    } else {
+      scale.set(1);
+    }
     setLanding(null);
     // The node is about to be swapped for the placeholder. Remember it so Escape's handler can put
     // focus back where it was instead of leaving a keyboard user on <body>.
     focusBack.current = root.current?.contains(document.activeElement) ? held.key : null;
-    track.current.x.reset(held.startX + held.dx);
-    track.current.y.reset(held.startY + held.dy);
+    const now = performance.now();
+    track.current.x.reset(held.startX + held.dx, now);
+    track.current.y.reset(held.startY + held.dy, now);
     setPicked(held.key);
     const originSlot = held.slots[held.originalIndex] || {
       left: held.initialRect.left,
@@ -174,10 +189,37 @@ export function Sortable({
     setHeldSlot(originSlot);
     setPreview([...held.original]);
     document.body.classList.add("is-sorting");
+    requestAnimationFrame(() => {
+      if (hold.current === held) setLifted(true);
+    });
+    // Frame-rate-independent velocity tilt loop so tilt tracks smoothly across 60–300Hz and returns to 0 when steady.
+    cancelAnimationFrame(tiltRaf.current);
+    tiltLastAt.current = now;
+    const stepTilt = (frameNow: number) => {
+      if (hold.current !== held || !held.live) {
+        tiltRaf.current = 0;
+        return;
+      }
+      const dt = Math.min(0.032, Math.max(0.001, (frameNow - tiltLastAt.current) / 1000));
+      tiltLastAt.current = frameNow;
+      if (full) {
+        const vx = track.current.x.velocity();
+        const targetTilt = Math.max(-4.5, Math.min(4.5, (vx / 1000) * 11));
+        const alpha = 1 - Math.exp(-dt * 14);
+        tiltSmooth.current += (targetTilt - tiltSmooth.current) * alpha;
+        rotate.set(tiltSmooth.current);
+      } else {
+        rotate.set(0);
+      }
+      tiltRaf.current = requestAnimationFrame(stepTilt);
+    };
+    tiltRaf.current = requestAnimationFrame(stepTilt);
   };
 
   const finish = (cancel: boolean) => {
     clearTimeout(timer.current);
+    cancelAnimationFrame(tiltRaf.current);
+    tiltRaf.current = 0;
     document.body.classList.remove("is-sorting");
     const held = hold.current;
     hold.current = null;
@@ -289,9 +331,42 @@ export function Sortable({
     };
   }, [release, full, fade]);
 
+  // Soft compositor-only WAAPI re-entry pulse when the hatched drop slot moves to a new column/position.
+  useEffect(() => {
+    if (!full || swapTick <= 0 || !placeholderRef.current) return;
+    if (typeof placeholderRef.current.animate !== "function") return;
+    placeholderRef.current.animate(
+      [{ opacity: 0.45, transform: "scale(0.984)" }, { opacity: 1, transform: "scale(1)" }],
+      dragSlotPulse,
+    );
+  }, [swapTick, full]);
+
+  // Keep document-space slots fresh after every masonry reorder so dragging differently-sized widgets
+  // across columns always matches the real live slot geometry without stale dead-zones or oscillation.
+  useLayoutEffect(() => {
+    const held = hold.current;
+    if (!held?.live || !preview) return;
+    const allItems = [...root.current?.querySelectorAll<HTMLElement>("[data-sort-key]") ?? []];
+    if (allItems.length !== held.preview.length) return;
+    const sx = window.scrollX;
+    const sy = window.scrollY;
+    held.docSlots = allItems.map(item => {
+      const b = item.getBoundingClientRect();
+      return {
+        left: b.left + sx,
+        top: b.top + sy,
+        width: b.width,
+        height: b.height,
+        cx: b.left + sx + b.width / 2,
+        cy: b.top + sy + b.height / 2,
+      };
+    });
+  }, [preview]);
+
   useEffect(() => () => {
     clearTimeout(timer.current);
     clearTimeout(suppressTimer.current);
+    cancelAnimationFrame(tiltRaf.current);
     x.stop();
     y.stop();
     rotate.stop();
@@ -321,6 +396,8 @@ export function Sortable({
   // root never drops pointer capture across column gutters, sidebars, or portalled drag layers.
   const abortImmediately = () => {
     clearTimeout(timer.current);
+    cancelAnimationFrame(tiltRaf.current);
+    tiltRaf.current = 0;
     const held = hold.current;
     hold.current = null;
     if (!dragActiveRef.current && !pendingReorder.current && !stopLandingRef.current) return;
@@ -350,6 +427,7 @@ export function Sortable({
     setPreview(null);
     setHeldSlot(null);
     setLanding(null);
+    setLifted(false);
     setSettling(false);
   };
 
@@ -382,13 +460,9 @@ export function Sortable({
     }
 
     event.preventDefault();
-    track.current.x.add(event.clientX, event.timeStamp);
-    track.current.y.add(event.clientY, event.timeStamp);
-
-    const vx = track.current.x.velocity();
-    const targetTilt = full ? Math.max(-5, Math.min(5, (vx / 1000) * 14)) : 0;
-    tiltSmooth.current += (targetTilt - tiltSmooth.current) * 0.25;
-    rotate.set(full ? tiltSmooth.current : 0);
+    const now = performance.now();
+    track.current.x.add(event.clientX, now);
+    track.current.y.add(event.clientY, now);
 
     x.set(held.dx);
     y.set(held.dy);
@@ -410,19 +484,21 @@ export function Sortable({
       if (to !== currentPos) {
         const curDist = currentPos >= 0 ? distances[currentPos] : Infinity;
         const targetSlot = activeSlots[to];
+        const padX = targetSlot ? targetSlot.width * 0.12 : 0;
+        const padY = targetSlot ? targetSlot.height * 0.12 : 0;
         const insideTarget = Boolean(
           targetSlot &&
-          floatingCenterX >= targetSlot.left &&
-          floatingCenterX <= targetSlot.left + targetSlot.width &&
-          floatingCenterY >= targetSlot.top &&
-          floatingCenterY <= targetSlot.top + targetSlot.height,
+          floatingCenterX >= targetSlot.left + padX &&
+          floatingCenterX <= targetSlot.left + targetSlot.width - padX &&
+          floatingCenterY >= targetSlot.top + padY &&
+          floatingCenterY <= targetSlot.top + targetSlot.height - padY,
         );
-        const now = performance.now();
-        if ((insideTarget || distances[to] < curDist * 0.78) && now - held.lastSwapAt >= 40) {
+        if ((insideTarget || distances[to] < curDist * 0.72) && now - held.lastSwapAt >= 48) {
           held.lastSwapAt = now;
           const next = held.preview.filter(k => k !== held.key);
           next.splice(to, 0, held.key);
           held.preview = next;
+          setSwapTick(t => t + 1);
           setPreview([...next]);
         }
       }
@@ -488,7 +564,7 @@ export function Sortable({
       onPointerDown={event => {
         suppress.current = false;
         clearTimeout(suppressTimer.current);
-        if (event.button !== 0 || settling) return;
+        if (event.button !== 0) return;
         const target = event.target as Element;
         if (target.closest(INTERACTIVE)) return;
         const node = target.closest<HTMLElement>("[data-sort-key]");
@@ -496,12 +572,18 @@ export function Sortable({
         const key = node.dataset.sortKey;
         if (!key) return;
 
+        // Interruptible landing: if a previous widget is mid-settle, capture full committed key order
+        // before flushing the settling state so zero widget keys are ever dropped from `original`.
+        const committedOrder = settling
+          ? (pendingReorder.current?.changed && !pendingReorder.current.cancel ? pendingReorder.current.keys : order)
+          : nodes().map(item => item.dataset.sortKey!);
+        const rect = node.getBoundingClientRect();
+        if (settling) abortImmediately();
+
         clearTimeout(timer.current);
-        const original = nodes().map(item => item.dataset.sortKey!);
+        const original = committedOrder.length === items.length ? committedOrder : items.map(item => item.key);
         const originalIndex = original.indexOf(key);
         if (originalIndex === -1) return;
-
-        const rect = node.getBoundingClientRect();
         const held: Hold = {
           key,
           pointer: event.pointerId,
@@ -559,8 +641,10 @@ export function Sortable({
           return (
             <div
               key={key}
+              ref={placeholderRef}
               data-sort-key={key}
               data-sort-placeholder=""
+              data-settling={settling ? "true" : undefined}
               role="listitem"
               className="ff-drag-placeholder mb-4 flex min-w-0 break-inside-avoid flex-col"
               style={{
@@ -583,7 +667,7 @@ export function Sortable({
             aria-label={item.label}
             aria-grabbed={picked === key || undefined}
             className="relative min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            layout={full && !settling}
+            layout={full ? "position" : false}
             transition={dragSettle}
           >
             {nodeContent}
@@ -610,7 +694,7 @@ export function Sortable({
                   scale,
                 }}
               >
-                <div className="ff-drag-flying h-full w-full" data-settling={settling ? "true" : undefined}>
+                <div className={"ff-drag-flying h-full w-full" + (lifted ? " is-lifted" : "")} data-settling={settling ? "true" : undefined}>
                   <ForceSettled>{byKey.get(picked)!.node}</ForceSettled>
                 </div>
               </motion.div>

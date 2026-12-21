@@ -27,21 +27,27 @@ test('keyword fallback resolves effort suffixes, channel letters, codenames, and
   'google/gemini-4-argon':rate,
   'google/gemini-4-hydrogen':rate,
   'google/gemini-4-neon':rate,
+  'google/gemini-helium':rate,
   'google/gemini-3.8-flash':rate,
+  'opencode-go/hy4-preview':rate,
   'opencode-go/hy4-flash-free':{inputUncached:0,output:0,cacheRead:0,cacheWrite:null,provenance:'models-dev',source:'https://models.dev/api.json'}
  };
  const res=suggest([
   {provider:'google',model:'gemini-4-argon-medium'},
   {provider:'google',model:'gemini-4-hydrogen-medium'},
   {provider:'google',model:'gemini-pro-orchestrator-neon'},
+  {provider:'google',model:'gemini-helium-high'},
   {provider:'google',model:'gemini-flash-worker-agy'},
   {provider:'google',model:'gemini-3.8-flash-k'},
+  {provider:'unknown',model:'hy4-preview-f'},
   {provider:'unknown',model:'hy4free'},
  ],cat);
  assert.equal(res['google/gemini-4-argon-medium'].candidates[0].target,'google/gemini-4-argon');
  assert.equal(res['google/gemini-4-hydrogen-medium'].candidates[0].target,'google/gemini-4-hydrogen');
  assert.equal(res['google/gemini-pro-orchestrator-neon'].candidates[0].target,'google/gemini-4-neon');
+ assert.equal(res['google/gemini-helium-high'].candidates[0].target,'google/gemini-helium');
  assert.equal(res['google/gemini-flash-worker-agy'].candidates[0].target,'google/gemini-3.8-flash');
  assert.equal(res['google/gemini-3.8-flash-k'].candidates[0].target,'google/gemini-3.8-flash');
+ assert.equal(res['unknown/hy4-preview-f'].candidates[0].target,'opencode-go/hy4-preview');
  assert.equal(res['unknown/hy4free'].candidates[0].target,'opencode-go/hy4-flash-free');
 });

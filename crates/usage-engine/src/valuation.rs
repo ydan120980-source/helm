@@ -80,8 +80,8 @@ fn inferred_vendor(model: &str) -> Option<&'static str> {
 fn official_rank(target: &str) -> usize {
     let two = target.split('/').take(2).collect::<Vec<_>>().join("/");
     let first = target.split('/').next().unwrap_or("");
-    const ORDER: [&str; 13] = [
-        "google", "openai", "anthropic", "deepseek", "xiaomi", "zai", "minimax",
+    const ORDER: [&str; 14] = [
+        "google", "openai", "anthropic", "deepseek", "xiaomi", "mimo", "zai", "minimax",
         "tencent-tokenhub", "opencode-go", "opencode", "kenari", "kilo/google", "kilo",
     ];
     ORDER
@@ -276,6 +276,14 @@ impl Pricing {
         } else {
             vendor.map(|v| format!("{v}/{model}"))
         };
+        if vendor == Some("xiaomi")
+            && candidate.as_ref().is_none_or(|c| self.model_catalog.get(c).is_none())
+        {
+            let mimo_key = format!("mimo/{model}");
+            if self.model_catalog.get(&mimo_key).is_some() {
+                candidate = Some(mimo_key);
+            }
+        }
         if let Some(candidate_key) = &candidate {
             if self.model_catalog.get(candidate_key).is_none() {
                 if self.case_catalog.is_none() {

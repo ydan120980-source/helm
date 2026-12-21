@@ -159,19 +159,56 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
     pattern={pattern} autoComplete={autoComplete} spellCheck={spellCheck} /></InputGroup>;
 });
 
-// variant "filled": a full-width grey search bar, as the old sessions toolbar (owner 2026-10-29).
-export function SearchField({ value, onChange, onSubmit, placeholder, maxLength, variant = "plain", "aria-label": label }: { value: string; onChange: (value: string) => void; onSubmit?: (value: string) => void; placeholder: string; maxLength?: number; variant?: "plain" | "filled"; "aria-label": string }) {
+// Unified Apple-grade borderless recessed tonal search bar across every page and sheet.
+export function SearchField({ value, onChange, onSubmit, placeholder, maxLength, variant = "filled", "aria-label": label }: { value: string; onChange: (value: string) => void; onSubmit?: (value: string) => void; placeholder: string; maxLength?: number; variant?: "plain" | "filled"; "aria-label": string }) {
   const id = useId();
-  const clear = () => { onChange(""); document.getElementById(id)?.focus(); };
-  return <div className={variant === "filled" ? "ff-search-filled flex w-full items-center gap-1 rounded-xl bg-surface-2" + (value ? " pr-1" : "") : "flex items-center gap-2"}>
-    <div className={variant === "filled" ? "min-w-0 flex-1" : "contents"}><InputGroup className={variant === "filled" ? "w-full" : undefined}><InputField id={id} index={0} value={value} onChange={onChange} label={label} labelHidden placeholder={placeholder} icon={IconSearch} maxLength={maxLength} className={variant === "filled" ? "w-full" : undefined}
-      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-        if (isComposing(event)) return;
-        if (event.key === "Enter" && onSubmit) { event.preventDefault(); onSubmit(value); return; }
-        if (event.key === "Escape" && value) { event.preventDefault(); clear(); }
-      }} /></InputGroup></div>
-    {value ? <IconButton icon={IconX} label="清空搜索" size={variant === "filled" ? "compact" : "default"} onClick={clear} /> : null}
-  </div>;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const clear = () => { onChange(""); inputRef.current?.focus(); };
+  return (
+    <div
+      data-search-field=""
+      data-variant={variant}
+      onMouseDown={event => {
+        if (event.target === inputRef.current || (event.target as Element).closest("button")) return;
+        event.preventDefault();
+        inputRef.current?.focus();
+      }}
+      className="ff-search-bar flex h-9 w-full min-w-0 cursor-text items-center gap-2.5 rounded-xl px-3"
+    >
+      <IconSearch size={15} stroke={1.8} aria-hidden="true" className="ff-search-icon shrink-0" />
+      <input
+        ref={inputRef}
+        id={id}
+        type="text"
+        role="searchbox"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        value={value}
+        onChange={event => onChange(event.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        maxLength={maxLength}
+        onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+          if (isComposing(event)) return;
+          if (event.key === "Enter" && onSubmit) { event.preventDefault(); onSubmit(value); return; }
+          if (event.key === "Escape" && value) { event.preventDefault(); clear(); }
+        }}
+        className="ff-search-input min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-muted-foreground outline-none"
+      />
+      {value ? (
+        <button
+          type="button"
+          onClick={clear}
+          aria-label="清空搜索"
+          title="清空搜索 (Esc)"
+          className="ff-search-clear inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none"
+        >
+          <IconX size={12} stroke={2.1} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 // A native form, so required/maxLength/min/max keep the platform's own validity messages.

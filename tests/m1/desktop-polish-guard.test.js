@@ -166,7 +166,24 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   assert.ok(windowShellRs.includes('set_background_color(Some(crate::tray_card::theme_background('), 'window_shell.rs must sync native background_color on theme switch');
   const reqLogs = read('ui/src/pages/stats/request-logs.tsx');
   assert.ok(reqLogs.includes('min-w-0 items-center justify-end gap-1 overflow-hidden'), 'request-logs cost cell must clip safely within its column without colliding with speed column');
-  assert.ok(read('ui/src/theme/shell.css').includes('minmax(136px, 1.15fr)'), 'request-logs-grid must reserve >=136px for cost range + session link column');
+  assert.ok(
+    reqLogs.includes('request-logs-grid px-2 pb-2') && reqLogs.includes('request-logs-speed justify-end text-right'),
+    'request-logs header row must share px-2 horizontal padding with data rows and right-align the flex 速度 / 耗时 header'
+  );
+  const shellCssReq = read('ui/src/theme/shell.css');
+  assert.ok(shellCssReq.includes('minmax(136px, 1.15fr)') && shellCssReq.includes('justify-content: flex-end;'), 'request-logs-grid must reserve >=136px for cost range and right-align .request-logs-speed flex column');
+  const fluidTaskCss = read('ui/src/theme/fluid-helpers.css');
+  const tokensCssTask = read('design/desktop-reference/tokens.css');
+  assert.ok(
+    tokensCssTask.includes('--task-band-0:') &&
+      fluidTaskCss.includes('.ff-tour-card') &&
+      fluidTaskCss.includes('color: var(--muted-foreground);') &&
+      !fluidTaskCss.includes('var(--muted)') &&
+      !tokensCssTask.includes('#6d5bd0') &&
+      !tokensCssTask.includes('#8b82d6') &&
+      !tokensCssTask.includes('#9b6dff'),
+    'TaskStageCard and ProductTour tokens must stay monochrome/calm-blue without AI purple tints or shadowed --muted foregrounds'
+  );
 
   const miniShell = read('ui/src/kit/mini-shell.tsx');
   assert.ok(!miniShell.includes('offset.jump('), 'MiniOdometerDigit must never jump on cleanup (preserve Apple interruptible spring physics)');
@@ -432,5 +449,38 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     windowShellCheck.includes('0x00e7_e5e5') && !windowShellCheck.includes('0x00e2_e2e5')
     && trayCard.includes('0x00e7_e5e5') && !trayCard.includes('0x00e2_e2e5'),
     'Win32 DWM light border_color COLORREF must match tokens.css --line #e5e5e7 (0x00e7_e5e5 in 0x00BBGGRR)'
+  );
+
+  // Round-1 review-loop-frontend guards (2026-12-21: R1-01..R1-09)
+  const productTourTsx = read('ui/src/kit/product-tour.tsx');
+  const helmTourTsx = read('ui/src/pages/tour/helm-tour.tsx');
+  const quotaModelJs = read('design/desktop-reference/quota-model.js');
+  const demoPricingTs = read('ui/src/pages/settings/pricing/demo-pricing.ts');
+  assert.ok(
+    productTourTsx.includes('x: pos.left, y: pos.top')
+    && !productTourTsx.includes('left: pos.left, top: pos.top')
+    && productTourTsx.includes('isVerticalRail')
+    && helmTourTsx.includes('window.sessionsHost?.read(null)')
+    && helmTourTsx.includes('代码检查')
+    && !helmTourTsx.includes('切到「治理」和「存储」'),
+    'ProductTour must animate GPU x/y (not layout left/top), highlight vertical rails full-height, exit Session Reader on Step 6, and use live Projects tab names'
+  );
+  assert.ok(
+    shellCss.includes('.right-rail-credit-btn.is-busy svg')
+    && shellCss.includes('.right-rail-hub-refresh.is-busy svg')
+    && !shellCss.includes('.right-rail-pop-ctrl'),
+    'Right-rail busy icons must honor reduced/off/prefers-reduced-motion rules with zero obsolete .right-rail-pop-ctrl selectors'
+  );
+  assert.ok(
+    quotaGridJs.includes('document.elementFromPoint(event.clientX, event.clientY)')
+    && !quotaGridJs.includes('void placeholder.offsetWidth')
+    && quotaGridJs.includes('const title = entry.detail || entry.label;')
+    && quotaModelJs.includes('period !== prefix')
+    && sortableTsx.includes('layout={full ? "position" : false}')
+    && sortableTsx.includes('committedOrder.length === items.length')
+    && appLayoutCss.includes('--drag-radius: var(--panel-radius)')
+    && appLayoutCss.includes('.quota-subrow-head')
+    && !demoPricingTs.includes('origin: "catalog"'),
+    'Drag interruptibility, zero-reflow WAAPI slot pulse, 16px widget drag radius, stacked quota subrows, named Qoder tickets, and localized demo pricing origins must stay guarded'
   );
 });

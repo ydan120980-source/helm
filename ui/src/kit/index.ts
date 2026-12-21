@@ -44,6 +44,8 @@ export { Markdown, Highlight, parseMarkdown, extractMarkdownHeadings } from "./m
 export type { MarkdownHeading } from "./markdown";
 export { Marquee, SlideIn, Appear, ViewportAppear, TabPanel, DropdownPanel } from "./marquee";
 export { AccentProgressBar, ScanPulseRow, StepPills, StepStage, type StepPillItem } from "./step-flow";
+export { TaskStageCard, type TaskStageCardProps, type TaskStageItem, type TaskStageLayout, type TaskStageStatus } from "./task-stage-card";
+export { ProductTour, type ProductTourProps, type ProductTourStep } from "./product-tour";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 
 export { WindowedList, WindowedItem } from "./windowed-list";

@@ -83,7 +83,7 @@ function pickObject(obj, keys) {
 function statusAvailability(block) {
   if (typeof block?.status !== 'string') return null;
   const status = block.status.trim().toLowerCase();
-  if (status === 'expired' || status === 'disabled' || status === 'unavailable' || status === 'suspended') return 'unavailable';
+  if (status === 'expired' || status === 'disabled' || status === 'unavailable' || status === 'suspended' || status === 'inactive' || status === 'none') return 'unavailable';
   if (status === 'active' || status === 'available') return 'available';
   return null;
 }
@@ -141,10 +141,18 @@ function parsePool(id, label, block, body, role, skipZeroPlaceholder = false) {
       ?? pick(body, ['next_reset_at', 'nextResetAt']);
   const timeIso = resetIso(timeRaw);
   const balKind = id === 'shared' ? 'promotional' : isAddon ? 'purchased' : 'subscription';
+  const usedRaw = pick(summary, ['used_value', 'usedValue', 'used']);
+  const remRaw = unlimited ? undefined : pick(summary, ['remaining_value', 'remainingValue', 'remaining', 'available', 'available_value', 'availableValue']);
+  const poolAvailability = statusAvailability(summary) ?? (wrapped ? statusAvailability(block) : null);
+  const zeroAllocated = !unlimited && totalRaw !== undefined && isZeroValue(totalRaw) && isZeroValue(usedRaw) && isZeroValue(remRaw);
+  const inactivePool = poolAvailability === 'unavailable' || zeroAllocated;
   const balance = buildBalance('credits', label, balKind, summary, wrapped ? block : null, timeIso);
+  if (balance && inactivePool && !balance.availability) {
+    balance.availability = 'unavailable';
+  }
   const balances = balance ? [balance] : [];
   const windows = [];
-  if (pctRaw !== undefined && (!isAddon || balances.length === 0)) {
+  if (pctRaw !== undefined && !inactivePool && (!isAddon || balances.length === 0)) {
     windows.push({ id: 'cycle', label: label + '周期', unit: 'percent', role, cadence: 'calendar', usedPercent: pctRaw, resetsAt: timeIso });
   }
   if (!windows.length && !balances.length) return null;
