@@ -10,6 +10,11 @@ use std::{
 };
 
 const CHUNK: usize = 256 * 1024;
+const PREFILTER_CHUNK: usize = 64 * 1024;
+
+std::thread_local! {
+    static PREFILTER_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[derive(Debug)]
 pub enum LineError {
@@ -150,12 +155,13 @@ impl JsonlReader {
         let file = open_regular(path)?;
         let generation = SourceEpoch::from_metadata(&before)?;
         let identity = Handle::from_file(file.try_clone()?)?;
+        let buf_cap = (generation.length as usize).clamp(4096, CHUNK);
         let reader = Self {
             path: path.to_owned(),
             identity,
             before,
             generation,
-            reader: Input::Plain(BufReader::with_capacity(CHUNK, file)),
+            reader: Input::Plain(BufReader::with_capacity(buf_cap, file)),
             offset: 0,
             line: Vec::new(),
             limit: generation.length,
@@ -221,6 +227,10 @@ impl JsonlReader {
         forms: &[String],
         mut remaining: impl FnMut() -> bool,
     ) -> Result<bool, LineError> {
+        if forms.is_empty() {
+            self.verify()?;
+            return Ok(true);
+        }
         self.rewind()?;
         let overlap = forms
             .iter()
@@ -229,46 +239,65 @@ impl JsonlReader {
             .unwrap_or_default()
             .saturating_mul(4)
             + 8;
-        let mut tail = Vec::with_capacity(overlap);
-        let mut buffer = Vec::with_capacity(CHUNK + overlap);
         let all_ascii = forms.iter().all(|f| f.is_ascii());
-        let mut ascii_buf = if all_ascii {
-            Vec::with_capacity(CHUNK + overlap)
+        let finders: Vec<memchr::memmem::Finder<'_>> = if all_ascii {
+            forms
+                .iter()
+                .map(|form| memchr::memmem::Finder::new(form.as_bytes()))
+                .collect()
         } else {
             Vec::new()
         };
-        let mut input = self.reader.buffered().take(self.limit);
-        let mut found = false;
-        while remaining() {
-            let bytes = input.fill_buf()?;
-            if bytes.is_empty() {
-                break;
+        let found = PREFILTER_SCRATCH.with(|cell| -> Result<bool, LineError> {
+            let mut scratch = cell.borrow_mut();
+            let chunk = (self.limit as usize).clamp(4096, PREFILTER_CHUNK);
+            let need = chunk + overlap;
+            if scratch.len() < need {
+                scratch.resize(need, 0);
             }
-            buffer.clear();
-            buffer.extend_from_slice(&tail);
-            buffer.extend_from_slice(bytes);
-            if all_ascii {
-                ascii_buf.clear();
-                ascii_buf.extend(buffer.iter().map(u8::to_ascii_lowercase));
-                if forms
-                    .iter()
-                    .any(|form| memchr::memmem::find(&ascii_buf, form.as_bytes()).is_some())
-                {
-                    found = true;
+            let mut tail_len = 0usize;
+            let mut left = self.limit;
+            let mut matched = false;
+            while left > 0 && remaining() {
+                let to_read = (left as usize).min(chunk);
+                let read = match &mut self.reader {
+                    Input::Plain(buf) => buf.get_mut().read(&mut scratch[tail_len..tail_len + to_read])?,
+                    Input::Compressed { stream, .. } => stream.read(&mut scratch[tail_len..tail_len + to_read])?,
+                };
+                if read == 0 {
                     break;
                 }
-            } else {
-                let text = String::from_utf8_lossy(&buffer).to_lowercase();
-                if forms.iter().any(|form| text.contains(form)) {
-                    found = true;
-                    break;
+                self.offset = self.offset.saturating_add(read as u64);
+                left = left.saturating_sub(read as u64);
+                let valid = tail_len + read;
+                if all_ascii {
+                    // Tail bytes were already lowercased on the previous iteration; fold only new bytes in-place.
+                    scratch[tail_len..valid].make_ascii_lowercase();
+                    if finders
+                        .iter()
+                        .any(|finder| finder.find(&scratch[..valid]).is_some())
+                    {
+                        matched = true;
+                        break;
+                    }
+                } else {
+                    let text = String::from_utf8_lossy(&scratch[..valid]).to_lowercase();
+                    if forms.iter().any(|form| text.contains(form)) {
+                        matched = true;
+                        break;
+                    }
                 }
+                let keep = valid.min(overlap);
+                scratch.copy_within(valid - keep..valid, 0);
+                tail_len = keep;
             }
-            tail.clear();
-            tail.extend_from_slice(&buffer[buffer.len().saturating_sub(overlap)..]);
-            let length = bytes.len();
-            input.consume(length);
-        }
+            // Keep thread-local scratch bounded so huge queries never pin excess RAM.
+            if scratch.capacity() > PREFILTER_CHUNK + 16 * 1024 {
+                scratch.clear();
+                scratch.shrink_to(PREFILTER_CHUNK + 4096);
+            }
+            Ok(matched)
+        })?;
         self.verify()?;
         Ok(found)
     }
@@ -414,5 +443,40 @@ impl JsonlReader {
         }
         self.offset = target;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contains_folded_keeps_offset_coherent_for_plain_and_compressed_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "{\"a\":\"first line alpha\"}\n{\"b\":\"second line NEEDLE_TOKEN\"}\n{\"c\":\"third line omega\"}\n";
+        let plain_path = dir.path().join("sample.jsonl");
+        fs::write(&plain_path, content).unwrap();
+
+        let mut plain = JsonlReader::open(&plain_path, 1024 * 1024).unwrap();
+        assert!(plain.contains_folded(&["needle_token".to_owned()], || true).unwrap());
+        let first_len = content.find('\n').unwrap() as u64 + 1;
+        let row0 = plain.read_at(LineSpan { offset: 0, length: first_len }).unwrap().unwrap();
+        assert_eq!(row0["a"], "first line alpha");
+        plain.rewind().unwrap();
+        let mut lines = 0usize;
+        plain.visit(|_, _, val| { if val.is_some() { lines += 1; } ControlFlow::Continue(()) }).unwrap();
+        assert_eq!(lines, 3);
+
+        let zst_path = dir.path().join("sample.jsonl.zst");
+        let compressed = zstd::stream::encode_all(content.as_bytes(), 1).unwrap();
+        fs::write(&zst_path, compressed).unwrap();
+        let mut zreader = JsonlReader::open_compressed(&zst_path, 1024 * 1024).unwrap();
+        assert!(zreader.contains_folded(&["needle_token".to_owned()], || true).unwrap());
+        let zrow0 = zreader.read_at(LineSpan { offset: 0, length: first_len }).unwrap().unwrap();
+        assert_eq!(zrow0["a"], "first line alpha");
+        zreader.rewind().unwrap();
+        let mut zlines = 0usize;
+        zreader.visit(|_, _, val| { if val.is_some() { zlines += 1; } ControlFlow::Continue(()) }).unwrap();
+        assert_eq!(zlines, 3);
     }
 }

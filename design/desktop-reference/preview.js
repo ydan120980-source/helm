@@ -192,6 +192,7 @@ window.usageHost = Object.freeze({ get: getUsage, set: setUsage, filters, invali
   },
   preset(key) { setUsage({ trendRange: key === 'page' ? null :
     { start: key === 'today' ? today : shift(today, 1 - Number(key)), end: today } }); },
+  trimMemory() { projectedUsage = null; hostSnapshot = null; },
 });
 window.addEventListener('sessions-change', () => {
   if (['usage', 'stats'].includes($('main').dataset.currentView)) invalidate();
@@ -415,10 +416,28 @@ function checkCalendar() {
   if (document.visibilityState === 'hidden' || today === currentDay()) return false;
   syncCalendar(); publishFacts(); return true;
 }
-const calendarTimer = setInterval(checkCalendar, 30000);
+let calendarTimer = null;
+function startCalendarTimer() {
+  if (calendarTimer || document.hidden) return;
+  calendarTimer = setInterval(checkCalendar, 30000);
+}
+function stopCalendarTimer() {
+  if (!calendarTimer) return;
+  clearInterval(calendarTimer);
+  calendarTimer = null;
+}
+function handleCalendarVisibility() {
+  if (document.hidden) {
+    stopCalendarTimer();
+  } else {
+    checkCalendar();
+    startCalendarTimer();
+  }
+}
+startCalendarTimer();
 window.addEventListener('focus', checkCalendar);
-document.addEventListener('visibilitychange', checkCalendar);
-window.addEventListener('pagehide', () => clearInterval(calendarTimer));
+document.addEventListener('visibilitychange', handleCalendarVisibility);
+window.addEventListener('pagehide', stopCalendarTimer);
 if (usageBridge) {
   let reading = false, again = false;
   async function loadUsage() {

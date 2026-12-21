@@ -144,7 +144,7 @@ function commitTip(tip: WindowTip | null) { tipSnapshot = { renderer: tipOwners[
 function publishTip(tip: WindowTip | null, pointer = false) {
   if (pointer && tip && tipSnapshot.tip) {
     pendingTip = tip;
-    if (!pointerFrame) pointerFrame = requestAnimationFrame(() => { const next = pendingTip; pointerFrame = 0; pendingTip = null; commitTip(next?.anchor.isConnected ? next : null); });
+    if (!pointerFrame) pointerFrame = requestAnimationFrame(() => { const next = pendingTip; pointerFrame = 0; pendingTip = null; commitTip(next && next.anchor.isConnected && !document.hidden ? next : null); });
     return;
   }
   if (pointerFrame) cancelAnimationFrame(pointerFrame);
@@ -168,7 +168,9 @@ function WindowTooltip() {
     observer.observe(element);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [tip?.content, tip?.owner]);
+  const tipActive = Boolean(tip);
   useEffect(() => {
+    if (!tipActive) return;
     const hide = () => { if (tipSnapshot.tip || pendingTip) publishTip(null); };
     const scroll = (event: Event) => {
       const current = tipSnapshot.tip;
@@ -179,8 +181,8 @@ function WindowTooltip() {
       else hide();
     };
     const visibility = () => { if (document.hidden) hide(); };
-    window.addEventListener("scroll", scroll, true);
-    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", scroll, { capture: true, passive: true });
+    window.addEventListener("resize", hide, { passive: true });
     window.addEventListener("pointerdown", hide, true);
     window.addEventListener("ui-view-leave", hide);
     document.addEventListener("visibilitychange", visibility);
@@ -191,7 +193,7 @@ function WindowTooltip() {
       window.removeEventListener("ui-view-leave", hide);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, []);
+  }, [tipActive]);
   let left = 8, top = 8;
   if (tip && tip.anchor.isConnected) {
     const box = (tip.placement === "plot" || tip.placement === "annotation" ? tip.anchor.closest("svg") ?? tip.anchor : tip.anchor).getBoundingClientRect();

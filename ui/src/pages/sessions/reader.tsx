@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconArrowLeft, IconArrowsMinimize, IconBook2, IconBrain, IconChevronDown, IconChevronUp, IconLayoutSidebarRight, IconListTree, IconPaperclip, IconPhoto, IconRobot, IconSearch, IconTerminal2, IconTool, IconX } from "@tabler/icons-react";
-import { WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, ValueButton, firstDiffLine, useOpenWithApps, type RailMark, SideRow, TreeChevron } from "@ui/kit";
+import { clearCodeTokenCache, clearMarkdownCache, WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, ValueButton, firstDiffLine, useOpenWithApps, type RailMark, SideRow, TreeChevron } from "@ui/kit";
 import { getGlobals, useSessionsHost, type SessionReading, type SessionRow, type Transcript, type TranscriptFind, type TranscriptItem } from "@ui/data";
 import { Part } from "../cost/detail";
 import { ComparePanel, COMPARE_OTHERS, useSessionRow } from "./compare";
@@ -335,6 +335,97 @@ const SideColumn = memo(function SideColumn({ onGoTurn, sessionKey, items, ready
     </div>
   </aside>;
 });
+interface ReaderActiveState {
+  active: number | null;
+  strip: boolean;
+}
+interface ReaderActiveStore {
+  get: () => ReaderActiveState;
+  setActive: (next: number | null) => void;
+  setStrip: (next: boolean) => void;
+  reset: () => void;
+  subscribe: (listener: () => void) => () => void;
+}
+function createReaderActiveStore(): ReaderActiveStore {
+  let state: ReaderActiveState = { active: null, strip: false };
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const fn of listeners) fn(); };
+  return {
+    get: () => state,
+    setActive(next) {
+      if (state.active === next) return;
+      state = { ...state, active: next };
+      emit();
+    },
+    setStrip(next) {
+      if (state.strip === next) return;
+      state = { ...state, strip: next };
+      emit();
+    },
+    reset() {
+      if (state.active === null && !state.strip) return;
+      state = { active: null, strip: false };
+      emit();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+const ReaderStickyStrip = memo(function ReaderStickyStrip({ store, items, turns, onGo }: { store: ReaderActiveStore; items: TranscriptItem[]; turns: ReaderTurn[]; onGo: (index: number) => void }) {
+  const { active, strip } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  if (active === null || !turns[active]) return null;
+  return <div className="ff-reader-strip absolute inset-x-0 top-0 z-20 flex h-11 items-center justify-center px-5 sm:px-8" data-show={strip} data-reader-strip>
+    <button type="button" tabIndex={strip ? 0 : -1} aria-hidden={!strip} onClick={() => onGo(active)} className="ff-reader-column flex min-w-0 gap-2 rounded-lg text-left text-caption outline-none focus-visible:ring-1 focus-visible:ring-ring">
+      <span className="shrink-0 text-muted-foreground">{turnName(turns[active])}</span>
+      <span className="min-w-0 truncate font-medium text-foreground">{turnLabel(items, turns[active])}</span>
+    </button>
+  </div>;
+});
+const ReaderPositionRail = memo(function ReaderPositionRail({ store, marks, onPick }: { store: ReaderActiveStore; marks: RailMark[]; onPick: (index: number) => void }) {
+  const { active } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  return <PositionRail aria-label="对话位置" marks={marks} active={active === null ? null : String(active)} onPick={key => onPick(Number(key))} />;
+});
+const ReaderOutlinePortal = memo(function ReaderOutlinePortal({
+  store, element, picking, picked, outlineItems, onPick, onToTurn, onCancelPick, onExportPicked,
+}: {
+  store: ReaderActiveStore;
+  element: HTMLElement;
+  picking: { from: number | null; to: number | null } | null;
+  picked: { from: number; to: number } | null;
+  outlineItems: { key: string; label: string; time?: string; before?: string; flag?: string; marked: boolean }[];
+  onPick: (index: number) => void;
+  onToTurn: (index: number) => void;
+  onCancelPick: () => void;
+  onExportPicked: () => void;
+}) {
+  const { active } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  return createPortal(<>
+    {picking ? <p className="px-2 text-caption text-muted-foreground" role="status" data-reader-pick-status>{picked ? "已选 " + (picked.to - picked.from + 1) + " 轮" : "点第一轮和最后一轮"}</p> : null}
+    <div className="min-h-0 flex-1"><OutlineNav aria-label="对话目录" active={picking || active === null ? null : String(active)} onSelect={key => picking ? onPick(Number(key)) : onToTurn(Number(key))} items={outlineItems} /></div>
+    {picking ? <div className="flex shrink-0 justify-end gap-2" data-reader-pick>
+      <Button variant="tertiary" size="compact" onClick={onCancelPick}>{"取消"}</Button>
+      <Button variant="primary" size="compact" disabled={!picked} onClick={onExportPicked}>{"导出"}</Button>
+    </div> : null}
+  </>, element);
+});
+const ReaderTurnFrame = memo(function ReaderTurnFrame({
+  turn, items, ctx, opened, moment, view, usageKnown, onOpen, pinned, arrivedFrom,
+}: {
+  turn: ReaderTurn; items: TranscriptItem[]; ctx: Context; opened: Set<number>; moment: TurnMoment;
+  view: ReaderView; usageKnown: boolean; onOpen: (index: number, open: boolean) => void; pinned: boolean; arrivedFrom: boolean;
+}) {
+  const attrs = useMemo(() => ({ "data-reader-turn-frame": turn.index }), [turn.index]);
+  const body = <>
+    {view !== "fail" && moment?.gap ? <p className="text-center text-caption text-muted-foreground" data-reader-gap>{moment.gap}</p> : null}
+    <TurnView turn={turn} items={items} ctx={ctx} opened={opened} moment={moment} view={view} usageKnown={usageKnown} onOpen={onOpen} />
+  </>;
+  return <WindowedItem index={turn.index} attributes={attrs} className="gap-10" pinned={pinned}>
+    {arrivedFrom ? <Appear from="down" className="flex flex-col gap-10">{body}</Appear> : body}
+  </WindowedItem>;
+});
+
 /** One conversation: the whole page alone, one pane of several side by side. */
 function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, canAdd, nav, sideColumn, onPress, moves }: { reading: SessionReading; siblings: SessionRow[]; split: boolean; leading: boolean; focused: boolean; otherPanes: string[]; canAdd: boolean; nav: { shown: boolean; tab: NavTab; element: HTMLElement | null; open: (tab: NavTab) => void; ask: () => void }; sideColumn: { shown: boolean; element: HTMLElement | null; set: (open: boolean) => void }; onPress: (event: PointerEvent<Element>) => void; moves: { label: string; onSelect: () => void; disabled?: boolean }[] }) {
   const host = useSessionsHost(), data = host.get(), catalog = getGlobals().agentCatalog.agents;
@@ -346,9 +437,9 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   const [lightbox, setLightbox] = useState<{ src: string; meta?: string } | null>(null);
   const requestEpoch = useRef(0), pendingParts = useRef(new Set<string>()), currentNeedle = useRef("");
   const [query, setQuery] = useState(""), [found, setFound] = useState<TranscriptFind | null>(null), [hit, setHit] = useState(0), [jump, setJump] = useState(false);
-  const [active, setActive] = useState<number | null>(null);
+  const [activeStore] = useState(createReaderActiveStore);
   const [pinnedTurn, setPinnedTurn] = useState<number | null>(null);
-  const [view, setView] = useState<ReaderView>("all"), [finding, setFinding] = useState(false), [strip, setStrip] = useState(false);
+  const [view, setView] = useState<ReaderView>("all"), [finding, setFinding] = useState(false);
   // The two side columns are the window's: this pane fills them while it is the one in use.
   const side = sideColumn.shown, setSide = sideColumn.set, [sideTab, setSideTab] = useState<SideTab>("facts");
   // What this conversation is compared with: the other panes, until the person chooses; the list can ask for some.
@@ -371,7 +462,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     if (!reading) { setLoad(null); return; }
     const key = reading.key; let live = true;
     setLoad({ key, state: "loading" }); setShown(PAGE_TURNS); setOpened(new Set()); setProcesses(new Set()); setRuns(new Set()); setFull({}); setImages({}); setChanged(false);
-    if (!reload) { setQuery(reading.find ?? ""); setFinding(Boolean(reading.find)); setJump(Boolean(reading.find)); setView("all"); setPicking(null); setFile(null); setFollow(false); setActive(null); setPinnedTurn(null); arrived.current = null; if (scroller.current) scroller.current.scrollTop = 0; }
+    if (!reload) { setQuery(reading.find ?? ""); setFinding(Boolean(reading.find)); setJump(Boolean(reading.find)); setView("all"); setPicking(null); setFile(null); setFollow(false); activeStore.reset(); setPinnedTurn(null); arrived.current = null; if (scroller.current) scroller.current.scrollTop = 0; }
     setFound(null); setHit(0);
     host.transcript(key).then(value => { if (live) setLoad({ key, state: "ready", value }); })
       .catch((error: unknown) => { if (live) setLoad({ key, state: "error", message: ERRORS[errorCode(error)] ?? "读取对话失败，稍后再试。" }); });
@@ -408,7 +499,10 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   total.current = shownTurns.length;
   useEffect(() => {
     if (!sentinel) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) setShown(count => Math.min(total.current, count + PAGE_TURNS)); });
+    const observer = new IntersectionObserver(
+      entries => { if (entries.some(entry => entry.isIntersecting)) setShown(count => Math.min(total.current, count + PAGE_TURNS)); },
+      { root: scroller.current, rootMargin: "600px 0px" },
+    );
     observer.observe(sentinel); return () => observer.disconnect();
   }, [sentinel, shown]);
   // The outline follows the topmost turn in view. One observer per conversation, and a second pass that only adds the
@@ -420,38 +514,92 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
       element.setAttribute("data-watched", "true"); observer.observe(element);
     });
   }, []);
+  const landing = useRef<{ selector: string; block: ScrollLogicalPosition; until: number; held: number; done: boolean; still: number; seen: number; glided: boolean; blocked: boolean; anchor: number | null } | null>(null);
   useEffect(() => {
     const root = list.current?.closest("[data-reader-scroll]"); if (!root || !list.current) return;
     let frame = 0;
+    let throttleTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastPushAt = 0;
+    const commitActive = () => {
+      frame = 0;
+      if (landing.current || !visible.current.size) return;
+      lastPushAt = performance.now();
+      activeStore.setActive(Math.min(...visible.current));
+    };
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) { const index = Number((entry.target as HTMLElement).dataset.readerTurnFrame); if (entry.isIntersecting) visible.current.add(index); else visible.current.delete(index); }
-      // One update per frame however many frames crossed the edge together.
-      if (visible.current.size && !frame) frame = requestAnimationFrame(() => { frame = 0; if (visible.current.size) setActive(Math.min(...visible.current)); });
-    }, { root });
+      // Coalesce passive scroll-tracking updates (<=30Hz during rapid flings, instant on first change)
+      // so scrolling triggers 0 re-renders of ReaderPane and minimal outline/rail churn at 240–300Hz.
+      if (!visible.current.size) return;
+      const elapsed = performance.now() - lastPushAt;
+      if (elapsed >= 32) {
+        clearTimeout(throttleTimer);
+        throttleTimer = undefined;
+        if (!frame) frame = requestAnimationFrame(commitActive);
+      } else if (!throttleTimer) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = undefined;
+          if (!frame) frame = requestAnimationFrame(commitActive);
+        }, 32 - elapsed);
+      }
+    }, { root, rootMargin: "-32px 0px 0px 0px" });
     watcher.current = observer; visible.current.clear();
     // Switching what is shown reuses the frames that stay, so the mark has to be cleared with the observer that made it.
     list.current.querySelectorAll("[data-reader-turn-frame]").forEach(element => element.removeAttribute("data-watched"));
     adopt(observer);
-    return () => { observer.disconnect(); watcher.current = null; visible.current.clear(); if (frame) cancelAnimationFrame(frame); };
-  }, [transcript, view, file, adopt]);
+    return () => { observer.disconnect(); watcher.current = null; visible.current.clear(); if (frame) cancelAnimationFrame(frame); clearTimeout(throttleTimer); };
+  }, [transcript, view, file, adopt, activeStore]);
   useEffect(() => {
     const observer = watcher.current; if (!observer) return;
     adopt(observer);
   }, [shown, shownTurns, adopt]);
-  // While the question of the turn being read is above the top edge, one line keeps it in view. The question is looked
-  // up once per turn rather than on every scroll, and the scroll itself only reads one edge of it.
+  // While the question of the turn being read is above the top edge, one line keeps it in view.
+  // Driven solely by IntersectionObserver (zero scroll listeners, zero forced getBoundingClientRect reflows);
+  // when a flung turn's WindowedItem mounts asynchronously after settle, MutationObserver attaches immediately.
   useEffect(() => {
     const root = scroller.current; if (!root) return;
-    let frame = 0, question: HTMLElement | null = null, measured: number | null = null;
-    const check = () => {
-      frame = 0;
-      if (measured !== active) { measured = active; question = active === null ? null : root.querySelector<HTMLElement>('[data-reader-turn="' + active + '"] [data-reader-question]'); }
-      setStrip(Boolean(question && question.getBoundingClientRect().bottom < root.getBoundingClientRect().top + 8));
+    let stripObserver: IntersectionObserver | null = null;
+    let mountObserver: MutationObserver | null = null;
+    let watchedTurn: number | null = null;
+    const detach = () => {
+      if (mountObserver) { mountObserver.disconnect(); mountObserver = null; }
+      if (stripObserver) { stripObserver.disconnect(); stripObserver = null; }
     };
-    const scrolled = () => { if (!frame) frame = requestAnimationFrame(check); };
-    check(); root.addEventListener("scroll", scrolled, { passive: true });
-    return () => { root.removeEventListener("scroll", scrolled); cancelAnimationFrame(frame); };
-  }, [active, transcript, view]);
+    const observeQuestion = (question: HTMLElement) => {
+      if (mountObserver) { mountObserver.disconnect(); mountObserver = null; }
+      if (stripObserver) { stripObserver.disconnect(); stripObserver = null; }
+      stripObserver = new IntersectionObserver(entries => {
+        const entry = entries[entries.length - 1];
+        if (!entry || !entry.rootBounds || entry.rootBounds.height <= 0) return;
+        activeStore.setStrip(!entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds.top + 1);
+      }, { root, rootMargin: "-8px 0px 0px 0px", threshold: 0 });
+      stripObserver.observe(question);
+    };
+    const attach = () => {
+      const current = activeStore.get().active;
+      if (current === watchedTurn) return;
+      watchedTurn = current;
+      detach();
+      if (current === null) { activeStore.setStrip(false); return; }
+      const tryBind = () => {
+        const question = root.querySelector<HTMLElement>('[data-reader-turn="' + current + '"] [data-reader-question]');
+        if (question) {
+          observeQuestion(question);
+          return true;
+        }
+        return false;
+      };
+      if (tryBind()) return;
+      activeStore.setStrip(false);
+      const frameNode = root.querySelector<HTMLElement>('[data-reader-turn-frame="' + current + '"]') ?? list.current;
+      if (!frameNode) return;
+      mountObserver = new MutationObserver(() => { tryBind(); });
+      mountObserver.observe(frameNode, { childList: true, subtree: frameNode === list.current });
+    };
+    attach();
+    const unsubscribe = activeStore.subscribe(attach);
+    return () => { unsubscribe(); detach(); };
+  }, [transcript, view, file, activeStore]);
   // What a turn is drawn from, kept the same object while none of it has changed. A scroll, or a turn coming into
   // view, changes none of it, so the turns already on screen are not drawn again for them. The handlers read the
   // conversation being read, the record's stamp and what is open from here rather than closing over them, so they
@@ -520,13 +668,21 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   // height until the window draws it, which moves everything below. It therefore ends only once the target is at
   // its mark and the height above it has stopped changing — where it stands being still for a few frames is not
   // enough, because a turn drawn from its estimate leaves the target stable at a place it was pushed to.
-  const landing = useRef<{ selector: string; block: ScrollLogicalPosition; until: number; held: number; done: boolean; still: number; seen: number; glided: boolean; blocked: boolean; anchor: number | null } | null>(null);
   useEffect(() => {
-    const root = list.current?.closest("[data-reader-scroll]"); if (!root) return;
+    const root = list.current?.closest<HTMLElement>("[data-reader-scroll]"); if (!root) return;
     // Anything the person does ends a jump at once, a glide under way included: it must not move what they reach for.
-    const stop = () => { setPinnedTurn(null); if (!landing.current) return; landing.current = null; root.scrollTop = root.scrollTop; };
-    root.addEventListener("wheel", stop, { passive: true }); root.addEventListener("pointerdown", stop); root.addEventListener("keydown", stop);
-    return () => { root.removeEventListener("wheel", stop); root.removeEventListener("pointerdown", stop); root.removeEventListener("keydown", stop); };
+    const stop = () => {
+      if (!landing.current) return;
+      landing.current = null;
+      root.scrollTop = root.scrollTop;
+      requestAnimationFrame(() => setPinnedTurn(null));
+    };
+    const stopKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "j" || event.key === "k" || event.key === "[" || event.key === "]" || event.key === "/" || event.key === "Escape") return;
+      stop();
+    };
+    root.addEventListener("wheel", stop, { passive: true }); root.addEventListener("pointerdown", stop); root.addEventListener("keydown", stopKey);
+    return () => { root.removeEventListener("wheel", stop); root.removeEventListener("pointerdown", stop); root.removeEventListener("keydown", stopKey); };
   }, [transcript]);
   // Clearing the find leaves no place to land on.
   useEffect(() => { const root = scroller.current; if (!needle && landing.current && root) { landing.current = null; root.scrollTop = root.scrollTop; } }, [needle]);
@@ -576,16 +732,16 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   }, []);
   scrollRef.current = scrollTo;
   const toTurn = useCallback((index: number) => {
-    setActive(index); setPicking(null); const position = shownTurns.findIndex(turn => turn.index === index);
+    activeStore.setActive(index); setPinnedTurn(index); setPicking(null); const position = shownTurns.findIndex(turn => turn.index === index);
     if (position >= 0) setShown(count => Math.max(count, position + 1));
     scrollTo('[data-reader-turn="' + index + '"]', "start");
-  }, [shownTurns, scrollTo]);
+  }, [shownTurns, scrollTo, activeStore]);
   // One file's turns with its changes open.
   const clearFile = useCallback(() => setFile(null), []);
   const chooseFile = useCallback((path: string) => {
     if (file === path) { setFile(null); return; }
     const entry = files.find(item => item.path === path); if (!entry) return;
-    setFile(path); setView("all"); setPicking(null); setActive(null); if (scroller.current) scroller.current.scrollTop = 0;
+    setFile(path); setView("all"); setPicking(null); activeStore.reset(); if (scroller.current) scroller.current.scrollTop = 0;
     setShown(count => Math.max(count, new Set(entry.indices.map(index => turnOf[index])).size));
     setOpened(previous => new Set([...previous, ...entry.indices]));
     const expansion = processExpansion(items, turns, turnOf, entry.indices);
@@ -595,6 +751,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
   // Goes to one item, opening what folds it and leaving a view that hides it.
   const reveal = useCallback((index: number) => {
     const turn = turns[turnOf[index]], item = items[index], segment = segmentOf(items, turn, index), folded = segment !== null;
+    activeStore.setActive(turn.index);
     setPinnedTurn(turn.index);
     if ((view === "fail" && !turn.failed) || (view === "talk" && folded)) setView("all");
     if (file && !shownTurns.includes(turn)) setFile(null);
@@ -635,21 +792,33 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     const turn = reading.find ? 0 : host.labels()[reading.key]?.turn ?? 0;
     if (turn > 0 && turns[turn]) toTurn(turn);
   }, [transcript, jumpToken]);
-  const remember = (where: { key: string; turn: number } | null) => { if (where && (host.labels()[where.key]?.turn ?? 0) !== where.turn) void host.position(where.key, where.turn); };
+  const remember = useCallback((where: { key: string; turn: number } | null) => { if (where && (host.labels()[where.key]?.turn ?? 0) !== where.turn) void host.position(where.key, where.turn); }, [host]);
   useEffect(() => {
-    if (!reading || active === null || restored.current !== jumpToken) return;
-    const where = { key: reading.key, turn: active }; lastPlace.current = where;
-    const timer = setTimeout(() => remember(where), POSITION_MS);
-    return () => clearTimeout(timer);
-  }, [active, jumpToken]);
-  useEffect(() => { const key = reading?.key; return () => { if (lastPlace.current?.key === key && !landing.current) remember(lastPlace.current); }; }, [reading?.key]);
+    const key = reading?.key;
+    if (!key) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastTurn: number | null = null;
+    const sync = () => {
+      const current = activeStore.get().active;
+      if (current === null || current === lastTurn || restored.current !== jumpToken) return;
+      lastTurn = current;
+      const where = { key, turn: current };
+      lastPlace.current = where;
+      clearTimeout(timer);
+      timer = setTimeout(() => remember(where), POSITION_MS);
+    };
+    sync();
+    const unsubscribe = activeStore.subscribe(sync);
+    return () => { unsubscribe(); clearTimeout(timer); };
+  }, [reading?.key, jumpToken, activeStore, remember]);
+  useEffect(() => { const key = reading?.key; return () => { if (lastPlace.current?.key === key && !landing.current) remember(lastPlace.current); }; }, [reading?.key, remember]);
   // Opened from a search result: the find bar starts with that phrase and lands on its first place.
   useEffect(() => { if (jump && found?.hits.length) { setJump(false); go(0); } }, [found]);
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); go(hit + (event.shiftKey ? -1 : 1)); } };
   const closeFind = () => { setFinding(false); setQuery(""); };
   const openFind = () => { setFinding(true); requestAnimationFrame(() => page.current?.querySelector<HTMLInputElement>("[data-reader-find] input")?.focus()); };
   const place = siblings.findIndex(session => session.key === reading?.key), previous = place > 0 ? siblings[place - 1] : null, next = place >= 0 ? siblings[place + 1] ?? null : null;
-  const choose = (value: ReaderView) => { entering.current = undefined; setView(value); setFile(null); setPicking(null); setShown(PAGE_TURNS); setActive(null); setPinnedTurn(null); if (scroller.current) scroller.current.scrollTop = 0; };
+  const choose = (value: ReaderView) => { entering.current = undefined; setView(value); setFile(null); setPicking(null); setShown(PAGE_TURNS); activeStore.reset(); setPinnedTurn(null); if (scroller.current) scroller.current.scrollTop = 0; };
   // Following: while it is on, the record's size and time are checked and a change is read again in place. The wait
   // grows with how long a look takes, so a large conversation is not read back to back. Nothing is kept between reads.
   useEffect(() => {
@@ -697,7 +866,8 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     if (event.key === "[" && previous) go2(previous, "up");
     if (event.key === "]" && next) go2(next, "down");
     if (event.key === "j" || event.key === "k") {
-      const at = shownTurns.findIndex(turn => turn.index === active), target = shownTurns[Math.max(0, Math.min(shownTurns.length - 1, (at < 0 ? 0 : at) + (event.key === "j" ? 1 : -1)))];
+      const currentActive = activeStore.get().active;
+      const at = shownTurns.findIndex(turn => turn.index === currentActive), target = shownTurns[Math.max(0, Math.min(shownTurns.length - 1, (at < 0 ? 0 : at) + (event.key === "j" ? 1 : -1)))];
       if (target) toTurn(target.index);
     }
   };
@@ -743,18 +913,15 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     tip: () => <TipCard title={turnLabel(items, turn)} aside={moments[turn.index]?.time ?? undefined} note={[usageKnown ? "Token " + (turn.tokens === null ? "未知" : shortTokens(turn.tokens)) : "", turn.failed ? turn.failed + " 次失败" : ""].filter(Boolean).join(" · ") || undefined} /> })), [shownTurns, weights, hitTurns, peakTokens, items, moments, usageKnown]);
   const outlineItems = useMemo(() => shownTurns.map(turn => ({ key: String(turn.index), label: turnLabel(items, turn), time: moments[turn.index]?.time ?? undefined, before: view === "fail" ? undefined : moments[turn.index]?.gap ?? undefined,
     flag: turn.failed ? turn.failed + " 次失败" : undefined, marked: Boolean(picked && turn.index >= picked.from && turn.index <= picked.to) })), [shownTurns, items, moments, view, picked]);
-  const exportRange = (from: number, to: number, name: string) => { if (reading && transcript) host.exportMarkdown(reading.key, { stamp: transcript.stamp, from, to, name }).catch(failed); };
-  const outlineBody = <>
-        {picking ? <p className="px-2 text-caption text-muted-foreground" role="status" data-reader-pick-status>{picked ? "已选 " + (picked.to - picked.from + 1) + " 轮" : "点第一轮和最后一轮"}</p> : null}
-        <div className="min-h-0 flex-1"><OutlineNav aria-label="对话目录" active={picking || active === null ? null : String(active)} onSelect={key => picking ? pick(Number(key)) : toTurn(Number(key))}
-          items={outlineItems} /></div>
-        {picking ? <div className="flex shrink-0 justify-end gap-2" data-reader-pick>
-          <Button variant="tertiary" size="compact" onClick={() => setPicking(null)}>{"取消"}</Button>
-          <Button variant="primary" size="compact" disabled={!picked} onClick={() => { if (picked) { exportRange(turns[picked.from].from, turns[picked.to].to, title + " 第 " + (picked.from + 1) + "-" + (picked.to + 1) + " 轮"); setPicking(null); } }}>{"导出"}</Button>
-        </div> : null}
-  </>;
+  const exportRange = useCallback((from: number, to: number, name: string) => { if (reading && transcript) host.exportMarkdown(reading.key, { stamp: transcript.stamp, from, to, name }).catch(failed); }, [reading, transcript, host, failed]);
+  const cancelPick = useCallback(() => setPicking(null), []);
+  const exportPicked = useCallback(() => {
+    if (!picked) return;
+    exportRange(turns[picked.from].from, turns[picked.to].to, title + " 第 " + (picked.from + 1) + "-" + (picked.to + 1) + " 轮");
+    setPicking(null);
+  }, [picked, turns, title, exportRange]);
   // Only the pane in use fills the window's columns, so the others hold no outline or list while they wait.
-  const outline = focused && nav.shown && nav.tab === "outline" && nav.element ? createPortal(outlineBody, nav.element) : null;
+  const outline = focused && nav.shown && nav.tab === "outline" && nav.element ? <ReaderOutlinePortal store={activeStore} element={nav.element} picking={picking} picked={picked} outlineItems={outlineItems} onPick={pick} onToTurn={toTurn} onCancelPick={cancelPick} onExportPicked={exportPicked} /> : null;
   const sideBody = focused && side && sideColumn.element ? createPortal(<SideColumn sessionKey={reading.key} items={items} ready={Boolean(transcript)} failure={load?.state === "error" ? load.message : undefined} turns={turns} turnOf={turnOf} onGo={reveal} files={files} file={file} onFile={chooseFile} onAllFiles={clearFile} tab={sideTab} onTab={setSideTab} others={others} onOthers={setChosen} canOpen={canAdd} onGoTurn={toTurn} historyAsk={historyAsk} slot={reading.slot} />, sideColumn.element) : null;
   const { bind, layer } = useHoverCard();
   const contentKey = (load?.state ?? "none") + ":" + (load?.key ?? "") + ":" + view + ":" + (file ?? "");
@@ -880,12 +1047,7 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
     </div></div>
     <div className="relative flex min-h-0 flex-1" data-reader data-side={side} data-split={split}>
       <div className="relative flex min-w-0 flex-1 overflow-hidden pb-2" data-reader-paper>
-        {transcript && active !== null && turns[active] ? <div className="ff-reader-strip absolute inset-x-0 top-0 z-10 flex h-11 items-center justify-center px-5 sm:px-8" data-show={strip} data-reader-strip>
-          <button type="button" tabIndex={strip ? 0 : -1} aria-hidden={!strip} onClick={() => toTurn(active)} className="ff-reader-column flex min-w-0 gap-2 rounded-lg text-left text-caption outline-none focus-visible:ring-1 focus-visible:ring-ring">
-            <span className="shrink-0 text-muted-foreground">{turnName(turns[active])}</span>
-            <span className="min-w-0 truncate font-medium text-foreground">{turnLabel(items, turns[active])}</span>
-          </button>
-        </div> : null}
+        {transcript ? <ReaderStickyStrip store={activeStore} items={items} turns={turns} onGo={toTurn} /> : null}
         <ViewportAppear replay={contentKey} from={load?.state === "ready" ? entering.current : undefined}>
         <div ref={scroller} className="ff-reader-scroll min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8" data-reader-scroll tabIndex={-1}>
           <div key={contentKey}>
@@ -894,17 +1056,14 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
             !items.length ? <EmptyState message="这个会话没有可显示的对话。" /> :
             !shownTurns.length ? <EmptyState message="这个会话没有失败的步骤。" /> :
             <WindowedList root={scroller} enabled={shownTurns.length > PAGE_TURNS}><div ref={list} className="ff-reader-column mx-auto flex flex-col gap-10">
-              {shownTurns.slice(0, shown).map(turn => { const body = <>
-                {view !== "fail" && moments[turn.index]?.gap ? <p className="text-center text-caption text-muted-foreground" data-reader-gap>{moments[turn.index].gap}</p> : null}
-                <TurnView turn={turn} items={items} ctx={ctx} opened={processes} moment={moments[turn.index]} view={view} usageKnown={usageKnown} onOpen={onOpenTurn} />
-              </>; return <WindowedItem key={turn.index} index={turn.index} attributes={{"data-reader-turn-frame": turn.index}} className="gap-10" pinned={active === turn.index || pinnedTurn === turn.index}>{arrived.current !== null && turn.index >= arrived.current ? <Appear from="down" className="flex flex-col gap-10">{body}</Appear> : body}</WindowedItem>; })}
+              {shownTurns.slice(0, shown).map(turn => <ReaderTurnFrame key={turn.index} turn={turn} items={items} ctx={ctx} opened={processes} moment={moments[turn.index]} view={view} usageKnown={usageKnown} onOpen={onOpenTurn} pinned={pinnedTurn === turn.index} arrivedFrom={arrived.current !== null && turn.index >= arrived.current} />)}
               {shown < shownTurns.length ? <div ref={setSentinel} className="text-center text-caption text-muted-foreground">{"继续显示…"}</div> : null}
               {transcript!.truncated && shown >= shownTurns.length ? <span className="text-center text-caption text-muted-foreground">{"对话较长，仅展示前 " + items.length + " 条"}</span> : null}
             </div></WindowedList>}
           </div>
         </div>
         </ViewportAppear>
-        {transcript && shownTurns.length > 1 ? <PositionRail aria-label="对话位置" marks={marks} active={active === null ? null : String(active)} onPick={key => toTurn(Number(key))} /> : null}
+        {transcript && shownTurns.length > 1 ? <ReaderPositionRail store={activeStore} marks={marks} onPick={toTurn} /> : null}
       </div>
     </div>
     {outline}{sideBody}{layer}
@@ -952,6 +1111,16 @@ export function SessionReader({ active = true, siblings }: { active?: boolean; s
   const [columns, setColumns] = useState<PaneColumns>([]), [dropped, setDropped] = useState<{ key: string; target: number; edge: PaneEdge } | null>(null);
   const slots = panes.map(pane => pane.slot), droppedSlot = dropped ? panes.find(pane => pane.key === dropped.key)?.slot ?? null : null;
   const placed = useMemo(() => reconcile(columns, slots, dropped && droppedSlot !== null ? { slot: droppedSlot, target: dropped.target, edge: dropped.edge } : null), [columns, slots.join(), droppedSlot]);
+  useEffect(() => () => {
+    clearMarkdownCache();
+    clearCodeTokenCache();
+  }, []);
+  useEffect(() => {
+    if (panes.length === 0) {
+      clearMarkdownCache();
+      clearCodeTokenCache();
+    }
+  }, [panes.length]);
   useLayoutEffect(() => {
     if (JSON.stringify(placed) !== JSON.stringify(columns)) setColumns(placed);
     if (dropped && droppedSlot !== null) { setFocused(droppedSlot); setDropped(null); }

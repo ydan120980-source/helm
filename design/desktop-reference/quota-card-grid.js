@@ -853,8 +853,26 @@
   window.addEventListener('ui-view-leave', cancelActiveDrag);
   window.addEventListener('ui-view-change', event => { if (event.detail === 'quota') schedule(); else cancelActiveDrag(); });
   window.addEventListener('blur', cancelActiveDrag);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelActiveDrag(); else schedule(); });
-  const timer = setInterval(schedule, 30000);
-  window.addEventListener('pagehide', () => { cancelActiveDrag(); cancelAnimationFrame(renderFrame); stopNeighborSprings(); clearInterval(timer); });
+  let timer = null;
+  function startQuotaTimer() {
+    if (timer || document.hidden) return;
+    timer = setInterval(schedule, 30000);
+  }
+  function stopQuotaTimer() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      cancelActiveDrag();
+      stopQuotaTimer();
+    } else {
+      schedule();
+      startQuotaTimer();
+    }
+  });
+  startQuotaTimer();
+  window.addEventListener('pagehide', () => { cancelActiveDrag(); cancelAnimationFrame(renderFrame); stopNeighborSprings(); stopQuotaTimer(); });
   schedule();
 })();

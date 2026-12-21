@@ -46,7 +46,8 @@ export function PositionRail({ marks, active, onPick, "aria-label": label }: { m
   const base = useMemo(() => bars.map(bar => <rect key={bar.mark.key} data-rail-mark={bar.mark.key} data-rail-level={bar.mark.level === null ? "unknown" : bar.mark.level} x={10 - barWidth(bar.mark) / 2} width={barWidth(bar.mark)} y={bar.y} height={bar.h} rx={Math.min(2, barWidth(bar.mark) / 2)} className="fill-muted-foreground opacity-25" />), [bars]);
   const flags = useMemo(() => bars.filter(bar => bar.mark.flag).map(bar => <rect key={bar.mark.key} data-rail-flag x="4" width="12" y={bar.y} height="3" rx="1.5" className="fill-warning" />), [bars]);
   const hits = useMemo(() => bars.filter(bar => bar.mark.hit).map(bar => <rect key={bar.mark.key} data-rail-hit x="4" width="12" y={bar.y + Math.max(0, bar.h / 2 - 1.5)} height="3" rx="1.5" className="fill-primary" />), [bars]);
-  const current = bars.find(bar => bar.mark.key === active);
+  const barMap = useMemo(() => new Map(bars.map(bar => [bar.mark.key, bar])), [bars]);
+  const current = active === null ? undefined : barMap.get(active);
   return <div ref={box} aria-label={label} role="img" className="relative h-full w-5 shrink-0 cursor-pointer touch-none select-none" data-rail
     onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); last.current = null; go(event); }}
     onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) go(event); point(event); }}

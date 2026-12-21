@@ -1,7 +1,7 @@
 import { Suspense, createElement, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
-import { Segmented } from "@ui/kit";
+import { clearCodeTokenCache, clearMarkdownCache, Segmented } from "@ui/kit";
 import { appShell, useShell, viewNames } from "./app-store";
 import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
@@ -429,10 +429,77 @@ export function App() {
   const activeProjectName = useProjectSelector(sel => sel.projects.find(p => p.id === sel.selectedId)?.name ?? null);
   // Lazy-mount each top-level view on first visit (or cross-page modal proxy wake) and keep it warm
   // inside its CSS-hidden <section> so menu switches never tear down DOM, flash empty frames, or replay charts.
+  // Idle LRU eviction (90s) and hidden-window parking (20s) reclaim DOM/heap memory for inactive heavy views
+  // while keeping the active view, home (quota), open session reader, and most recent background view warm.
   const [visitedViews, setVisitedViews] = useState<Partial<Record<ViewName, boolean>>>(() => (state.ready ? { [state.view]: true } : {}));
+  const lastVisitedAtRef = useRef<Partial<Record<ViewName, number>>>({});
+  if (state.ready) {
+    lastVisitedAtRef.current[state.view] = Date.now();
+  }
   if (state.ready && !visitedViews[state.view]) {
     setVisitedViews(prev => (prev[state.view] ? prev : { ...prev, [state.view]: true }));
   }
+  const activeViewRef = useRef(state.view);
+  activeViewRef.current = state.view;
+  useEffect(() => {
+    if (!state.ready) return;
+    const IDLE_VIEW_EVICT_MS = 90_000;
+    const HIDDEN_PARK_MS = 20_000;
+    const EVICTABLE: ViewName[] = ["stats", "projects", "sessions", "sources", "settings"];
+    const trimCaches = () => {
+      clearMarkdownCache();
+      clearCodeTokenCache();
+      window.usageHost?.trimMemory?.();
+      window.costHost?.trimMemory?.();
+      window.sessionsHost?.trimMemory?.();
+    };
+    const evictViews = (aggressive: boolean) => {
+      const current = activeViewRef.current;
+      const now = Date.now();
+      const readerOpen = Boolean(window.sessionsHost?.get?.().reading);
+      setVisitedViews(prev => {
+        const bgCandidates = EVICTABLE.filter(v => prev[v] && v !== current && !(v === "sessions" && readerOpen));
+        if (!bgCandidates.length) return prev;
+        let toDrop: ViewName[];
+        if (aggressive) {
+          toDrop = bgCandidates;
+        } else {
+          // Keep the 1 most-recently-visited secondary view warm for instant back-and-forth toggling;
+          // evict older background views once idle past IDLE_VIEW_EVICT_MS.
+          const sorted = [...bgCandidates].sort((a, b) => (lastVisitedAtRef.current[b] ?? 0) - (lastVisitedAtRef.current[a] ?? 0));
+          toDrop = sorted.slice(1).filter(v => now - (lastVisitedAtRef.current[v] ?? 0) >= IDLE_VIEW_EVICT_MS);
+        }
+        if (!toDrop.length) return prev;
+        const next = { ...prev };
+        for (const v of toDrop) delete next[v];
+        return next;
+      });
+      if (aggressive || current !== "sessions") {
+        clearMarkdownCache();
+        clearCodeTokenCache();
+      }
+      if (aggressive) trimCaches();
+    };
+    let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+    const idleInterval = setInterval(() => {
+      if (!document.hidden) evictViews(false);
+    }, 30_000);
+    const onVisibility = () => {
+      clearTimeout(hiddenTimer);
+      if (document.hidden) {
+        hiddenTimer = setTimeout(() => evictViews(true), HIDDEN_PARK_MS);
+      }
+    };
+    const onManualTrim = () => evictViews(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("helm-trim-memory", onManualTrim);
+    return () => {
+      clearInterval(idleInterval);
+      clearTimeout(hiddenTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("helm-trim-memory", onManualTrim);
+    };
+  }, [state.ready]);
   const isMounted = (view: ViewName) => state.view === view || Boolean(visitedViews[view]);
   const mountedSettings = isMounted("settings");
   const mountedSources = isMounted("sources");

@@ -82,7 +82,7 @@ export interface UsageHost {
   version(): number; get(): UsageSnapshot; set(patch: Partial<UsageState>): void; filters(): UsageFilters; invalidate(): void;
   refresh(): Promise<void>; export(): void; sources(): void; cost(): void; openSessions(agent?: string): void;
   selectDay(day: string): void; closeDay(): void; selectTrend(index: number): void;
-  applyTrendRange(from: number, to: number): void; preset(key: string): void;
+  applyTrendRange(from: number, to: number): void; preset(key: string): void; trimMemory?(): void;
 }
 export interface UsageUi { filters(): UsageFilters; render(): void; locate(target: "day" | "calendar" | "trend"): void }
 declare global { interface Window { usageHost?: UsageHost; usageUi?: UsageUi } }

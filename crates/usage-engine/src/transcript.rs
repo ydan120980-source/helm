@@ -641,7 +641,53 @@ impl Session {
         capture_preview: bool,
         control: &TranscriptControl<'_>,
     ) -> Result<Option<Self>, ReaderError> {
-        let mut matched = prefilter.is_none();
+        let caller_prefilter_none = prefilter.is_none();
+        let mut matched = caller_prefilter_none;
+        let mut parse_prefilter = prefilter;
+        // Two-phase streaming byte pre-screen: for file-backed JSON/JSONL sessions, scan raw bytes
+        // with SIMD memmem before paying for full line-by-line serde_json parsing. Non-matching
+        // sessions bail out in microseconds with zero JSON Value or String::to_lowercase allocations.
+        if let Some(forms) = prefilter {
+            if !forms.is_empty() && sources.sources.iter().all(|source| source.rows.is_none()) {
+                let mut any_match = false;
+                for (index, source) in sources.sources.iter().enumerate() {
+                    control.check()?;
+                    if source
+                        .epoch
+                        .as_ref()
+                        .is_some_and(|epoch| epoch.length > sources::MAX_FILE)
+                    {
+                        if index == 0 {
+                            return Err(ReaderError::TooLarge);
+                        }
+                        continue;
+                    }
+                    match source.open().and_then(|mut reader| {
+                        reader
+                            .contains_folded(forms, || control.check().is_ok())
+                            .map_err(ReaderError::from)
+                    }) {
+                        Ok(true) => {
+                            any_match = true;
+                            break;
+                        }
+                        Ok(false) => {
+                            control.check()?;
+                        }
+                        Err(error) if index == 0 => return Err(error),
+                        Err(_) => {
+                            control.check()?;
+                        }
+                    }
+                }
+                if !any_match {
+                    sources.verify()?;
+                    return Ok(None);
+                }
+                matched = true;
+                parse_prefilter = None;
+            }
+        }
         let mut items = Vec::new();
         let (mut truncated, mut turns) = (false, 0);
         for (index, source) in sources.sources.iter_mut().enumerate() {
@@ -662,7 +708,7 @@ impl Session {
                     .extension()
                     .is_some_and(|extension| extension == "json")
                 {
-                    if let Some(forms) = prefilter {
+                    if let Some(forms) = parse_prefilter {
                         let mut reader = source.open()?;
                         let contains = reader.contains_folded(forms, || control.check().is_ok())?;
                         control.check()?;
@@ -706,7 +752,7 @@ impl Session {
                     let plan = crate::transcript_plan::build(
                         sources.format,
                         &mut reader,
-                        prefilter,
+                        parse_prefilter,
                         control,
                     )?;
                     let mut builder = Builder::with_preview(capture_preview);
@@ -748,7 +794,7 @@ impl Session {
                         return ControlFlow::Break(());
                     }
                     if !matched && !contains {
-                        if let Some(forms) = prefilter {
+                        if let Some(forms) = parse_prefilter {
                             let lower = raw.to_lowercase();
                             contains = forms.iter().any(|form| lower.contains(form));
                         }
@@ -805,7 +851,7 @@ impl Session {
             }
         }
         sources.verify()?;
-        if sources.format == Format::Kimi && items.is_empty() && prefilter.is_none() {
+        if sources.format == Format::Kimi && items.is_empty() && caller_prefilter_none {
             return Err(ReaderError::Unsupported);
         }
         Ok(matched.then_some(Self {
@@ -1223,6 +1269,12 @@ impl<'a> Matcher<'a> {
     }
 
     fn visit(&mut self, text: &str) {
+        if text.is_ascii() {
+            for &byte in text.as_bytes() {
+                self.accept(byte.to_ascii_lowercase());
+            }
+            return;
+        }
         let lower = text.to_lowercase();
         for byte in lower.bytes() {
             self.accept(byte);

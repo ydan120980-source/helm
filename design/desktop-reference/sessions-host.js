@@ -203,7 +203,8 @@
  }
  // Other pages open the sessions page on an Agent and range; the page may mount after the request.
  function drillDown(agent='all',range='today',query=null){state.drill={agent,range,query:typeof query==='string'?query.slice(0,120):null,seq:++drills};publish();}
- window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly});
+ function trimMemory(){if(bridge?.sessionSummary&&!visible()&&!state.reading&&!holds){state.list=null;state.stale=true;}}
+ window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly,trimMemory});
  // The pre-migration reader kept for the widgets, the usage page and the home page (list/loaded/reload/count).
  window.sessionsUi=Object.freeze({count,reload:load,drillDown,list:()=>state.list,get loaded(){return Boolean(state.list);}});
  window.addEventListener('ui-view-change',event=>{if(event.detail==='sessions'&&(!state.list||state.stale))void load(state.range,false);});

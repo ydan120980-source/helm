@@ -1,5 +1,5 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { animate, motion, useMotionValue } from "motion/react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { animate, useMotionValue } from "motion/react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Badge as FluidBadge } from "@/components/ui/badge";
 import { Banner as FluidBanner, bannerMotion } from "@/components/ui/banner";
@@ -171,10 +171,9 @@ export function ListRow({ leading, title, meta, trailing, onClick, selected, mul
 /** A long document's outline: one line per part, the current one selected; choosing one jumps there.
  * It stays in view while the document beside it scrolls. */
 type OutlineEntry = { key: string; label: string; meta?: string; time?: string; flag?: string; before?: string; marked?: boolean; lead?: ReactNode };
-const OutlineRow = memo(function OutlineRow({ item, selected, onSelect, pill, full, mono }: { item: OutlineEntry; selected: boolean; onSelect: (key: string) => void; pill: string; full: boolean; mono: boolean }) {
+const OutlineRow = memo(function OutlineRow({ item, selected, onSelect, mono }: { item: OutlineEntry; selected: boolean; onSelect: (key: string) => void; mono: boolean }) {
   return <Fragment>{item.before ? <span className="px-2 pt-2 text-micro text-muted-foreground" data-outline-gap>{item.before}</span> : null}<button type="button" onClick={() => onSelect(item.key)} aria-current={selected ? "true" : undefined} data-outline-item={item.key} data-marked={item.marked || undefined}
-      className={"relative flex min-w-0 flex-col rounded-lg px-2 py-1.5 text-left text-caption outline-none hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring " + (item.marked ? "bg-selected text-foreground" : selected ? "text-foreground" : "text-muted-foreground")}>
-      {selected ? <motion.span aria-hidden layoutId={full ? pill : undefined} className="absolute inset-0 rounded-lg bg-selected" transition={spring.moderate} /> : null}
+      className={"ff-outline-item relative flex min-w-0 flex-col rounded-lg px-2 py-1.5 text-left text-caption outline-none hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring " + (item.marked || selected ? "bg-selected text-foreground" : "text-muted-foreground")}>
       <span className={"relative flex min-w-0 gap-2 " + (item.lead ? "items-center" : "items-baseline")}>
         {item.lead ? <span className="flex shrink-0 items-center">{item.lead}</span> : null}
         {item.time ? <time className="shrink-0 text-micro tabular-nums text-muted-foreground">{item.time}</time> : null}
@@ -184,21 +183,35 @@ const OutlineRow = memo(function OutlineRow({ item, selected, onSelect, pill, fu
       {item.meta ? <span className="relative text-micro text-muted-foreground">{item.meta}</span> : null}
     </button></Fragment>;
 });
+const OUTLINE_FOLLOW_MS = 80;
 export function OutlineNav({ items, active, onSelect, fill = true, mono = false, "aria-label": label }: { items: OutlineEntry[]; active: string | null; onSelect: (key: string) => void; fill?: boolean; mono?: boolean; "aria-label": string }) {
-  const root = useRef<HTMLElement>(null), pill = useId(), { full } = useKitMotion();
+  const root = useRef<HTMLElement>(null);
   const latestSelect = useRef(onSelect);
+  const lastFollowAt = useRef(0);
   useLayoutEffect(() => { latestSelect.current = onSelect; });
   const select = useCallback((key: string) => latestSelect.current(key), []);
-  // The current part stays in view inside the outline; only the outline scrolls, never the page around it.
+  // Keep the active entry in view inside the outline via an 80ms leading+trailing throttle:
+  // avoids per-frame synchronous offsetTop flushes during rapid 300Hz scrolling while staying responsive to held j/k.
   useEffect(() => {
-    const nav = root.current, item = active === null ? null : nav?.querySelector<HTMLElement>('[data-outline-item="' + CSS.escape(active) + '"]');
-    if (!nav || !item) return;
-    if (item.offsetTop < nav.scrollTop) nav.scrollTop = item.offsetTop;
-    else if (item.offsetTop + item.offsetHeight > nav.scrollTop + nav.clientHeight) nav.scrollTop = item.offsetTop + item.offsetHeight - nav.clientHeight;
+    if (active === null) return;
+    const sync = () => {
+      lastFollowAt.current = performance.now();
+      const nav = root.current, item = nav?.querySelector<HTMLElement>('[data-outline-item="' + CSS.escape(active) + '"]');
+      if (!nav || !item) return;
+      if (item.offsetTop < nav.scrollTop) nav.scrollTop = item.offsetTop;
+      else if (item.offsetTop + item.offsetHeight > nav.scrollTop + nav.clientHeight) nav.scrollTop = item.offsetTop + item.offsetHeight - nav.clientHeight;
+    };
+    const elapsed = performance.now() - lastFollowAt.current;
+    if (elapsed >= OUTLINE_FOLLOW_MS) {
+      const frame = requestAnimationFrame(sync);
+      return () => cancelAnimationFrame(frame);
+    }
+    const timer = setTimeout(sync, OUTLINE_FOLLOW_MS - elapsed);
+    return () => clearTimeout(timer);
   }, [active]);
-  return <motion.nav ref={root} layoutScroll aria-label={label} className={(fill ? "ff-reader-outline " : "") + "flex flex-col gap-0.5"} data-outline>
-    {items.map(item => <OutlineRow key={item.key} item={item} selected={item.key === active} onSelect={select} pill={pill} full={full} mono={mono} />)}
-  </motion.nav>;
+  return <nav ref={root} aria-label={label} className={(fill ? "ff-reader-outline " : "") + "flex flex-col gap-0.5"} data-outline>
+    {items.map(item => <OutlineRow key={item.key} item={item} selected={item.key === active} onSelect={select} mono={mono} />)}
+  </nav>;
 }
 /** A search result that opens what it found: a heading line (lead, title, meta, aside) over the matching
  * lines, each a label and the text around the match with the match marked. */

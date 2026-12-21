@@ -63,7 +63,8 @@
     group:by=>set({by,open:null,all:false,query:''}),
     showModel:model=>{closeDetail();data.showModel(model);},showAgent:agent=>{closeDetail();data.showAgent(agent);},sources:()=>{closeDetail();data.view('sources');},
     quota:agent=>window.quotaUi?.openSource(agent),invalidate:publish,
-    short:data.short,displayModel:data.displayModel,today:data.today,coverageStart:data.coverageStart
+    short:data.short,displayModel:data.displayModel,today:data.today,coverageStart:data.coverageStart,
+    trimMemory:()=>{cached=null;}
   });
   document.addEventListener('click',event=>{if(event.target.closest('[data-open-cost]'))data.view('cost');});
   window.addEventListener('usage-data-change',()=>{if(bridge?.setSubscription)fees=null;publish();});

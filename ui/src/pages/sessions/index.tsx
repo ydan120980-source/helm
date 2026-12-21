@@ -243,6 +243,7 @@ export function SessionsPage() {
             onRenameGroup: name => { setGroupName(name); setNaming({ from: name, keys: [] }); }, onDissolveGroup: name => { void host.renameGroup(name, null); },
             onOpen: session => { if (host.readable(session.agent)) host.read(session); else setSelected({ session, group }); },
             onDrawer: open => setDrawers(previous => { const next = new Set(previous); if (open) next.add(group.id); else next.delete(group.id); return next; }),
+            pinnedKey: lastKey.current,
           }))} />}
       </div>
     </Card>}

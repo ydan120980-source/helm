@@ -235,7 +235,7 @@ function dateTime(value){
 }
 function costValue(lower,upper,coverage){return window.displayValues.cost(lower,upper,coverage);}
 function sessionView(session,group){
- const unknown=session.totals.records===0,meta=agents[session.agent]||{name:session.agent,icon:'ui/layout-grid'},models=(session.models||[]).map(displayModel),coverage=session.totals.total?session.totals.priced/session.totals.total:null;
+ const unknown=session.totals.records===0,meta=agents[session.agent]||{name:session.agent,icon:'ui/layout-grid'},models=(session.models||[]).map(displayModel),coverage=session.totals.total>0&&Number.isFinite(session.totals.priced)?session.totals.priced/session.totals.total:null;
  const reason=!session.cwd&&!session.id?'缺少会话标识与目录，无法恢复':'暂不支持恢复此来源会话',isRecent=recent(session),ratio=(group?.total>0&&session.totals?.total)?Math.min(100,Math.max(0,session.totals.total/group.total*100)):0,badge=durationBadge(session.start,session.end);
  const time=span(session),duration=durationText(session.start,session.end);
  const timeTip='开始: '+dateTime(session.start)+'\n结束: '+dateTime(session.end)+'\n'+duration+(isRecent?'\n• 活跃中（最近 1 小时内活动）':'');

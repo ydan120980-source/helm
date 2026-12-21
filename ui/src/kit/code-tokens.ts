@@ -24,11 +24,29 @@ const isIdentStart = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122
 const isIdentPart = (c: number) => isIdentStart(c) || isDigit(c);
 const isNumPart = (c: number) => isIdentPart(c) || c === 46;
 
+const TOKEN_LRU_MAX = 256;
+const TOKEN_LRU_MAX_CHARS = 24_576;
+const tokenCache = new Map<string, CodeToken[]>();
+
+export function clearCodeTokenCache(): void {
+  tokenCache.clear();
+}
+
 /** Tokens for a known language, or null: an unknown language is left plain rather than guessed. */
 export function codeTokens(text: string, lang: string): CodeToken[] | null {
   const familyKey = LANGUAGES[lang.toLowerCase()];
   const family = familyKey ? FAMILIES[familyKey] : undefined;
   if (!family) return null;
+  const cacheable = text.length > 0 && text.length <= TOKEN_LRU_MAX_CHARS;
+  const cacheKey = cacheable ? familyKey + "\0" + text : "";
+  if (cacheable) {
+    const hit = tokenCache.get(cacheKey);
+    if (hit) {
+      tokenCache.delete(cacheKey);
+      tokenCache.set(cacheKey, hit);
+      return hit;
+    }
+  }
   const isSql = familyKey === "sql";
   const out: CodeToken[] = [];
   const len = text.length;
@@ -86,5 +104,12 @@ export function codeTokens(text: string, lang: string): CodeToken[] | null {
     at++;
   }
   flushPlain(len);
+  if (cacheable) {
+    if (tokenCache.size >= TOKEN_LRU_MAX) {
+      const oldest = tokenCache.keys().next().value;
+      if (oldest !== undefined) tokenCache.delete(oldest);
+    }
+    tokenCache.set(cacheKey, out);
+  }
   return out;
 }

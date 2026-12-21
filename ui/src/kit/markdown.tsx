@@ -40,8 +40,14 @@ function decodeEntities(text: string): string {
     .replace(/&nbsp;/g, " ");
 }
 
+const ATTR_RE = new Map<string, RegExp>();
 function readAttr(attrs: string, name: string): string {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `]+))`, "i");
+  const key = name.toLowerCase();
+  let re = ATTR_RE.get(key);
+  if (!re) {
+    re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `]+))`, "i");
+    ATTR_RE.set(key, re);
+  }
   const m = re.exec(attrs);
   return decodeEntities((m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim());
 }
@@ -220,7 +226,37 @@ function preprocessMarkdown(source: string): string {
   return chunks.join("\n");
 }
 
+// Bounded pure-function parse LRU so scrolled-back turns skip redundant regex & block parsing.
+const MD_LRU_MAX = 256;
+const MD_LRU_MAX_CHARS = 32_768;
+const mdCache = new Map<string, Block[]>();
+
+export function clearMarkdownCache(): void {
+  mdCache.clear();
+}
+
 export function parseMarkdown(source: string): Block[] {
+  const cacheable = source.length > 0 && source.length <= MD_LRU_MAX_CHARS;
+  if (cacheable) {
+    const hit = mdCache.get(source);
+    if (hit) {
+      mdCache.delete(source);
+      mdCache.set(source, hit);
+      return hit;
+    }
+  }
+  const blocks = parseMarkdownUncached(source);
+  if (cacheable) {
+    if (mdCache.size >= MD_LRU_MAX) {
+      const oldest = mdCache.keys().next().value;
+      if (oldest !== undefined) mdCache.delete(oldest);
+    }
+    mdCache.set(source, blocks);
+  }
+  return blocks;
+}
+
+function parseMarkdownUncached(source: string): Block[] {
   const lines = preprocessMarkdown(source).replace(/\r\n?/g, "\n").split("\n"), blocks: Block[] = [];
   let i = 0;
   while (i < lines.length) {

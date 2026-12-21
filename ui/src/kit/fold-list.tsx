@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent } from "motion/react";
 import { IconChevronRight } from "@tabler/icons-react";
 import { reducedFade, rubberband, spring } from "@ui/design/motion";
@@ -15,6 +15,7 @@ export interface FoldRow { key: string; cells: Record<string, ReactNode>; onOpen
 export interface FoldGroup {
   key: string; label: string; open: boolean; onOpenChange: (open: boolean) => void;
   head: Record<string, ReactNode>; rows: FoldRow[]; footer?: ReactNode; attributes?: Record<string, string>;
+  pinnedKey?: string | null;
 }
 
 const spans = { 1: "col-span-1", 2: "col-span-2", 3: "col-span-3", 4: "col-span-4", 5: "col-span-5", 6: "col-span-6" };
@@ -27,10 +28,138 @@ function Cells({ columns, cells, first }: { columns: FoldColumn[]; cells: Record
   </div>)}</>;
 }
 
+const VIRTUAL_FOLD_THRESHOLD = 36;
+const FOLD_ROW_HEIGHT = 48;
+const FOLD_OVERSCAN = 10;
+
+function FoldRowItem({ row, columns }: { row: FoldRow; columns: FoldColumn[] }) {
+  return <div data-fold-row={row.key} {...row.attributes}
+    className={"ff-fold-row grid min-h-12 grid-cols-12 items-center gap-x-3 rounded-xl px-2 " + (row.onOpen ? "cursor-pointer hover:bg-hover" : "")}
+    onClick={row.onOpen ? event => { if (!(event.target as Element).closest(interactive)) row.onOpen!(); } : undefined}>
+    <Cells columns={columns} cells={row.cells} first={<span className="flex w-full min-w-0 items-center gap-2 pl-6">{row.cells[columns[0].key]}</span>} />
+  </div>;
+}
+
+/** O(1)-DOM measured-height virtualizer for large FoldList groups (>36 rows):
+ *  supports variable-height rows (e.g., two-line subagent rows), tracks nested scroll & ancestor layout shifts,
+ *  and pins a focus-restore target row so returning from SessionReader never loses keyboard focus past index 32. */
+function VirtualizedFoldRows({ rows, columns, pinnedKey }: { rows: FoldRow[]; columns: FoldColumn[]; pinnedKey?: string | null }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const heightsRef = useRef<Map<string, number>>(new Map());
+  const offsetsRef = useRef<Float64Array>(new Float64Array(0));
+  const [measureVersion, setMeasureVersion] = useState(0);
+  const [range, setRange] = useState<[number, number]>(() => [0, Math.min(rows.length, 32)]);
+
+  const rebuildOffsets = () => {
+    const n = rows.length;
+    const arr = offsetsRef.current.length === n + 1 ? offsetsRef.current : new Float64Array(n + 1);
+    let y = 0;
+    const heights = heightsRef.current;
+    for (let i = 0; i < n; i++) {
+      arr[i] = y;
+      y += heights.get(rows[i].key) ?? FOLD_ROW_HEIGHT;
+    }
+    arr[n] = y;
+    offsetsRef.current = arr;
+    return arr;
+  };
+
+  // Keep offsets synchronous with current rows & measured heights.
+  const offsets = rebuildOffsets();
+
+  useLayoutEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    let raf = 0;
+    const compute = () => {
+      raf = 0;
+      const arr = offsetsRef.current;
+      const n = rows.length;
+      if (n === 0 || arr.length !== n + 1) return;
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight || 900;
+      const visibleTop = Math.max(0, -rect.top);
+      const visibleBottom = Math.max(0, vh - rect.top);
+      let lo = 0, hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid + 1] <= visibleTop) lo = mid + 1;
+        else hi = mid;
+      }
+      const start = Math.max(0, lo - FOLD_OVERSCAN);
+      lo = start; hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid] < visibleBottom) lo = mid + 1;
+        else hi = mid;
+      }
+      const end = Math.min(n, lo + FOLD_OVERSCAN);
+      setRange(prev => (prev[0] === start && prev[1] === end ? prev : [start, end]));
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(compute); };
+    compute();
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
+    const listAncestor = el.closest('[role="list"]') ?? el.parentElement;
+    const layoutObserver = listAncestor ? new ResizeObserver(schedule) : null;
+    if (listAncestor && layoutObserver) layoutObserver.observe(listAncestor);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      layoutObserver?.disconnect();
+    };
+  }, [rows, measureVersion]);
+
+  useLayoutEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(entries => {
+      let dirty = false;
+      for (const entry of entries) {
+        const target = entry.target as HTMLElement;
+        const key = target.getAttribute("data-fold-row");
+        if (!key) continue;
+        const h = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+        if (h > 0 && Math.abs((heightsRef.current.get(key) ?? FOLD_ROW_HEIGHT) - h) >= 1) {
+          heightsRef.current.set(key, h);
+          dirty = true;
+        }
+      }
+      if (dirty) setMeasureVersion(v => v + 1);
+    });
+    el.querySelectorAll<HTMLElement>("[data-fold-row]").forEach(node => ro.observe(node));
+    return () => ro.disconnect();
+  }, [rows, range]);
+
+  const [start, end] = range;
+  const clampedStart = Math.min(start, rows.length);
+  const clampedEnd = Math.min(end, rows.length);
+  const pinnedIndex = pinnedKey ? rows.findIndex(r => r.key === pinnedKey) : -1;
+  const extraBefore = pinnedIndex >= 0 && pinnedIndex < clampedStart ? rows[pinnedIndex] : null;
+  const extraAfter = pinnedIndex >= clampedEnd && pinnedIndex < rows.length ? rows[pinnedIndex] : null;
+  const topPad = Math.max(0, (offsets[clampedStart] ?? 0) - (extraBefore ? (heightsRef.current.get(extraBefore.key) ?? FOLD_ROW_HEIGHT) : 0));
+  const bottomPad = Math.max(0, (offsets[rows.length] ?? 0) - (offsets[clampedEnd] ?? 0) - (extraAfter ? (heightsRef.current.get(extraAfter.key) ?? FOLD_ROW_HEIGHT) : 0));
+
+  const renderedRows: FoldRow[] = [];
+  if (extraBefore) renderedRows.push(extraBefore);
+  for (let i = clampedStart; i < clampedEnd; i++) renderedRows.push(rows[i]);
+  if (extraAfter) renderedRows.push(extraAfter);
+
+  return (
+    <div ref={hostRef} data-fold-virtual="true" style={{ paddingTop: topPad, paddingBottom: bottomPad }}>
+      {renderedRows.map(row => <FoldRowItem key={row.key} row={row} columns={columns} />)}
+    </div>
+  );
+}
+
 function Group({ group, columns }: { group: FoldGroup; columns: FoldColumn[] }) {
   const id = useId(), { full, fade } = useKitMotion();
   const toggle = () => group.onOpenChange(!group.open);
-  const enter = full ? { height: 0, opacity: 0 } : fade ? { opacity: 0 } : false;
+  const large = group.rows.length > VIRTUAL_FOLD_THRESHOLD;
+  // Large groups skip layout-thrashing height:"auto" animation and use pure GPU opacity fade + virtualization.
+  const animateHeight = full && !large;
+  const enter = animateHeight ? { height: 0, opacity: 0 } : (full || fade) ? { opacity: 0 } : false;
   return <section data-fold-group={group.key} data-open={group.open} className="flex flex-col" {...group.attributes}>
     <div data-fold-head className="grid min-h-12 cursor-pointer grid-cols-12 items-center gap-x-3 rounded-xl px-2 hover:bg-hover"
       onClick={event => { if (!(event.target as Element).closest(interactive)) toggle(); }}>
@@ -41,15 +170,13 @@ function Group({ group, columns }: { group: FoldGroup; columns: FoldColumn[] }) 
       </button>} />
     </div>
     <AnimatePresence initial={false}>
-      {group.open ? <motion.div key="body" id={id} role="group" aria-label={group.label} className="overflow-hidden"
-        initial={enter} animate={full ? { height: "auto", opacity: 1 } : { opacity: 1 }}
-        exit={full ? { height: 0, opacity: 0, transition: spring.moderate.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
-        transition={full ? spring.moderate : reducedFade}>
-        {group.rows.map(row => <div key={row.key} data-fold-row={row.key} {...row.attributes}
-          className={"grid min-h-12 grid-cols-12 items-center gap-x-3 rounded-xl px-2 " + (row.onOpen ? "cursor-pointer hover:bg-hover" : "")}
-          onClick={row.onOpen ? event => { if (!(event.target as Element).closest(interactive)) row.onOpen!(); } : undefined}>
-          <Cells columns={columns} cells={row.cells} first={<span className="flex w-full min-w-0 items-center gap-2 pl-6">{row.cells[columns[0].key]}</span>} />
-        </div>)}
+      {group.open ? <motion.div key="body" id={id} role="group" aria-label={group.label} className={animateHeight ? "overflow-hidden" : undefined}
+        initial={enter} animate={animateHeight ? { height: "auto", opacity: 1 } : { opacity: 1 }}
+        exit={animateHeight ? { height: 0, opacity: 0, transition: spring.moderate.exit } : (full || fade) ? { opacity: 0, transition: reducedFade } : undefined}
+        transition={animateHeight ? spring.moderate : reducedFade}>
+        {large
+          ? <VirtualizedFoldRows rows={group.rows} columns={columns} pinnedKey={group.pinnedKey} />
+          : group.rows.map(row => <FoldRowItem key={row.key} row={row} columns={columns} />)}
         {group.footer ? <div className="pb-2 pl-8">{group.footer}</div> : null}
       </motion.div> : null}
     </AnimatePresence>

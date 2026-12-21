@@ -551,8 +551,8 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   padding: 12px;
   border-radius: 16px;
   background: color-mix(in srgb, var(--card) 97%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.25);
-  backdrop-filter: blur(24px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  backdrop-filter: blur(16px) saturate(1.25);
   box-shadow: var(--pop-shadow);
   color: var(--text);
   font-family: var(--ui-font);
@@ -1213,8 +1213,8 @@ body[data-motion='full'].integrated-titlebar.sidebar-expanding .topbar nav butto
   border-radius: var(--panel-radius);
   border: 0;
   background: color-mix(in srgb, var(--card) 96%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(1.25);
-  backdrop-filter: blur(20px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  backdrop-filter: blur(16px) saturate(1.25);
   box-shadow: var(--pop-shadow);
   font-family: var(--ui-font);
   transform-origin: bottom left;
@@ -1440,6 +1440,8 @@ body.dark .sidebar-account-popover {
   }
 }
 .cost-detail-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
   transition: background-color var(--motion-feedback) var(--ease-out);
 }
 .cost-detail-row:hover {
@@ -1469,6 +1471,8 @@ body.dark .sidebar-account-popover {
   }
 }
 .usage-clients-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
   transition: background-color var(--motion-feedback) var(--ease-out);
 }
 .usage-clients-row:hover {
@@ -1496,6 +1500,8 @@ body.dark .sidebar-account-popover {
   }
 }
 .request-logs-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
   transition: background-color var(--motion-feedback) var(--ease-out);
 }
 .request-logs-row:hover {

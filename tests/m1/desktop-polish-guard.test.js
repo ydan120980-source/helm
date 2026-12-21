@@ -483,4 +483,79 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && !demoPricingTs.includes('origin: "catalog"'),
     'Drag interruptibility, zero-reflow WAAPI slot pulse, 16px widget drag radius, stacked quota subrows, named Qoder tickets, and localized demo pricing origins must stay guarded'
   );
+
+  // Phase P1 300Hz zero-drop scroll & GPU/idle hygiene guards
+  const windowedListTsx = read('ui/src/kit/windowed-list.tsx');
+  const readerTsx = read('ui/src/pages/sessions/reader.tsx');
+  const codeTokensTs = read('ui/src/kit/code-tokens.ts');
+  const foldListTsx = read('ui/src/kit/fold-list.tsx');
+  const lineChartTsx = read('ui/src/kit/charts/line-chart.tsx');
+  const previewJs = read('design/desktop-reference/preview.js');
+  const surfacesTsx = read('ui/src/kit/surfaces.tsx');
+  assert.ok(
+    windowedListTsx.includes('startTransition(')
+    && windowedListTsx.includes('FLING_SPEED_PX_PER_MS')
+    && readerTsx.includes('createReaderActiveStore')
+    && readerTsx.includes('useSyncExternalStore')
+    && !readerTsx.includes('question.getBoundingClientRect()')
+    && !surfacesTsx.includes('<motion.nav')
+    && surfacesTsx.includes('OUTLINE_FOLLOW_MS')
+    && fluidHelpersCss.includes('.ff-reader-outline { height: 100%; overflow-y: auto; contain: layout style; }')
+    && markdownTsx.includes('MD_LRU_MAX')
+    && codeTokensTs.includes('TOKEN_LRU_MAX')
+    && foldListTsx.includes('VirtualizedFoldRows')
+    && lineChartTsx.includes('lineChartViewportEpoch')
+    && chartsCommonTsx.includes('const tipActive = Boolean(tip)')
+    && !shellCss.includes('blur(24px)')
+    && !fluidHelpersCss.includes('blur(28px)')
+    && shellCss.includes('content-visibility: auto')
+    && fluidHelpersCss.includes('.ff-fold-row')
+    && previewJs.includes('stopCalendarTimer')
+    && quotaGridJs.includes('stopQuotaTimer'),
+    'Phase P1 scroll pipeline (ReaderActiveStore, startTransition WindowedList, bounded Markdown/code LRU, VirtualizedFoldRows, shared LineChart viewport epoch, conditional WindowTooltip listeners, <=16px blur cap, content-visibility rows, visibility-aware timers) must stay guarded'
+  );
+
+  // Phase P2 idle LRU view eviction & transient cache trimming guards
+  const costPageJs = read('design/desktop-reference/cost-page.js');
+  const sessionsHostJs = read('design/desktop-reference/sessions-host.js');
+  assert.ok(
+    appTsx.includes('IDLE_VIEW_EVICT_MS')
+    && appTsx.includes('HIDDEN_PARK_MS')
+    && appTsx.includes('clearMarkdownCache()')
+    && appTsx.includes('clearCodeTokenCache()')
+    && previewJs.includes('trimMemory()')
+    && costPageJs.includes('trimMemory:')
+    && sessionsHostJs.includes('function trimMemory()')
+    && sourcesPageCheck.includes('delete window.agentSetupUi;'),
+    'Phase P2 idle LRU view eviction, hidden-window parking, and transient cache trimMemory hooks must stay guarded'
+  );
+
+  // Phase P3 Rust transcript pre-screen, SIMD in-place scratch, parallel sweep & zero-alloc ASCII search guards
+  const transcriptLinesRs = read('crates/usage-engine/src/transcript_lines.rs');
+  const transcriptRs = read('crates/usage-engine/src/transcript.rs');
+  const transcriptSweepRs = read('crates/usage-engine/src/transcript_sweep.rs');
+  const sessionsModelJs = read('design/desktop-reference/sessions-model.js');
+  assert.ok(
+    transcriptLinesRs.includes('PREFILTER_SCRATCH')
+    && transcriptLinesRs.includes('make_ascii_lowercase()')
+    && transcriptLinesRs.includes('memchr::memmem::Finder::new')
+    && transcriptLinesRs.includes('self.offset = self.offset.saturating_add(read as u64)')
+    && transcriptRs.includes('Two-phase streaming byte pre-screen')
+    && transcriptRs.includes('if text.is_ascii()')
+    && transcriptSweepRs.includes('std::thread::scope')
+    && transcriptSweepRs.includes('roots_by_format')
+    && readerTsx.includes('rootMargin: "-32px 0px 0px 0px"')
+    && readerTsx.includes('if (landing.current || !visible.current.size) return;')
+    && readerTsx.includes('mountObserver = new MutationObserver')
+    && readerTsx.includes('useEffect(() => () => {\n    clearMarkdownCache();')
+    && windowedListTsx.includes('flush(!fastScrolling)')
+    && windowedListTsx.includes('if (deferred && settleTimer === undefined) armSettle();')
+    && foldListTsx.includes('data-fold-virtual="true"')
+    && foldListTsx.includes('const renderedRows: FoldRow[] = []')
+    && fluidHelpersCss.includes('body:not([data-motion="full"]) .ff-reader-strip { transform: none; }')
+    && sessionsHostJs.includes('bridge?.sessionSummary&&!visible()')
+    && sessionsModelJs.includes('Number.isFinite(session.totals.priced)')
+    && !sourcesPageCheck.includes('delete window.agentSetupUi; delete window.agentSetupUi;'),
+    'Phase P3 Rust zero-alloc thread-local SIMD prefilter, offset coherence, single-pool parallel sweep, and Round-1/2 release fixes must stay guarded'
+  );
 });

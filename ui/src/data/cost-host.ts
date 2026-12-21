@@ -101,7 +101,7 @@ export interface CostHost {
   price(key: string, explain?: boolean): void; copy(text: string): Promise<void>; export(): Promise<void>;
   rail(open: boolean): void; month(key: string): void; group(by: CostState["by"]): void;
   showModel(model: string): void; showAgent(agent: string): void; sources(): void; quota(agent: string): void; invalidate(): void;
-  short(value: number): string; displayModel(model: string | null): string; today(): string; coverageStart(): string | null;
+  short(value: number): string; displayModel(model: string | null): string; today(): string; coverageStart(): string | null; trimMemory?(): void;
 }
 declare global { interface Window { costHost: CostHost; costUi?: CostUi; costPage?: Pick<CostUi, "render" | "state"> } }
 const noopSubscribe = () => () => {};

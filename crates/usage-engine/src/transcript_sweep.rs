@@ -136,42 +136,211 @@ struct Scan<'a, 'b> {
 }
 
 impl Scan<'_, '_> {
-    fn run<Row>(
+    fn run<Row: Send>(
         &self,
         entries: &[Entry],
-        mut visit: impl FnMut(&Entry, Session) -> Result<Option<Row>, ReaderError>,
+        visit: impl Fn(&Entry, Session) -> Result<Option<Row>, ReaderError> + Sync,
     ) -> Result<Batch<Row>, ReaderError> {
+        use std::sync::Mutex;
         let started = Instant::now();
         let mut results = Vec::new();
         let mut scanned = 0;
+        let mut roots_by_format = HashMap::<Format, Vec<String>>::new();
         let mut indexes = HashMap::<Format, HashMap<String, PathBuf>>::new();
         let mut database_batches = HashMap::<Format, HashMap<usize, Option<Row>>>::new();
-        for (position, entry) in entries.iter().enumerate() {
+
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 6);
+
+        let mut pos = 0;
+        while pos < entries.len() {
             self.control.check()?;
             if scanned > 0 && started.elapsed() >= self.budget {
                 break;
             }
-            scanned += 1;
-            let Ok(format) = Format::parse(&entry.agent) else {
-                continue;
-            };
-            if !valid_id(&entry.id) {
-                continue;
-            }
-            let roots: Vec<_> = self.roots[format.name()]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            let index = match indexes.entry(format) {
-                std::collections::hash_map::Entry::Occupied(index) => index.into_mut(),
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(file_index(format, &roots, self.control)?)
+            // Collect a contiguous run of file-backed entries; stop on a database-backed entry or
+            // budget expiration so SQLite batches and pagination (`entries[scanned..]`) stay exact.
+            let mut file_run: Vec<(usize, &Entry, Format, PathBuf)> = Vec::new();
+            let mut run_trailing_skips: Vec<usize> = Vec::new();
+            let mut db_item: Option<(usize, Format)> = None;
+            let mut run_skipped_before = 0usize;
+            while pos < entries.len() {
+                self.control.check()?;
+                if (scanned > 0 || !file_run.is_empty()) && started.elapsed() >= self.budget {
+                    break;
                 }
-            };
-            if !index.contains_key(&entry.id) && format.database() {
+                let position = pos;
+                let entry = &entries[position];
+                let Ok(format) = Format::parse(&entry.agent) else {
+                    pos += 1;
+                    if let Some(last) = run_trailing_skips.last_mut() {
+                        *last += 1;
+                    } else {
+                        run_skipped_before += 1;
+                    }
+                    continue;
+                };
+                if !valid_id(&entry.id) {
+                    pos += 1;
+                    if let Some(last) = run_trailing_skips.last_mut() {
+                        *last += 1;
+                    } else {
+                        run_skipped_before += 1;
+                    }
+                    continue;
+                }
+                let roots = roots_by_format.entry(format).or_insert_with(|| {
+                    self.roots[format.name()]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+                let index = match indexes.entry(format) {
+                    std::collections::hash_map::Entry::Occupied(index) => index.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(file_index(format, roots, self.control)?)
+                    }
+                };
+                if let Some(file) = index.get(&entry.id) {
+                    pos += 1;
+                    file_run.push((position, entry, format, file.to_owned()));
+                    run_trailing_skips.push(0);
+                    if self.budget <= Duration::from_millis(5) && scanned == 0 && file_run.len() == 1 {
+                        break;
+                    }
+                } else if format.database() {
+                    if !file_run.is_empty() {
+                        break;
+                    }
+                    pos += 1;
+                    db_item = Some((position, format));
+                    break;
+                } else {
+                    pos += 1;
+                    if let Some(last) = run_trailing_skips.last_mut() {
+                        *last += 1;
+                    } else {
+                        run_skipped_before += 1;
+                    }
+                }
+            }
+            scanned += run_skipped_before;
+
+            if !file_run.is_empty() {
+                if file_run.len() == 1 || self.budget <= Duration::from_millis(5) {
+                    for (idx, (_, entry, format, ref file)) in file_run.iter().enumerate() {
+                        self.control.check()?;
+                        if (scanned > 0 || idx > 0) && started.elapsed() >= self.budget {
+                            break;
+                        }
+                        let row = (|| {
+                            let sources = Sources::from_listed(
+                                *format,
+                                file.to_owned(),
+                                &entry.id,
+                                false,
+                                self.control,
+                            )?;
+                            let session = Session::index(
+                                sources,
+                                self.codex_event_fallback,
+                                Some(self.prefilter),
+                                self.control,
+                            )?;
+                            match session {
+                                Some(session) => visit(entry, session),
+                                None => Ok(None),
+                            }
+                        })();
+                        self.control.check()?;
+                        scanned += 1 + run_trailing_skips[idx];
+                        if let Ok(Some(row)) = row {
+                            results.push(row);
+                        }
+                    }
+                } else {
+                    // Single persistent thread pool across the contiguous file run: zero per-wave
+                    // thread churn, strict budget gating before each claim, and contiguous `scanned`.
+                    let run_workers = workers.min(file_run.len());
+                    let next_idx = Mutex::new(0usize);
+                    let slots: Vec<Mutex<Option<Result<Option<Row>, ReaderError>>>> =
+                        (0..file_run.len()).map(|_| Mutex::new(None)).collect();
+                    let base_scanned = scanned;
+                    std::thread::scope(|scope| {
+                        for _ in 0..run_workers {
+                            let next_idx = &next_idx;
+                            let slots = &slots;
+                            let file_run = &file_run;
+                            let visit = &visit;
+                            let control = self.control;
+                            let prefilter = self.prefilter;
+                            let codex_event_fallback = self.codex_event_fallback;
+                            let budget = self.budget;
+                            scope.spawn(move || loop {
+                                let idx = {
+                                    let Ok(mut guard) = next_idx.lock() else {
+                                        break;
+                                    };
+                                    if *guard >= file_run.len()
+                                        || control.check().is_err()
+                                        || ((base_scanned > 0 || *guard > 0)
+                                            && started.elapsed() >= budget)
+                                    {
+                                        break;
+                                    }
+                                    let claimed = *guard;
+                                    *guard += 1;
+                                    claimed
+                                };
+                                let (_, entry, format, ref file) = file_run[idx];
+                                let row = (|| {
+                                    let sources = Sources::from_listed(
+                                        format,
+                                        file.to_owned(),
+                                        &entry.id,
+                                        false,
+                                        control,
+                                    )?;
+                                    let session = Session::index(
+                                        sources,
+                                        codex_event_fallback,
+                                        Some(prefilter),
+                                        control,
+                                    )?;
+                                    match session {
+                                        Some(session) => visit(entry, session),
+                                        None => Ok(None),
+                                    }
+                                })();
+                                if let Ok(mut slot) = slots[idx].lock() {
+                                    *slot = Some(row);
+                                }
+                            });
+                        }
+                    });
+                    self.control.check()?;
+                    let claimed_count = next_idx.into_inner().unwrap_or(0).min(file_run.len());
+                    for (idx, slot) in slots.into_iter().take(claimed_count).enumerate() {
+                        scanned += 1 + run_trailing_skips[idx];
+                        if let Ok(Some(Ok(Some(row)))) = slot.into_inner() {
+                            results.push(row);
+                        }
+                    }
+                    if claimed_count < file_run.len() {
+                        break;
+                    }
+                }
+            }
+
+            if let Some((position, format)) = db_item {
+                scanned += 1;
+                let roots = &roots_by_format[&format];
+                let index = &indexes[&format];
                 let batch = match database_batches.entry(format) {
                     std::collections::hash_map::Entry::Occupied(batch) => batch.into_mut(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
@@ -188,7 +357,7 @@ impl Scan<'_, '_> {
                             .collect();
                         let found = crate::transcript_database::scan_databases(
                             format,
-                            &roots,
+                            roots,
                             &selected,
                             self.control,
                             |position, sources| {
@@ -203,28 +372,6 @@ impl Scan<'_, '_> {
                 if let Some(Some(row)) = batch.remove(&position) {
                     results.push(row);
                 }
-                continue;
-            }
-            let Some(file) = index.get(&entry.id) else {
-                continue;
-            };
-            let row = (|| {
-                let sources =
-                    Sources::from_listed(format, file.to_owned(), &entry.id, false, self.control)?;
-                let session = Session::index(
-                    sources,
-                    self.codex_event_fallback,
-                    Some(self.prefilter),
-                    self.control,
-                )?;
-                match session {
-                    Some(session) => visit(entry, session),
-                    None => Ok(None),
-                }
-            })();
-            self.control.check()?;
-            if let Ok(Some(row)) = row {
-                results.push(row);
             }
         }
         Ok(Batch { results, scanned })
@@ -232,6 +379,29 @@ impl Scan<'_, '_> {
 }
 
 fn first_position(text: &str, needle: &str) -> Option<usize> {
+    if text.is_ascii() && needle.is_ascii() {
+        let nb = needle.as_bytes();
+        if nb.is_empty() {
+            return Some(0);
+        }
+        let tb = text.as_bytes();
+        if tb.len() < nb.len() {
+            return None;
+        }
+        let first = nb[0];
+        let limit = tb.len() - nb.len();
+        for i in 0..=limit {
+            if tb[i].to_ascii_lowercase() == first
+                && tb[i..i + nb.len()]
+                    .iter()
+                    .zip(nb.iter())
+                    .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            {
+                return Some(i);
+            }
+        }
+        return None;
+    }
     let lower = text.to_lowercase();
     lower.find(needle).map(|index| units(&lower[..index]))
 }
@@ -246,6 +416,16 @@ fn position(
     let mut offset = 0;
     let width = units(needle);
     text.visit_until(replay, 0, text.length, |fragment| {
+        if fragment.is_ascii() {
+            for &byte in fragment.as_bytes() {
+                offset += 1;
+                if matcher.accept(byte.to_ascii_lowercase()) {
+                    first = Some(offset - width);
+                    return ControlFlow::Break(());
+                }
+            }
+            return ControlFlow::Continue(());
+        }
         let lower = fragment.to_lowercase();
         for character in lower.chars() {
             offset += character.len_utf16();
@@ -930,5 +1110,131 @@ mod tests {
         assert_eq!(hit.prompt_snippet.as_deref(), Some("帮我更新 AGENTS.md 里的打包规范"));
         assert!(hit.added >= 1);
         assert_eq!(hit.calls, 1);
+    }
+
+    #[test]
+    fn search_large_corpus_parity_and_timing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude_root = tmp.path().join("claude-projects");
+        let project_dir = claude_root.join("bench-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let filler = "The rendering pipeline batches intersection observer entries across animation frames without forcing synchronous style recalculation or layout thrashing in the viewport container. ".repeat(3);
+        let mut entries = Vec::with_capacity(120);
+        for i in 0..120usize {
+            let sid = format!("{i:08x}-2222-3333-4444-555555555555");
+            let path = project_dir.join(format!("{sid}.jsonl"));
+            let mut body = String::with_capacity(180_000);
+            for line_no in 0..220usize {
+                let marker = if (i == 17 || i == 63 || i == 109) && line_no == 140 {
+                    " NEEDLE_QUARTZ_987654 found in hot path "
+                } else {
+                    ""
+                };
+                let role = if line_no % 2 == 0 { "user" } else { "assistant" };
+                let row = if role == "user" {
+                    format!(
+                        "{{\"type\":\"user\",\"timestamp\":\"2026-12-10T10:{:02}:{:02}Z\",\"message\":{{\"role\":\"user\",\"content\":\"Turn {} {} {}\"}}}}\n",
+                        (line_no / 60) % 60,
+                        line_no % 60,
+                        line_no,
+                        marker,
+                        filler
+                    )
+                } else {
+                    format!(
+                        "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T10:{:02}:{:02}Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"Reply {} {} {}\"}}]}}}}\n",
+                        (line_no / 60) % 60,
+                        line_no % 60,
+                        line_no,
+                        marker,
+                        filler
+                    )
+                };
+                body.push_str(&row);
+            }
+            std::fs::write(&path, body).unwrap();
+            entries.push(Entry {
+                key: format!("{i:064x}"),
+                agent: "claude".to_owned(),
+                id: sid,
+                cwd: Some("E:/bench".to_owned()),
+            });
+        }
+        let roots = json!({
+            "claude": [claude_root.to_string_lossy().to_string()]
+        });
+        let control = TranscriptControl::default();
+        let t0 = Instant::now();
+        let batch = search(
+            &entries,
+            &roots,
+            "needle_quartz_987654",
+            Duration::from_secs(30),
+            &control,
+        )
+        .unwrap();
+        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = Instant::now();
+        let batch2 = search(
+            &entries,
+            &roots,
+            "needle_quartz_987654",
+            Duration::from_secs(30),
+            &control,
+        )
+        .unwrap();
+        let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH_SWEEP_SEARCH scanned={} hits={} cold_ms={:.2} warm_ms={:.2}",
+            batch.scanned,
+            batch.results.len(),
+            cold_ms,
+            warm_ms
+        );
+        assert_eq!(batch.scanned, batch2.scanned);
+        assert_eq!(batch.results.len(), batch2.results.len());
+        assert_eq!(batch.scanned, 120);
+        let keys: Vec<&str> = batch.results.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                format!("{:064x}", 17),
+                format!("{:064x}", 63),
+                format!("{:064x}", 109),
+            ]
+        );
+        for hit in &batch.results {
+            assert_eq!(hit.hits, 1);
+            assert_eq!(hit.snippets.len(), 1);
+            assert_eq!(hit.snippets[0].r#match, "NEEDLE_QUARTZ_987654");
+        }
+        // Tight budget pagination must resume contiguously without dropping or duplicating hits.
+        let mut cursor = 0usize;
+        let mut paged_keys = Vec::new();
+        while cursor < entries.len() {
+            let step = search(
+                &entries[cursor..],
+                &roots,
+                "needle_quartz_987654",
+                Duration::from_millis(8),
+                &control,
+            )
+            .unwrap();
+            assert!(step.scanned > 0);
+            for hit in step.results {
+                paged_keys.push(hit.key);
+            }
+            cursor += step.scanned;
+        }
+        assert_eq!(cursor, entries.len());
+        assert_eq!(
+            paged_keys,
+            vec![
+                format!("{:064x}", 17),
+                format!("{:064x}", 63),
+                format!("{:064x}", 109),
+            ]
+        );
     }
 }

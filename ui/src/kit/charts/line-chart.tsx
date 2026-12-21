@@ -12,6 +12,23 @@ interface Tick { value: number; label: string }
 type Range = [number, number];
 interface LineProps { palette?: "default" | "cost"; variant: "trend" | "stack" | "detail" | "spark"; x: X[]; series: Series[]; stacked?: boolean; ticks?: { left: Tick[]; right?: Tick[]; x?: { index: number; label: string }[] }; active?: number | null; onActiveChange?: (index: number | null) => void; pinned?: number | null; onPinnedChange?: (index: number | null) => void; highlightIndex?: number | null; range?: Range | null; onRangeChange?: (range: Range | null) => void; onApplyRange?: (range: Range) => void; onSelect?: (index: number) => void; tooltip?: (index: number) => ReactNode; endLabel?: string; readout?: ReactNode; size?: "row" | "hero"; dataKey?: string; hidden?: readonly string[]; "aria-label": string }
 
+// Shared single scroll/resize epoch across all mounted LineCharts (avoids N capture scroll listeners on window).
+let lineChartViewportEpoch = 0;
+let lineChartRefs = 0;
+function bumpLineChartEpoch() { lineChartViewportEpoch++; }
+function retainLineChartEpoch() {
+  if (lineChartRefs++ === 0 && typeof window !== "undefined") {
+    window.addEventListener("scroll", bumpLineChartEpoch, { capture: true, passive: true });
+    window.addEventListener("resize", bumpLineChartEpoch, { passive: true });
+  }
+  return () => {
+    if (--lineChartRefs === 0 && typeof window !== "undefined") {
+      window.removeEventListener("scroll", bumpLineChartEpoch, true);
+      window.removeEventListener("resize", bumpLineChartEpoch);
+    }
+  };
+}
+
 export function LineChart({ variant, x, series, palette = "default", stacked = false, ticks, active = null, onActiveChange, pinned = null, onPinnedChange, highlightIndex = null, range = null, onRangeChange, onApplyRange, onSelect, tooltip, endLabel, readout, size = "row", dataKey, hidden, "aria-label": label }: LineProps) {
   const trendTip = variant === "trend";
   const windowTip = useSharedChartTooltip((variant === "spark" || trendTip) && Boolean(tooltip));
@@ -24,18 +41,10 @@ export function LineChart({ variant, x, series, palette = "default", stacked = f
     }
   }, [variant, x, series, tooltip]);
   useLayoutEffect(() => { if (trendTip) windowTip.hide(); }, [dataKey]);
-  const plot = usePlot(dataKey, variant !== "spark", true), reveal = useMotionValue(plot.full && !plot.entered ? 0 : 1), swept = useRef<string | undefined | null>(null), id = useId(), svg = useRef<SVGSVGElement>(null), svgRect = useRef<DOMRect | null>(null), anchor = useRef<number | null>(null), suppressClick = useRef(false), drag = useRef<{ pointer: number; start: number; from: number; to: number; moved: boolean; before: Range | null } | null>(null);
+  const plot = usePlot(dataKey, variant !== "spark", true), reveal = useMotionValue(plot.full && !plot.entered ? 0 : 1), swept = useRef<string | undefined | null>(null), id = useId(), svg = useRef<SVGSVGElement>(null), svgRect = useRef<DOMRect | null>(null), svgRectEpoch = useRef(-1), anchor = useRef<number | null>(null), suppressClick = useRef(false), drag = useRef<{ pointer: number; start: number; from: number; to: number; moved: boolean; before: Range | null } | null>(null);
   const spark = variant === "spark", width = spark ? size === "hero" ? 96 : 108 : Math.max(240, plot.width), height = spark ? size === "hero" ? 36 : 32 : variant === "detail" ? 176 : variant === "stack" ? 272 : 300;
-  useLayoutEffect(() => { svgRect.current = null; }, [width, height]);
-  useEffect(() => {
-    const invalidate = () => { svgRect.current = null; };
-    window.addEventListener("scroll", invalidate, { capture: true, passive: true });
-    window.addEventListener("resize", invalidate, { passive: true });
-    return () => {
-      window.removeEventListener("scroll", invalidate, true);
-      window.removeEventListener("resize", invalidate);
-    };
-  }, []);
+  useLayoutEffect(() => { svgRect.current = null; svgRectEpoch.current = -1; }, [width, height]);
+  useEffect(() => retainLineChartEpoch(), []);
   const left = spark ? 3 : variant === "stack" ? width < 560 ? 46 : 52 : Math.max(46, Math.ceil(Math.max(0, ...(ticks?.left ?? []).map(tick => tick.label.length)) * 6.6) + 12), right = spark ? 3 : variant === "trend" && series.some(item => item.axis === "right") ? 56 : variant === "stack" ? width < 560 ? 14 : 20 : 14, top = spark ? 4 : variant === "detail" ? 26 : variant === "stack" ? 34 : 8, bottom = spark ? height - 4 : variant === "detail" ? 146 : variant === "stack" ? 240 : height - 34;
   // A new dataKey hides the plot at once and sweeps it in from the left edge (Apple's chart reveal); the geometry
   // under the clip jumps to the new shape instead of morphing, so nothing slides sideways or starts mid-plot.
@@ -80,7 +89,11 @@ export function LineChart({ variant, x, series, palette = "default", stacked = f
     return { values: biz, bases: nextBases, tops: nextTops, costGeometry: cg, maxima: { left: maximum("left"), right: maximum("right") } };
   }, [series, x, hiddenSet, costStack, stacked, ticks?.left, ticks?.right]);
   const sy = (value: number, axis: "left" | "right" = "left") => bottom - value / maxima[axis] * (bottom - top);
-  const readSvgRect = () => (svgRect.current ??= svg.current?.getBoundingClientRect() ?? null);
+  const readSvgRect = () => {
+    if (svgRect.current && svgRectEpoch.current === lineChartViewportEpoch) return svgRect.current;
+    svgRectEpoch.current = lineChartViewportEpoch;
+    return (svgRect.current = svg.current?.getBoundingClientRect() ?? null);
+  };
   const showTrendTip = (index: number, node: Element, point?: { x: number; y: number }) => {
     if (!trendTip || !tooltip || !svg.current || !x[index]) return;
     const box = readSvgRect(); if (!box) return;

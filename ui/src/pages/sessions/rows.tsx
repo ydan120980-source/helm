@@ -107,7 +107,7 @@ function sessionCells({
 /** One project as a fold group (a plain builder, not a hook): its head row, its first sessions, and the rest behind "展开其余". */
 export function projectGroup({
   group, model, open, onOpenChange, drawer, onDrawer, readable, onOpen, onDetail, onOpenParent,
-  picking, onRenameGroup, onDissolveGroup, subagentMode = "nested", expandedParents, onToggleParent,
+  picking, onRenameGroup, onDissolveGroup, subagentMode = "nested", expandedParents, onToggleParent, pinnedKey,
 }: {
   group: SessionGroup; model: SessionsViewModel; open: boolean; onOpenChange: (open: boolean) => void;
   drawer: boolean; onDrawer: (open: boolean) => void; readable: (session: SessionRow) => boolean;
@@ -118,6 +118,7 @@ export function projectGroup({
   subagentMode?: SubagentDisplayMode;
   expandedParents?: Set<string>;
   onToggleParent?: (parentKey: string) => void;
+  pinnedKey?: string | null;
 }): FoldGroup {
   const view = model.groupView(group);
   const byKeyInGroup = new Map(group.sessions.map(s => [s.key, s]));
@@ -172,7 +173,7 @@ export function projectGroup({
   }
 
   return {
-    key: group.id, label: group.name, open, onOpenChange,
+    key: group.id, label: group.name, open, onOpenChange, pinnedKey,
     attributes: { "data-session-group": group.id, "data-group-kind": group.kind, ...(group.unknown ? { "data-unknown": "" } : {}) },
     head: {
       what: <span className="flex min-w-0 items-center gap-2">
