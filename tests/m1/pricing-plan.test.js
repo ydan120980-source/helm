@@ -141,3 +141,50 @@ test('keyword resolution directly prices codename, effort, channel, and hy4free 
     assert.equal(ev.reason, 'exact', `expected exact valuation for ${r.model}, got ${ev.reason}`);
   }
 });
+
+test('C floors total-only session aggregates using lowest bucket rate without altering partial-bucket math', t => {
+  const aggregate = {
+    agent: 'codex',
+    provider: 'openai',
+    model: 'gpt-5',
+    quality: 'partial',
+    inputUncached: null,
+    output: null,
+    cacheRead: null,
+    cacheWrite: null,
+    totalTokens: 1_000_000,
+    entry: 'session-aggregate',
+  };
+  const partialWithInput = {
+    agent: 'codex',
+    provider: 'openai',
+    model: 'gpt-5',
+    quality: 'partial',
+    inputUncached: 1000,
+    output: null,
+    cacheRead: null,
+    cacheWrite: null,
+    totalTokens: 5000,
+  };
+  const missingCacheRate = {
+    ...aggregate,
+    model: 'no-cache-rate',
+  };
+  const catalog = {
+    'openai/gpt-5': rates({ inputUncached: 1.25e-6, output: 1e-5, cacheRead: 1.25e-7, cacheWrite: null }),
+    'openai/no-cache-rate': rates({ inputUncached: 1.25e-6, output: 1e-5, cacheRead: null, cacheWrite: null }),
+  };
+  const value = store(t, [aggregate, partialWithInput, missingCacheRate], catalog);
+  const [aggRec, partRec, noCrRec] = Object.values(value.state.records);
+  assert.equal(value.estimate(aggRec).lower, null, 'off by default for total-only aggregate');
+  const plan = value.pricePlan({ auto: false, partial: true });
+  assert.equal(plan.after.floorTokens, 1_005_000, 'aggregate + partialWithInput both enter floor under C');
+  value.setBilling({ ...value.billing, partialLowerBound: true });
+  const aggEval = value.estimate(aggRec);
+  assert.equal(aggEval.lowerBound, true);
+  assert.equal(aggEval.reason, 'usage-lower-bound');
+  assert.ok(Math.abs(aggEval.lower - 1_000_000 * 1.25e-7) < 1e-9, 'total-only aggregate uses minimum known rate (cacheRead)');
+  const partEval = value.estimate(partRec);
+  assert.ok(Math.abs(partEval.lower - 1000 * 1.25e-6) < 1e-9, 'partial-bucket record continues using only reported buckets');
+  assert.equal(value.estimate(noCrRec).lower, null, 'total-only aggregate stays unpriced when cacheRead rate is missing');
+});

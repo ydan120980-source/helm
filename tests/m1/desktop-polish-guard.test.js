@@ -606,4 +606,68 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && appNavCheck.includes('<Segmented'),
     'Wave 2-3 frontend fixes (3 distinct DPR-aware dot blueprints + straight StageRail, normalized Today StackBar, canonical multi-account ordinals, Kit Segmented in Right Rail & QuotaFilter, zero-jump Cost monthly card, pricing stale-target banner, live governance progress, synced 2-col Sources expansion, unclipped collapsed H mark) must stay guarded'
   );
+
+  // Wave 4 acceptance regression guards (2026-12-22: crisp inline SVG logos, fluid TaskStageCard canvas, Cost hero decision cards, interactive right drawers, models.dev SHA-256 sync & total-only floor)
+  const agentSvgDir = path.join(ROOT, 'design/desktop-reference/assets/agents');
+  const badSvgs = fs.readdirSync(agentSvgDir).filter(name => name.endsWith('.svg')).filter(name => {
+    const text = fs.readFileSync(path.join(agentSvgDir, name), 'utf8');
+    return text.includes('width="1em"') || text.includes('height="1em"') || text.includes('<feGaussianBlur');
+  });
+  assert.deepEqual(badSvgs, [], `Agent SVGs must not use 1em sizing or feGaussianBlur: ${badSvgs.join(', ')}`);
+  const agentMarksDesign = read('ui/src/design/agent-marks.tsx');
+  const canvasColorDesign = read('ui/src/design/canvas-color.ts');
+  assert.ok(
+    agentMarksDesign.includes('export const INLINE_AGENTS')
+    && agentMarksDesign.includes('function escAttr')
+    && agentMarkCheck.includes('__helmAgentMarkHtml')
+    && agentMarkCheck.includes('function escAttr')
+    && !agentMarkCheck.includes('`agents/${agent}`')
+    && quotaGridJs.includes('__helmAgentMarkHtml')
+    && fluidHelpersCss.includes(':where(.dark) img.ff-mark-mono')
+    && !fluidHelpersCss.includes(':where(.dark) .ff-mark-mono'),
+    'Primary vector agent marks must render crisp inline SVG, escape all HTML attributes, fall back to ui/layout-grid, and avoid dark-mode filter rasterization on inline SVGs'
+  );
+  assert.ok(
+    taskStageTsx.includes('animRef')
+    && taskStageTsx.includes('smoothProgress')
+    && taskStageTsx.includes('waveClock')
+    && taskStageTsx.includes('tok("--task-good")')
+    && !taskStageTsx.includes('tok("--done")')
+    && canvasColorDesign.includes('export function mixRgb')
+    && !taskStageTsx.includes('setSizeTick'),
+    'TaskStageCard DotMatrixCanvas must keep persistent damped animation state, read --task-good token, and never tear down on ResizeObserver'
+  );
+  const costModelJs = read('design/desktop-reference/cost-model.js');
+  const costHeroTsx = read('ui/src/pages/cost/hero.tsx');
+  assert.ok(
+    costModelJs.includes('burn,topModel,peak')
+    && costHeroTsx.includes('burn ? burn.figure : facts.perDay')
+    && costHeroTsx.includes('burn?.label')
+    && costHeroTsx.includes('topModel')
+    && costHeroTsx.includes('peak'),
+    'Cost page right-side Hero cards must expose burn pace (without leaking prior-range daily average), top spending model, and peak day/hour decision facts'
+  );
+  assert.ok(
+    summaryCheck.includes('data-stats-lens="usage"')
+    && summaryCheck.includes('data-stats-lens="cost"')
+    && summaryCheck.includes('data-stats-lens="logs"')
+    && summaryCheck.includes('data-projects-summary-tiles')
+    && summaryCheck.includes('data-sessions-summary-tiles')
+    && summaryCheck.includes('data-sources-summary-tiles')
+    && summaryCheck.includes('useSessionsHost(active)')
+    && summaryCheck.includes('window.settingsUi?.openSection("pricing")')
+    && !summaryCheck.includes('+ " tok"'),
+    'Right summary drawers must switch content meaningfully across Stats tabs, reactively track SessionsHost, unify Token units, and expose interactive tiles/lists on Projects, Sessions, and Sources'
+  );
+  const publicCatalogRs = read('crates/quota-engine/src/public_catalog.rs');
+  const pricingRs = read('crates/usage-engine/src/pricing.rs');
+  const pricingJs = read('src/m1/pricing.js');
+  assert.ok(
+    priceSyncRs.includes('runtime_catalog::hash(&merged["models"])')
+    && priceSyncRs.includes('install_candidate_in_directory')
+    && publicCatalogRs.includes('builder.no_proxy()')
+    && pricingRs.includes('pub total_tokens: Option<f64>')
+    && pricingJs.includes('const tok = record.totalTokens;'),
+    'Pricing sync must recompute catalog sha256 on carry-forward + fall back direct on proxy failure, and total-only lower bound must stay aligned between Rust and JS'
+  );
 });

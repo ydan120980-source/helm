@@ -36,9 +36,14 @@ export interface CostHero {
   range: { number: string | null; upperText: string; total: number; agents: { key: string; name: string; value: number; tone: ChartTone }[];
     unpriced: string[]; coverage: number | null; unpricedTokens: number; hasRows: boolean; sub: string };
   month: CostMonthHero | null;
-  facts: { perDay: string | null; daily: { date: string; value: number | null }[]; dailyNote: string; perMillion: string | null;
+  facts: {
+    perDay: string | null; daily: { date: string; value: number | null }[]; dailyNote: string; perMillion: string | null;
     perMillionNow: number | null; perMillionBefore: number | null; perMillionNote: string; saved: string | null;
-    hit: number | null; hitNote: string };
+    hit: number | null; hitNote: string;
+    burn?: { label: string; figure: string | null; note: string; spark: { date: string; value: number | null }[]; action: "month" };
+    topModel?: { label: string; key: string | null; model: string | null; agent: string | null; figure: string | null; share: number | null; tone: ChartTone; note: string };
+    peak?: { label: string; figure: string | null; note: string; date: string | null; barAvg: number | null; barPeak: number | null; avgLabel: string; peakLabel: string };
+  };
   perf?: PerfView | null;
   customLabel: string | null; slide: CostState["heroSlide"];
 }

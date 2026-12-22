@@ -88,7 +88,23 @@ export async function syncNow() {
         : "最新模型价格已同步。",
     });
   }
-  catch { set({ result: "价格同步失败，请稍后重试。" }); }
+  catch (error) {
+    const code = String((error as { message?: string } | null)?.message || error || "");
+    const detail = code.includes("PRICE_DOWNLOAD_FAILED")
+      ? "无法连接 models.dev，请检查网络或代理设置后重试。"
+      : code.includes("PRICE_DOWNLOAD_SIZE")
+        ? "models.dev 返回内容超出体积上限，已保留上次有效价格。"
+        : code.includes("PRICE_DOWNLOAD_EMPTY")
+          ? "models.dev 返回了空目录，已保留上次有效价格。"
+          : code.includes("PRICE_DOWNLOAD_SCHEMA")
+            ? "models.dev 目录校验未通过，已保留上次有效价格。"
+            : code.includes("PRICE_DOWNLOAD_INCOMPLETE")
+              ? "models.dev 返回目录不完整，已保留上次有效价格。"
+              : code.includes("PRICE_TARGET_IN_USE")
+                ? "部分自定义映射引用的模型已下线，请清理失效映射后重试。"
+                : "价格同步失败，请稍后重试。";
+    set({ result: detail });
+  }
   finally { await load(); set({ syncing: false }); }
 }
 export async function pruneStaleTargets(targets: string[]) {

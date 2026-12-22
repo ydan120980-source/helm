@@ -161,6 +161,45 @@ fn collect_billing_targets(billing: &Value) -> Vec<String> {
     out
 }
 
+fn carry_forward_stale_targets(
+    catalog: &Value,
+    billing: &Value,
+    overrides: &Value,
+    current_models: &Value,
+) -> Option<(Value, Vec<String>)> {
+    // Carry forward ONLY the delisted models still referenced by user mappings/defaults/fallback
+    // so the other thousands of live models.dev entries still sync cleanly, while reporting the
+    // exact delisted targets to the UI for cleanup. Normalize provenance/source and recompute
+    // sha256 so `runtime_catalog::verify` succeeds cleanly.
+    let mut merged = catalog.clone();
+    let mut stale = Vec::new();
+    let next_merged = runtime_catalog::merged(Some(catalog));
+    let next_models = next_merged.get("models").or(Some(&next_merged));
+    if let Some(dst_models) = merged.get_mut("models").and_then(Value::as_object_mut) {
+        for key in collect_billing_targets(billing) {
+            let has_in_next = overrides.get(&key).is_some()
+                || next_models.and_then(|m| m.get(&key)).is_some();
+            if !has_in_next {
+                if let Some(prev_entry) = current_models.get(&key) {
+                    let mut normalized = prev_entry.clone();
+                    if let Some(obj) = normalized.as_object_mut() {
+                        obj.insert("provenance".into(), json!("models-dev"));
+                        obj.insert("source".into(), json!(runtime_catalog::URL));
+                    }
+                    dst_models.insert(key.clone(), normalized);
+                    stale.push(key);
+                }
+            }
+        }
+    }
+    if stale.is_empty() {
+        return None;
+    }
+    let next_sha = runtime_catalog::hash(&merged["models"]);
+    merged["sha256"] = json!(next_sha);
+    Some((merged, stale))
+}
+
 fn install_candidate(store: &mut Store, catalog: &Value) -> Result<Vec<String>, String> {
     if model_count(catalog) * 2 < store.remote_catalog.as_ref().map_or(0, model_count) {
         return Err("PRICE_DOWNLOAD_INCOMPLETE".to_owned());
@@ -168,35 +207,54 @@ fn install_candidate(store: &mut Store, catalog: &Value) -> Result<Vec<String>, 
     match store.install_catalog(catalog) {
         Ok(()) => Ok(Vec::new()),
         Err(err) if err == "PRICE_TARGET_IN_USE" => {
-            // Carry forward ONLY the delisted models still referenced by user mappings/defaults/fallback
-            // so the other thousands of live models.dev entries still sync cleanly, while reporting the
-            // exact delisted targets to the UI for cleanup.
-            let mut merged = catalog.clone();
-            let mut stale = Vec::new();
-            let next_merged = runtime_catalog::merged(Some(catalog));
-            let next_models = next_merged.get("models");
-            let overrides = &store.overrides;
-            let current_models = &store.model_catalog;
-            if let Some(dst_models) = merged.get_mut("models").and_then(Value::as_object_mut) {
-                for key in collect_billing_targets(&store.billing) {
-                    let has_in_next = overrides.get(&key).is_some()
-                        || next_models.and_then(|m| m.get(&key)).is_some();
-                    if !has_in_next {
-                        if let Some(prev_entry) = current_models.get(&key) {
-                            dst_models.insert(key.clone(), prev_entry.clone());
-                            stale.push(key);
-                        }
-                    }
-                }
-            }
-            if stale.is_empty() {
+            let Some((merged, stale)) = carry_forward_stale_targets(
+                catalog,
+                &store.billing,
+                &store.overrides,
+                &store.model_catalog,
+            ) else {
                 return Err("PRICE_TARGET_IN_USE".to_owned());
-            }
+            };
             store
                 .install_catalog(&merged)
                 .map_err(|e| if e == "PRICE_TARGET_IN_USE" { e } else { "PRICE_DOWNLOAD_SCHEMA".to_owned() })?;
             Ok(stale)
         }
+        Err(_) => Err("PRICE_DOWNLOAD_SCHEMA".to_owned()),
+    }
+}
+
+fn install_candidate_in_directory(dir: &Path, catalog: &Value) -> Result<(Value, Vec<String>), String> {
+    match Store::install_catalog_in_directory(dir, catalog) {
+        Ok(reply) => Ok((reply, Vec::new())),
+        Err(err) if err == "PRICE_TARGET_IN_USE" => {
+            let billing = File::open(dir.join("billing.json"))
+                .ok()
+                .and_then(|f| serde_json::from_reader::<_, Value>(BufReader::new(f).take(1024 * 1024)).ok())
+                .unwrap_or_else(|| json!({"autoSync": true, "defaults": {}, "mappings": {}}));
+            let overrides = File::open(dir.join("pricing.json"))
+                .ok()
+                .and_then(|f| serde_json::from_reader::<_, Value>(BufReader::new(f).take(2 * 1024 * 1024)).ok())
+                .unwrap_or_else(|| json!({}));
+            let saved = File::open(dir.join("model-pricing.json"))
+                .ok()
+                .and_then(|f| serde_json::from_reader::<_, Value>(BufReader::new(f).take(16 * 1024 * 1024)).ok())
+                .and_then(|v| runtime_catalog::verify(&v).ok())
+                .unwrap_or_else(|| runtime_catalog::embedded_bundle().verified.clone());
+            let prev_models = runtime_catalog::merged(Some(&saved));
+            let Some((merged, stale)) = carry_forward_stale_targets(catalog, &billing, &overrides, &prev_models) else {
+                return Err("PRICE_TARGET_IN_USE".to_owned());
+            };
+            let reply = Store::install_catalog_in_directory(dir, &merged).map_err(|e| {
+                if e == "PRICE_TARGET_IN_USE" || e == "PRICE_DOWNLOAD_INCOMPLETE" {
+                    e
+                } else {
+                    "PRICE_DOWNLOAD_SCHEMA".to_owned()
+                }
+            })?;
+            Ok((reply, stale))
+        }
+        Err(err) if err == "PRICE_DOWNLOAD_INCOMPLETE" => Err(err),
         Err(_) => Err("PRICE_DOWNLOAD_SCHEMA".to_owned()),
     }
 }
@@ -230,10 +288,12 @@ async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
             reply["syncing"] = json!(false);
             return Ok(reply);
         }
-        let mut reply = Store::install_catalog_in_directory(&reader.usage_dir, &catalog)?;
+        let (mut reply, stale) = install_candidate_in_directory(&reader.usage_dir, &catalog)?;
+        state.stale_targets = stale;
         reply["syncing"] = json!(false);
         reply["lastAttempt"] = json!(state.last_attempt);
         reply["error"] = Value::Null;
+        reply["staleTargets"] = json!(state.stale_targets);
         Ok(reply)
     })
     .await;
@@ -414,6 +474,70 @@ mod tests {
         );
         assert_eq!(PriceSync::default().status(&store)?, before);
         assert!(!fixture.path().join("model-pricing.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn delisted_mapping_target_is_carried_forward_with_valid_sha256_and_reported_as_stale(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = tempfile::tempdir()?;
+        let mut store = Store::new(fixture.path().to_str().ok_or("fixture path")?, &json!({}))?;
+        let base_catalog = runtime_catalog::embedded();
+        let target_key = base_catalog["models"]
+            .as_object()
+            .and_then(|m| m.keys().next())
+            .cloned()
+            .ok_or("expected embedded model")?;
+        store.set_billing(&json!({
+            "autoSync": true,
+            "defaults": {},
+            "mappings": { "custom/alias-old": target_key }
+        }))?;
+        // Build a newer remote catalog where `target_key` was delisted.
+        let mut next_models = base_catalog["models"].as_object().cloned().ok_or("models obj")?;
+        next_models.remove(&target_key);
+        let next_catalog = json!({
+            "version": "models-dev/1",
+            "obtainedAt": "2026-12-22T12:00:00.000Z",
+            "source": runtime_catalog::URL,
+            "sha256": runtime_catalog::hash(&Value::Object(next_models.clone())),
+            "models": next_models,
+            "skipped": {"missing": 0, "invalid": 0, "modality": 0}
+        });
+        let stale = install_candidate(&mut store, &next_catalog)?;
+        assert_eq!(stale, vec![target_key.clone()]);
+        assert!(store.downloaded_catalog);
+        // Persisted file MUST verify cleanly on cold restart.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(
+            fixture.path().join("model-pricing.json"),
+        )?)?;
+        let verified = runtime_catalog::verify(&saved)?;
+        assert!(verified["models"].get(&target_key).is_some());
+        let reopened = Store::new(fixture.path().to_str().ok_or("fixture path")?, &json!({}))?;
+        assert!(reopened.downloaded_catalog);
+
+        // Cold-tray directory install path must also carry forward delisted targets with valid sha256.
+        let dir_fixture = tempfile::tempdir()?;
+        {
+            let mut s = Store::new(dir_fixture.path().to_str().ok_or("dir path")?, &json!({}))?;
+            s.set_billing(&json!({
+                "autoSync": true,
+                "defaults": {},
+                "mappings": { "custom/alias-cold": target_key }
+            }))?;
+        }
+        let (_reply, cold_stale) = install_candidate_in_directory(dir_fixture.path(), &next_catalog)?;
+        assert_eq!(cold_stale, vec![target_key.clone()]);
+        let cold_saved: Value = serde_json::from_str(&std::fs::read_to_string(
+            dir_fixture.path().join("model-pricing.json"),
+        )?)?;
+        let cold_verified = runtime_catalog::verify(&cold_saved)?;
+        assert!(cold_verified["models"].get(&target_key).is_some());
+        assert_eq!(
+            install_candidate_in_directory(dir_fixture.path(), &json!({"models": {}}))
+                .expect_err("incomplete catalog must preserve PRICE_DOWNLOAD_INCOMPLETE"),
+            "PRICE_DOWNLOAD_INCOMPLETE"
+        );
         Ok(())
     }
 }

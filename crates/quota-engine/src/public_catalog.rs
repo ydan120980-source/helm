@@ -318,13 +318,20 @@ pub async fn price_catalog_bytes() -> Result<Vec<u8>, String> {
     if let Ok(bytes) = fetch_price_catalog_once(true).await {
         return Ok(bytes);
     }
-    if resolve_proxy_for_host("models.dev").is_some() {
+    let has_proxy = resolve_proxy_for_host("models.dev").is_some();
+    if has_proxy {
         if let Ok(bytes) = fetch_price_catalog_once(false).await {
             return Ok(bytes);
         }
     }
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    fetch_price_catalog_once(true).await
+    if let Ok(bytes) = fetch_price_catalog_once(true).await {
+        return Ok(bytes);
+    }
+    if has_proxy {
+        return fetch_price_catalog_once(false).await;
+    }
+    Err("PRICE_DOWNLOAD_FAILED".to_owned())
 }
 
 const UPDATE_METADATA_LIMIT: usize = 512 * 1024;

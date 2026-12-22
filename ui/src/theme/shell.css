@@ -756,6 +756,9 @@ body.dark .right-rail-credit-popover {
   color: var(--muted);
   pointer-events: none;
 }
+.right-rail-ring-mark svg.ff-agent-svg {
+  transform: scale(0.92);
+}
 .right-rail-ring-track {
   stroke: color-mix(in srgb, var(--text) 12%, transparent);
 }

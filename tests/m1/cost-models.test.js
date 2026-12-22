@@ -85,3 +85,10 @@ test('single-day cost view switches trend, detail and table sparkline to hourly 
   assert.equal(multi.trend.hourly,false);
   assert.equal(multi.detail.hourly,false);
 });
+test('cost hero burn card returns null figure when current calendar month has no priced spend',()=>{
+  const {m}=setup({period:'all'});
+  const view=m.view([row('2026-09-10','codex',12),row('2026-09-12','codex',8)]);
+  assert.equal(view.hero.facts.burn.label,'本月消耗');
+  assert.equal(view.hero.facts.burn.figure,null);
+  assert.equal(view.hero.facts.burn.note,'本月暂无记录');
+});

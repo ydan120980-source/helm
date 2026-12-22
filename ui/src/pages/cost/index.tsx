@@ -78,7 +78,7 @@ export function CostPage({ embedded = false }: { embedded?: boolean } = {}) {
       <div className="flex items-center justify-between gap-3" data-cost-agents>
         <AgentFilter agents={view.agents} value={state.agents ? [...state.agents][0] : "all"}
           onChange={host.chooseAgent} display="icon" aria-label="费用 Agent 筛选" />
-        <span className="text-caption text-muted-foreground">
+        <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground">
           {state.agents ? [...state.agents].map(host.model.agentName).join("、") : "全部 Agent"}
         </span>
       </div>

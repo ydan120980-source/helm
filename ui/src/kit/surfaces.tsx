@@ -246,8 +246,8 @@ export function Card({ children, compact = false, title, meta, onClick, fill = f
   surface?: "card" | "plain"; divider?: boolean;
 }) {
   const box = surface === "plain"
-    ? "ff-plain-section flex flex-col gap-3" + (divider ? " ff-plain-divider pt-6" : "") + (fill ? " h-full" : "")
-    : (compact ? "p-4" : "p-6") + " flex flex-col gap-3 rounded-2xl bg-card shadow-card" + (fill ? " h-full" : "");
+    ? "ff-plain-section flex min-w-0 flex-col gap-3" + (divider ? " ff-plain-divider pt-6" : "") + (fill ? " h-full" : "")
+    : (compact ? "p-4" : "p-6") + " flex min-w-0 flex-col gap-3 rounded-2xl bg-card shadow-card" + (fill ? " h-full" : "");
   return <div className={box} data-card-surface={surface} onClick={onClick ? event => { if (!(event.target as Element).closest("button,a,input,select,textarea,summary,[role=button],[role=slider],[contenteditable]") && !String(window.getSelection?.() || "")) onClick(); } : undefined}>
     {title || meta ? <div className="flex items-center justify-between gap-3">{title ? <h3 className="text-subtitle font-semibold text-foreground">{title}</h3> : <span />}{meta ? <span className="text-caption tabular-nums text-muted-foreground">{meta}</span> : null}</div> : null}
     {children}

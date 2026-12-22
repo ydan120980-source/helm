@@ -184,6 +184,18 @@ function lowerBound(record, rates) {
     }
     if (Number.isFinite(count) && count > 0 && Number.isFinite(rate)) { total += count * rate; any = true; }
   }
+  if (!any) {
+    const allBucketsAbsent = !Number.isFinite(record.inputUncached) && !Number.isFinite(record.output)
+      && !Number.isFinite(record.cacheRead) && !Number.isFinite(record.cacheWrite);
+    const tok = record.totalTokens;
+    const rIn = rates.inputUncached, rOut = rates.output, rCr = rates.cacheRead;
+    if (allBucketsAbsent && Number.isFinite(tok) && tok > 0 && Number.isFinite(rIn) && Number.isFinite(rOut) && Number.isFinite(rCr)) {
+      let minRate = Math.min(rIn, rOut, rCr);
+      if (Number.isFinite(rates.cacheWrite) && rates.cacheWrite > 0) minRate = Math.min(minRate, rates.cacheWrite);
+      total = tok * minRate;
+      any = true;
+    }
+  }
   if (!any) return null;
   return total * serviceTierMultiplier(record, rates, rates?.provenance === 'manual');
 }

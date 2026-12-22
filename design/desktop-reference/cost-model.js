@@ -84,11 +84,83 @@
     const range={number:comp.lower===null?null:money(comp.lower)+(partial?'+':''),upperText:ranged?'– '+money(comp.upper):'',total,agents:agentsShare,unpriced:[...seen].filter(a=>!byAgent.has(a)).map(agentName),coverage:comp.coverage,unpricedTokens:unpriced,hasRows:rows.length>0,
       sub:span.label+(from?' · '+(from===to?md(from):md(from)+' – '+md(to)):'')+(comp.lower!==null&&before>0?' · '+span.compare+' '+signed((comp.lower-before)/before):'')};
     const perDay=new Map();for(const row of rows)if(Number.isFinite(row.estimatedCostUsd))perDay.set(row.date,(perDay.get(row.date)||0)+row.estimatedCostUsd);
+    const allPerDay=new Map();for(const row of all)if(Number.isFinite(row.estimatedCostUsd))allPerDay.set(row.date,(allPerDay.get(row.date)||0)+row.estimatedCostUsd);
     const last=to||data.today(),daily=Array.from({length:14},(_,i)=>({date:shift(last,i-13),value:perDay.get(shift(last,i-13))??null}));
+    const today=data.today(),current=list.find(m=>m.current&&m.month===today.slice(0,7));
+    const recent14=Array.from({length:14},(_,i)=>({date:shift(today,i-13),value:allPerDay.get(shift(today,i-13))??null}));
+    const recent7Vals=recent14.slice(7).map(p=>p.value).filter(v=>v!==null);
+    const recent7Avg=recent7Vals.length?recent7Vals.reduce((a,b)=>a+b,0)/recent7Vals.length:null;
+    const isTodayOnly=span.from===today&&span.to===today;
+    const burn=isTodayOnly?{
+      label:'今日消耗',
+      figure:comp.lower===null?null:money(comp.lower),
+      note:comp.lower!==null&&before>0?'较昨日 '+signed((comp.lower-before)/before):recent7Avg!==null?'近 7 天日均 '+money(recent7Avg):'今日实时',
+      spark:recent14.slice(7),
+      action:'month'
+    }:{
+      label:'本月消耗',
+      figure:current&&current.lower!==null?money(current.lower):null,
+      note:current?.projection?'推算整月 '+money(current.projection.lower)+(current.delta!==null?' · 较上月 '+signed(current.delta):''):current&&current.delta!==null?'较上月同期 '+signed(current.delta):current&&current.lower!==null&&recent7Avg!==null?'近 7 天日均 '+money(recent7Avg):'本月暂无记录',
+      spark:recent14,
+      action:'month'
+    };
+    const pricedModels=(models||[]).filter(item=>Number.isFinite(item.lower)&&item.lower>0).sort((a,b)=>b.lower-a.lower);
+    const leadModel=pricedModels[0]||null;
+    const leadShare=leadModel&&total>0?leadModel.lower/total:null;
+    const topModel={
+      label:'花费最高模型',
+      key:leadModel?leadModel.key:null,
+      model:leadModel?displayModel(leadModel.model):null,
+      agent:leadModel?leadModel.agent:null,
+      figure:leadModel?money(leadModel.lower):null,
+      share:leadShare,
+      tone:leadModel?.agent?'series:'+leadModel.agent:'series:codex',
+      note:leadModel?displayModel(leadModel.model)+(leadShare!==null?' · 占 '+pct(leadShare):''):'当前范围暂无已计价模型'
+    };
+    let peak={label:'单日峰值',figure:null,note:'当前范围暂无已计价记录',date:null,barAvg:null,barPeak:null,avgLabel:'日均',peakLabel:'峰值'};
+    if(from&&from===to){
+      const hRows=hourlyRowsForDay(from)||[];
+      const byHour=new Map();
+      for(const r of hRows)if(Number.isFinite(r.estimatedCostUsd))byHour.set(r.hour,(byHour.get(r.hour)||0)+r.estimatedCostUsd);
+      let bestH=null,bestV=0,sumH=0;
+      for(const [h,v] of byHour){sumH+=v;if(v>bestV){bestV=v;bestH=h;}}
+      if(bestH!==null&&bestV>0){
+        const avgH=sumH/Math.max(1,byHour.size);
+        peak={
+          label:'峰值时段',
+          figure:money(bestV),
+          note:pad(bestH)+':00–'+pad(bestH+1)+':00'+(total>0?' · 占当日 '+pct(bestV/total):''),
+          date:from,
+          barAvg:avgH,
+          barPeak:bestV,
+          avgLabel:'时均',
+          peakLabel:'峰值'
+        };
+      }
+    }else{
+      let bestDate=null,bestVal=0;
+      for(const [d,v] of perDay){if(v>bestVal){bestVal=v;bestDate=d;}}
+      if(bestDate&&bestVal>0){
+        const dayAvg=Number.isFinite(eff.costPerDay)&&eff.costPerDay>0?eff.costPerDay:null;
+        const mult=dayAvg?bestVal/dayAvg:null;
+        const wd=daysOfWeek[new Date(bestDate+'T12:00:00Z').getUTCDay()];
+        peak={
+          label:'单日峰值',
+          figure:money(bestVal),
+          note:md(bestDate)+' '+wd+(mult&&mult>=1.15?' · 日均 '+mult.toFixed(1)+'×':''),
+          date:bestDate,
+          barAvg:dayAvg,
+          barPeak:bestVal,
+          avgLabel:'日均',
+          peakLabel:'峰值'
+        };
+      }
+    }
     const prior=previousRows?math.efficiency(previousRows,data.recorded()).costPerMillion:null,now=eff.costPerMillion,hit=insights.cache(models).hitRate;
     const facts={perDay:eff.costPerDay===null?null:money(eff.costPerDay),daily,dailyNote:'近 14 天',perMillion:now===null?null:rate(now),perMillionNow:Number.isFinite(now)?now:null,perMillionBefore:Number.isFinite(prior)&&Number.isFinite(now)?prior:null,
-      perMillionNote:Number.isFinite(prior)&&prior>0&&Number.isFinite(now)?span.compare+' '+signed((now-prior)/prior):'',saved:dest.savings===null?null:money(dest.savings),hit:Number.isFinite(hit)?hit:null,hitNote:Number.isFinite(hit)?'缓存命中 '+pct(hit):'命中率未报告'};
-    const today=data.today(),current=list.find(m=>m.current&&m.month===today.slice(0,7));let month=null;
+      perMillionNote:Number.isFinite(prior)&&prior>0&&Number.isFinite(now)?span.compare+' '+signed((now-prior)/prior):'',saved:dest.savings===null?null:money(dest.savings),hit:Number.isFinite(hit)?hit:null,hitNote:Number.isFinite(hit)?'缓存命中 '+pct(hit):'命中率未报告',
+      burn,topModel,peak};
+    let month=null;
     if(current){
       const first=current.month+'-01',end=insights.monthEnd(first),inMonth=all.filter(r=>r.date.slice(0,7)===current.month),days=[],byDay=new Map();
       for (const row of inMonth) {

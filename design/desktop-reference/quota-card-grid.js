@@ -176,7 +176,10 @@
   function card(capability, item, many, indexInProvider) {
     const key = item.key, name = esc(displayName(key, CARD_NAMES[capability.provider] || capability.name)), hidden = prefs().hidden.includes(key), merged = item.members.length > 1;
     const plan = '<span class="quota-plan-slot">' + (item.plan ? '<span class="quota-plan" title="' + esc(item.plan) + '">' + esc(String(item.plan).toUpperCase()) + '</span>' : '') + '</span>';
-    const head = '<header class="quota-card-head"><img class="quota-card-logo' + (MARK_TONE[capability.provider] || '') + '" src="' + logo(capability.provider) + '" alt=""><h3>' + name + '</h3>' + plan + '<button class="quota-age' + (outdated(item.quota) ? ' is-old' : '') + '" ' + (item.agent === 'codex' ? 'data-quota-refresh="' + esc(item.lead.id) + '"' : 'data-provider-action="refresh" data-id="' + esc(item.lead.id) + '"') + ' aria-label="刷新 ' + name + ' 额度" title="最近成功 ' + esc(at(item.quota?.fetchedAt)) + '"' + (item.refresh.disabled ? ' disabled' : '') + '>' + icon('refresh') + '<span>' + esc(age(item.quota)) + '</span></button></header>';
+    const logoHtml = typeof window.__helmAgentMarkHtml === 'function'
+      ? window.__helmAgentMarkHtml(capability.provider, 'quota-card-logo')
+      : '<img class="quota-card-logo' + (MARK_TONE[capability.provider] || '') + '" src="' + logo(capability.provider) + '" alt="">';
+    const head = '<header class="quota-card-head">' + logoHtml + '<h3>' + name + '</h3>' + plan + '<button class="quota-age' + (outdated(item.quota) ? ' is-old' : '') + '" ' + (item.agent === 'codex' ? 'data-quota-refresh="' + esc(item.lead.id) + '"' : 'data-provider-action="refresh" data-id="' + esc(item.lead.id) + '"') + ' aria-label="刷新 ' + name + ' 额度" title="最近成功 ' + esc(at(item.quota?.fetchedAt)) + '"' + (item.refresh.disabled ? ' disabled' : '') + '>' + icon('refresh') + '<span>' + esc(age(item.quota)) + '</span></button></header>';
     // Only where it tells cards apart: connections sharing one card, or one of several accounts.
     // When several accounts share one provider, ensure each card has a clear unique alias/account tag.
     const customAlias = item.alias && item.alias.toLowerCase() !== String(CARD_NAMES[capability.provider] || capability.name).toLowerCase() ? item.alias : '';

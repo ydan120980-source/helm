@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import {
-  Badge, BarChart, Button, Card, Carousel, ChartLegend,
+  AgentMark, Badge, BarChart, Button, Card, Carousel, ChartLegend,
   Figure, LineChart, RingChart, Segmented, StackBar
 } from "@ui/kit";
 import type { ChartTone } from "@ui/kit";
@@ -38,17 +38,39 @@ function Lead({ figure, upper, sub, attribute }: { figure: ReactNode; upper: str
       data-cost-month-sub={attribute === "month" ? "" : undefined}>{sub}</p>
   </div>;
 }
-function Fact({ label, figure, chart, note }: { label: string; figure: ReactNode; chart?: ReactNode; note?: string }) {
-  return <Card compact fill>
-    <div className="flex h-full items-end justify-between gap-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-caption text-muted-foreground">{label}</span>
-        {figure}
-        {note ? <span className="text-micro text-muted-foreground">{note}</span> : null}
+function Fact({ label, figure, chart, note, noteIcon, onClick, actionLabel }: {
+  label: string; figure: ReactNode; chart?: ReactNode; note?: string; noteIcon?: ReactNode; onClick?: () => void; actionLabel?: string;
+}) {
+  const inner = (
+    <div className="flex h-full w-full min-w-0 items-end justify-between gap-2.5 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col gap-1 overflow-hidden">
+        <span className="truncate text-caption text-muted-foreground">{label}</span>
+        <div className="min-w-0 truncate">{figure}</div>
+        {note ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-micro text-muted-foreground">
+            {noteIcon}
+            <span className="min-w-0 truncate tabular-nums">{note}</span>
+          </span>
+        ) : null}
       </div>
       {chart ? <div className="shrink-0">{chart}</div> : null}
     </div>
-  </Card>;
+  );
+  if (onClick) {
+    return (
+      <Card compact fill>
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={actionLabel || label}
+          className="ff-fact-trigger flex h-full w-full min-w-0 max-w-full items-stretch overflow-hidden text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {inner}
+        </button>
+      </Card>
+    );
+  }
+  return <Card compact fill>{inner}</Card>;
 }
 function MonthHero({ month, host }: { month: CostMonthHero | null; host: CostHost }) {
   const [active, setActive] = useState<string | null>(null);
@@ -189,43 +211,54 @@ export function CostHeroView({ snapshot, host, onCoverage, embedded = false }: {
       {!range.hasRows ? <Badge tone="neutral">{"当前范围暂无用量"}</Badge> : null}
     </div>
   </Card>;
+  const burn = facts.burn;
+  const topModel = facts.topModel;
+  const peak = facts.peak;
+  const sparkPoints = burn?.spark ?? facts.daily;
   const factCards = <>
     <Fact
-      label="日均"
-      figure={<Figure text={facts.perDay} size="sm" unknown="—" />}
+      label={burn?.label ?? "本月消耗"}
+      figure={<Figure text={burn ? burn.figure : facts.perDay} size="sm" unknown="—" />}
       chart={<LineChart
         variant="spark"
         size="hero"
-        x={facts.daily.map(point => ({ key: point.date, label: point.date, missing: point.value === null }))}
-        series={[{ key: "daily", label: "日均", tone: "series:codex", values: facts.daily.map(point => point.value) }]}
-        aria-label="近 14 天的已计价费用" />}
-      note={facts.dailyNote} />
+        x={sparkPoints.map(point => ({ key: point.date, label: point.date, missing: point.value === null }))}
+        series={[{ key: "burn", label: burn?.label ?? "本月消耗", tone: "series:codex", values: sparkPoints.map(point => point.value) }]}
+        aria-label="近期每日已计价费用节奏" />}
+      note={burn?.note ?? facts.dailyNote}
+      actionLabel="查看本月整月推算"
+      onClick={hero.month ? () => host.set({ heroSlide: "month" }) : undefined} />
     <Fact
-      label="每百万 Token"
-      figure={<Figure text={facts.perMillion} size="sm" unknown="—" />}
-      chart={facts.perMillionBefore !== null && facts.perMillionNow !== null ? <BarChart
-        variant="columns"
-        height="pair"
-        bars={[
-          { key: "before", value: facts.perMillionBefore, state: "value", tone: "cost:track-strong", label: "前期" },
-          { key: "now", value: facts.perMillionNow, state: "value", tone: "neutral", label: "本期" },
-        ]}
-        aria-label="每百万 Token 与前期对照" /> : undefined}
-      note={facts.perMillionNote || undefined} />
-    <Fact
-      label="缓存约省下"
-      figure={<Figure text={facts.saved} size="sm" unknown="—" />}
-      chart={facts.hit !== null ? <RingChart
+      label={topModel?.label ?? "花费最高模型"}
+      figure={<Figure text={topModel?.figure ?? null} size="sm" unknown="—" />}
+      chart={topModel?.share != null ? <RingChart
         variant="concentric"
         size="mini"
         trackTone="cost:track-strong"
-        rings={[{ key: "hit", value: facts.hit * 100, tone: "cost:hit", state: "normal", label: facts.hitNote }]}
-        aria-label="缓存命中率" /> : undefined}
-      note={facts.hitNote} />
+        rings={[{ key: "top-model", value: Math.max(2, topModel.share * 100), tone: topModel.tone, state: "normal", label: topModel.note }]}
+        aria-label="花费最高模型占比" /> : undefined}
+      noteIcon={topModel?.agent ? <AgentMark agent={topModel.agent} variant="icon" size={14} /> : undefined}
+      note={topModel?.note ?? "当前范围暂无已计价模型"}
+      actionLabel={topModel?.model ? `查看 ${topModel.model} 费用明细` : undefined}
+      onClick={topModel?.key ? () => host.set({ by: "model", query: "", gapsOnly: false, open: topModel.key }) : undefined} />
+    <Fact
+      label={peak?.label ?? "单日峰值"}
+      figure={<Figure text={peak?.figure ?? null} size="sm" unknown="—" />}
+      chart={peak?.barAvg != null && peak?.barPeak != null ? <BarChart
+        variant="columns"
+        height="pair"
+        bars={[
+          { key: "avg", value: peak.barAvg, state: "value", tone: "cost:track-strong", label: peak.avgLabel },
+          { key: "peak", value: peak.barPeak, state: "value", tone: "series:codex", label: peak.peakLabel },
+        ]}
+        aria-label="峰值与均值对照" /> : undefined}
+      note={peak?.note}
+      actionLabel={peak?.date ? `查看 ${peak.date} 当日用量` : undefined}
+      onClick={peak?.date ? () => openDayInUsage(peak.date!) : undefined} />
   </>;
-  const rangeSlide = <div className="grid gap-4" data-cost-range-layout>
-    <div data-cost-range-card>{rangeCard}</div>
-    <div className="grid gap-4" data-cost-range-facts>{factCards}</div>
+  const rangeSlide = <div className="grid min-w-0 gap-4" data-cost-range-layout>
+    <div className="min-w-0" data-cost-range-card>{rangeCard}</div>
+    <div className="grid min-w-0 gap-4" data-cost-range-facts>{factCards}</div>
   </div>;
   return <section data-cost-section="month" data-cost-hero>
     <Carousel

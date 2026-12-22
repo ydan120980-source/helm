@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { instant, reducedFade, taskStage } from "@ui/design/motion";
+import { mixRgb, parseColor, rgbaStr, TASK_SHEET_FALLBACK } from "@ui/design/canvas-color";
 import { subscribeBodyClass } from "./body-class";
 import { useKitMotion } from "./motion-mode";
 
@@ -344,29 +345,37 @@ function DotMatrixCanvas({
   runningRef.current = running;
   const fullRef = useRef(full);
   fullRef.current = full;
-  const drawNowRef = useRef<(() => void) | null>(null);
+  const wakeRef = useRef<(() => void) | null>(null);
+
+  // Persistent fluid animation state across stage updates and layout resizes — never resets or stalls!
+  const animRef = useRef<{
+    blueprint: DotBlueprint | null;
+    dotDone: Float32Array;
+    dotEnergy: Float32Array;
+    dotFail: Float32Array;
+    smoothProgress: number;
+    lastActiveIdx: number;
+    waveClock: number;
+    lastNow: number;
+    cssW: number;
+    cssH: number;
+    dpr: number;
+  }>({
+    blueprint: null,
+    dotDone: new Float32Array(0),
+    dotEnergy: new Float32Array(0),
+    dotFail: new Float32Array(0),
+    smoothProgress: 0,
+    lastActiveIdx: -1,
+    waveClock: 0,
+    lastNow: 0,
+    cssW: 0,
+    cssH: 0,
+    dpr: 1,
+  });
 
   const [themeTick, setThemeTick] = useState(0);
-  const [sizeTick, setSizeTick] = useState(0);
   useEffect(() => subscribeBodyClass(() => setThemeTick(v => v + 1)), []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    let rafId = 0;
-    const bump = () => {
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => setSizeTick(v => v + 1));
-    };
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(bump) : null;
-    ro?.observe(canvas);
-    window.addEventListener("resize", bump);
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro?.disconnect();
-      window.removeEventListener("resize", bump);
-    };
-  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -375,116 +384,242 @@ function DotMatrixCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(compact ? 24 : 96, Math.round(rect.width) || (compact ? 30 : 140));
-    const h = Math.max(compact ? 32 : 120, Math.round(rect.height) || (compact ? 40 : 186));
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const pxW = Math.round(w * dpr);
-    const pxH = Math.round(h * dpr);
-    if (canvas.width !== pxW || canvas.height !== pxH) {
-      canvas.width = pxW;
-      canvas.height = pxH;
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
     const cs = getComputedStyle(host);
     const tok = (name: string) => cs.getPropertyValue(name).trim();
+    const sheetHex = tok("--task-sheet-bg") || TASK_SHEET_FALLBACK;
     const pal = {
-      sheet: tok("--task-sheet-bg"),
-      idle: tok("--task-dot-idle"),
-      hero: tok("--task-dot-hero"),
-      accent: tok("--task-accent"),
-      fail: tok("--task-fail"),
-      bands: [tok("--task-band-0"), tok("--task-band-1"), tok("--task-band-2"), tok("--task-band-3")],
+      sheet: sheetHex,
+      idle: parseColor(tok("--task-dot-idle"), { r: 80, g: 84, b: 94, a: 0.45 }),
+      hero: parseColor(tok("--task-dot-hero"), { r: 120, g: 126, b: 140, a: 0.65 }),
+      accent: parseColor(tok("--task-accent"), { r: 96, g: 165, b: 250, a: 1 }),
+      done: parseColor(tok("--task-good"), { r: 107, g: 196, b: 140, a: 1 }),
+      fail: parseColor(tok("--task-fail"), { r: 239, g: 68, b: 68, a: 1 }),
+      bands: [
+        parseColor(tok("--task-band-0"), { r: 180, g: 196, b: 224, a: 0.92 }),
+        parseColor(tok("--task-band-1"), { r: 160, g: 202, b: 252, a: 0.96 }),
+        parseColor(tok("--task-band-2"), { r: 148, g: 212, b: 174, a: 0.96 }),
+        parseColor(tok("--task-band-3"), { r: 134, g: 224, b: 168, a: 1 }),
+      ],
     };
-
     const colorForBand = (band: number) => pal.bands[Math.min(band, pal.bands.length - 1)] || pal.bands[2];
+
     const dots = blueprint.points;
-    const padX = compact ? 3 : 8;
-    const padY = compact ? 3.5 : 8;
-    const pitch = Math.min(
-      (w - padX * 2) / Math.max(1, blueprint.cols - 1),
-      (h - padY * 2) / Math.max(1, blueprint.rows - 1)
-    );
-    const offsetX = (w - pitch * (blueprint.cols - 1)) * 0.5;
-    const offsetY = (h - pitch * (blueprint.rows - 1)) * 0.5;
-    const baseR = Math.max(compact ? 0.72 : 1.05, pitch * (compact ? 0.34 : 0.31));
+    const anim = animRef.current;
+    if (anim.blueprint !== blueprint || anim.dotDone.length !== dots.length) {
+      const list = stagesRef.current;
+      anim.blueprint = blueprint;
+      anim.dotDone = new Float32Array(dots.length);
+      anim.dotEnergy = new Float32Array(dots.length);
+      anim.dotFail = new Float32Array(dots.length);
+      for (let i = 0; i < dots.length; i++) {
+        const st = list[dots[i].band]?.status ?? "pending";
+        anim.dotDone[i] = st === "done" ? 1 : 0;
+        anim.dotFail[i] = st === "fail" ? 1 : 0;
+        anim.dotEnergy[i] = 0;
+      }
+      anim.lastNow = 0;
+    }
 
     let raf = 0;
-    const startedAt = performance.now();
+    let alive = true;
+    let layoutDirty = true;
+    let w = compact ? 30 : 140;
+    let h = compact ? 40 : 186;
+    let dpr = Math.max(1, window.devicePixelRatio || 1);
+    let pitch = 4;
+    let offsetX = 0;
+    let offsetY = 0;
+    let baseR = 1;
+    let xs = new Float32Array(dots.length);
+    let ys = new Float32Array(dots.length);
+
+    const syncGeometry = () => {
+      const rect = canvas.getBoundingClientRect();
+      const nextW = Math.max(compact ? 24 : 96, Math.round(rect.width) || (compact ? 30 : 140));
+      const nextH = Math.max(compact ? 32 : 120, Math.round(rect.height) || (compact ? 40 : 186));
+      const nextDpr = Math.max(1, window.devicePixelRatio || 1);
+      const pxW = Math.round(nextW * nextDpr);
+      const pxH = Math.round(nextH * nextDpr);
+      if (layoutDirty || canvas.width !== pxW || canvas.height !== pxH || nextW !== w || nextH !== h || nextDpr !== dpr) {
+        w = nextW;
+        h = nextH;
+        dpr = nextDpr;
+        if (canvas.width !== pxW || canvas.height !== pxH) {
+          canvas.width = pxW;
+          canvas.height = pxH;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const padX = compact ? 3 : 8;
+        const padY = compact ? 3.5 : 8;
+        pitch = Math.min(
+          (w - padX * 2) / Math.max(1, blueprint.cols - 1),
+          (h - padY * 2) / Math.max(1, blueprint.rows - 1)
+        );
+        offsetX = (w - pitch * (blueprint.cols - 1)) * 0.5;
+        offsetY = (h - pitch * (blueprint.rows - 1)) * 0.5;
+        baseR = Math.max(compact ? 0.92 : 1.25, pitch * (compact ? 0.39 : 0.34));
+        if (xs.length !== dots.length) {
+          xs = new Float32Array(dots.length);
+          ys = new Float32Array(dots.length);
+        }
+        for (let i = 0; i < dots.length; i++) {
+          xs[i] = Math.round((offsetX + dots[i].c * pitch) * dpr) / dpr;
+          ys[i] = Math.round((offsetY + dots[i].r * pitch) * dpr) / dpr;
+        }
+        anim.cssW = w;
+        anim.cssH = h;
+        anim.dpr = dpr;
+        layoutDirty = false;
+      }
+    };
 
     const draw = (now: number) => {
+      raf = 0;
+      if (!alive) return;
+      syncGeometry();
+
+      const dt = anim.lastNow > 0 ? Math.min(0.05, Math.max(0.001, (now - anim.lastNow) / 1000)) : 1 / 60;
+      anim.lastNow = now;
+
       const list = stagesRef.current;
       const isRunning = runningRef.current;
       const isFull = fullRef.current;
+      const activeIdx = list.findIndex(s => s.status === "active");
+      const activeItem = activeIdx >= 0 ? list[activeIdx] : null;
+
+      // Reset smooth frontier gently when stepping into a new active band
+      if (activeIdx !== anim.lastActiveIdx) {
+        anim.lastActiveIdx = activeIdx;
+        if (activeIdx >= 0) {
+          const initP = activeItem && typeof activeItem.progress === "number" ? Math.max(0, Math.min(1, activeItem.progress)) : 0;
+          anim.smoothProgress = Math.min(anim.smoothProgress, initP);
+        }
+      }
+
+      // Advance continuous living radar clock (never freezes even while a long discrete check runs at e.g. 4/9)
+      if (isRunning && isFull && activeIdx >= 0) {
+        anim.waveClock = (anim.waveClock + dt * 0.52) % 1;
+      }
+
+      const hasExplicitProgress = Boolean(activeItem && typeof activeItem.progress === "number");
+      const targetProgress = hasExplicitProgress ? Math.max(0, Math.min(1, activeItem!.progress!)) : 0;
+      const progressRate = 1 - Math.exp(-dt * 5.2);
+      if (hasExplicitProgress) {
+        anim.smoothProgress += (targetProgress - anim.smoothProgress) * progressRate;
+      } else {
+        anim.smoothProgress = anim.waveClock;
+      }
+
+      // Frontier position for explicit progress + continuous scanning pulse across the active band
+      const frontierPos = hasExplicitProgress ? anim.smoothProgress * 1.06 : -1;
+      const sweepPos = -0.22 + anim.waveClock * 1.48;
+      const dotRate = isFull ? 1 - Math.exp(-dt * 8.5) : 1;
+      const energyRate = isFull ? 1 - Math.exp(-dt * 11) : 1;
 
       ctx.fillStyle = pal.sheet;
       ctx.fillRect(0, 0, w, h);
 
-      const activeIdx = list.findIndex(s => s.status === "active");
-      const activeItem = activeIdx >= 0 ? list[activeIdx] : null;
-      const autoPhase = ((now - startedAt) % 1800) / 1800;
-      const waveProgress =
-        activeItem && typeof activeItem.progress === "number"
-          ? Math.max(0, Math.min(1, activeItem.progress))
-          : autoPhase;
-      const wavePos = -0.18 + waveProgress * 1.4;
-
+      let settled = true;
+      const allDone = !isRunning && list.length > 0 && list.every(s => s.status === "done");
       for (let i = 0; i < dots.length; i++) {
         const d = dots[i];
         const st = list[d.band]?.status ?? "pending";
-        const x = Math.round((offsetX + d.c * pitch) * dpr) / dpr;
-        const y = Math.round((offsetY + d.r * pitch) * dpr) / dpr;
-        let fill = d.heroHint ? pal.hero : pal.idle;
-        let r = baseR;
+        const baseColor = d.heroHint ? pal.hero : pal.idle;
+        const rawBandColor = colorForBand(d.band);
+        const bandColor = allDone && d.heroHint ? mixRgb(rawBandColor, pal.done, 0.72) : allDone ? mixRgb(rawBandColor, pal.done, 0.28) : rawBandColor;
+
+        let targetDone = 0;
+        let targetEnergy = 0;
+        let targetFail = 0;
 
         if (st === "fail") {
-          fill = pal.fail;
+          targetFail = 1;
         } else if (st === "done") {
-          fill = colorForBand(d.band);
+          targetDone = 1;
         } else if (st === "active") {
           if (!isFull) {
-            fill = pal.accent;
+            targetEnergy = 0.85;
+          } else if (hasExplicitProgress) {
+            // Smoothly filled up to frontierPos + continuous subtle living radar sweep across the whole band
+            const behindFrontier = frontierPos - d.u;
+            const fillLevel = Math.max(0, Math.min(1, (behindFrontier + 0.08) / 0.16));
+            targetDone = fillLevel;
+            const frontierGlow = Math.exp(-Math.pow((behindFrontier - 0.02) / 0.13, 2)) * 0.92;
+            const sweepGlow = Math.exp(-Math.pow((sweepPos - d.u) / 0.18, 2)) * (fillLevel > 0.5 ? 0.55 : 0.85);
+            targetEnergy = Math.max(frontierGlow, sweepGlow);
           } else {
-            const dist = wavePos - d.u;
-            if (dist > 0.24) {
-              fill = colorForBand(d.band);
-            } else if (dist >= -0.18) {
-              const energy = Math.exp(-Math.pow((dist - 0.03) / 0.11, 2));
-              fill = energy > 0.26 ? pal.accent : dist > 0 ? colorForBand(d.band) : fill;
-              r = baseR * (1 + 0.24 * energy);
-            }
+            const dist = sweepPos - d.u;
+            targetDone = Math.max(0, Math.min(1, (dist - 0.06) / 0.24)) * 0.72;
+            targetEnergy = Math.exp(-Math.pow((dist - 0.02) / 0.16, 2));
           }
         }
 
-        ctx.fillStyle = fill;
+        const nextDone = anim.dotDone[i] + (targetDone - anim.dotDone[i]) * dotRate;
+        const nextEnergy = anim.dotEnergy[i] + (targetEnergy - anim.dotEnergy[i]) * energyRate;
+        const nextFail = anim.dotFail[i] + (targetFail - anim.dotFail[i]) * dotRate;
+
+        if (
+          Math.abs(targetDone - nextDone) > 0.008 ||
+          Math.abs(targetEnergy - nextEnergy) > 0.008 ||
+          Math.abs(targetFail - nextFail) > 0.008
+        ) {
+          settled = false;
+        }
+
+        anim.dotDone[i] = Math.abs(targetDone - nextDone) <= 0.004 ? targetDone : nextDone;
+        anim.dotEnergy[i] = Math.abs(targetEnergy - nextEnergy) <= 0.004 ? targetEnergy : nextEnergy;
+        anim.dotFail[i] = Math.abs(targetFail - nextFail) <= 0.004 ? targetFail : nextFail;
+
+        let color = mixRgb(baseColor, bandColor, anim.dotDone[i]);
+        if (anim.dotEnergy[i] > 0.01) {
+          color = mixRgb(color, pal.accent, Math.min(1, anim.dotEnergy[i]));
+        }
+        if (anim.dotFail[i] > 0.01) {
+          color = mixRgb(color, pal.fail, anim.dotFail[i]);
+        }
+        const r = baseR * (1 + 0.22 * anim.dotEnergy[i]);
+
+        ctx.fillStyle = rgbaStr(color);
         ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.arc(xs[i], ys[i], r, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      if (isRunning && isFull && activeIdx >= 0) {
+      const keepSpinning = isFull && ((isRunning && activeIdx >= 0) || !settled);
+      if (keepSpinning) {
         raf = requestAnimationFrame(draw);
       } else {
-        raf = 0;
+        anim.lastNow = 0;
       }
     };
 
-    drawNowRef.current = () => {
-      cancelAnimationFrame(raf);
+    const wake = () => {
+      if (!alive || raf) return;
       raf = requestAnimationFrame(draw);
     };
+    wakeRef.current = wake;
 
-    raf = requestAnimationFrame(draw);
-    return () => {
-      drawNowRef.current = null;
-      cancelAnimationFrame(raf);
+    const markResize = () => {
+      layoutDirty = true;
+      wake();
     };
-  }, [blueprint, running, compact, full, themeTick, sizeTick, hostRef]);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(markResize) : null;
+    ro?.observe(canvas);
+    window.addEventListener("resize", markResize);
+
+    wake();
+    return () => {
+      alive = false;
+      wakeRef.current = null;
+      if (raf) cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener("resize", markResize);
+    };
+  }, [blueprint, compact, full, themeTick, hostRef]);
 
   useEffect(() => {
-    drawNowRef.current?.();
-  }, [stages]);
+    wakeRef.current?.();
+  }, [stages, running]);
 
   return <canvas ref={canvasRef} className="block h-full w-full" aria-hidden="true" />;
 }

@@ -1066,7 +1066,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
                     ) : null}
                   </svg>
                   <span className="right-rail-ring-mark" data-ui-root="" aria-hidden="true">
-                    <AgentMark agent={ring.agent} variant="icon" size={dual ? 12 : 14} />
+                    <AgentMark agent={ring.agent} variant="icon" size={dual ? 14 : 16} />
                   </span>
                 </button>
               </div>

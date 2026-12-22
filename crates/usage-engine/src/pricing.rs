@@ -104,6 +104,7 @@ pub struct RecordView<'a> {
     pub cache_read: Option<f64>,
     pub cache_write: Option<f64>,
     pub reasoning: Option<f64>,
+    pub total_tokens: Option<f64>,
     pub request_input_tokens: Option<f64>,
     pub cache_write_1h: Option<i64>,
     pub service_tier: Option<&'a str>,
@@ -122,6 +123,7 @@ impl<'a> RecordView<'a> {
             cache_read: num(record, "cacheRead"),
             cache_write: num(record, "cacheWrite"),
             reasoning: num(record, "reasoning"),
+            total_tokens: num(record, "totalTokens"),
             request_input_tokens: num(record, "requestInputTokens"),
             cache_write_1h: record.get("cacheWrite1h").and_then(Value::as_i64),
             service_tier: record.get("serviceTier").and_then(Value::as_str),
@@ -140,6 +142,7 @@ impl<'a> RecordView<'a> {
             cache_read: r.cache_read,
             cache_write: r.cache_write,
             reasoning: r.reasoning,
+            total_tokens: Some(r.total_tokens),
             request_input_tokens: r.request_input_tokens,
             cache_write_1h: r.cache_write_1h,
             service_tier: r.service_tier.as_deref(),
@@ -566,6 +569,31 @@ pub fn lower_bound_view(record: &RecordView<'_>, rates: &Value) -> Option<f64> {
         }
     }
     if !any {
+        // Total-only fallback records (e.g. Codex `state_*.sqlite` `session-aggregate` rows where
+        // original rollout JSONL files no longer exist and only `totalTokens` is recorded):
+        // when input, output, and cache-read rates are all known, `totalTokens * min(r_in, r_out, r_cr)`
+        // is a mathematically airtight conservative lower bound under the opt-in `partialLowerBound` mode.
+        let all_buckets_absent = record.input_uncached.is_none()
+            && record.output.is_none()
+            && record.cache_read.is_none()
+            && record.cache_write.is_none();
+        if all_buckets_absent {
+            if let (Some(tok), Some(r_in), Some(r_out), Some(r_cr)) = (
+                record.total_tokens.filter(|t| t.is_finite() && *t > 0.0),
+                rate_number(rates.get("inputUncached")),
+                rate_number(rates.get("output")),
+                rate_number(rates.get("cacheRead")),
+            ) {
+                let mut min_rate = r_in.min(r_out).min(r_cr);
+                if let Some(r_cw) = rate_number(rates.get("cacheWrite")).filter(|r| *r > 0.0) {
+                    min_rate = min_rate.min(r_cw);
+                }
+                total = tok * min_rate;
+                any = true;
+            }
+        }
+    }
+    if !any {
         return None;
     }
     Some(total * service_tier_multiplier_view(record, Some(rates), is_manual))
@@ -581,5 +609,58 @@ pub fn price(record: &Value, overrides: &Value) -> Option<f64> {
         value.lower
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lower_bound_floors_total_only_aggregate_without_altering_partial_buckets() {
+        let rates = json!({
+            "inputUncached": 1.25e-6,
+            "output": 1e-5,
+            "cacheRead": 1.25e-7,
+            "cacheWrite": null,
+            "provenance": "models-dev"
+        });
+        let agg = json!({
+            "agent": "codex",
+            "provider": "openai",
+            "model": "gpt-5",
+            "quality": "partial",
+            "inputUncached": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "totalTokens": 1_000_000.0
+        });
+        let floor = lower_bound(&agg, &rates).expect("total-only aggregate should get conservative floor");
+        assert!((floor - 0.125).abs() < 1e-9, "expected 0.125, got {floor}");
+
+        let partial = json!({
+            "agent": "codex",
+            "provider": "openai",
+            "model": "gpt-5",
+            "quality": "partial",
+            "inputUncached": 1000.0,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "totalTokens": 5000.0
+        });
+        let p_floor = lower_bound(&partial, &rates).expect("partial record should keep reported-bucket math");
+        assert!((p_floor - 1000.0 * 1.25e-6).abs() < 1e-12, "expected 0.00125, got {p_floor}");
+
+        let no_cr = json!({
+            "inputUncached": 1.25e-6,
+            "output": 1e-5,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "provenance": "models-dev"
+        });
+        assert!(lower_bound(&agg, &no_cr).is_none(), "missing cacheRead rate must keep total-only aggregate unpriced");
     }
 }

@@ -57,7 +57,7 @@ export function QuickFixSheet() {
       </section>
       <section className="flex flex-col gap-2 rounded-xl bg-destructive-light p-3" data-fix-floor>
         <div className="flex items-center justify-between gap-3"><span className="text-subtitle font-semibold text-destructive">按已报告字段算下限（可选）</span><Switch checked={partial} onChange={setPartial} label="使用" /></div>
-        <p className="text-caption text-destructive">记录缺少部分字段，开启后仅按已有数据估算最低费用（有冲突的记录不计入）。</p>
+        <p className="text-caption text-destructive">记录缺少分桶字段（含仅记录总量的历史聚合会话），开启后仅按已有数据或最低费率估算保守下限（有冲突的记录不计入）。</p>
         {plan ? <p className="text-body text-foreground" data-fix-floor-gain>{plan.floor.tokens ? plan.floor.models.length + " 个模型、" + view.short(plan.floor.tokens) + " Token，至少 " + model.money(plan.floor.lower) : "没有可以这样算的记录"}</p> : null}
       </section>
       {plan?.after.left.length ? <section className="flex flex-col gap-2" data-fix-left>

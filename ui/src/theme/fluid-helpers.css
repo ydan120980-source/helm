@@ -180,13 +180,55 @@
   height: 0;
 }
 
-/* Agent Usage: the official Agent marks are single-colour SVGs drawn black. Claude's takes its brand
-   orange and the black marks turn light grey in the dark theme, the rule every legacy page applies. */
+/* Agent Usage: monochrome raster/img marks turn light grey in dark mode; inline SVG marks
+   use currentColor natively with zero CSS filter rasterization blur. */
 .ff-mark-claude {
-  filter: invert(54%) sepia(18%) saturate(1444%) hue-rotate(337deg) brightness(93%) contrast(86%);
+  color: #D97757;
 }
-:where(.dark) .ff-mark-mono {
-  filter: brightness(0) invert(0.85);
+:where(.dark) img.ff-mark-mono {
+  filter: brightness(0) invert(0.88);
+}
+.ff-agent-svg {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.ff-fact-trigger {
+  border-radius: var(--radius-m);
+  cursor: pointer;
+  transition: opacity var(--motion-feedback) var(--motion-ease);
+}
+.ff-fact-trigger:hover {
+  opacity: 0.88;
+}
+.summary-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--fill);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--motion-ease), color var(--motion-feedback) var(--motion-ease);
+}
+.summary-chip-btn:hover {
+  background: var(--soft);
+  color: var(--foreground);
+}
+.summary-chip-btn[data-active="true"] {
+  background: var(--accent);
+  color: var(--primary-foreground);
+}
+.summary-tile[data-active="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.summary-tile[data-tone="warn"] {
+  color: var(--warn-text);
 }
 .ff-mark-antigravity {
   border-radius: 0;
@@ -490,8 +532,8 @@ body.ff-pane-dragging [data-pane-inner] { pointer-events: none; }
   mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
 }
 .ff-agent-row::-webkit-scrollbar { display: none; }
-.ff-agent-row[data-more-start] { --fade-start: 40px; }
-.ff-agent-row[data-more-end] { --fade-end: 40px; }
+.ff-agent-row[data-more-start] { --fade-start: 20px; }
+.ff-agent-row[data-more-end] { --fade-end: 20px; }
 @keyframes ff-scan-pulse {
   0%, 100% { opacity: 0.45; transform: scale(0.96); }
   50% { opacity: 1; transform: scale(1.03); }
@@ -567,6 +609,11 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   box-shadow: var(--card-edge);
   overflow: hidden;
   flex-shrink: 0;
+  transition: transform var(--motion-feedback) var(--motion-ease), box-shadow var(--motion-feedback) var(--motion-ease);
+}
+.ff-task-thumb:hover {
+  transform: scale(1.04);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), var(--card-edge);
 }
 .ff-task-timeline {
   position: relative;
@@ -594,7 +641,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   top: 0;
   width: 100%;
   border-radius: 999px;
-  transition: height 220ms var(--motion-ease), top 220ms var(--motion-ease), background-color 180ms var(--motion-ease);
+  transition: height 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms var(--motion-ease);
 }
 @keyframes ff-dot5-ripple {
   0%, 100% { fill: var(--task-dot-idle); opacity: 0.55; }
