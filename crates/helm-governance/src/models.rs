@@ -24,6 +24,24 @@ pub enum OverallStatus {
     NotRun,
 }
 
+/// Real-time per-check progress snapshot streamed during a governance run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GovernanceProgressEvent {
+    pub project_id: String,
+    pub worktree_id: String,
+    pub tier: GateTier,
+    /// One of `"prepare"`, `"check_start"`, `"check_done"`, `"finalize"`, `"done"`.
+    pub phase: String,
+    pub check_id: Option<String>,
+    pub check_name: Option<String>,
+    pub status: Option<GateStatus>,
+    pub completed: usize,
+    pub total: usize,
+    pub duration_ms: Option<u64>,
+    pub summary: Option<String>,
+}
+
 /// Execution cadence tier:
 /// - `Quick` (Tier 1): fast non-compiling static checks + protected-path guard.
 /// - `PreCommit` (Tier 2): `Quick` + typecheck/clippy + project tests (globally serialized).

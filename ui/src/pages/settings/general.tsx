@@ -68,9 +68,9 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
         <div className="flex items-center justify-between gap-3" data-profile-summary>
           <div className="flex min-w-0 items-center gap-3">
             <Avatar initials={getGlobals().profileModel.initials(name)} label={name} tone={profile.tone} photo={profile.photo} size={40} />
-            <div className="flex min-w-0 flex-col gap-1"><span className="text-subtitle font-semibold text-foreground">{name}</span><span className="text-caption text-muted-foreground">{profile.bio}</span></div>
+            <div className="flex min-w-0 flex-col gap-1"><span className="truncate text-subtitle font-semibold text-foreground">{name}</span><span className="truncate text-caption text-muted-foreground">{profile.bio}</span></div>
           </div>
-          <Button variant="secondary" onClick={onEditProfile}>编辑资料</Button>
+          <Button variant="secondary" className="shrink-0" onClick={onEditProfile}>编辑资料</Button>
         </div>
       </Card>
     </Block>

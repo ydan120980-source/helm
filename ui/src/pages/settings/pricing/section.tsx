@@ -1,10 +1,21 @@
 import { Fragment, useState } from "react";
-import { Badge, Button, Card, DataTable, Figure, Meter, ScrollArea, SearchField, Switch, Value } from "@ui/kit";
-import { getGlobals, type UsedModel } from "@ui/data";
+import { Badge, Banner, Button, Card, DataTable, Figure, Meter, ScrollArea, SearchField, Switch, Value } from "@ui/kit";
+import { getGlobals, type PricingGap, type UsedModel } from "@ui/data";
 import { Block, Section } from "../search";
 import { BillingRules } from "./billing";
 import { CodexMaintenance, Reprice } from "./maintenance";
-import { openEditor, openFix, setAutoSync, syncNow, undoFix, usePricing } from "./store";
+import { openEditor, openFix, pruneStaleTargets, setAutoSync, syncNow, undoFix, usePricing } from "./store";
+
+function dominantCauseLabel(gap: PricingGap | undefined, causes: Record<string, string>): string | null {
+  if (!gap || gap.fixable || !gap.groups?.length) return null;
+  let best: { cause: string; tokens: number } | null = null;
+  for (const group of gap.groups) {
+    for (const item of group.causes ?? []) {
+      if (!best || item.tokens > best.tokens) best = item;
+    }
+  }
+  return best ? (causes[best.cause] ?? null) : null;
+}
 
 // The pricing section: how much of the usage is priced, the used models with what each is billed
 // as, Agent rules, re-estimation, Codex maintenance and the catalog's provenance.
@@ -30,12 +41,26 @@ function PricingPanel() {
     { key: "rates", label: "每百万 Token 价格", headerTitle: "输入 · 输出 · 缓存读取 · 缓存写入", title: (item: UsedModel) => view.rates(item.row, pricing).title || undefined,
       render: (item: UsedModel) => { const rates = view.rates(item.row, pricing); return rates.priced ? <span className="tabular-nums">{rates.values.map((value, index) => <Fragment key={index}>{index ? " · " : ""}<Value value={value} /></Fragment>)}</span> : <Value value={null} unknown="未定价" />; } },
     { key: "usage", label: "用量", align: "right" as const, title: (item: UsedModel) => {
-        const left = view.row(item, table.byGap[item.key], pricing).leftOut;
+        const gap = table.byGap[item.key];
+        const left = view.row(item, gap, pricing).leftOut;
         if (!left) return undefined;
-        return left.fixable ? left.title : left.title + "（原记录未报告输入/输出拆分，仅含总 Token，补价格无法覆盖）";
+        if (left.fixable) return left.title;
+        const cause = dominantCauseLabel(gap, pricing.CAUSES);
+        return left.title + "（" + (cause ? cause : "原记录未报告完整用量") + "，补价格无法覆盖，可点击查看详情或按已报告字段估算下限）";
       },
-      render: (item: UsedModel) => { const row = view.row(item, table.byGap[item.key], pricing); return <span className="flex flex-col items-end gap-1 tabular-nums"><span>{row.tokens}</span>{row.leftOut ? <span className={"text-caption " + (row.leftOut.fixable ? "text-warn-text" : "text-muted-foreground")}>{row.leftOut.fixable ? row.leftOut.text : "来源缺字段 · " + row.leftOut.text}</span> : row.share ? <span className="text-caption text-muted-foreground">{row.share}</span> : null}</span>; } },
+      render: (item: UsedModel) => {
+        const gap = table.byGap[item.key];
+        const row = view.row(item, gap, pricing);
+        const cause = dominantCauseLabel(gap, pricing.CAUSES);
+        return <span className="flex flex-col items-end gap-1 tabular-nums"><span>{row.tokens}</span>{row.leftOut ? <span className={"text-caption " + (row.leftOut.fixable ? "text-warn-text" : "text-muted-foreground")}>{row.leftOut.fixable ? row.leftOut.text : (cause ?? "来源缺字段") + " · " + row.leftOut.text}</span> : row.share ? <span className="text-caption text-muted-foreground">{row.share}</span> : null}</span>;
+      } },
   ];
+  const staleTargets = Array.isArray(data?.sync?.staleTargets) ? data.sync.staleTargets.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+  const fixHeadline = totals.fixable > 0 && totals.incomplete > 0
+    ? `${gaps.length} 个模型有 ${view.short(totals.fixable)} Token 可设置价格 · ${view.short(totals.incomplete)} Token 来源缺字段`
+    : totals.fixable > 0
+      ? `${gaps.length} 个模型有 ${view.short(totals.fixable)} Token 缺少价格`
+      : `${gaps.length} 个模型有 ${view.short(totals.incomplete)} Token 因来源缺字段未计入（可估算下限）`;
   return <>
     <Block>
       <Card>
@@ -46,8 +71,13 @@ function PricingPanel() {
               <Meter aria-label={legendText} segments={[{ value: shares.priced, tone: "done", label: "已定价" }, { value: shares.fixable, tone: "warn", label: "可设置价格" }, { value: shares.incomplete, tone: "muted", label: "来源未报告完整" }]} />
               <p className="text-caption text-muted-foreground" data-coverage-legend>{legendText}</p>
               {gaps.length ? <div className="flex flex-wrap items-center gap-3" data-fix-entry>
-                <span className="text-body text-foreground">{gaps.length + " 个模型有 " + view.short(totals.fixable + totals.incomplete) + " Token 没算进费用"}</span>
-                <Button variant="primary" size="compact" onClick={openFix}>一键处理</Button>
+                <span className="text-body text-foreground">{fixHeadline}</span>
+                <Button variant={totals.fixable > 0 ? "primary" : "secondary"} size="compact" onClick={openFix}>{totals.fixable > 0 ? "一键处理" : "估算下限"}</Button>
+              </div> : null}
+              {staleTargets.length ? <div data-pricing-stale-targets>
+                <Banner tone="warn" animate={false} action={<Button variant="secondary" size="compact" loading={store.savingBilling || store.syncing} disabled={store.savingBilling || store.syncing} onClick={() => void pruneStaleTargets(staleTargets)}>清理失效映射</Button>}>
+                  {"价格目录已更新，但以下被映射或默认规则引用的旧模型已下线（已暂留旧价）：" + staleTargets.join("、")}
+                </Banner>
               </div> : null}
               {store.active?.fallbackTokens ? <p className="text-caption text-muted-foreground" data-fix-active="fallback">{"其中 " + view.short(store.active.fallbackTokens) + " Token 是保底估算（" + model.money(store.active.fallbackUsd) + "），按 " + store.billing.fallback + " 计算"}</p> : null}
               {store.active?.floorTokens ? <p className="text-caption text-destructive" data-fix-active="floor">{"其中 " + view.short(store.active.floorTokens) + " Token 只算了已报告字段，实际至少 " + model.money(store.active.floorUsd)}</p> : null}

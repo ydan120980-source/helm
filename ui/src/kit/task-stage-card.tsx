@@ -31,8 +31,10 @@ export interface TaskStageCardProps {
   "data-task-stage"?: string;
 }
 
-const COLS = 30;
-const ROWS = 40;
+const FULL_COLS = 28;
+const FULL_ROWS = 36;
+const MINI_COLS = 11;
+const MINI_ROWS = 14;
 const CHECK_ORDER = [10, 16, 12, 8, 4];
 const CROSS_SET = new Set([6, 8, 12, 16, 18]);
 
@@ -44,90 +46,291 @@ interface DotPoint {
   u: number;
 }
 
-function buildDotBlueprint(layout: TaskStageLayout, bandCount: number): DotPoint[] {
-  const safeBands = Math.max(1, bandCount);
-  const raw: { c: number; r: number; band: number; heroHint: boolean }[] = [];
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      let on = false;
-      let band = 0;
-      let heroHint = false;
-      if (r >= 1 && r <= 4) {
-        band = 0;
-        const logo = c >= 2 && c <= 4 && r >= 2 && r <= 4;
-        const nav = r === 3 && ((c >= 9 && c <= 12) || (c >= 14 && c <= 17) || (c >= 19 && c <= 21));
-        const cta = c >= 24 && c <= 27 && r >= 2 && r <= 4;
-        on = logo || nav || cta;
-      } else if (r >= 7 && r <= 20) {
-        band = 1;
-        heroHint = true;
-        if (c >= 2 && c <= 27) {
-          on = true;
-          if (layout === "update") {
-            const h1 = (r === 10 || r === 11) && c >= 4 && c <= 13;
-            const h2 = r === 13 && c >= 4 && c <= 15;
-            const btn = (r === 16 || r === 17) && c >= 4 && c <= 10;
-            const dist = Math.hypot(c - 21.5, r - 13.5);
-            if (h1 || h2 || btn || (dist > 2.0 && dist < 4.1) || dist < 1.0) on = false;
-          } else if (layout === "governance") {
-            const b1 = (r === 10 || r === 11) && c >= 4 && c <= 18;
-            const b2 = (r === 14 || r === 15) && c >= 4 && c <= 24;
-            const b3 = r === 18 && c >= 4 && c <= 20;
-            if (b1 || b2 || b3) on = false;
-          } else {
-            const colGap = (c === 10 || c === 11 || c === 19 || c === 20) && r >= 9 && r <= 18;
-            const barTop = r === 9 && c >= 4 && c <= 25;
-            const barBot = r === 18 && c >= 4 && c <= 25;
-            if (colGap || barTop || barBot) on = false;
-          }
-        }
-      } else if (r >= 23 && r <= 29) {
-        band = 2;
-        for (const [x0, x1] of [[2, 9], [11, 18], [20, 27]]) {
-          if (c >= x0 && c <= x1) {
-            const border = r === 23 || r === 29 || c === x0 || c === x1;
-            const mark = (r === 25 || r === 26) && (c === x0 + 2 || c === x0 + 3);
-            const line = r === 27 && c >= x0 + 2 && c <= x1 - 2;
-            if (border || mark || line) on = true;
-          }
-        }
-      } else if (r >= 32 && r <= 35) {
-        band = 3;
-        on =
-          (r === 32 && c >= 2 && c <= 20) ||
-          (r === 33 && c >= 2 && c <= 24) ||
-          (r === 34 && c >= 2 && c <= 15) ||
-          (r === 35 && ((c >= 2 && c <= 4) || (c >= 7 && c <= 18)));
-      } else if (r >= 37 && r <= 38) {
-        band = 4;
-        on =
-          (r === 37 && c >= 2 && c <= 27) ||
-          (r === 38 && ((c >= 2 && c <= 5) || (c >= 17 && c <= 20) || (c >= 23 && c <= 27)));
-      }
-      if (on) raw.push({ c, r, band: Math.min(safeBands - 1, Math.floor((band * safeBands) / 5)), heroHint });
-    }
-  }
+interface DotBlueprint {
+  cols: number;
+  rows: number;
+  points: DotPoint[];
+}
 
+function finalizeBlueprint(
+  cols: number,
+  rows: number,
+  raw: { c: number; r: number; band: number; heroHint: boolean }[],
+  bandCount: number
+): DotBlueprint {
+  const safeBands = Math.max(1, bandCount);
+  const mapped = raw.map(d => ({
+    ...d,
+    band: Math.min(safeBands - 1, Math.floor((d.band * safeBands) / 4)),
+  }));
   const ranges = Array.from({ length: safeBands }, () => ({ min: Infinity, max: -Infinity }));
-  for (const d of raw) {
-    const proj = d.c * 0.72 + d.r * 0.28;
+  for (const d of mapped) {
+    const proj = d.c * 0.68 + d.r * 0.32;
     if (proj < ranges[d.band].min) ranges[d.band].min = proj;
     if (proj > ranges[d.band].max) ranges[d.band].max = proj;
   }
-  return raw.map(d => {
+  const points = mapped.map(d => {
     const span = Math.max(1, ranges[d.band].max - ranges[d.band].min);
-    return { ...d, u: (d.c * 0.72 + d.r * 0.28 - ranges[d.band].min) / span };
+    return { ...d, u: (d.c * 0.68 + d.r * 0.32 - ranges[d.band].min) / span };
   });
+  return { cols, rows, points };
+}
+
+/**
+ * Three completely distinct domain dot-matrix emblems (governance shield & gates,
+ * update release package & download arrow, sync local-bars → filter → cloud mirror)
+ * with both full-size (28×36) and dedicated crisp thumbnail (11×14) blueprints.
+ */
+function buildDotBlueprint(layout: TaskStageLayout, bandCount: number, compact = false): DotBlueprint {
+  const raw: { c: number; r: number; band: number; heroHint: boolean }[] = [];
+
+  if (compact) {
+    for (let r = 0; r < MINI_ROWS; r++) {
+      for (let c = 0; c < MINI_COLS; c++) {
+        let on = false;
+        let band = 0;
+        let heroHint = false;
+
+        if (layout === "governance") {
+          // Shield & gate checks
+          if (r === 1 && ((c >= 1 && c <= 3) || (c >= 6 && c <= 9))) {
+            band = 0;
+            on = true;
+          } else if (r >= 3 && r <= 9) {
+            band = 1;
+            heroHint = true;
+            const dx = Math.abs(c - 5);
+            const halfW = r <= 5 ? 3 : r === 6 ? 3 : r === 7 ? 2 : r === 8 ? 1 : 0;
+            const outline = (r === 3 && dx <= 3) || (r > 3 && dx === halfW);
+            const check = (r === 6 && c === 4) || (r === 7 && c === 5) || (r === 5 && c === 6);
+            on = outline || check;
+          } else if (r === 11 && (c === 2 || (c >= 4 && c <= 8))) {
+            band = 2;
+            on = true;
+          } else if (r === 12 && c >= 2 && c <= 8) {
+            band = 3;
+            on = true;
+          }
+        } else if (layout === "update") {
+          // Release beacon + downward download arrow into tray + verify diamond
+          if (r === 1 && c >= 3 && c <= 7) {
+            band = 0;
+            on = true;
+          } else if (r >= 3 && r <= 9) {
+            band = 1;
+            heroHint = true;
+            const shaft = c === 5 && r >= 3 && r <= 7;
+            const head = (r === 6 && (c === 3 || c === 7)) || (r === 7 && (c === 4 || c === 6));
+            const tray = (r === 9 && c >= 2 && c <= 8) || (r === 8 && (c === 2 || c === 8));
+            on = shaft || head || tray;
+          } else if (r === 11 && (c === 3 || c === 5 || c === 7)) {
+            band = 2;
+            on = true;
+          } else if (r === 12 && c >= 3 && c <= 7) {
+            band = 3;
+            on = true;
+          }
+        } else {
+          // Sync: local bars → filter line → cloud arc → mirrored parity nodes
+          if (r >= 1 && r <= 3) {
+            band = 0;
+            on = (c === 2 && r >= 2) || (c === 4 && r >= 1) || (c === 6 && r >= 2) || (c === 8 && r >= 1);
+          } else if (r === 5 && (c === 2 || c === 4 || c === 6 || c === 8)) {
+            band = 1;
+            on = true;
+          } else if (r >= 7 && r <= 10) {
+            band = 2;
+            heroHint = true;
+            const top = r === 7 && c >= 4 && c <= 6;
+            const mid = r === 8 && (c === 3 || c === 7 || c === 5);
+            const bot = r === 9 && c >= 2 && c <= 8 && c !== 5;
+            const base = r === 10 && c >= 2 && c <= 8;
+            on = top || mid || bot || base;
+          } else if (r === 12 && (c === 2 || c === 3 || c === 5 || c === 7 || c === 8)) {
+            band = 3;
+            on = true;
+          }
+        }
+
+        if (on) raw.push({ c, r, band, heroHint });
+      }
+    }
+    return finalizeBlueprint(MINI_COLS, MINI_ROWS, raw, bandCount);
+  }
+
+  for (let r = 0; r < FULL_ROWS; r++) {
+    for (let c = 0; c < FULL_COLS; c++) {
+      let on = false;
+      let band = 0;
+      let heroHint = false;
+
+      if (layout === "governance") {
+        // Band 0 (rows 2..6): Git branch fork + workspace scan header
+        if (r >= 2 && r <= 6) {
+          band = 0;
+          const forkStem = c === 4 && r >= 2 && r <= 6;
+          const forkBranch = (r === 2 && c === 7) || (r === 3 && c === 7) || (r === 4 && (c === 5 || c === 6));
+          const scanLines =
+            (r === 3 && c >= 11 && c <= 21) ||
+            (r === 5 && ((c >= 11 && c <= 16) || (c >= 18 && c <= 23)));
+          const beacon = (r === 3 || r === 4) && (c === 24 || c === 25);
+          on = forkStem || forkBranch || scanLines || beacon;
+        }
+        // Band 1 (rows 9..21): Crisp geometric Security Shield with inner checkmark
+        else if (r >= 9 && r <= 21) {
+          band = 1;
+          heroHint = true;
+          const cx = 13.5;
+          const dx = Math.abs(c - cx);
+          const halfW =
+            r <= 14
+              ? 7.5
+              : r === 15
+                ? 7.0
+                : r === 16
+                  ? 6.2
+                  : r === 17
+                    ? 5.2
+                    : r === 18
+                      ? 4.0
+                      : r === 19
+                        ? 2.8
+                        : r === 20
+                          ? 1.6
+                          : 0.6;
+          const topEdge = (r === 9 || r === 10) && dx <= 7.5;
+          const sideEdge = r > 10 && dx <= halfW && dx >= Math.max(0, halfW - 1.55);
+          const checkLeft = (r === 15 && (c === 10 || c === 11)) || (r === 16 && (c === 11 || c === 12)) || (r === 17 && (c === 12 || c === 13));
+          const checkRight =
+            (r === 16 && (c === 13 || c === 14)) ||
+            (r === 15 && (c === 14 || c === 15)) ||
+            (r === 14 && (c === 15 || c === 16)) ||
+            (r === 13 && (c === 16 || c === 17));
+          on = topEdge || sideEdge || checkLeft || checkRight;
+        }
+        // Band 2 (rows 24..29): Three policy/contract rule check rails
+        else if (r >= 24 && r <= 29) {
+          band = 2;
+          const rowActive = r === 24 || r === 26 || r === 28;
+          const badge = rowActive && (c === 3 || c === 4);
+          const barEnd = r === 24 ? 23 : r === 26 ? 20 : 24;
+          const rail = rowActive && c >= 7 && c <= barEnd;
+          const okTick = rowActive && (c === 25 && r !== 26 || (c === 24 && r === 26));
+          on = badge || rail || okTick;
+        }
+        // Band 3 (rows 31..33): Sealed evidence ledger bar
+        else if (r >= 31 && r <= 33) {
+          band = 3;
+          const frame = (r === 31 || r === 33) && c >= 3 && c <= 24;
+          const ends = r === 32 && (c === 3 || c === 24 || (c >= 11 && c <= 16));
+          on = frame || ends;
+        }
+      } else if (layout === "update") {
+        // Band 0 (rows 2..6): Release channel beacon & version tag arcs
+        if (r >= 2 && r <= 6) {
+          band = 0;
+          const d = Math.hypot(c - 13.5, r - 6.5);
+          const outerArc = r <= 5 && d >= 4.2 && d <= 5.2;
+          const innerArc = r <= 5 && d >= 1.9 && d <= 2.9;
+          const centerDot = r === 5 && (c === 13 || c === 14);
+          const sideTicks = r === 5 && ((c >= 3 && c <= 6) || (c >= 21 && c <= 24));
+          on = outerArc || innerArc || centerDot || sideTicks;
+        }
+        // Band 1 (rows 9..20): Crisp downward transfer arrow into open package tray
+        else if (r >= 9 && r <= 20) {
+          band = 1;
+          heroHint = true;
+          const shaft = (c === 13 || c === 14) && r >= 9 && r <= 15;
+          const head =
+            (r === 13 && (c === 9 || c === 10 || c === 17 || c === 18)) ||
+            (r === 14 && (c === 10 || c === 11 || c === 16 || c === 17)) ||
+            (r === 15 && (c === 11 || c === 12 || c === 15 || c === 16)) ||
+            (r === 16 && c >= 12 && c <= 15);
+          const trayWall = r >= 16 && r <= 20 && (c === 5 || c === 6 || c === 21 || c === 22);
+          const trayBase = (r === 19 || r === 20) && c >= 5 && c <= 22;
+          on = shaft || head || trayWall || trayBase;
+        }
+        // Band 2 (rows 23..29): SHA-512 integrity verification ring + digest flanks
+        else if (r >= 23 && r <= 29) {
+          band = 2;
+          const dist = Math.hypot(c - 13.5, r - 26);
+          const ring = dist >= 2.2 && dist <= 3.35;
+          const core = dist <= 0.9;
+          const digestFlank =
+            (r === 25 && ((c >= 3 && c <= 7) || (c >= 20 && c <= 24))) ||
+            (r === 27 && ((c >= 4 && c <= 8) || (c >= 19 && c <= 23)));
+          on = ring || core || digestFlank;
+        }
+        // Band 3 (rows 32..34): Ready-to-restart launch pill
+        else if (r >= 32 && r <= 34) {
+          band = 3;
+          const rail = r === 33 && ((c >= 4 && c <= 10) || (c >= 17 && c <= 23));
+          const chevron =
+            (r === 32 && (c === 13 || c === 14)) ||
+            (r === 33 && (c === 12 || c === 15)) ||
+            (r === 34 && (c === 13 || c === 14));
+          on = rail || chevron;
+        }
+      } else {
+        // Sync: Local daily usage bars → privacy filter sieve → private cloud/repo → parity bridge
+        // Band 0 (rows 2..9): Ascending local daily aggregation columns
+        if (r >= 2 && r <= 9) {
+          band = 0;
+          const b1 = (c === 5 || c === 6) && r >= 6 && r <= 8;
+          const b2 = (c === 9 || c === 10) && r >= 4 && r <= 8;
+          const b3 = (c === 13 || c === 14) && r >= 2 && r <= 8;
+          const b4 = (c === 17 || c === 18) && r >= 5 && r <= 8;
+          const b5 = (c === 21 || c === 22) && r >= 3 && r <= 8;
+          const axis = r === 9 && c >= 4 && c <= 23;
+          on = b1 || b2 || b3 || b4 || b5 || axis;
+        }
+        // Band 1 (rows 12..16): Whitelist privacy funnel / filter aperture
+        else if (r >= 12 && r <= 16) {
+          band = 1;
+          const row1 = r === 12 && c >= 5 && c <= 22 && c % 2 === 1;
+          const row2 = r === 14 && c >= 8 && c <= 19 && c % 2 === 0;
+          const row3 = r === 16 && c >= 11 && c <= 16;
+          on = row1 || row2 || row3;
+        }
+        // Band 2 (rows 19..28): Private cloud / remote repository silhouette with upload arrow
+        else if (r >= 19 && r <= 28) {
+          band = 2;
+          heroHint = true;
+          const topDome = Math.hypot(c - 13.5, (r - 22.8) * 1.15) <= 4.3 && r <= 23;
+          const leftLobe = Math.hypot(c - 8.2, (r - 24.8) * 1.1) <= 3.5 && r <= 27;
+          const rightLobe = Math.hypot(c - 18.8, (r - 24.8) * 1.1) <= 3.5 && r <= 27;
+          const flatBase = r >= 24 && r <= 27 && c >= 7 && c <= 20;
+          const inside = topDome || leftLobe || rightLobe || flatBase;
+          const upShaft = (c === 13 || c === 14) && r >= 22 && r <= 26;
+          const upHead = (r === 23 && (c === 11 || c === 12 || c === 15 || c === 16)) || (r === 22 && (c === 12 || c === 15));
+          // Cut out an crisp negative-space upload arrow inside the cloud mass
+          on = inside && !upShaft && !upHead;
+        }
+        // Band 3 (rows 31..34): Mirrored local ↔ remote parity bridge
+        else if (r >= 31 && r <= 34) {
+          band = 3;
+          const leftNode = r >= 31 && r <= 34 && c >= 4 && c <= 7 && (r === 31 || r === 34 || c === 4 || c === 7);
+          const rightNode = r >= 31 && r <= 34 && c >= 20 && c <= 23 && (r === 31 || r === 34 || c === 20 || c === 23);
+          const bridge = (r === 32 || r === 33) && c >= 10 && c <= 17 && (r === 32 ? c % 2 === 0 : c % 2 === 1);
+          on = leftNode || rightNode || bridge;
+        }
+      }
+
+      if (on) raw.push({ c, r, band, heroHint });
+    }
+  }
+
+  return finalizeBlueprint(FULL_COLS, FULL_ROWS, raw, bandCount);
 }
 
 function DotMatrixCanvas({
-  dots,
+  blueprint,
   stages,
   running,
   compact,
   hostRef,
 }: {
-  dots: DotPoint[];
+  blueprint: DotBlueprint;
   stages: TaskStageItem[];
   running: boolean;
   compact: boolean;
@@ -141,9 +344,29 @@ function DotMatrixCanvas({
   runningRef.current = running;
   const fullRef = useRef(full);
   fullRef.current = full;
+  const drawNowRef = useRef<(() => void) | null>(null);
 
   const [themeTick, setThemeTick] = useState(0);
+  const [sizeTick, setSizeTick] = useState(0);
   useEffect(() => subscribeBodyClass(() => setThemeTick(v => v + 1)), []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let rafId = 0;
+    const bump = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => setSizeTick(v => v + 1));
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(bump) : null;
+    ro?.observe(canvas);
+    window.addEventListener("resize", bump);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", bump);
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -152,11 +375,16 @@ function DotMatrixCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const w = 140;
-    const h = 186;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(compact ? 24 : 96, Math.round(rect.width) || (compact ? 30 : 140));
+    const h = Math.max(compact ? 32 : 120, Math.round(rect.height) || (compact ? 40 : 186));
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const pxW = Math.round(w * dpr);
+    const pxH = Math.round(h * dpr);
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const cs = getComputedStyle(host);
@@ -171,6 +399,16 @@ function DotMatrixCanvas({
     };
 
     const colorForBand = (band: number) => pal.bands[Math.min(band, pal.bands.length - 1)] || pal.bands[2];
+    const dots = blueprint.points;
+    const padX = compact ? 3 : 8;
+    const padY = compact ? 3.5 : 8;
+    const pitch = Math.min(
+      (w - padX * 2) / Math.max(1, blueprint.cols - 1),
+      (h - padY * 2) / Math.max(1, blueprint.rows - 1)
+    );
+    const offsetX = (w - pitch * (blueprint.cols - 1)) * 0.5;
+    const offsetY = (h - pitch * (blueprint.rows - 1)) * 0.5;
+    const baseR = Math.max(compact ? 0.72 : 1.05, pitch * (compact ? 0.34 : 0.31));
 
     let raf = 0;
     const startedAt = performance.now();
@@ -182,12 +420,6 @@ function DotMatrixCanvas({
 
       ctx.fillStyle = pal.sheet;
       ctx.fillRect(0, 0, w, h);
-
-      const padX = 7;
-      const padY = 7;
-      const sx = (w - padX * 2) / (COLS - 1);
-      const sy = (h - padY * 2) / (ROWS - 1);
-      const baseR = compact ? 1.65 : 1.32;
 
       const activeIdx = list.findIndex(s => s.status === "active");
       const activeItem = activeIdx >= 0 ? list[activeIdx] : null;
@@ -201,8 +433,8 @@ function DotMatrixCanvas({
       for (let i = 0; i < dots.length; i++) {
         const d = dots[i];
         const st = list[d.band]?.status ?? "pending";
-        const x = padX + d.c * sx;
-        const y = padY + d.r * sy;
+        const x = Math.round((offsetX + d.c * pitch) * dpr) / dpr;
+        const y = Math.round((offsetY + d.r * pitch) * dpr) / dpr;
         let fill = d.heroHint ? pal.hero : pal.idle;
         let r = baseR;
 
@@ -220,7 +452,7 @@ function DotMatrixCanvas({
             } else if (dist >= -0.18) {
               const energy = Math.exp(-Math.pow((dist - 0.03) / 0.11, 2));
               fill = energy > 0.26 ? pal.accent : dist > 0 ? colorForBand(d.band) : fill;
-              r = baseR * (1 + 0.26 * energy);
+              r = baseR * (1 + 0.24 * energy);
             }
           }
         }
@@ -233,12 +465,26 @@ function DotMatrixCanvas({
 
       if (isRunning && isFull && activeIdx >= 0) {
         raf = requestAnimationFrame(draw);
+      } else {
+        raf = 0;
       }
     };
 
+    drawNowRef.current = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(draw);
+    };
+
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [dots, stages, running, compact, full, themeTick, hostRef]);
+    return () => {
+      drawNowRef.current = null;
+      cancelAnimationFrame(raf);
+    };
+  }, [blueprint, running, compact, full, themeTick, sizeTick, hostRef]);
+
+  useEffect(() => {
+    drawNowRef.current?.();
+  }, [stages]);
 
   return <canvas ref={canvasRef} className="block h-full w-full" aria-hidden="true" />;
 }
@@ -296,85 +542,57 @@ function StageDotIcon({ status }: { status: TaskStageStatus }) {
   );
 }
 
-/** Unbroken vertical elastic Bezier spine: bows subtly toward active stage and snaps straight on completion. */
-function ElasticSpine({ stages, phase }: { stages: TaskStageItem[]; phase: TaskStageCardProps["phase"] }) {
-  const { full } = useKitMotion();
-  const H = 200;
-  const x0 = 4.5;
+/** Crisp straight vertical progress rail aligned directly through the 16px stage icons. */
+function StageRail({ stages, phase }: { stages: TaskStageItem[]; phase: TaskStageCardProps["phase"] }) {
   const count = Math.max(2, stages.length);
-  const stepSpan = H / (count - 1);
-
+  const stepPct = 100 / (count - 1);
   const failIdx = stages.findIndex(s => s.status === "fail");
   const activeIdx = stages.findIndex(s => s.status === "active");
   const doneCount = stages.filter(s => s.status === "done").length;
-
-  const trackD = `M ${x0} 0 L ${x0} ${H}`;
+  const isDone = phase === "done" || (doneCount === stages.length && stages.length > 0);
 
   if (failIdx >= 0) {
-    const startY = Math.max(0, (failIdx - 1) * stepSpan);
-    const endY = Math.min(H, failIdx * stepSpan);
+    const donePct = Math.max(0, Math.min(100, (failIdx - 1) * stepPct));
+    const failPct = Math.max(0, Math.min(100, failIdx * stepPct));
     return (
-      <svg className="ff-task-spine" viewBox={`0 0 14 ${H}`} preserveAspectRatio="none" aria-hidden="true">
-        <path d={trackD} fill="none" stroke="var(--task-spine-track)" strokeWidth={1.5} strokeLinecap="round" />
-        {startY > 0 ? (
-          <path
-            d={`M ${x0} 0 L ${x0} ${startY.toFixed(1)}`}
-            fill="none"
-            stroke="var(--task-spine-done)"
-            strokeWidth={1.7}
-            strokeLinecap="round"
-          />
+      <div className="ff-task-rail" aria-hidden="true">
+        {donePct > 0 ? (
+          <span className="ff-task-rail-fill" style={{ height: `${donePct.toFixed(1)}%`, background: "var(--task-spine-done)" }} />
         ) : null}
-        <path
-          d={`M ${x0} ${startY.toFixed(1)} L ${x0} ${endY.toFixed(1)}`}
-          fill="none"
-          stroke="var(--task-fail)"
-          strokeWidth={1.7}
-          strokeLinecap="round"
+        <span
+          className="ff-task-rail-fill"
+          style={{
+            top: `${donePct.toFixed(1)}%`,
+            height: `${Math.max(0, failPct - donePct).toFixed(1)}%`,
+            background: "var(--task-fail)",
+          }}
         />
-      </svg>
+      </div>
     );
   }
 
-  let activeD = "";
-  const isDone = phase === "done" || (doneCount === stages.length && stages.length > 0);
+  let pct = 0;
   if (isDone) {
-    activeD = trackD;
+    pct = 100;
   } else if (activeIdx >= 0) {
-    const localP = typeof stages[activeIdx].progress === "number" ? stages[activeIdx].progress! : 0.6;
-    const tip = Math.min(H, Math.max(16, activeIdx * stepSpan + localP * stepSpan * 0.78));
-    if (!full || tip < 18 || tip >= H - 2) {
-      activeD = `M ${x0} 0 L ${x0} ${tip.toFixed(1)}`;
-    } else {
-      const amp = 4.4;
-      const halfWave = Math.min(18, tip * 0.42);
-      const crestY = tip - halfWave;
-      const startY = Math.max(0, crestY - halfWave);
-      const topSpan = crestY - startY;
-      const botSpan = tip - crestY;
-      activeD =
-        `M ${x0} 0 L ${x0} ${startY.toFixed(1)} ` +
-        `C ${x0} ${(startY + topSpan * 0.5).toFixed(1)}, ${(x0 + amp).toFixed(2)} ${(crestY - topSpan * 0.45).toFixed(1)}, ${(x0 + amp).toFixed(2)} ${crestY.toFixed(1)} ` +
-        `C ${(x0 + amp).toFixed(2)} ${(crestY + botSpan * 0.45).toFixed(1)}, ${x0} ${(tip - botSpan * 0.5).toFixed(1)}, ${x0} ${tip.toFixed(1)}`;
-    }
+    const localP = typeof stages[activeIdx].progress === "number" ? stages[activeIdx].progress! : 0.45;
+    pct = Math.min(100, Math.max(4, activeIdx * stepPct + localP * stepPct * 0.72));
   } else if (doneCount > 0) {
-    const tip = Math.min(H, (doneCount - 1) * stepSpan);
-    if (tip > 0) activeD = `M ${x0} 0 L ${x0} ${tip.toFixed(1)}`;
+    pct = Math.min(100, (doneCount - 1) * stepPct);
   }
 
   return (
-    <svg className="ff-task-spine" viewBox={`0 0 14 ${H}`} preserveAspectRatio="none" aria-hidden="true">
-      <path d={trackD} fill="none" stroke="var(--task-spine-track)" strokeWidth={1.5} strokeLinecap="round" />
-      {activeD ? (
-        <path
-          d={activeD}
-          fill="none"
-          stroke={isDone ? "var(--task-good)" : "var(--task-accent)"}
-          strokeWidth={1.7}
-          strokeLinecap="round"
+    <div className="ff-task-rail" aria-hidden="true">
+      {pct > 0 ? (
+        <span
+          className="ff-task-rail-fill"
+          style={{
+            height: `${pct.toFixed(1)}%`,
+            background: isDone ? "var(--task-good)" : "var(--task-accent)",
+          }}
         />
       ) : null}
-    </svg>
+    </div>
   );
 }
 
@@ -401,7 +619,8 @@ export function TaskStageCard({
   const pendingCollapseRef = useRef(false);
   const prevPhaseRef = useRef(phase);
 
-  const dots = useMemo(() => buildDotBlueprint(layout, stages.length), [layout, stages.length]);
+  const fullBlueprint = useMemo(() => buildDotBlueprint(layout, stages.length, false), [layout, stages.length]);
+  const miniBlueprint = useMemo(() => buildDotBlueprint(layout, stages.length, true), [layout, stages.length]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -442,10 +661,13 @@ export function TaskStageCard({
       ? "ff-task-well rounded-xl bg-surface-2"
       : "ff-task-well rounded-xl bg-card";
 
+  const iconBackCls = surface === "card" ? "bg-card" : "bg-surface-2";
+
   return (
     <div
       ref={hostRef}
       data-task-stage={dataTag || layout}
+      data-task-layout={layout}
       data-task-phase={phase}
       data-task-expanded={expanded || undefined}
       className={containerCls}
@@ -479,16 +701,16 @@ export function TaskStageCard({
             >
               <div className={wellCls}>
                 <div className="ff-task-sheet rounded-lg">
-                  <DotMatrixCanvas dots={dots} stages={stages} running={phase === "running"} compact={false} hostRef={hostRef} />
+                  <DotMatrixCanvas blueprint={fullBlueprint} stages={stages} running={phase === "running"} compact={false} hostRef={hostRef} />
                 </div>
               </div>
               <div className="ff-task-timeline">
-                <ElasticSpine stages={stages} phase={phase} />
+                <StageRail stages={stages} phase={phase} />
                 {stages.map(stage => {
                   const activeOrDone = stage.status === "active" || stage.status === "done" || stage.status === "fail";
                   return (
                     <div key={stage.id} data-stage-status={stage.status} className="ff-task-stage-row">
-                      <span className="mt-0.5 flex items-center justify-center">
+                      <span className={"ff-task-stage-icon mt-0.5 flex items-center justify-center py-0.5 " + iconBackCls}>
                         <StageDotIcon status={stage.status} />
                       </span>
                       <div className="flex min-w-0 flex-col">
@@ -536,7 +758,7 @@ export function TaskStageCard({
               aria-label={canToggle ? "展开执行明细" : title}
               className={"ff-task-thumb rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-ring " + (canToggle ? "cursor-pointer" : "cursor-default")}
             >
-              <DotMatrixCanvas dots={dots} stages={stages} running={false} compact hostRef={hostRef} />
+              <DotMatrixCanvas blueprint={miniBlueprint} stages={stages} running={false} compact hostRef={hostRef} />
             </button>
           ) : null}
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">

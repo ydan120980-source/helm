@@ -74,16 +74,24 @@
     const fact = (name, value, warn) => '<div><dt>' + icon('history') + '<span>' + name + '</span></dt><dd' + (warn ? ' class="is-blocked"' : '') + '>' + esc(value) + '</dd></div>';
     return '<div class="quota-single" data-key="' + esc(entry.pool.id + '/' + item.id) + '"><div class="quota-meter-head"><b>' + esc(entry.label) + '</b><strong class="quota-figure is-strong' + (word ? ' is-word' : '') + (stale ? ' is-muted' : '') + '">' + (prefs().measure === 'used' ? '<small>' + p.word + ' </small>' : '') + esc(p.text) + (word ? '' : '%') + '</strong></div>' + bar(entry, 1) + (item.state === 'unlimited' ? '' : '<div class="quota-split"><span>已用<b>' + esc(figure(used)) + '</b></span><span>剩余<b>' + esc(figure(remaining)) + '</b></span></div>') + '<dl class="quota-facts">' + (note ? fact(item.resetsAt && !blocked && !stale ? '重置时间' : '状态', note, blocked || stale) : '') + (Number.isSafeInteger(view.resetCredits) ? fact('重置次数', view.resetCredits + 'x') : '') + '</dl></div>';
   }
-  // Further windows as clean two-line micro-meters under the hero window so long labels never collide with stubby bars.
+  function cleanPoolName(raw) {
+    return String(raw || '')
+      .replace(/Claude and GPT models?/i, 'Claude / GPT')
+      .replace(/Gemini Models?/i, 'Gemini')
+      .trim();
+  }
+  // Further windows as restrained two-column Apple telemetry tiles under the hero window,
+  // keeping one clear visual focal point (the hero bar) without stacking 3 heavy neon stripes.
   function subrow(entry) {
     const p = percentOf(entry.item);
     const label = String(entry.label || '');
     const sep = label.lastIndexOf(' · ');
+    const headRaw = sep > 0 ? label.slice(0, sep) : label;
     const tail = sep > 0 ? label.slice(sep + 3) : '';
-    const labelHtml = sep > 0 && tail.length > 0 && tail.length <= 10
-      ? '<span class="quota-subrow-name">' + esc(label.slice(0, sep)) + '</span><span class="quota-subrow-cadence"> · ' + esc(tail) + '</span>'
-      : esc(label);
-    return '<div class="quota-subrow" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '"><div class="quota-subrow-head"><span class="quota-subrow-label" title="' + esc(label) + '">' + labelHtml + '</span><b>' + esc(p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%') + '</b></div>' + bar(entry, 16, true) + '</div>';
+    const headClean = cleanPoolName(headRaw);
+    const pctText = p.unknown || entry.item.state === 'unlimited' ? p.text : p.text + '%';
+    const isLow = !p.unknown && p.low;
+    return '<div class="quota-subrow' + (isLow ? ' is-low' : '') + '" data-key="' + esc(entry.pool.id + '/' + entry.item.id) + '" title="' + esc(label + ' · ' + pctText) + '"><div class="quota-subrow-top"><span class="quota-subrow-name">' + esc(headClean) + '</span><b>' + esc(pctText) + '</b></div>' + (tail ? '<span class="quota-subrow-cadence">' + esc(tail) + '</span>' : '') + bar(entry, 16, true) + '</div>';
   }
   function row(entry) {
     const note = moneyNote(entry), detail = [entry.detail, note].filter(Boolean).join(' · ');
@@ -197,15 +205,11 @@
     if ($('quota').hidden || document.hidden) return;
     const key = inputKey(); if (key === renderedKey) return;
     const grid = model.gridView();
-    const providerCounts = new Map();
     const decorate = entry => {
-      const p = entry.capability.provider;
-      const cur = (providerCounts.get(p) || 0) + 1;
-      providerCounts.set(p, cur);
-      return { ...entry, html: card(entry.capability, entry.item, entry.many, cur) };
+      const ord = entry.item.providerOrdinal || grid.providerOrdinals?.get(entry.item.id) || 1;
+      return { ...entry, html: card(entry.capability, entry.item, entry.many, ord) };
     };
     const shown = grid.shown.map(decorate);
-    providerCounts.clear();
     const filtered = grid.filtered.map(decorate);
     stopNeighborSprings();
     $('quotaCardsBar').hidden = shown.length + grid.visibleIdle.length < 2;

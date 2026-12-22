@@ -85,7 +85,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
         }
     : undefined;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl overflow-hidden" : "flex flex-col rounded-none rounded-l-2xl overflow-hidden" : "ff-sheet-scrollable flex flex-col") : undefined} style={sideStyle} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
+    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl overflow-hidden" : shownPlacement === "left" ? "flex flex-col rounded-none rounded-r-2xl overflow-hidden" : "flex flex-col rounded-none rounded-l-2xl overflow-hidden" : "ff-sheet-scrollable flex flex-col") : undefined} style={sideStyle} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
       onPointerDown={event => { if (!side || !dismissDrag || event.button !== 0 || !(event.target as Element).closest("[data-sheet-drag]")) return; snap.current?.stop(); dragging.current = { id: event.pointerId, start: event.clientX, previous: event.clientX, time: performance.now(), velocity: 0 }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; const now = performance.now(); held.velocity = (event.clientX - held.previous) / Math.max(1, now - held.time) * 1000; held.previous = event.clientX; held.time = now; shift.set(direction * Math.max(0, (event.clientX - held.start) * direction)); }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { if (dragging.current) { dragging.current = null; if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); } }}
       // Escape that confirms or cancels an input-method candidate is not a request to close.
       onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) { event.preventDefault(); return; } onEscapeKeyDown?.(event); }}
@@ -258,14 +258,14 @@ export function PageHeader({ title, description, actions, inlineActions }: {
 }) {
   return <header className="flex flex-wrap items-center justify-between gap-3">
     <div className="flex min-w-0 flex-wrap items-center gap-4">
-      <div className="flex flex-col gap-2"><h1 className="text-display font-semibold text-foreground">{title}</h1>{description ? <p className="text-caption text-muted-foreground">{description}</p> : null}</div>
+      <div className="flex min-w-0 flex-col gap-2"><h1 className="text-display font-semibold text-foreground">{title}</h1>{description ? <p className="text-caption text-muted-foreground">{description}</p> : null}</div>
       {inlineActions}
     </div>
     {actions}
   </header>;
 }
 export function SectionHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
-  return <div className="flex items-center justify-between gap-3"><div className="flex flex-col gap-2"><h2 className="text-title font-semibold text-foreground">{title}</h2>{description ? <p className="text-caption text-muted-foreground">{description}</p> : null}</div>{actions}</div>;
+  return <div className="flex items-center justify-between gap-3"><div className="flex min-w-0 flex-col gap-2"><h2 className="text-title font-semibold text-foreground">{title}</h2>{description ? <p className="text-caption text-muted-foreground">{description}</p> : null}</div>{actions}</div>;
 }
 export type UnknownLabel = "未知" | "未定价" | "—" | "未报告" | "未计入" | "无法估算" | "没有记录";
 export function Value({ value, unknown = "未知", className }: {

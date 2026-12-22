@@ -131,7 +131,7 @@ export function Heatmap({ variant, rows, cols, cells, colLabels = [], rowLabels 
           <rect x="0" y="0" width={width} height={height} fill={`url(#${fadeGradId})`} />
         </mask>
       </defs> : null}
-      {colLabels.map(item => <text key={item.col} x={gridLeft + item.col * (cellWidth + gap)} y={labelY} data-heat-col-label={item.col} className={(activeCell?.col === item.col ? "fill-foreground font-semibold" : "fill-muted-foreground") + " kit-heat-label text-micro tabular-nums"}>{item.label}</text>)}
+      {colLabels.map(item => { const lx = gridLeft + item.col * (cellWidth + gap); const nearRight = lx + item.label.length * 7 > width; return <text key={item.col} x={nearRight ? width - 2 : lx} y={labelY} textAnchor={nearRight ? "end" : "start"} data-heat-col-label={item.col} className={(activeCell?.col === item.col ? "fill-foreground font-semibold" : "fill-muted-foreground") + " kit-heat-label text-micro tabular-nums"}>{item.label}</text>; })}
       {variant === "weekHour" && activeCell && !colLabels.some(item => item.col === activeCell.col) ? <text data-heat-hover-label x={gridLeft + activeCell.col * (cellWidth + gap)} y={labelY} className="fill-foreground font-semibold text-micro tabular-nums">{activeCell.col}</text> : null}
       {rowLabels.map(item => <text key={item.row} x={0} y={gridTop + item.row * (cellHeight + gap) + cellHeight / 2 + 4} className={(activeCell?.row === item.row ? "fill-foreground font-semibold" : "fill-muted-foreground") + " kit-heat-label text-micro tabular-nums"}>{item.label}</text>)}
       <g

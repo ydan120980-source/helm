@@ -26,8 +26,20 @@ export function RowSpark({ row }: { row: CostRow }) {
 export function CostTableView({ host, snapshot }: { host: CostHost; snapshot: CostSnapshot }) {
   const { state, view } = snapshot;
   const open = (row: CostRow) => row.other ? host.set({ all: true }) : host.set({ open: state.open === row.key ? null : row.key });
-  const sort = (value: "tokens" | "cost", label: string) => <Segmented value={state.sort}
-    onChange={sort => host.set({ sort })} items={[{ value, label }]} size="compact" aria-label="费用明细排序" />;
+  const sort = (value: "tokens" | "cost", label: string) => {
+    const active = state.sort === value;
+    return (
+      <Button
+        variant="ghost"
+        size="compact"
+        aria-pressed={active}
+        className={active ? "text-foreground font-semibold" : "text-muted-foreground"}
+        onClick={() => host.set({ sort: value })}
+      >
+        {label}{active ? " ↓" : ""}
+      </Button>
+    );
+  };
 
   // Fixed-area responsive grid defined in theme CSS (zero horizontal scrolling).
   const gridCols = "cost-detail-grid";
@@ -92,7 +104,7 @@ export function CostTableView({ host, snapshot }: { host: CostHost; snapshot: Co
                 <small className="max-w-full truncate text-micro text-muted-foreground">
                   {row.rate ? row.rate + "/M" : ""}
                   {row.rate && row.note ? " · " : ""}
-                  {row.note ?? (!row.rate ? "—" : "")}
+                  {row.note || (!row.rate ? "—" : "")}
                 </small>
               </div>
               <div className="flex min-w-0 justify-end">

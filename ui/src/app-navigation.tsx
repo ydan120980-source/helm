@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { shellGlide } from "@ui/design/motion";
+import { Segmented } from "@ui/kit";
 import { useKitMotion } from "./kit/motion-mode";
-import { isComposing } from "./kit/ime";
 import { views, viewNames } from "./app-store";
 import { useQuotaGrid } from "./pages/quota/shared";
 
@@ -144,16 +144,21 @@ function NavItem({ view, index, current, title, count, badgeTitle, onClick, onPr
   </>;
 }
 export function QuotaFilters() {
-  const { host, grid } = useQuotaGrid(), root = useRef<HTMLDivElement>(null), selected = host.get().prefs.filter;
-  const items = Object.entries(host.model.FILTERS).map(([value, filter]) => ({ value, label: filter.label, count: value === "idle" ? grid.visibleIdle.length : grid.shown.filter(filter.match).length }));
-  return <div id="quotaFilter" ref={root} className="range-tabs motion-group motion-ready" role="group" aria-label="筛选卡片" onKeyDown={event => {
-    if (isComposing(event) || event.altKey || event.ctrlKey || event.metaKey || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")], index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
-    event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click();
-  }}>
-    {items.map(item => <button key={item.value} type="button" data-filter={item.value} aria-pressed={selected === item.value} tabIndex={selected === item.value ? 0 : -1}
-      onClick={() => host.setPreference("filter", item.value as typeof selected)}>{item.label}<em>{item.count}</em></button>)}
-    <SelectionIndicator parent={root} selected={selected} variableWidth />
-  </div>;
+  const { host, grid } = useQuotaGrid(), selected = host.get().prefs.filter;
+  const items = Object.entries(host.model.FILTERS).map(([value, filter]) => ({
+    value: value as typeof selected,
+    label: filter.label,
+    count: value === "idle" ? grid.visibleIdle.length : grid.shown.filter(filter.match).length,
+  }));
+  return (
+    <div id="quotaFilter" data-ui-root="" className="inline-flex max-w-full">
+      <Segmented
+        size="compact"
+        value={selected}
+        onChange={next => host.setPreference("filter", next)}
+        items={items}
+        aria-label="筛选卡片"
+      />
+    </div>
+  );
 }

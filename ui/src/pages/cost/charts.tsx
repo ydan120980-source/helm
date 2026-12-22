@@ -235,7 +235,7 @@ export function Months({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
   const toggle = (key: string) => setHidden(items => items.includes(key) ? items.filter(item => item !== key) : [...items, key]);
   const note = [read.note || (active === null && state.month ? "已筛选这个月" : ""), read.left]
     .filter(Boolean).join(" · ");
-  return <div data-cost-months className="flex flex-col gap-4">
+  return <div data-cost-months className="flex min-h-0 flex-1 flex-col gap-4 pb-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-caption text-muted-foreground">{view.list.length}{" 个月合计 "}
         <b className="font-semibold text-foreground tabular-nums">
@@ -266,18 +266,20 @@ export function Months({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
         aria-label="按月的费用估算"
 
         readout={
-          <>
-            <header data-cost-month-readout className="flex flex-wrap items-baseline gap-x-3 gap-y-1" aria-live="polite">
-              <span className="text-caption text-muted-foreground">{read.when}</span>
-              <b className="text-figure-sm font-semibold text-foreground tabular-nums">
+          <header data-cost-month-readout className="flex min-w-0 flex-col gap-0.5" aria-live="polite">
+            <div className="flex min-h-7 items-baseline gap-2.5">
+              <span className="shrink-0 text-caption text-muted-foreground">{read.when}</span>
+              <b className="truncate text-figure-sm font-semibold text-foreground tabular-nums">
                 <CostAmount text={read.total ?? "未计入"} />
               </b>
-              <small className="text-caption text-muted-foreground">{note}</small>
-            </header>
-          </>} /> :
+            </div>
+            <small className="min-h-5 truncate text-caption text-muted-foreground" title={note || undefined}>
+              {note || "\u00A0"}
+            </small>
+          </header>} /> :
       <EmptyState message="暂无记录。" />}{read.groups.length ?
         <ChartLegend
-          variant="inline"
+          variant="grid"
           minVisible={1}
           onToggle={toggle}
 

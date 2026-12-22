@@ -6,7 +6,7 @@ export interface UpdateState {
   supported: boolean;
   canInstall?: boolean;
   verified?: boolean;
-  status: "unconfigured" | "idle" | "checking" | "latest" | "available" | "downloading" | "downloaded" | "error";
+  status: "unconfigured" | "idle" | "checking" | "latest" | "available" | "downloading" | "verifying" | "downloaded" | "error";
   current: string | null;
   releasesUrl?: string | null;
   latest: { version: string; url: string | null; publishedAt: string | null; notes?: string | null; prerelease?: boolean } | null;

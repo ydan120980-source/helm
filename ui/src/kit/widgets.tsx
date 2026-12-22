@@ -213,9 +213,10 @@ export function WidgetLine({ values, tone, height, peakLabel, area = true, "aria
 /** Stacked columns with gaps; below the axis, a hatched stub for Token that could not be priced. */
 export function WidgetColumns({ columns, height, "aria-label": label }: { columns: { key: string; label: string; detail?: ReactNode; segments: { key: string; value: number; tone: ChartTone }[]; under: boolean }[]; height: 48 | 112; "aria-label": string }) {
   const { ref, width: w } = useMeasuredWidth(W);
+  const hatchId = useId();
   const { full } = useKitMotion(), settled = useSettled(), hover = useHoverCard(), axis = height - (height > 60 ? 16 : 6), totals = columns.map(column => column.segments.reduce((sum, segment) => sum + segment.value, 0)), max = Math.max(...totals, 0) || 1, step = w / Math.max(1, columns.length), width = Math.max(2, step - 3);
   return <div ref={ref} className="w-full min-w-0 shrink-0"><svg className="block w-full overflow-visible" viewBox={"0 0 " + w + " " + height} width={w} height={height} role="img" aria-label={label} data-widget-columns>
-    <defs><pattern id="ff-widget-hatch" width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={1.5} height={4} className="fill-muted-foreground" /></pattern></defs>
+    <defs><pattern id={hatchId} width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={1.5} height={4} className="fill-muted-foreground" /></pattern></defs>
     <line x1={0} x2={w} y1={axis + 0.5} y2={axis + 0.5} className="stroke-border" />
     {hover.layer}
     {columns.map((column, index) => {
@@ -223,7 +224,7 @@ export function WidgetColumns({ columns, height, "aria-label": label }: { column
       return <motion.g key={column.key} {...hover.bind(column.key, column.detail ?? column.label)} style={{ transformOrigin: "0px " + axis + "px" }} initial={full && !settled ? { scaleY: 0 } : false} animate={{ scaleY: 1 }} transition={full ? { ...data.enter, delay: staggerDelay(index) / 2 } : instant}>
         <rect x={index * step} y={0} width={step} height={height} className="fill-transparent" />
         {column.segments.map(segment => { const h = segment.value / max * (axis - 4); base -= h; return h > 0 ? <rect key={segment.key} x={index * step + 1.5} y={base} width={width} height={Math.max(0, h - 1.5)} rx={Math.min(3, width / 2)} className={chartTone(segment.tone).fill} /> : null; })}
-        {column.under ? <rect x={index * step + 1.5} y={axis + 3} width={width} height={height > 60 ? 9 : 3} rx={2} fill="url(#ff-widget-hatch)" /> : null}
+        {column.under ? <rect x={index * step + 1.5} y={axis + 3} width={width} height={height > 60 ? 9 : 3} rx={2} fill={`url(#${hatchId})`} /> : null}
       </motion.g>;
     })}
   </svg></div>;

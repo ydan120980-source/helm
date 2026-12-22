@@ -61,6 +61,7 @@ export const appShell = Object.freeze({
   navigate(name: string) {
     if (name === "usage") { appShell.setStatsTab("usage"); name = "stats"; }
     else if (name === "cost") { appShell.setStatsTab("cost"); name = "stats"; }
+    else if (name === "logs") { appShell.setStatsTab("logs"); name = "stats"; }
     else if (name === "workbench") name = "projects";
     if (views.includes(name as typeof views[number])) route(name as ViewName);
   },

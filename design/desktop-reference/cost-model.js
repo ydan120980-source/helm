@@ -189,8 +189,10 @@
       const inMonth = rows.filter(r => r.date.slice(0, 7) === m.month), used = new Set(inMonth.map(r => r.agent));
       const values = series.map(s => { const priced = inMonth.filter(r => r.agent === s.key && Number.isFinite(r.estimatedCostUsd)); return priced.length ? priced.reduce((n, r) => n + r.estimatedCostUsd, 0) : null; });
       const title = monthLabel(m.month) + (m.current ? ' · 至今' : ''), total = m.lower === null ? '未计入' : amount(m.lower, m.upper) + (partialOf(inMonth) && !(m.upper > m.lower) ? '+' : '');
+      const projLower = m.projection ? money(m.projection.lower) : null, projUpper = m.projection ? money(m.projection.upper) : null;
+      const projText = m.projection ? '推算整月 ' + (projLower === projUpper ? projLower : projLower + ' – ' + projUpper) : '';
       return { key: m.month, label: (m.month.slice(0, 4) === year ? '' : m.month.slice(2, 4) + '/') + Number(m.month.slice(5)) + ' 月', title, values, lower: m.lower, upper: m.upper, projection: m.projection || null, used, totalText: total,
-        note: m.projection ? '推算整月 ' + money(m.projection.lower) + ' – ' + money(m.projection.upper) : '', aria: title + '，' + (m.lower === null ? '未计入' : money(m.lower)) + (m.projection ? '，推算整月 ' + money(m.projection.lower) : '') + '，点选筛选这个月' };
+        note: projText, aria: title + '，' + (m.lower === null ? '未计入' : money(m.lower)) + (m.projection ? '，' + projText : '') + '，点选筛选这个月' };
     });
     const tick = v => v === 0 ? '$0' : v >= 1000 ? '$' + Number((v / 1000).toFixed(v >= 10000 ? 0 : 1)) + 'K' : '$' + (v >= 10 ? Math.round(v) : Number(v.toFixed(1)));
     return { months, series, stacked: state.bars === 'stacked', selected: state.month, format: money, tick, left: left.length ? left.join('、') + ' 未计入' : '' };

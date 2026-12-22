@@ -16,6 +16,7 @@ pub enum WorktreePrimaryStatus {
     InReview,
     Ready,
     MergedCleanup,
+    Idle,
 }
 
 impl WorktreePrimaryStatus {
@@ -25,6 +26,7 @@ impl WorktreePrimaryStatus {
             Self::NeedsYou => "needs_you",
             Self::InReview => "in_review",
             Self::Ready | Self::MergedCleanup => "ready",
+            Self::Idle => "idle",
         }
     }
 }
@@ -294,23 +296,28 @@ pub fn derive_worktree_seat(input: WorktreeDerivationInput) -> DerivedWorktreeSe
                 "git".to_owned(),
                 false,
             )
-        } else if input.dirty_count > 0 {
+        } else if input.dirty_count > 0 || input.ahead > 0 || input.task_title.is_some() || !input.is_main {
+            let label = if input.dirty_count > 0 {
+                format!("{} 处未提交改动", input.dirty_count)
+            } else if input.ahead > 0 {
+                format!("领先 {} 提交", input.ahead)
+            } else if input.task_title.is_some() {
+                "任务契约进行中".to_owned()
+            } else {
+                "独立工作树待命".to_owned()
+            };
             (
                 WorktreePrimaryStatus::Working,
-                format!("{} 处未提交改动", input.dirty_count),
+                label,
                 "并行开发进行中".to_owned(),
                 "git".to_owned(),
                 false,
             )
         } else {
             (
-                WorktreePrimaryStatus::Working,
-                if input.is_main {
-                    "主工作区干净".to_owned()
-                } else {
-                    "待命中".to_owned()
-                },
-                "工作区无待处理阻塞".to_owned(),
+                WorktreePrimaryStatus::Idle,
+                "主工作区干净".to_owned(),
+                "当前无未提交改动、待审 PR 或门禁阻塞".to_owned(),
                 "git".to_owned(),
                 false,
             )
@@ -506,5 +513,13 @@ mod tests {
         });
         assert_eq!(overlap.status, WorktreePrimaryStatus::NeedsYou);
         assert_eq!(overlap.target_tab, "git");
+
+        // 9. Clean main worktree with zero dirty/ahead/PR/task -> Idle (not dumped into Working lane)
+        let idle = derive_worktree_seat(WorktreeDerivationInput {
+            is_main: true,
+            ..Default::default()
+        });
+        assert_eq!(idle.status, WorktreePrimaryStatus::Idle);
+        assert_eq!(idle.board_lane, "idle");
     }
 }

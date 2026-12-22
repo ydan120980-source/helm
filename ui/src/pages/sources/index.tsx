@@ -65,7 +65,35 @@ export function SourcesPage() {
   useEffect(() => { void admin.load(); }, []);
   const [sheet, setSheet] = useState<"install" | "custom" | "demo" | null>(null), [demoAgent, setDemoAgent] = useState(""), [setupActive, setSetupActive] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const toggle = (set: (update: (list: string[]) => string[]) => void, id: string) => set(list => list.includes(id) ? list.filter(value => value !== id) : [...list, id]);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const toggleRowSynced = (
+    setter: (update: (list: string[]) => string[]) => void,
+    sectionIds: string[],
+    id: string,
+    filterIds?: (candidate: string) => boolean,
+  ) => {
+    const idx = sectionIds.indexOf(id);
+    let rowIds = [id];
+    if (idx >= 0 && gridRef.current) {
+      const cols = getComputedStyle(gridRef.current).gridTemplateColumns.split(" ").filter(Boolean).length;
+      if (cols >= 2) {
+        const start = Math.floor(idx / cols) * cols;
+        const siblings = sectionIds.slice(start, start + cols);
+        rowIds = filterIds ? siblings.filter(filterIds) : siblings;
+        if (!rowIds.includes(id)) rowIds = [id];
+      }
+    }
+    setter(list => {
+      const opening = !list.includes(id);
+      if (opening) {
+        const next = new Set(list);
+        for (const rid of rowIds) next.add(rid);
+        return [...next];
+      }
+      const drop = new Set(rowIds);
+      return list.filter(value => !drop.has(value));
+    });
+  };
   const changePath = async (action: string, agent: string, path?: string) => {
     const origin = document.activeElement;
     await host.change(action, agent, path);
@@ -204,7 +232,7 @@ export function SourcesPage() {
     <section id="sourcesAttentionSection" className="flex flex-col gap-3" data-source-attention>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 tabIndex={-1} data-attention-heading className="flex items-baseline gap-2 text-title font-semibold text-foreground outline-none">
-          {"需要处理"}{open.length ? <span className="text-subtitle text-warn">{open.length + " 项"}</span> : null}
+          {"需要处理"}{open.length ? <span className="text-subtitle text-warn-text">{open.length + " 项"}</span> : null}
         </h2>
         <Switch label="显示已知悉" checked={showAcknowledged} onChange={setShowAcknowledged} disabled={status.busy} />
       </div>
@@ -233,11 +261,11 @@ export function SourcesPage() {
         <h2 className="text-title font-semibold text-foreground">全部来源</h2>
         {host.available ? <span data-source-bulk><Button variant="tertiary" size="compact" loading={state.busy} disabled={state.busy || !all.length} onClick={() => { void host.change("all", null, enabled !== all.length); }}>{enabled === all.length && all.length ? "全部停用" : "全部读取"}</Button></span> : null}
       </div>
-      <div className="ff-grid-cards grid gap-4">
+      <div ref={gridRef} className="ff-grid-cards grid items-start gap-4">
         {sections.flatMap((section, index) => [
           <h3 key={"heading-" + section.key} className={"col-span-full text-subtitle font-semibold text-foreground " + (index ? "pt-2" : "")} data-source-heading={section.key}>{section.title} <span className="font-normal tabular-nums text-muted-foreground">{section.ids.length}</span></h3>,
           ...section.ids.map(id => { const today = days.of(id); return <SourceCard key={id} id={id} active={active} section={section.key} issues={groups.cards[id] ?? []} spark={days.spark(id)} today={today === null ? "今天没有记录" : "今天 " + compact(today) + " Token"}
-            pathsOpen={paths.includes(id)} capOpen={caps.includes(id)} togglePaths={() => toggle(setPaths, id)} toggleCap={() => toggle(setCaps, id)} changePath={(action, agent, path) => void changePath(action, agent, path)} onDemo={agent => { setDemoAgent(agent); setSheet("demo"); }} />; }),
+            pathsOpen={paths.includes(id)} capOpen={caps.includes(id)} togglePaths={() => toggleRowSynced(setPaths, section.ids, id)} toggleCap={() => toggleRowSynced(setCaps, section.ids, id, candidate => Boolean(insights.capabilityView(candidate)))} changePath={(action, agent, path) => void changePath(action, agent, path)} onDemo={agent => { setDemoAgent(agent); setSheet("demo"); }} />; }),
         ])}
       </div>
     </section>

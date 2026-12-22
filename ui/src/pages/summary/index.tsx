@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconCloudUpload, IconDownload, IconFolder, IconRefresh, IconSearch, IconSettings, IconX } from "@tabler/icons-react";
 import { AgentMark, BarChart, Button, Figure, Segmented, StackBar, playSurfaceReveal, widgetTone, type ChartTone } from "@ui/kit";
-import { getGlobals, getUsageBridge, showView, useBridge, useProjectSelection, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
+import { getGlobals, getUsageBridge, showView, useBridge, useProjectSelection, useSourcesHost, type RequestLogRow, type RequestLogsPage, type UsageRow } from "@ui/data";
 import { useCostHost } from "@ui/data/cost-host";
 import { githubActions, useGithub } from "@ui/data/github-host";
 import { useInsightsHost } from "@ui/data/insights-host";
@@ -593,7 +593,7 @@ function SummaryTodayPulse() {
       activeAgents: agents.length,
       segments: agents.slice(0, 4).map((item, index) => ({
         key: item.agent,
-        value: item.tokens,
+        value: todayTokens > 0 ? item.tokens / todayTokens : 0,
         tone: tone(item.agent, index),
         label: agentName(item.agent) + " " + short(item.tokens),
       })),
@@ -654,22 +654,32 @@ function QuotaSummary() {
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const agentWindowGroups = useMemo(() => {
     const accountById = new Map(grid.list.map(acc => [acc.id, acc]));
+    // Use canonical backend storage order (`grid.providerOrdinals` / `grid.list`) so 账号 1 / 账号 2
+    // never swap when cards are dragged or re-sorted by warning status.
+    const canonicalOrd = new Map<string, number>();
+    const perAgentSeq = new Map<string, number>();
+    for (const acc of grid.list) {
+      const n = (perAgentSeq.get(acc.agent) ?? 0) + 1;
+      perAgentSeq.set(acc.agent, n);
+      canonicalOrd.set(acc.id, n);
+    }
     const accountsByAgent = new Map<string, string[]>();
     for (const dial of dials) {
       let arr = accountsByAgent.get(dial.agent);
       if (!arr) accountsByAgent.set(dial.agent, arr = []);
       if (!arr.includes(dial.account)) arr.push(dial.account);
     }
+    const compactWinLabel = (raw: string) => raw.replace(/^5\s*小时$/, "5h").replace(/^24\s*小时$/, "24h");
     const grouped = new Map<string, {
       agent: string;
       name: string;
       accountCount: number;
-      rows: { key: string; account: string; label: string; when?: string; value: string; share?: number | null; rank: number }[];
+      rows: { key: string; account: string; accountOrd: number; acctTag: string; shortLabel: string; label: string; when?: string; value: string; share?: number | null; rank: number }[];
     }>();
     for (const dial of dials) {
       const accIds = accountsByAgent.get(dial.agent) ?? [dial.account];
       const multiAcc = accIds.length > 1;
-      const ord = accIds.indexOf(dial.account) + 1;
+      const ord = canonicalOrd.get(dial.account) ?? (accIds.indexOf(dial.account) + 1);
       const rawAlias = accountById.get(dial.account)?.alias?.trim() ?? "";
       const acctTag = multiAcc
         ? (rawAlias && rawAlias.toLowerCase() !== dial.name.trim().toLowerCase() && rawAlias.toLowerCase() !== dial.agent.trim().toLowerCase() ? rawAlias : `账号 ${ord}`)
@@ -681,11 +691,16 @@ function QuotaSummary() {
         grouped.set(dial.agent, entry);
       }
       for (const win of dial.windows) {
-        const label = [acctTag, poolShort, win.label].filter(Boolean).join(" · ");
+        const winText = compactWinLabel(win.label);
+        const shortLabel = [poolShort, winText].filter(Boolean).join(" · ") || winText;
+        const label = [acctTag, poolShort, winText].filter(Boolean).join(" · ");
         const rank = win.state === "out" ? -1 : win.state === "ok" && win.remaining !== null ? win.remaining : win.state === "stale" ? 102 : 101;
         entry.rows.push({
           key: `${dial.account}:${dial.sub}:${win.label}`,
           account: dial.account,
+          accountOrd: ord,
+          acctTag,
+          shortLabel,
           label,
           when: win.at ? m.clock(win.at) : undefined,
           value: win.state === "stale" ? "待刷新" : win.text,
@@ -694,23 +709,28 @@ function QuotaSummary() {
         });
       }
     }
-    // For multi-account/multi-pool Agents (e.g. Antigravity 2 accounts × 4 windows), collapse to 1 tightest row per account
-    // by default so one Agent never floods the right summary rail, while keeping every window 1 click away.
     return [...grouped.values()].map(group => {
-      if (group.rows.length <= 2) {
-        return { ...group, compactRows: group.rows, extraCount: 0 };
-      }
-      const perAccountLead: typeof group.rows = [];
-      const seenAcc = new Set<string>();
-      const byTightest = [...group.rows].sort((a, b) => a.rank - b.rank);
-      for (const row of byTightest) {
-        if (!seenAcc.has(row.account)) {
-          seenAcc.add(row.account);
-          perAccountLead.push(row);
+      // Keep accounts in stable canonical order (账号 1 -> 账号 2) when expanded.
+      const orderedRows = [...group.rows].sort((a, b) => a.accountOrd - b.accountOrd);
+      const byAccount = new Map<string, { account: string; acctTag: string; rows: typeof orderedRows }>();
+      for (const row of orderedRows) {
+        let bucket = byAccount.get(row.account);
+        if (!bucket) {
+          bucket = { account: row.account, acctTag: row.acctTag, rows: [] };
+          byAccount.set(row.account, bucket);
         }
+        bucket.rows.push(row);
+      }
+      if (orderedRows.length <= 2) {
+        return { ...group, rows: orderedRows, accountBuckets: [...byAccount.values()], compactRows: orderedRows, extraCount: 0 };
+      }
+      const perAccountLead: typeof orderedRows = [];
+      for (const bucket of byAccount.values()) {
+        const tightest = [...bucket.rows].sort((a, b) => a.rank - b.rank)[0];
+        if (tightest) perAccountLead.push(tightest);
       }
       const compactRows = perAccountLead.slice(0, Math.max(2, group.accountCount));
-      return { ...group, compactRows, extraCount: Math.max(0, group.rows.length - compactRows.length) };
+      return { ...group, rows: orderedRows, accountBuckets: [...byAccount.values()], compactRows, extraCount: Math.max(0, orderedRows.length - compactRows.length) };
     });
   }, [dials, grid.list, m]);
   const connected = host.get().state.accounts.length || host.get().providerState?.accounts.length;
@@ -738,19 +758,36 @@ function QuotaSummary() {
       <div className="flex flex-col gap-4">
         {agentWindowGroups.map(group => {
           const isExpanded = Boolean(expandedAgents[group.agent]);
-          const shownRows = isExpanded ? group.rows : group.compactRows;
           return <WindowGroup
             key={group.agent}
             agent={group.agent}
             name={group.name}
             meta={group.extraCount > 0 ? `${group.rows.length} 窗口` : undefined}
             action={group.extraCount > 0 ? (
-              <Button variant="ghost" size="compact" onClick={() => setExpandedAgents(prev => ({ ...prev, [group.agent]: !prev[group.agent] }))}>
+              <Button
+                variant="ghost"
+                size="compact"
+                onClick={event => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  setExpandedAgents(prev => ({ ...prev, [group.agent]: !prev[group.agent] }));
+                }}
+              >
                 {isExpanded ? "收起" : `展开 +${group.extraCount}`}
               </Button>
             ) : undefined}
           >
-            {shownRows.map(row => (
+            {isExpanded && group.accountCount > 1 ? (
+              <div className="flex flex-col gap-3">
+                {group.accountBuckets.map(bucket => (
+                  <div key={bucket.account} className="flex flex-col gap-1.5 rounded-lg bg-fill/45 px-2.5 py-2">
+                    <span className="text-micro font-medium text-muted-foreground">{bucket.acctTag}</span>
+                    {bucket.rows.map(row => (
+                      <WindowRow key={row.key} label={row.shortLabel} when={row.when} value={row.value} share={row.share} shareTone={tone(group.agent, 0)} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (isExpanded ? group.rows : group.compactRows).map(row => (
               <WindowRow key={row.key} label={row.label} when={row.when} value={row.value} share={row.share} shareTone={tone(group.agent, 0)} />
             ))}
           </WindowGroup>;
@@ -865,10 +902,33 @@ function SessionsSummary() {
 }
 
 const SOURCE_STATE: Record<string, string> = { verified: "已读取", partial: "部分读取", unverified: "已读取", "not-detected": "未发现", error: "读取出错" };
-function SourcesSummary() {
-  const usage = useUsage(), collection = usage?.collection, sources = usage?.sources ?? [];
-  const state = !collection ? "—" : !collection.enabled ? "已暂停" : collection.collecting ? "正在采集" : collection.error ? "上次没有完成" : collection.checkedAt ? ago(collection.checkedAt) : "尚未采集";
+function SourcesSummary({ active = true }: { active?: boolean }) {
+  const usage = useUsage(), host = useSourcesHost(active), hostState = host.get();
+  const collection = usage?.collection ?? hostState.collection;
+  const sources = useMemo(() => {
+    if (usage?.sources?.length) return usage.sources;
+    if (hostState.statuses?.length) {
+      return hostState.statuses.map(item => ({
+        agent: item.agent,
+        status: item.status ?? "verified",
+        observedRecords: item.observedRecords ?? 0,
+        lastSuccess: item.lastSuccess ?? null,
+        errors: item.errors ?? [],
+      }));
+    }
+    if (hostState.discovery?.sources?.length) {
+      return hostState.discovery.sources.map(item => ({
+        agent: item.agent,
+        status: item.enabled ? "verified" : "not-detected",
+        observedRecords: item.paths?.reduce((sum, p) => sum + (p.files ?? 0), 0) ?? 0,
+        lastSuccess: null as string | null,
+        errors: [] as string[],
+      }));
+    }
+    return [];
+  }, [usage?.sources, hostState.statuses, hostState.discovery]);
   const recorded = sources.filter(source => source.observedRecords > 0);
+  const state = !collection ? (recorded.length ? "已读取" : "—") : !collection.enabled ? "已暂停" : collection.collecting ? "正在采集" : collection.error ? "上次没有完成" : collection.checkedAt ? ago(collection.checkedAt) : recorded.length ? "已读取" : "尚未采集";
   const isUnreportedOnly = (source: (typeof sources)[number]) =>
     source.status === "error" && !source.observedRecords && source.errors.length > 0 && source.errors.every(code => code === "USAGE_UNREPORTED");
   const order = (source: (typeof sources)[number]) =>

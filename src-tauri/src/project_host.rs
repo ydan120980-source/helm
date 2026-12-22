@@ -1378,7 +1378,13 @@ pub(super) async fn project_board_snapshot(
                 if !proj.root.is_dir() {
                     continue;
                 }
+                // Cross-project Action Board only tracks Git repositories; arbitrary historical
+                // non-Git session folders (e.g. screenshot/temp dirs) stay out of the Kanban board.
+                if scope_id.is_none() && project_workspace::git_common_dir(&proj.root).is_none() {
+                    continue;
+                }
                 let seats = build_fast_project_seats(reader, proj, Some(db), &all_sessions);
+                let active_count = seats.iter().filter(|s| s.board_lane != "idle").count();
                 let proj_name = proj
                     .root
                     .file_name()
@@ -1388,7 +1394,7 @@ pub(super) async fn project_board_snapshot(
                 project_counts.push(json!({
                     "id": proj.id,
                     "name": proj_name,
-                    "seatCount": seats.len(),
+                    "seatCount": active_count,
                 }));
                 if scope_id.is_none() || scope_id == Some(proj.id.as_str()) {
                     all_seats.extend(seats);
@@ -1404,7 +1410,11 @@ pub(super) async fn project_board_snapshot(
                 if !proj.root.is_dir() {
                     continue;
                 }
+                if scope_id.is_none() && project_workspace::git_common_dir(&proj.root).is_none() {
+                    continue;
+                }
                 let seats = build_fast_project_seats(reader, proj, None, &all_sessions);
+                let active_count = seats.iter().filter(|s| s.board_lane != "idle").count();
                 let proj_name = proj
                     .root
                     .file_name()
@@ -1414,7 +1424,7 @@ pub(super) async fn project_board_snapshot(
                 project_counts.push(json!({
                     "id": proj.id,
                     "name": proj_name,
-                    "seatCount": seats.len(),
+                    "seatCount": active_count,
                 }));
                 if scope_id.is_none() || scope_id == Some(proj.id.as_str()) {
                     all_seats.extend(seats);
@@ -1439,11 +1449,21 @@ pub(super) async fn project_board_snapshot(
         let mut needs_you = Vec::new();
         let mut in_review = Vec::new();
         let mut ready = Vec::new();
+        let mut idle = Vec::new();
         for seat in all_seats {
             match seat.board_lane.as_str() {
                 "needs_you" => needs_you.push(seat),
                 "in_review" => in_review.push(seat),
                 "ready" => ready.push(seat),
+                "idle" => {
+                    if scope_id.is_some() {
+                        // Single-project scope keeps the project's clean main worktree visible
+                        // (with calm Idle badge, not a fake active spinner).
+                        working.push(seat);
+                    } else {
+                        idle.push(seat);
+                    }
+                }
                 _ => working.push(seat),
             }
         }
@@ -1457,11 +1477,13 @@ pub(super) async fn project_board_snapshot(
                 "inReview": in_review,
                 "ready": ready,
             },
+            "idleSeats": idle,
             "counts": {
                 "working": working.len(),
                 "needsYou": needs_you.len(),
                 "inReview": in_review.len(),
                 "ready": ready.len(),
+                "idle": idle.len(),
                 "total": working.len() + needs_you.len() + in_review.len() + ready.len(),
             },
             "projects": project_counts,

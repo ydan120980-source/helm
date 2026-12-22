@@ -56,7 +56,7 @@ export function PerfSpeed({ config }: WidgetProps) {
 
     for (const row of rows) {
       if (row.inputUncached !== null && row.cacheRead !== null) {
-        const inp = row.inputUncached + row.cacheRead;
+        const inp = row.inputUncached + row.cacheRead + (row.cacheWrite ?? 0);
         if (inp > 0) { cacheRead += row.cacheRead; inputTotal += inp; }
       }
       const p = row.perf;
@@ -459,11 +459,12 @@ export function AgentsHealth({ config }: WidgetProps) {
     const byAgent = new Map<string, { agent: string; status: string; records: number; error: string | null; update: boolean; version: string | null; latest: string | null }>();
 
     for (const s of statuses) {
+      const sessionOnly = s.status === "error" && (s.errors?.length ?? 0) > 0 && s.errors!.every(err => err === "USAGE_UNREPORTED");
       byAgent.set(s.agent, {
         agent: s.agent,
-        status: s.status,
+        status: sessionOnly ? "session-only" : s.status,
         records: s.observedRecords ?? 0,
-        error: s.errors?.[0] ?? null,
+        error: sessionOnly ? null : (s.errors?.[0] ?? null),
         update: false,
         version: null,
         latest: null,

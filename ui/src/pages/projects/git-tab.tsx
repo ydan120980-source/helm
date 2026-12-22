@@ -1360,33 +1360,22 @@ export function GitTab({
               </div>
 
               {conflictMatrix.pairs.length > 1 ? (
-                <div className="pj-matrix-pairs" role="tablist" aria-label="按工作树组合筛选冲突文件">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={selectedPairKey === "all"}
-                    data-selected={selectedPairKey === "all" ? "true" : undefined}
-                    className="pj-matrix-pair-btn"
-                    onClick={() => setSelectedPairKey("all")}
-                  >
-                    <span>{"全部冲突文件"}</span>
-                    <span className="font-mono tabular-nums">{conflictMatrix.fileRows.length}</span>
-                  </button>
-                  {conflictMatrix.pairs.map(pair => (
-                    <button
-                      key={pair.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedPairKey === pair.key}
-                      data-selected={selectedPairKey === pair.key ? "true" : undefined}
-                      className="pj-matrix-pair-btn"
-                      onClick={() => setSelectedPairKey(pair.key)}
-                    >
-                      <span className="pj-status-dot" data-tone={pair.severity === "error" ? "error" : "warn"} aria-hidden="true" />
-                      <Marquee text={pair.label} className="min-w-0 flex-1" />
-                      <span className="shrink-0 font-mono tabular-nums">{pair.fileCount}</span>
-                    </button>
-                  ))}
+                <div className="px-3 pt-2 overflow-x-auto" data-matrix-pairs>
+                  <Segmented
+                    size="compact"
+                    value={selectedPairKey}
+                    onChange={setSelectedPairKey}
+                    aria-label="按工作树组合筛选冲突文件"
+                    items={[
+                      { value: "all", label: "全部冲突文件", count: conflictMatrix.fileRows.length },
+                      ...conflictMatrix.pairs.map(pair => ({
+                        value: pair.key,
+                        label: pair.label,
+                        count: pair.fileCount,
+                        countTone: (pair.severity === "error" ? "danger" : "warn") as "danger" | "warn",
+                      })),
+                    ]}
+                  />
                 </div>
               ) : null}
 

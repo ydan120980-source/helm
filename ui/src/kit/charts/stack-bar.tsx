@@ -128,8 +128,9 @@ function SvgStackBar({ segments, height, variant = "continuous", width = "full",
     </defs>
     {!separated ? <g className="fill-muted">{track}</g> : null}
     {/* A 12px bar is a thin target: each segment also answers in a band around it, gaps and hairline segments included. */}
-    {separated && !unknown ? (() => { let at = 0; return visible.map((segment, index) => { const length = clamp(segment.value) * usable, left = clamp(at) * usable + index * 3; at += segment.value;
-      return <rect key={segment.key} data-stack-hit={segment.key} x={left - 1.5} y={-10} width={Math.max(8, length + 3)} height={height + 20} fill="transparent" className={onSelect ? "cursor-pointer" : undefined}
+    {separated && !unknown ? (() => { let at = 0; return visible.map((segment, index) => { const share = clamp(Math.min(segment.value, 1 - at)); const length = share * usable, left = clamp(at) * usable + index * 3; at += segment.value; if (length <= 0) return null;
+      const x = Math.max(0, left - 1.5), w = Math.min(actualWidth - x, Math.max(8, length + 3));
+      return <rect key={segment.key} data-stack-hit={segment.key} x={x} y={-10} width={Math.max(0, w)} height={height + 20} fill="transparent" className={onSelect ? "cursor-pointer" : undefined}
         onPointerEnter={() => onActiveChange?.(segment.key)} onClick={onSelect ? () => onSelect(segment.key) : undefined} />; }); })() : null}
     {!unknown && (!full || hasWidth) ? <g clipPath={separated ? undefined : `url(#${id}-track)`}>{visible.map((segment, index) => {
       const left = clamp(consumed) * (separated ? usable : actualWidth) + (separated ? index * 3 : 0), length = clamp(Math.min(segment.value, 1 - consumed)) * (separated ? usable : actualWidth);

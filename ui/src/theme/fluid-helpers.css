@@ -570,22 +570,31 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 }
 .ff-task-timeline {
   position: relative;
-  padding: 4px 0 4px 20px;
+  padding: 4px 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }
-.ff-task-spine {
+.ff-task-rail {
   position: absolute;
-  left: 3px;
+  left: 7.25px;
   top: 14px;
-  bottom: 18px;
-  width: 14px;
-  height: calc(100% - 32px);
-  overflow: visible;
+  bottom: 16px;
+  width: 1.5px;
+  border-radius: 999px;
+  background: var(--task-spine-track);
+  overflow: hidden;
   pointer-events: none;
+}
+.ff-task-rail-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  border-radius: 999px;
+  transition: height 220ms var(--motion-ease), top 220ms var(--motion-ease), background-color 180ms var(--motion-ease);
 }
 @keyframes ff-dot5-ripple {
   0%, 100% { fill: var(--task-dot-idle); opacity: 0.55; }
@@ -618,6 +627,11 @@ body[data-motion='off'] .ff-dot5-check { animation: none; }
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: start;
   gap: 10px;
+}
+.ff-task-stage-icon {
+  position: relative;
+  z-index: 1;
+  border-radius: 4px;
 }
 
 /* ── Interactive Multi-Page Product Tour (Driver.js / Onborda SVG spotlight + Apple frosted popover) ── */

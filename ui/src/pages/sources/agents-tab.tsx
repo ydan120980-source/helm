@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconFileText, IconFolderOpen, IconPlus, IconRefresh } from "@tabler/icons-react";
-import { AgentMark, Badge, Banner, Button, CheckMark, CopyButton, Disclosure, EmptyState, Figure, IconButton, Meter, OpenRow, OpenTableHead, SearchField, Segmented, Sheet, Switch, TextArea } from "@ui/kit";
+import { AgentFilter, AgentMark, Badge, Banner, Button, CheckMark, CopyButton, Disclosure, EmptyState, Figure, IconButton, Meter, OpenRow, OpenTableHead, SearchField, Segmented, Sheet, Switch, TextArea } from "@ui/kit";
 import { type AgentItem, type AgentItemKind, type AgentRepairPlan, type AgentRestoreRecord, type AgentsState, type AgentUseRow } from "@ui/data";
 import type { UsageBridge } from "@ui/data";
 import { ConfigSection } from "./sheets";
@@ -10,7 +10,7 @@ export type AdminSection = Exclude<AgentItemKind, "file"> | "history";
 export const ADMIN_SECTIONS: { value: AdminSection; label: string }[] = [{ value: "mcp", label: "MCP" }, { value: "skill", label: "Skills" }, { value: "hook", label: "Hooks" }, { value: "plugin", label: "插件" }, { value: "instruction", label: "指令文件" }, { value: "history", label: "恢复记录" }];
 const TITLES: Record<AdminSection, string> = { mcp: "MCP 服务器", skill: "Skills", hook: "Hooks", plugin: "插件", instruction: "指令文件", history: "恢复记录" };
 const KIND_NAMES: Record<string, string> = { mcp: "MCP", skill: "Skill", hook: "Hook", plugin: "插件", instruction: "指令文件", file: "配置文件" };
-const HEALTH: Record<AgentItem["health"], { label: string; tone: string }> = { ok: { label: "正常", tone: "text-muted-foreground" }, warn: { label: "需要注意", tone: "text-warn" }, issue: { label: "有问题", tone: "text-destructive" }, unknown: { label: "没法确认", tone: "text-muted-foreground" } };
+const HEALTH: Record<AgentItem["health"], { label: string; tone: string }> = { ok: { label: "正常", tone: "text-muted-foreground" }, warn: { label: "需要注意", tone: "text-warn-text" }, issue: { label: "有问题", tone: "text-destructive" }, unknown: { label: "没法确认", tone: "text-muted-foreground" } };
 const ORDER: AgentItem["health"][] = ["issue", "warn", "unknown", "ok"];
 const ERRORS: Record<string, string> = {
   INVENTORY_BUSY: "正在检查，请稍候。", INVENTORY_FAILED: "检查没有完成，什么都没有改变；请重试。", INVENTORY_TIMEOUT: "检查超时了，什么都没有改变；请重试。", INVENTORY_ITEM_UNKNOWN: "结果已过期，请重新检查。", INVENTORY_ACTION_UNSUPPORTED: "这一项暂时不能在这里修改。",
@@ -39,7 +39,7 @@ function distinct(items: AgentItem[]) {
   for (const item of items) for (const entry of item.problems) { const old = seen.get(entry.text); if (old) old.count++; else seen.set(entry.text, { level: entry.level, text: entry.text, fix: entry.fix, count: 1 }); }
   return [...seen.values()];
 }
-const problemTone = (level: string) => level === "issue" ? "text-destructive" : level === "warn" ? "text-warn" : "text-muted-foreground";
+const problemTone = (level: string) => level === "issue" ? "text-destructive" : level === "warn" ? "text-warn-text" : "text-muted-foreground";
 interface Group { key: string; name: string; items: AgentItem[] }
 type Pending = { group: string; id: string; summary: string; normalization: boolean };
 
@@ -156,7 +156,7 @@ function AgentsPane({ section, admin, pageActive, bridge }: { section: AdminSect
       <div className="flex flex-wrap items-center gap-3">
         <div className="w-64"><SearchField value={query} onChange={setQuery} placeholder="搜索名称、路径或问题" aria-label="搜索配置项" /></div>
         <Segmented value={show} onChange={setShow} aria-label="按状态看" items={[{ value: "all", label: "全部" }, { value: "look", label: "要看的 " + look }, { value: "off", label: "已停用 " + tally.off }]} />
-        {found.length > 1 ? <Segmented value={only} onChange={setOnly} aria-label="按 Agent 看" items={[{ value: "all", label: "全部 Agent" }, ...found.map(agent => ({ value: agent.id, label: agent.name }))]} /> : null}
+        {found.length > 1 ? <div className="min-w-0 max-w-full flex-1"><AgentFilter scrollable display="icon" allLabel="全部 Agent" value={only} onChange={setOnly} aria-label="按 Agent 看" agents={found.map(agent => ({ id: agent.id, name: agent.name, recorded: true }))} /></div> : null}
       </div>
       {groups.length ? <div className="flex flex-col rounded-2xl bg-card p-2 shadow-card" data-agent-table role="list" aria-label={TITLES[section]}>
         <OpenTableHead cells={[<span key="name" className="pl-6">名称</span>, <span key="used" className="text-right">{use ? "用过" : ""}</span>, <span key="on" className="text-right">启用</span>]} />

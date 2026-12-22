@@ -129,7 +129,7 @@ export interface TextFieldProps {
   value: string; onChange: (value: string) => void; label: string; placeholder?: string; type?: "text" | "password" | "number"; error?: string;
   required?: boolean; maxLength?: number; min?: number; max?: number; step?: number | "any"; disabled?: boolean; readOnly?: boolean;
   inputMode?: "text" | "decimal" | "numeric"; name?: string;
-  pattern?: string; autoComplete?: "off" | "new-password"; spellCheck?: boolean; onCommit?: (value: string) => void;
+  pattern?: string; autoComplete?: "off" | "new-password"; spellCheck?: boolean; fullWidth?: boolean; onCommit?: (value: string) => void;
 }
 // Radix handles Escape at document capture and can remove a field before React's group capture
 // runs. Register the restoration dispatcher with the module, before a sheet can mount. Entries
@@ -139,7 +139,7 @@ if (typeof document !== "undefined") document.addEventListener("keydown", event 
   if (event.key === "Escape" && !isComposing(event) && event.target instanceof HTMLInputElement) escapeFields.get(event.target)?.();
 }, true);
 // The ref reaches the native input, so a page can focus the first field in error.
-export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ value, onChange, label, placeholder, type = "text", error, required, maxLength, min, max, step, disabled, readOnly, inputMode, name, pattern, autoComplete, spellCheck, onCommit }, ref) {
+export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ value, onChange, label, placeholder, type = "text", error, required, maxLength, min, max, step, disabled, readOnly, inputMode, name, pattern, autoComplete, spellCheck, fullWidth = false, onCommit }, ref) {
   const wrapper = useRef<HTMLDivElement>(null);
   const focusValue = useRef(value), committedValue = useRef(value);
   useImperativeHandle(ref, () => wrapper.current?.querySelector("input") as HTMLInputElement, []);
@@ -149,7 +149,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
     return () => { escapeFields.delete(input); };
   }, [onChange, disabled, readOnly]);
   // Capture on the group rather than replacing InputField's own focus styling handlers.
-  return <InputGroup onFocusCapture={() => { focusValue.current = committedValue.current = value; }}
+  return <InputGroup className={fullWidth ? "w-full" : undefined} onFocusCapture={() => { focusValue.current = committedValue.current = value; }}
     onBlurCapture={event => { const next = (event.target as HTMLInputElement).value; if (!disabled && !readOnly && !isComposing() && next !== committedValue.current) { committedValue.current = next; onCommit?.(next); } }}
     onKeyDownCapture={event => {
       if (disabled || readOnly || isComposing(event)) return;

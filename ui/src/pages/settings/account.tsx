@@ -68,25 +68,53 @@ export function AccountSection({ active }: { active: boolean }) {
     }
     const failed = Boolean(sync.error);
     const done = sync.status === "ok" || Boolean(sync.lastSuccess);
+    const activeIdx = syncing
+      ? sync.stage === "done"
+        ? 3
+        : sync.stage === "push"
+          ? 2
+          : sync.stage === "aggregate"
+            ? 1
+            : 0
+      : -1;
+    const failIdx = !failed
+      ? -1
+      : sync.error === "GITHUB_AUTH_REQUIRED" || sync.error === "GITHUB_NOT_CONNECTED"
+        ? 0
+        : 2;
     return specs.map((spec, idx) => ({
       id: spec.id,
       label: spec.label,
       detail: syncing
-        ? idx === 0 ? spec.done : idx === 1 ? spec.run : "等待执行"
-        : failed && idx === 2
+        ? idx < activeIdx
+          ? spec.done
+          : idx === activeIdx
+            ? spec.run
+            : "等待执行"
+        : failed && idx === failIdx
           ? githubMessage(sync.error!)
-          : done
+          : failed && idx < failIdx
             ? spec.done
-            : "仅同步按日汇总",
+            : done && !failed
+              ? spec.done
+              : "仅同步按日汇总",
       status: syncing
-        ? idx === 0 ? "done" : idx === 1 ? "active" : "pending"
+        ? idx < activeIdx
+          ? "done"
+          : idx === activeIdx
+            ? "active"
+            : "pending"
         : failed
-          ? idx < 2 ? "done" : idx === 2 ? "fail" : "pending"
+          ? idx < failIdx
+            ? "done"
+            : idx === failIdx
+              ? "fail"
+              : "pending"
           : done
             ? "done"
             : "pending",
     }));
-  }, [demoSyncStep, sync.days, sync.error, sync.status, sync.lastSuccess, syncing, repository]);
+  }, [demoSyncStep, sync.days, sync.error, sync.status, sync.stage, sync.lastSuccess, syncing, repository]);
 
   const demoSyncRunning = demoSyncStep >= 0 && demoSyncStep < 4;
   const demoSyncDone = demoSyncStep === 4;
@@ -98,6 +126,7 @@ export function AccountSection({ active }: { active: boolean }) {
         : demoSyncDone || sync.status === "ok" || Boolean(sync.lastSuccess)
           ? "done"
           : "idle";
+  const syncStageHint = sync.stage === "push" ? "正在写入私有仓库…" : sync.stage === "aggregate" ? "正在按白名单汇总每日用量…" : sync.stage === "done" ? "正在校验远端提交…" : "正在同步…";
   const syncSubtitle = demoSyncRunning
     ? `演示同步中 · 第 ${demoSyncStep + 1} / 4 步`
     : demoSyncDone
@@ -105,7 +134,7 @@ export function AccountSection({ active }: { active: boolean }) {
       : sync.error
         ? githubMessage(sync.error)
         : syncing
-          ? "正在同步…"
+          ? syncStageHint
           : sync.lastSuccess
             ? "最近同步 " + when(sync.lastSuccess) + (sync.days !== null ? " · " + sync.days + " 天的数据" : "")
             : "点击后同步每日用量汇总。";
@@ -178,6 +207,7 @@ export function AccountSection({ active }: { active: boolean }) {
               <div className="flex flex-wrap items-end gap-2">
                 <div className="min-w-0 flex-1">
                   <TextField
+                    fullWidth
                     type="password"
                     label="GitHub Personal Access Token"
                     value={tokenInput}
@@ -238,7 +268,7 @@ export function AccountSection({ active }: { active: boolean }) {
         <div data-github-sync={sync.status}>
           <SettingRow title="同步到我的私有仓库" control={<Switch labelHidden label="同步到我的私有仓库" checked={sync.enabled} disabled={!connected || busy || (!selected && !sync.enabled)} onChange={enabled => { void githubActions.setSync({ enabled, repository }); }} />} />
           <SettingRow title="同步仓库"
-            description={connected && repositories !== null && !selected && repository ? "上次选择的仓库已不可用，请重新选择。" : connected && repositories?.length === 0 ? "没有检测到你名下的私有仓库，可直接点击右侧新建一个。" : undefined}
+            description={state.repositoriesError ? githubMessage(state.repositoriesError) : connected && repositories !== null && !selected && repository ? "上次选择的仓库已不可用，请重新选择。" : connected && repositories?.length === 0 ? "没有检测到你名下的私有仓库，可直接点击右侧新建一个。" : undefined}
             control={<div className="flex flex-wrap items-center gap-2">
               <div className="w-60"><Select value={selected ? repository! : "none"} disabled={!connected || busy || !options.length} onChange={value => {
                 if (value === "none") return;
@@ -250,6 +280,7 @@ export function AccountSection({ active }: { active: boolean }) {
           {connected && showCreateRepo ? <div className="my-2 flex flex-wrap items-end gap-2 rounded-xl bg-hover p-3">
             <div className="min-w-0 flex-1">
               <TextField
+                fullWidth
                 label={`新建私有仓库（${connection.login}/）`}
                 value={newRepoName}
                 onChange={setNewRepoName}

@@ -23,6 +23,7 @@ import {
   Button,
   CheckMark,
   Collapse,
+  Disclosure,
   EmptyState,
   OpenWithMenu,
   TreeChevron,
@@ -402,26 +403,24 @@ export function GovernanceChecksView({
   const renderApprovedStrip = () => {
     if (!approvedViolations.length) return null;
     return (
-      <div className="pj-gov-approved-strip" data-gov-approved-strip>
-        <button
-          type="button"
-          className="pj-gov-approved-head"
-          aria-expanded={approvedOpen}
-          onClick={() => setApprovedOpen(open => !open)}
+      <div className="pj-gov-approved-strip px-3 py-1" data-gov-approved-strip>
+        <Disclosure
+          flush
+          open={approvedOpen}
+          onOpenChange={setApprovedOpen}
+          summary={
+            <span className="flex min-w-0 items-center gap-2">
+              <IconShieldCheck size={15} className="shrink-0 pj-tone-ok" aria-hidden="true" />
+              <span className="text-caption font-semibold text-foreground">
+                {`已人工批准放行 (${approvedViolations.length})`}
+              </span>
+              <span className="truncate text-micro text-muted-foreground">
+                {"仅放行当前内容；文件再次改动时会自动恢复拦截"}
+              </span>
+            </span>
+          }
         >
-          <span className="flex min-w-0 items-center gap-2">
-            <IconShieldCheck size={15} className="shrink-0 pj-tone-ok" aria-hidden="true" />
-            <span className="text-caption font-semibold text-foreground">
-              {`已人工批准放行 (${approvedViolations.length})`}
-            </span>
-            <span className="truncate text-micro text-muted-foreground">
-              {"仅放行当前内容；文件再次改动时会自动恢复拦截"}
-            </span>
-          </span>
-          <TreeChevron open={approvedOpen} />
-        </button>
-        <Collapse open={approvedOpen} id="pj-gov-approved-list" aria-label="已批准放行文件列表">
-          <div className="flex flex-col gap-1.5 px-3 pb-3">
+          <div className="flex flex-col gap-1.5 pb-2">
             {hooksNeedUpgrade ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-1 px-2.5 py-2 text-micro">
                 <span className="pj-tone-warn">
@@ -475,7 +474,7 @@ export function GovernanceChecksView({
               </div>
             ))}
           </div>
-        </Collapse>
+        </Disclosure>
       </div>
     );
   };
@@ -1471,26 +1470,24 @@ export function GovernanceToolsView({
       )}
 
       {ignoredEntries.length > 0 ? (
-        <div className="pj-gov-approved-strip" data-gov-ignored-tools>
-          <button
-            type="button"
-            className="pj-gov-approved-head"
-            aria-expanded={ignoredOpen}
-            onClick={() => setIgnoredOpen(open => !open)}
+        <div className="pj-gov-approved-strip px-3 py-1" data-gov-ignored-tools>
+          <Disclosure
+            flush
+            open={ignoredOpen}
+            onOpenChange={setIgnoredOpen}
+            summary={
+              <span className="flex min-w-0 items-center gap-2">
+                <IconEyeOff size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="text-caption font-semibold text-foreground">
+                  {`已忽略外部工具 (${ignoredEntries.length})`}
+                </span>
+                <span className="truncate text-micro text-muted-foreground">
+                  {"已从本项目未装工具缺口中排除，绝不计为通过，可随时恢复"}
+                </span>
+              </span>
+            }
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <IconEyeOff size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="text-caption font-semibold text-foreground">
-                {`已忽略外部工具 (${ignoredEntries.length})`}
-              </span>
-              <span className="truncate text-micro text-muted-foreground">
-                {"已从本项目未装工具缺口中排除，绝不计为通过，可随时恢复"}
-              </span>
-            </span>
-            <TreeChevron open={ignoredOpen} />
-          </button>
-          <Collapse open={ignoredOpen} id="pj-gov-ignored-list" aria-label="已忽略的外部工具列表">
-            <div className="flex flex-col gap-1.5 px-3 pb-3">
+            <div className="flex flex-col gap-1.5 pb-2">
               {ignoredEntries.map(tool => {
                 const display = getCheckDisplay(tool.id, tool.name, tool.layer, tool.reason);
                 return (
@@ -1517,7 +1514,7 @@ export function GovernanceToolsView({
                 );
               })}
             </div>
-          </Collapse>
+          </Disclosure>
         </div>
       ) : null}
     </div>

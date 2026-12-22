@@ -20,6 +20,7 @@ import {
   SearchField,
   Sheet,
   SplitDiff,
+  TextField,
   toast,
 } from "@ui/kit";
 import {
@@ -389,15 +390,15 @@ export function GovernanceIssueDrawer({
                   </div>
                 ) : (
                   <>
-                    <input
-                      type="text"
-                      className="pj-gov-note-input"
-                      value={note}
-                      onChange={e => setNote(e.target.value)}
-                      placeholder="批准说明（选填，例如：确认更新项目规则，后续若再改动将自动重新拦截）"
-                      aria-label="批准说明"
-                      data-gov-approval-note
-                    />
+                    <div data-gov-approval-note>
+                      <TextField
+                        fullWidth
+                        label="批准说明（选填）"
+                        value={note}
+                        onChange={setNote}
+                        placeholder="例如：确认更新项目规则，后续若再改动将自动重新拦截"
+                      />
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {canRevert ? (

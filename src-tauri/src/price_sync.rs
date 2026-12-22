@@ -27,6 +27,7 @@ struct State {
     flight: Option<Reply>,
     last_attempt: Option<String>,
     error: Option<String>,
+    stale_targets: Vec<String>,
     fail_streak: u32,
     next_attempt: Option<i64>,
     closed: bool,
@@ -46,6 +47,7 @@ struct PriceSyncReply<'a> {
     pub syncing: bool,
     pub last_attempt: Option<&'a str>,
     pub error: Option<&'a str>,
+    pub stale_targets: &'a [String],
     pub last_success: Option<&'a str>,
     pub built_in_at: Option<&'a str>,
     pub model_count: usize,
@@ -72,6 +74,7 @@ fn status(state: &State, store: &Store) -> Value {
         syncing: state.flight.is_some(),
         last_attempt: state.last_attempt.as_deref(),
         error: state.error.as_deref(),
+        stale_targets: &state.stale_targets,
         last_success: store.downloaded_catalog.then_some(built_in_at).flatten(),
         built_in_at,
         model_count: store.remote_catalog.as_ref().map_or(0, model_count),
@@ -132,17 +135,70 @@ async fn synchronize(app: AppHandle) -> Outcome {
     wait_reply(reply).await
 }
 
-fn install_candidate(store: &mut Store, catalog: &Value) -> Result<(), String> {
+fn collect_billing_targets(billing: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(mappings) = billing.get("mappings").and_then(Value::as_object) {
+        for v in mappings.values() {
+            if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
+                out.push(s.to_owned());
+            }
+        }
+    }
+    if let Some(defaults) = billing.get("defaults").and_then(Value::as_object) {
+        for entry in defaults.values() {
+            if entry.get("mode").and_then(Value::as_str) == Some("default") {
+                if let Some(s) = entry.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    out.push(s.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(fb) = billing.get("fallback").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out.push(fb.to_owned());
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn install_candidate(store: &mut Store, catalog: &Value) -> Result<Vec<String>, String> {
     if model_count(catalog) * 2 < store.remote_catalog.as_ref().map_or(0, model_count) {
         return Err("PRICE_DOWNLOAD_INCOMPLETE".to_owned());
     }
-    store.install_catalog(catalog).map_err(|err| {
-        if err == "PRICE_TARGET_IN_USE" {
-            err
-        } else {
-            "PRICE_DOWNLOAD_SCHEMA".to_owned()
+    match store.install_catalog(catalog) {
+        Ok(()) => Ok(Vec::new()),
+        Err(err) if err == "PRICE_TARGET_IN_USE" => {
+            // Carry forward ONLY the delisted models still referenced by user mappings/defaults/fallback
+            // so the other thousands of live models.dev entries still sync cleanly, while reporting the
+            // exact delisted targets to the UI for cleanup.
+            let mut merged = catalog.clone();
+            let mut stale = Vec::new();
+            let next_merged = runtime_catalog::merged(Some(catalog));
+            let next_models = next_merged.get("models");
+            let overrides = &store.overrides;
+            let current_models = &store.model_catalog;
+            if let Some(dst_models) = merged.get_mut("models").and_then(Value::as_object_mut) {
+                for key in collect_billing_targets(&store.billing) {
+                    let has_in_next = overrides.get(&key).is_some()
+                        || next_models.and_then(|m| m.get(&key)).is_some();
+                    if !has_in_next {
+                        if let Some(prev_entry) = current_models.get(&key) {
+                            dst_models.insert(key.clone(), prev_entry.clone());
+                            stale.push(key);
+                        }
+                    }
+                }
+            }
+            if stale.is_empty() {
+                return Err("PRICE_TARGET_IN_USE".to_owned());
+            }
+            store
+                .install_catalog(&merged)
+                .map_err(|e| if e == "PRICE_TARGET_IN_USE" { e } else { "PRICE_DOWNLOAD_SCHEMA".to_owned() })?;
+            Ok(stale)
         }
-    })
+        Err(_) => Err("PRICE_DOWNLOAD_SCHEMA".to_owned()),
+    }
 }
 
 async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
@@ -159,7 +215,7 @@ async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
         // Use the same owner as open_main() so a concurrent window can only
         // load the catalog before or after the atomic write, never midway.
         let mut owner = reader.store.lock().map_err(|_| "PRICE_DOWNLOAD_FAILED")?;
-        let state = reader
+        let mut state = reader
             .price_sync
             .state
             .lock()
@@ -168,7 +224,8 @@ async fn drive(app: AppHandle, complete: watch::Sender<Option<Outcome>>) {
             return Err("PRICE_SYNC_CLOSED".to_owned());
         }
         if let Some(store) = owner.as_mut() {
-            install_candidate(store, &catalog)?;
+            let stale = install_candidate(store, &catalog)?;
+            state.stale_targets = stale;
             let mut reply = status(&state, store);
             reply["syncing"] = json!(false);
             return Ok(reply);

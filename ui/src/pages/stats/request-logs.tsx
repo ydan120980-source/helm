@@ -29,9 +29,18 @@ function formatCost(lower: number | null, upper: number | null): string {
           ? "$" + v.toFixed(2)
           : "$" + v.toFixed(4);
   if (isRange) {
-    return fmt(lower, true) + "–" + fmt(upper, true);
+    const lo = fmt(lower, true);
+    const hi = fmt(upper, true);
+    return lo === hi ? fmt(lower, false) : lo + "–" + hi;
   }
   return fmt(lower, false);
+}
+
+function formatLocalDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.replace("T", " ").slice(0, 19);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function formatSeconds(ms: number | null): string | null {
@@ -332,11 +341,15 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                   return (
                     <div
                       key={row.id}
-                      role="button"
+                      role="row"
                       tabIndex={0}
                       data-request-log-row={row.id}
-                      onClick={() => setInspected(row)}
+                      onClick={event => {
+                        if ((event.target as Element).closest("button, a")) return;
+                        setInspected(row);
+                      }}
                       onKeyDown={e => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           setInspected(row);
@@ -510,7 +523,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
             <section className="flex flex-col gap-1.5 text-caption">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-muted-foreground">时间</span>
-                <span className="font-mono text-foreground tabular-nums">{inspected.timestamp.replace("T", " ").slice(0, 19)}</span>
+                <span className="font-mono text-foreground tabular-nums">{formatLocalDateTime(inspected.timestamp)}</span>
               </div>
               {inspected.sessionTitle ? (
                 <div className="flex items-baseline justify-between gap-3">

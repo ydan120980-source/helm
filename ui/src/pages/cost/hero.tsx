@@ -100,15 +100,22 @@ function MonthHero({ month, host }: { month: CostMonthHero | null; host: CostHos
         key: day.key, value: day.value, state: day.state, tone: "series:codex", label: day.label,
         mark: day.today ? "today" : undefined,
       }))}
+      ticks={(() => {
+        const n = Math.max(1, month.days.length);
+        const todayPct = ((month.today + 0.5) / n) * 100;
+        const out: { value: number; label: string }[] = [];
+        if (todayPct > 18 && month.days[0]) out.push({ value: 0, label: month.days[0].short });
+        if (month.days[month.today]) out.push({ value: month.today, label: "今天 " + month.days[month.today].short });
+        const last = month.days.at(-1);
+        if (todayPct < 82 && last && month.days.length - 1 !== month.today) {
+          out.push({ value: month.days.length - 1, label: last.short });
+        }
+        return out;
+      })()}
       active={active ?? pinned}
       onActiveChange={setActive}
       onSelect={key => setPinned(prev => prev === key ? null : key)}
       aria-label="本月每天的估算" />
-    <div className="flex justify-between text-micro text-muted-foreground tabular-nums">
-      <span>{month.days[0].short}</span>
-      <span>{"今天 "}{month.days[month.today].short}</span>
-      <span>{month.days.at(-1)?.short}</span>
-    </div>
   </Card>;
 }
 export function CostHeroView({ snapshot, host, onCoverage, embedded = false }: {
@@ -140,7 +147,11 @@ export function CostHeroView({ snapshot, host, onCoverage, embedded = false }: {
           <b className="font-semibold text-foreground">{agent.name}</b>{" · 占已计价 "}{host.model.pct(agent.value / range.total)}
         </> : <Subline text={range.sub} />} />
     </div>
-    {range.agents.length ? <>
+    {range.agents.length ? (() => {
+      const hasUnpriced = range.unpriced.length > 0 && range.coverage !== null && range.coverage < 0.999;
+      const unpricedShare = hasUnpriced ? Math.max(0.04, Math.min(0.65, 1 - range.coverage!)) : 0;
+      const pricedScale = 1 - unpricedShare;
+      return <>
       <div className="flex" data-carousel-ignore><StackBar
         variant="cost-hero"
         height={12}
@@ -148,10 +159,10 @@ export function CostHeroView({ snapshot, host, onCoverage, embedded = false }: {
         onActiveChange={setActive}
         onSelect={key => { if (key !== "unpriced") host.chooseAgent(key); }}
         segments={[...range.agents.map(agent => ({
-          key: agent.key, value: agent.value / range.total, tone: agent.tone,
+          key: agent.key, value: (agent.value / range.total) * pricedScale, tone: agent.tone,
           label: agent.name + " " + host.model.money(agent.value) + "，占已计价 " + host.model.pct(agent.value / range.total),
-        })), ...(range.unpriced.length ? [{
-          key: "unpriced", value: 1, tone: "cost:track-strong" as const,
+        })), ...(hasUnpriced ? [{
+          key: "unpriced", value: unpricedShare, tone: "cost:track-strong" as const,
           pattern: "hatched" as const, label: range.unpriced.join("、") + " 未计入",
         }] : [])]}
         aria-label="各 Agent 已计价金额构成" /></div>
@@ -167,7 +178,8 @@ export function CostHeroView({ snapshot, host, onCoverage, embedded = false }: {
             key: "unpriced", label: range.unpriced.join("、") + " 未计入", tone: "cost:track-strong" as const, hidden: false, disabled: true,
           }] : []),
         ]} />
-    </> : null}
+    </>;
+    })() : null}
     <div className="flex flex-wrap items-center gap-2">
       <Coverage value={range.hasRows ? range.coverage : null} host={host} />
       {range.coverage !== null && 1 - range.coverage > .0005 ?

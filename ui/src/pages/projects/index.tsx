@@ -27,6 +27,7 @@ import {
   IconButton,
   Menu,
   SearchField,
+  Segmented,
   Select,
   Sheet,
   SideRow,
@@ -50,6 +51,7 @@ import {
   type DerivedWorktreeSeat,
   type GateTier,
   type GitState,
+  type GovernanceProgressEvent,
   type ProjectCollaborationState,
   type ProjectGovernanceState,
   type ProjectOverview,
@@ -261,10 +263,12 @@ export function ProjectsPage() {
   const [governance, setGovernance] = useState<ProjectGovernanceState | null>(() => (initialProjectId ? moduleGovernanceCache.get(initialProjectId) ?? null : null));
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceRunning, setGovernanceRunning] = useState(false);
+  const [governanceProgress, setGovernanceProgress] = useState<GovernanceProgressEvent[]>([]);
   const [governanceError, setGovernanceError] = useState<string | null>(null);
   const [focusDocSignal, setFocusDocSignal] = useState<{ projectId: string; path: string; seq: number } | null>(null);
   const govSeqRef = useRef(0);
   const govRunSeqRef = useRef(0);
+  const govRunScopeRef = useRef<{ projectId: string; worktreeId: string | null } | null>(null);
   const governanceRef = useRef<ProjectGovernanceState | null>(null);
   governanceRef.current = governance;
   const activeWorktreeIdRef = useRef<string | null>(null);
@@ -346,20 +350,26 @@ export function ProjectsPage() {
     const reqSeq = ++overviewSeqRef.current;
     setOverviewLoading(true);
     setOverviewError("");
-    const ovReply = await bridge.overview(projectId, force ? { force: true } : undefined);
-    if (overviewSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
-    setOverviewLoading(false);
-    if (ovReply.ok) {
-      setOverview(ovReply.overview);
-      const prev = projectCacheRef.current.get(projectId);
-      touchProjectCache(projectId, {
-        overview: ovReply.overview,
-        git: prev?.git ?? null,
-        overviewAt: Date.now(),
-        gitAt: prev?.gitAt ?? 0,
-      });
-    } else {
-      setOverviewError(projectErrorMessage(ovReply.error));
+    try {
+      const ovReply = await bridge.overview(projectId, force ? { force: true } : undefined);
+      if (overviewSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
+      setOverviewLoading(false);
+      if (ovReply.ok) {
+        setOverview(ovReply.overview);
+        const prev = projectCacheRef.current.get(projectId);
+        touchProjectCache(projectId, {
+          overview: ovReply.overview,
+          git: prev?.git ?? null,
+          overviewAt: Date.now(),
+          gitAt: prev?.gitAt ?? 0,
+        });
+      } else {
+        setOverviewError(projectErrorMessage(ovReply.error));
+      }
+    } catch (err) {
+      if (overviewSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
+      setOverviewLoading(false);
+      setOverviewError(projectErrorMessage(err instanceof Error ? err.message : null));
     }
   }, [bridge]);
 
@@ -375,36 +385,42 @@ export function ProjectsPage() {
     const nextQ = opts && "q" in opts ? (opts.q ?? "") : queryRef.current;
     setGitLoading(true);
     setGitError("");
-    const reply = await bridge.gitState(projectId, {
-      worktreeId: nextWt,
-      branch: nextBr,
-      query: nextQ || null,
-      limit: 120,
-      ...(force ? { force: true } : {}),
-    });
-    if (gitSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
-    setGitLoading(false);
-    if (!reply.ok) {
-      setGitError(projectErrorMessage(reply.error));
-      return;
-    }
-    setGit(reply.git);
-    projectNavigation.setActiveGit(reply.git);
-    const isDefaultWorktree = !nextWt || reply.git.worktrees.find(w => w.id === nextWt)?.isMain === true;
-    if (!nextBr && !nextQ && isDefaultWorktree) {
-      const prev = projectCacheRef.current.get(projectId);
-      touchProjectCache(projectId, {
-        overview: prev?.overview ?? null,
-        git: reply.git,
-        overviewAt: prev?.overviewAt ?? 0,
-        gitAt: Date.now(),
+    try {
+      const reply = await bridge.gitState(projectId, {
+        worktreeId: nextWt,
+        branch: nextBr,
+        query: nextQ || null,
+        limit: 120,
+        ...(force ? { force: true } : {}),
       });
-    }
-    if (reply.git.activeWorktreeId && nextWt !== reply.git.activeWorktreeId) {
-      setWorktreeId(reply.git.activeWorktreeId);
-    }
-    if (reply.git.baseBranch) {
-      setNewBaseBranch(prevBr => prevBr || reply.git.baseBranch || "");
+      if (gitSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
+      setGitLoading(false);
+      if (!reply.ok) {
+        setGitError(projectErrorMessage(reply.error));
+        return;
+      }
+      setGit(reply.git);
+      projectNavigation.setActiveGit(reply.git);
+      const isDefaultWorktree = !nextWt || reply.git.worktrees.find(w => w.id === nextWt)?.isMain === true;
+      if (!nextBr && !nextQ && isDefaultWorktree) {
+        const prev = projectCacheRef.current.get(projectId);
+        touchProjectCache(projectId, {
+          overview: prev?.overview ?? null,
+          git: reply.git,
+          overviewAt: prev?.overviewAt ?? 0,
+          gitAt: Date.now(),
+        });
+      }
+      if (reply.git.activeWorktreeId && nextWt !== reply.git.activeWorktreeId) {
+        setWorktreeId(reply.git.activeWorktreeId);
+      }
+      if (reply.git.baseBranch) {
+        setNewBaseBranch(prevBr => prevBr || reply.git.baseBranch || "");
+      }
+    } catch (err) {
+      if (gitSeqRef.current !== reqSeq || prevProjectIdRef.current !== projectId) return;
+      setGitLoading(false);
+      setGitError(projectErrorMessage(err instanceof Error ? err.message : null));
     }
   }, [bridge]);
 
@@ -532,6 +548,8 @@ export function ProjectsPage() {
     const targetProjectId = selectedProjectId;
     const targetWtId = activeWorktreeIdRef.current;
     const runSeq = ++govRunSeqRef.current;
+    govRunScopeRef.current = { projectId: targetProjectId, worktreeId: targetWtId };
+    setGovernanceProgress([]);
     setGovernanceRunning(true);
     try {
       const reply = await bridge.governanceRun(targetProjectId, { worktreeId: targetWtId, tier });
@@ -540,7 +558,9 @@ export function ProjectsPage() {
         prevProjectIdRef.current === targetProjectId &&
         activeWorktreeIdRef.current === targetWtId;
       if (!stillCurrent) return;
+      govRunScopeRef.current = null;
       setGovernanceRunning(false);
+      setGovernanceProgress([]);
       if (!reply.ok) {
         if (reply.error !== "GOVERNANCE_CANCELED") {
           toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
@@ -560,7 +580,9 @@ export function ProjectsPage() {
         prevProjectIdRef.current === targetProjectId &&
         activeWorktreeIdRef.current === targetWtId
       ) {
+        govRunScopeRef.current = null;
         setGovernanceRunning(false);
+        setGovernanceProgress([]);
         toast.show(governanceErrorMessage(err instanceof Error ? err.message : null), { tone: "warn" });
       }
     }
@@ -569,9 +591,60 @@ export function ProjectsPage() {
   const handleCancelGovernance = useCallback(async () => {
     if (!bridge?.governanceCancel || !selectedProjectId) return;
     govRunSeqRef.current += 1;
+    govRunScopeRef.current = null;
     setGovernanceRunning(false);
+    setGovernanceProgress([]);
     await bridge.governanceCancel(selectedProjectId, activeWorktreeIdRef.current);
   }, [bridge, selectedProjectId]);
+
+  // Stream live per-check progress & guaranteed done notification from Rust governance_host.
+  useEffect(() => {
+    if (!bridge) return;
+    const stopProgress = bridge.onGovernanceProgress?.(ev => {
+      const curProject = prevProjectIdRef.current;
+      const curWt = activeWorktreeIdRef.current;
+      if (!curProject || ev.projectId !== curProject) return;
+      if (curWt && ev.worktreeId && ev.worktreeId !== curWt) return;
+      setGovernanceRunning(true);
+      setGovernanceProgress(prev => (ev.phase === "prepare" ? [ev] : [...prev.slice(-63), ev]));
+    });
+    const stopDone = bridge.onGovernanceDone?.(ev => {
+      const curProject = prevProjectIdRef.current;
+      const curWt = activeWorktreeIdRef.current;
+      if (!curProject || ev.projectId !== curProject) return;
+      if (curWt && ev.worktreeId && ev.worktreeId !== curWt) return;
+      govRunScopeRef.current = null;
+      setGovernanceRunning(false);
+      setGovernanceProgress([]);
+      void loadGovernance(curProject, curWt);
+      void loadCollaboration(curProject);
+    });
+    return () => {
+      stopProgress?.();
+      stopDone?.();
+    };
+  }, [bridge, loadGovernance, loadCollaboration]);
+
+  // Safety self-healing poll: if a run finished while the view was evicted or missed an event, recover cleanly.
+  useEffect(() => {
+    if (!active || !governanceRunning || !selectedProjectId || !bridge?.governanceState) return;
+    const pid = selectedProjectId;
+    const timer = window.setInterval(() => {
+      const wt = activeWorktreeIdRef.current;
+      void bridge.governanceState!(pid, wt).then(reply => {
+        if (!reply.ok) return;
+        if (prevProjectIdRef.current !== pid || activeWorktreeIdRef.current !== wt) return;
+        if (!reply.state.running) {
+          govRunScopeRef.current = null;
+          setGovernanceRunning(false);
+          setGovernanceProgress([]);
+          setBoundedMap(moduleGovernanceCache, pid, reply.state);
+          setGovernance(reply.state);
+        }
+      }).catch(() => {});
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [active, governanceRunning, selectedProjectId, bridge]);
 
   useEffect(() => {
     if (!active || !selectedProjectId) return;
@@ -653,6 +726,10 @@ export function ProjectsPage() {
           if (isSwitch && !cached?.overview) setOverview(null);
           setOverviewError(projectErrorMessage(ovReply.error));
         }
+      }).catch(err => {
+        if (loadSeqRef.current !== reqSeq) return;
+        setOverviewLoading(false);
+        setOverviewError(projectErrorMessage(err instanceof Error ? err.message : null));
       });
     } else {
       setOverviewLoading(false);
@@ -689,6 +766,10 @@ export function ProjectsPage() {
           }
           setGitError(projectErrorMessage(gitReply.error));
         }
+      }).catch(err => {
+        if (loadSeqRef.current !== reqSeq) return;
+        setGitLoading(false);
+        setGitError(projectErrorMessage(err instanceof Error ? err.message : null));
       });
     } else {
       setGitLoading(false);
@@ -734,22 +815,30 @@ export function ProjectsPage() {
   const activeWorktreeId = activeWorktree?.id ?? null;
   activeWorktreeIdRef.current = activeWorktreeId;
 
+  const hasGit = Boolean(git);
   useEffect(() => {
     if (!active || !selectedProjectId) return;
     // Wait for initial gitState on git projects so loadGovernance runs once with the resolved activeWorktreeId.
-    if (selectedProject?.isGit && !git && gitLoading) return;
-    const sameScope = Boolean(
+    if (selectedProject?.isGit && !hasGit && gitLoading) return;
+    const inFlightSameScope = Boolean(
+      govRunScopeRef.current &&
+      govRunScopeRef.current.projectId === selectedProjectId &&
+      govRunScopeRef.current.worktreeId === activeWorktreeId,
+    );
+    const sameScope = inFlightSameScope || Boolean(
       governanceRef.current &&
       governanceRef.current.projectId === selectedProjectId &&
       governanceRef.current.worktreeId === activeWorktreeId,
     );
     if (!sameScope) {
       govRunSeqRef.current += 1;
+      govRunScopeRef.current = null;
       setGovernanceRunning(false);
+      setGovernanceProgress([]);
     }
     setGovernance(prev => (prev && prev.projectId === selectedProjectId ? prev : null));
     void loadGovernance(selectedProjectId, activeWorktreeId);
-  }, [active, selectedProjectId, selectedProject?.isGit, git, gitLoading, activeWorktreeId, loadGovernance]);
+  }, [active, selectedProjectId, selectedProject?.isGit, hasGit, gitLoading, activeWorktreeId, loadGovernance]);
 
   const railNeedle = railQuery.trim().toLowerCase();
   const visibleWorktrees = useMemo(() => {
@@ -1409,51 +1498,20 @@ export function ProjectsPage() {
       <div ref={workbenchRef} className="pj-workbench" data-projects-page data-view-mode={viewMode}>
         <header className="pj-topbar" aria-label="项目工作台工具栏" data-unified-topbar>
           <div className="pj-topbar-l">
-            <div
-              className="pj-mode-seg"
-              data-mode={viewMode}
-              role="tablist"
-              aria-label="视图切换"
-              data-view-mode-switch
-              onKeyDown={e => {
-                if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
-                  e.preventDefault();
+            <div data-view-mode-switch data-mode={viewMode} className="shrink-0">
+              <Segmented
+                size="compact"
+                value={viewMode}
+                onChange={next => {
                   setSwitcherOpen(false);
-                  if (e.key === "Home") setViewMode("workbench");
-                  else if (e.key === "End") setViewMode("board");
-                  else setViewMode(prev => (prev === "workbench" ? "board" : "workbench"));
-                }
-              }}
-            >
-              <span className="pj-mode-seg-thumb" aria-hidden="true" />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "workbench"}
-                data-active={viewMode === "workbench" ? "true" : "false"}
-                className="pj-mode-seg-btn"
-                data-mode-btn="workbench"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setViewMode("workbench");
+                  setViewMode(next);
                 }}
-              >
-                {"工作台"}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "board"}
-                data-active={viewMode === "board" ? "true" : "false"}
-                className="pj-mode-seg-btn"
-                data-mode-btn="board"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setViewMode("board");
-                }}
-              >
-                {"看板"}
-              </button>
+                aria-label="视图切换"
+                items={[
+                  { value: "workbench" as const, label: "工作台" },
+                  { value: "board" as const, label: "看板" },
+                ]}
+              />
             </div>
 
             <div ref={switcherRef} className="relative min-w-0 shrink-0">
@@ -2139,6 +2197,7 @@ export function ProjectsPage() {
                       loading={governanceLoading}
                       error={governanceError}
                       running={governanceRunning}
+                      progressEvents={governanceProgress}
                       onRun={tier => void handleRunGovernance(tier)}
                       onCancel={() => void handleCancelGovernance()}
                       onRefresh={() => void loadGovernance(selectedProject.id, activeWorktreeId, { forceSpinner: true })}

@@ -41,8 +41,9 @@ export interface GithubState {
     device: { userCode: string; verificationUri: string; expiresAt: string } | null;
     error: string | null;
   };
-  sync: { enabled: boolean; repository: string | null; status: "idle" | "syncing" | "ok" | "error"; lastSuccess: string | null; days: number | null; error: string | null; device: string | null };
+  sync: { enabled: boolean; repository: string | null; status: "idle" | "syncing" | "ok" | "error"; stage?: "auth" | "aggregate" | "push" | "done" | null; lastSuccess: string | null; days: number | null; error: string | null; device: string | null };
   repositories: string[] | null;
+  repositoriesError?: string | null;
   repoCatalog?: GithubRepoSummary[] | null;
   repositoriesLoading: boolean;
   installUrl: string | null;
@@ -155,8 +156,9 @@ export const githubMessage = (code: string | null) => code ? GITHUB_MESSAGES[cod
 const OFFLINE: GithubState = {
   schemaVersion: "GithubStateV1", configured: false, deviceFlowConfigured: false, ghCliAvailable: false, tokenCreateUrl: null,
   connection: { status: "none", login: null, name: null, avatar: null, bio: null, htmlUrl: null, authMode: null, connectedAt: null, device: null, error: null },
-  sync: { enabled: false, repository: null, status: "idle", lastSuccess: null, days: null, error: null, device: null },
+  sync: { enabled: false, repository: null, status: "idle", stage: null, lastSuccess: null, days: null, error: null, device: null },
   repositories: null,
+  repositoriesError: null,
   repoCatalog: null,
   repositoriesLoading: false,
   installUrl: null,

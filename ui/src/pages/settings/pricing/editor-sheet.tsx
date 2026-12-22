@@ -7,7 +7,7 @@ type Mode = "map" | "manual";
 const modes: { value: Mode; label: string }[] = [{ value: "map", label: "按目录模型计费" }, { value: "manual", label: "手动价格" }];
 const PROBE_DELAY_MS = 250;
 const RANK: Record<string, number> = { full: 0, some: 1, none: 2, empty: 3 };
-const TONE: Record<string, string> = { full: "text-success", some: "text-warn", none: "text-destructive", empty: "text-muted-foreground" };
+const TONE: Record<string, string> = { full: "text-success", some: "text-warn-text", none: "text-destructive", empty: "text-muted-foreground" };
 
 // One sheet per model: what is left out and why, alias suggestions, the catalog mapping and the
 // manual rate. Opened from the settings table and from the cost page (window.uiPricingEditor).
@@ -110,7 +110,7 @@ export function PriceEditorSheet() {
       </div> : null}
       {mode === "map" && key ? <Form onSubmit={() => void submitMapping()} aria-label="按目录模型计费">
         <p className="text-caption text-muted-foreground">适用于路由别名或代理模型：费用按所选目录模型计算，日志中的模型名称保持不变。</p>
-        {handPriced ? <p className="text-body text-warn" data-mapping-blocked>这个模型已有手动价格，手动价格优先，选这里不会生效。要改用目录模型，先到“手动价格”移除它。</p> : null}
+        {handPriced ? <p className="text-body text-warn-text" data-mapping-blocked>这个模型已有手动价格，手动价格优先，选这里不会生效。要改用目录模型，先到“手动价格”移除它。</p> : null}
         {suggestions && closable ? <div className="flex flex-col gap-2" data-suggestions>
           <p className="text-caption text-muted-foreground"><span className="font-semibold text-foreground">{suggestions.title}</span> {suggestions.note}</p>
           {ranked.map(candidate => <div key={candidate.target} className="flex items-center justify-between gap-3 border-b border-border py-2" data-candidate={candidate.target} data-chosen={candidate.target === mappingTo ? "" : undefined}>

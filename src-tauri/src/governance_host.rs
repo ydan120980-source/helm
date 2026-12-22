@@ -1,14 +1,15 @@
-use super::{main_window_app, project_host, Reader};
+use super::{main_window_app, project_host, Reader, MAIN};
 use helm_governance::{
     approve_violation, build_contract, clear_contract, collect_worktree_changes,
     compute_file_fingerprint, detect_repo_profile, init_review_md, is_workspace_trusted,
     load_contract, revert_tracked_file, revoke_approval, save_budget_policy, save_contract,
     save_policy_effective, set_tool_ignored, set_workspace_trusted, sync_hooks, BreakerLevel,
-    GateTier, GovernanceBudgetPolicy, ProtectedPathsPolicy, TaskContractInput, ViolationReason,
+    GateTier, GovernanceBudgetPolicy, GovernanceProgressEvent, ProtectedPathsPolicy,
+    TaskContractInput, ViolationReason,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use tauri::{Manager, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
 
 fn ok_or_err<F>(f: F) -> Value
@@ -67,17 +68,58 @@ pub(super) async fn governance_run(
     tier: Option<GateTier>,
 ) -> Value {
     let app_for_notice = main_window_app(&window).ok();
+    let app_for_events = app_for_notice.clone();
     let result = run_task(&window, move |reader| {
         let (pid, wt_id, wt_path) =
             project_host::resolve_project_worktree_dir(reader, &project_id, worktree_id.as_deref())?;
         let chosen_tier = tier.unwrap_or(GateTier::Quick);
-        let run = reader
-            .governance
-            .run_gates(&reader.usage_dir, &pid, &wt_id, &wt_path, chosen_tier)?;
+        struct DoneEmitter {
+            app: Option<tauri::AppHandle>,
+            pid: String,
+            wt_id: String,
+            tier: GateTier,
+        }
+        impl Drop for DoneEmitter {
+            fn drop(&mut self) {
+                if let Some(ref app) = self.app {
+                    let _ = app.emit_to(
+                        MAIN,
+                        "governance:done",
+                        json!({
+                            "projectId": self.pid,
+                            "worktreeId": self.wt_id,
+                            "tier": self.tier,
+                        }),
+                    );
+                }
+            }
+        }
+        let _done_guard = DoneEmitter {
+            app: app_for_events.clone(),
+            pid: pid.clone(),
+            wt_id: wt_id.clone(),
+            tier: chosen_tier,
+        };
+        let (run, doctor) = reader.governance.run_gates_with_progress(
+            &reader.usage_dir,
+            &pid,
+            &wt_id,
+            &wt_path,
+            chosen_tier,
+            &|ev: GovernanceProgressEvent| {
+                if let Some(ref app) = app_for_events {
+                    let _ = app.emit_to(MAIN, "governance:progress", &ev);
+                }
+            },
+        )?;
         project_host::record_governance_event(reader, &run);
-        let state = reader
-            .governance
-            .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
+        let state = reader.governance.inspect_state_with_doctor(
+            &reader.usage_dir,
+            &pid,
+            &wt_id,
+            &wt_path,
+            doctor,
+        );
         let tripped_body = (state.circuit_breaker.level == BreakerLevel::Tripped)
             .then(|| state.circuit_breaker.message.clone());
         Ok(json!({ "ok": true, "run": run, "state": state, "trippedNotice": tripped_body }))

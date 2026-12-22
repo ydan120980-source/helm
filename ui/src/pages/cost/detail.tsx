@@ -55,7 +55,7 @@ function Pricing({ detail, host }: { detail: CostDetail; host: CostHost }) {
       priced?.priced && rates ? <>
         {priced.mapped && priced.target ? <p className="text-caption text-muted-foreground">{"按 " + priced.target + " 计费 · 每百万 Token"}</p> : null}
         <dl className="grid grid-cols-4 gap-2">
-          {(["inputUncached", "output", "cacheRead", "cacheWrite"] as const).map((key, index) => <div key={key} className="flex flex-col gap-1 rounded-xl bg-hover px-3 py-2">
+          {(["inputUncached", "output", "cacheRead", "cacheWrite"] as const).map((key, index) => <div key={key} className="flex min-w-0 flex-col gap-1 rounded-xl bg-hover px-3 py-2">
             <dt className="text-caption text-foreground">{["输入", "输出", "缓存读取", "缓存写入"][index]}</dt>
             <dd className="text-body font-semibold text-foreground tabular-nums">
               <Value value={rates[key] == null ? null : host.model.rate(rates[key]!)} />
@@ -157,7 +157,7 @@ export function DetailSheet({ detail, host }: { detail: CostDetail | null; host:
           </div>
         </div>
         <dl data-cost-detail-metrics className="grid grid-cols-3 gap-2">
-          {detail.metrics.map(metric => <div key={metric.label} className="flex flex-col gap-0.5 rounded-xl bg-hover px-3 py-2">
+          {detail.metrics.map(metric => <div key={metric.label} className="flex min-w-0 flex-col gap-0.5 rounded-xl bg-hover px-3 py-2">
             <dt className="text-caption text-muted-foreground">{metric.label}</dt>
             <dd className="text-body font-semibold text-foreground tabular-nums">
               <Value

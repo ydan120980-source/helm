@@ -193,7 +193,7 @@ export function SessionsPage() {
         {host.snapshotOnly ? null : <div data-session-search-scope><Segmented value={scope} onChange={chooseScope} items={scopes} aria-label="搜索范围" /></div>}
       </div>
       <div className="flex items-center justify-between gap-3" data-session-filter-bar>
-        <div className="min-w-0 flex-1 overflow-hidden">
+        <div className="min-w-0 flex-1">
           <AgentFilter scrollable display="icon" aria-label="会话 Agent 筛选" value={agent} onChange={id => { setAgent(id); reset(); }}
             agents={agentOptions} />
         </div>
@@ -262,7 +262,7 @@ export function SessionsPage() {
     <Sheet open={Boolean(naming)} onOpenChange={open => { if (!open) setNaming(null); }} size="sm" title={naming?.from ? "重命名分组" : "新建分组"} footer={<div className="flex justify-end gap-2" data-session-group-sheet>
       <Button variant="tertiary" onClick={() => setNaming(null)}>{"取消"}</Button>
       <Button variant="primary" disabled={!groupName.trim()} onClick={() => { void saveName(); }}>{"保存"}</Button>
-    </div>}><TextField label="分组名称" value={groupName} onChange={setGroupName} maxLength={40} /></Sheet>
+    </div>}><TextField label="分组名称" value={groupName} onChange={setGroupName} onCommit={() => { if (groupName.trim()) void saveName(); }} maxLength={40} /></Sheet>
     <SessionDetail selected={selected} model={model} onClose={() => setSelected(null)} />
   </div></SlideIn></ViewContent>;
 }

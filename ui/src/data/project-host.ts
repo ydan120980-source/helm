@@ -357,9 +357,10 @@ export type WorktreePrimaryStatus =
   | "needs_you"
   | "in_review"
   | "ready"
-  | "merged_cleanup";
+  | "merged_cleanup"
+  | "idle";
 
-export type BoardLaneKey = "working" | "needs_you" | "in_review" | "ready";
+export type BoardLaneKey = "working" | "needs_you" | "in_review" | "ready" | "idle";
 
 export interface DerivedWorktreeSeat {
   projectId: string;
@@ -534,16 +535,38 @@ export interface ActionBoardSnapshot {
     inReview: DerivedWorktreeSeat[];
     ready: DerivedWorktreeSeat[];
   };
+  idleSeats?: DerivedWorktreeSeat[];
   counts: {
     working: number;
     needsYou: number;
     inReview: number;
     ready: number;
+    idle?: number;
     total: number;
   };
   projects: { id: string; name: string; seatCount: number }[];
   revision: number;
   fetchedAt: string;
+}
+
+export interface GovernanceProgressEvent {
+  projectId: string;
+  worktreeId: string;
+  tier: GateTier;
+  phase: "prepare" | "check_start" | "check_done" | "finalize" | "done" | string;
+  checkId?: string | null;
+  checkName?: string | null;
+  status?: "pass" | "cached" | "fail" | "blocked" | "missing" | "skipped" | "timeout" | "error" | string | null;
+  completed: number;
+  total: number;
+  durationMs?: number | null;
+  summary?: string | null;
+}
+
+export interface GovernanceDoneEvent {
+  projectId: string;
+  worktreeId: string;
+  tier: GateTier;
 }
 
 export type ArtifactCategory = "build" | "deps" | "output" | "cache";
@@ -665,6 +688,8 @@ export interface ProjectBridge {
   governanceState?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRun?(projectId: string, options?: { worktreeId?: string | null; tier?: GateTier }): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceCancel?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; canceled: boolean } | { ok: false; error: string }>;
+  onGovernanceProgress?(callback: (event: GovernanceProgressEvent) => void): () => void;
+  onGovernanceDone?(callback: (event: GovernanceDoneEvent) => void): () => void;
   governanceSaveContract?(projectId: string, input: TaskContractInput, worktreeId?: string | null): Promise<{ ok: true; contract: TaskContract; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceClearContract?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSavePolicy?(projectId: string, policy: ProtectedPathsPolicy, worktreeId?: string | null): Promise<{ ok: true; policy: ProtectedPathsPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;

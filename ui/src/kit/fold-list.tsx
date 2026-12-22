@@ -222,9 +222,10 @@ export function PillToggle({ open, onToggle, controls, children }: { open: boole
 export function Collapse({ open, id, children, "aria-label": label }: { open: boolean; id: string; children: ReactNode; "aria-label"?: string }) {
   const { full, fade } = useKitMotion();
   return <AnimatePresence initial={false}>
-    {open ? <motion.div key="panel" id={id} role="region" aria-label={label} className="overflow-hidden"
-      initial={full ? { height: 0, opacity: 0 } : fade ? { opacity: 0 } : false} animate={full ? { height: "auto", opacity: 1 } : { opacity: 1 }}
-      exit={full ? { height: 0, opacity: 0, transition: spring.moderate.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
+    {open ? <motion.div key="panel" id={id} role="region" aria-label={label}
+      initial={full ? { height: 0, opacity: 0, overflow: "hidden" } : fade ? { opacity: 0 } : false}
+      animate={full ? { height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } } : { opacity: 1, transitionEnd: { overflow: "visible" } }}
+      exit={full ? { height: 0, opacity: 0, overflow: "hidden", transition: spring.moderate.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
       transition={full ? spring.moderate : reducedFade}>{children}</motion.div> : null}
   </AnimatePresence>;
 }

@@ -79,9 +79,35 @@ export async function saveConfig(next: Billing, text: string, target: "panel" | 
 export async function setAutoSync(value: boolean) { try { await bridge().autoPrices(value); await load(); } catch { set({ result: "自动同步设置未保存。" }); } }
 export async function syncNow() {
   set({ syncing: true });
-  try { await bridge().syncPrices(); set({ result: "最新模型价格已同步。" }); }
+  try {
+    const syncRes = await bridge().syncPrices();
+    const stale = Array.isArray(syncRes?.staleTargets) ? syncRes.staleTargets : [];
+    set({
+      result: stale.length
+        ? "最新模型价格已同步；" + stale.length + " 个映射引用的旧模型已下线，已保留旧价，可一键清理。"
+        : "最新模型价格已同步。",
+    });
+  }
   catch { set({ result: "价格同步失败，请稍后重试。" }); }
   finally { await load(); set({ syncing: false }); }
+}
+export async function pruneStaleTargets(targets: string[]) {
+  if (!targets.length || state.savingBilling || state.syncing) return;
+  const stale = new Set(targets);
+  const mappings = Object.fromEntries(Object.entries(state.billing.mappings).filter(([, target]) => !stale.has(target)));
+  const defaults = Object.fromEntries(
+    Object.entries(state.billing.defaults).map(([agent, rule]) => [
+      agent,
+      rule.mode === "default" && rule.model && stale.has(rule.model) ? { ...rule, mode: "actual" as const, model: null } : rule,
+    ])
+  );
+  const fallback = state.billing.fallback && stale.has(state.billing.fallback) ? null : state.billing.fallback;
+  const outcome = await saveConfig(
+    { ...state.billing, mappings, defaults, fallback },
+    "已清理 " + targets.length + " 个已下线模型引用，正在重新同步目录…",
+    "panel"
+  );
+  if (outcome.ok) await syncNow();
 }
 export async function savePrice(entry: PriceEntry): Promise<string | null> {
   savedNotice = "";

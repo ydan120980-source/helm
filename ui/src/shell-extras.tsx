@@ -12,7 +12,7 @@ import {
   IconRefresh,
   IconUpload,
 } from "@tabler/icons-react";
-import { AgentMark } from "@ui/kit";
+import { AgentMark, Button, IconButton, Segmented } from "@ui/kit";
 import { getGlobals, projectNavigation, useProjectSelection } from "@ui/data";
 import { useSessions, useWidgetQuota } from "@ui/data/widget-data";
 import { data as dataMotion, instant, reducedFade, sidebarDisclosure, sidebarPopover, spring } from "./design/motion";
@@ -523,10 +523,14 @@ export const RightUtilityRail = memo(function RightUtilityRail({
       }
     }
     const perAgentTotal = new Map<string, number>();
-    for (const group of byAccount.values()) {
-      perAgentTotal.set(group.agent, (perAgentTotal.get(group.agent) ?? 0) + 1);
+    const canonicalOrd = new Map<string, number>();
+    const seqByAgent = new Map<string, number>();
+    for (const acc of grid.list) {
+      const ord = (seqByAgent.get(acc.agent) ?? 0) + 1;
+      seqByAgent.set(acc.agent, ord);
+      canonicalOrd.set(acc.id, ord);
+      perAgentTotal.set(acc.agent, ord);
     }
-    const perAgentOrdinal = new Map<string, number>();
     const out: AgentRailRing[] = [];
     for (const [mapKey, group] of byAccount.entries()) {
       if (!group.windows.length) continue;
@@ -534,8 +538,7 @@ export const RightUtilityRail = memo(function RightUtilityRail({
       const outer = sorted[0];
       const inner = sorted.length > 1 ? sorted[1] : null;
       const count = perAgentTotal.get(group.agent) ?? 1;
-      const ordinal = (perAgentOrdinal.get(group.agent) ?? 0) + 1;
-      perAgentOrdinal.set(group.agent, ordinal);
+      const ordinal = canonicalOrd.get(group.account) ?? 1;
       const savedAlias = accountById.get(group.account)?.alias?.trim() ?? "";
       const distinctAlias =
         savedAlias &&
@@ -830,43 +833,34 @@ export const RightUtilityRail = memo(function RightUtilityRail({
                         : "未连接"}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className={busy ? "right-rail-hub-refresh is-busy" : "right-rail-hub-refresh"}
-                  aria-label="刷新全部额度"
-                  title="刷新全部额度"
-                  onClick={() => {
-                    setRefreshPulse(true);
-                    void window.quotaUi?.refreshAll();
-                    onRefresh();
-                  }}
-                >
-                  <IconRefresh size={14} stroke={1.8} aria-hidden="true" />
-                </button>
+                <div data-ui-root="">
+                  <IconButton
+                    icon={IconRefresh}
+                    size="compact"
+                    label="刷新全部额度"
+                    className={busy ? "right-rail-hub-refresh-spin" : undefined}
+                    onClick={() => {
+                      setRefreshPulse(true);
+                      void window.quotaUi?.refreshAll();
+                      onRefresh();
+                    }}
+                  />
+                </div>
               </div>
 
               {connectionItems.length > 0 && creditItems.length > 0 ? (
-                <div className="right-rail-hub-tabs" role="tablist" aria-label="额度视图">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveHubTab === "connections"}
-                    className="right-rail-hub-tab"
-                    data-active={effectiveHubTab === "connections" ? "true" : undefined}
-                    onClick={() => setHubTab("connections")}
-                  >
-                    {`全部连接 ${connectionItems.length}`}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveHubTab === "credits"}
-                    className="right-rail-hub-tab"
-                    data-active={effectiveHubTab === "credits" ? "true" : undefined}
-                    onClick={() => setHubTab("credits")}
-                  >
-                    {`积分与余额 ${creditItems.length}`}
-                  </button>
+                <div className="right-rail-hub-tabs-kit" data-ui-root="">
+                  <Segmented
+                    size="compact"
+                    fullWidth
+                    aria-label="额度视图"
+                    value={effectiveHubTab}
+                    onChange={value => setHubTab(value as "connections" | "credits")}
+                    items={[
+                      { value: "connections", label: `全部连接 ${connectionItems.length}` },
+                      { value: "credits", label: `积分与余额 ${creditItems.length}` },
+                    ]}
+                  />
                 </div>
               ) : null}
 
@@ -924,20 +918,20 @@ export const RightUtilityRail = memo(function RightUtilityRail({
                 </div>
               )}
 
-              <div className="right-rail-hub-foot">
-                <button type="button" className="right-rail-credit-link" onClick={jumpToConnectQuota}>
+              <div className="right-rail-hub-foot" data-ui-root="">
+                <Button variant="secondary" size="compact" onClick={jumpToConnectQuota}>
                   {grid.idle.length > 0 ? `连接新额度 (${grid.idle.length})` : "查看全部额度"}
-                </button>
-                <button
-                  type="button"
-                  className="right-rail-credit-ghost"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="compact"
                   onClick={() => {
                     setCreditOpen(false);
                     onNavigate("sources");
                   }}
                 >
                   {"Agent 管理"}
-                </button>
+                </Button>
               </div>
             </motion.div>
           ) : null}

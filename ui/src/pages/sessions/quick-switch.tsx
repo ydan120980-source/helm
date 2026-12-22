@@ -6,8 +6,8 @@ import { createSessionsModel, getGlobals, showView, useSessionsHost, type Sessio
 // keyboard alone. Enter goes there; Ctrl+Enter opens a session beside the conversation being read. It looks at names only, never
 // inside a conversation, and lets the list go when it closes.
 type Entry = { key: string; kind: "session" | "project" | "page"; label: string; meta?: string; agent?: string; before?: string; run: (beside: boolean) => void };
-const PAGES: { view: "quota" | "usage" | "cost" | "projects" | "sessions" | "sources" | "settings"; label: string }[] = [
-  { view: "quota", label: "概览" }, { view: "usage", label: "统计 · 用量" }, { view: "cost", label: "统计 · 费用" }, { view: "projects", label: "项目" }, { view: "sessions", label: "会话" }, { view: "sources", label: "Agent 管理" }, { view: "settings", label: "设置" },
+const PAGES: { view: "quota" | "usage" | "cost" | "logs" | "projects" | "sessions" | "sources" | "settings"; label: string }[] = [
+  { view: "quota", label: "概览" }, { view: "usage", label: "统计 · 用量" }, { view: "cost", label: "统计 · 费用" }, { view: "logs", label: "统计 · 请求日志" }, { view: "projects", label: "项目" }, { view: "sessions", label: "会话" }, { view: "sources", label: "Agent 管理" }, { view: "settings", label: "设置" },
 ];
 const RECENT = 8, SESSIONS = 30, PROJECTS = 6;
 

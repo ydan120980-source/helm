@@ -17,10 +17,21 @@ function buildRealUpdateStages(update: UpdateState, percent: number, errorText: 
   const s = update.status;
   const checking = s === "checking";
   const downloading = s === "downloading";
+  const verifying = s === "verifying";
   const downloaded = s === "downloaded";
   const latest = s === "latest";
   const available = s === "available";
   const failed = s === "error" || Boolean(errorText);
+  const errCode = update.error ?? "";
+  const failStage = !failed
+    ? -1
+    : errCode === "UPDATE_INSTALL_FAILED"
+      ? 3
+      : errCode === "UPDATE_VERIFY_FAILED"
+        ? 2
+        : update.latest?.version || update.progress !== null
+          ? 1
+          : 0;
   const transferDetail = update.progress?.total
     ? `${percent}% · ${fmtBytes(update.progress.transferred)} / ${fmtBytes(update.progress.total)}${update.progress.bytesPerSecond > 0 ? " · " + fmtBytes(update.progress.bytesPerSecond) + "/s" : ""}`
     : "正在下载差分更新包";
@@ -29,27 +40,71 @@ function buildRealUpdateStages(update: UpdateState, percent: number, errorText: 
     {
       id: "check",
       label: "检查版本",
-      detail: checking ? "核对发布通道" : update.latest?.version ? `发现 ${update.latest.version}` : latest ? "已是最新" : failed ? errorText : "等待检查",
-      status: checking ? "active" : downloaded || downloading || latest || available ? "done" : failed ? "fail" : "pending",
+      detail: checking
+        ? "核对发布通道"
+        : failStage === 0
+          ? errorText
+          : update.latest?.version
+            ? `发现 ${update.latest.version}`
+            : latest
+              ? "已是最新"
+              : "等待检查",
+      status: checking
+        ? "active"
+        : failStage === 0
+          ? "fail"
+          : failStage > 0 || downloaded || verifying || downloading || latest || available
+            ? "done"
+            : "pending",
     },
     {
       id: "download",
       label: "下载安装包",
-      detail: downloading ? transferDetail : downloaded ? "安装包已就绪" : available ? "可前往发布页下载" : "等待下载",
-      status: downloading ? "active" : downloaded ? "done" : "pending",
+      detail: downloading
+        ? transferDetail
+        : failStage === 1
+          ? errorText
+          : verifying || downloaded || failStage > 1
+            ? "安装包已就绪"
+            : available
+              ? "可前往发布页下载"
+              : "等待下载",
+      status: downloading
+        ? "active"
+        : failStage === 1
+          ? "fail"
+          : verifying || downloaded || failStage > 1
+            ? "done"
+            : "pending",
       progress: downloading ? Math.max(0.05, percent / 100) : undefined,
     },
     {
       id: "verify",
       label: "校验完整性",
-      detail: downloaded ? "SHA-512 校验通过" : "核对区块签名",
-      status: downloaded ? "done" : "pending",
+      detail: verifying
+        ? "正在核对 SHA-512 校验和…"
+        : failStage === 2
+          ? errorText
+          : downloaded || failStage > 2
+            ? "SHA-512 校验通过"
+            : "核对区块签名",
+      status: verifying
+        ? "active"
+        : failStage === 2
+          ? "fail"
+          : downloaded || failStage > 2
+            ? "done"
+            : "pending",
     },
     {
       id: "ready",
       label: "准备重启",
-      detail: downloaded ? `重启后升级至 ${update.latest?.version ?? "新版本"}` : "静默退出后安装",
-      status: downloaded ? "done" : "pending",
+      detail: failStage === 3
+        ? errorText
+        : downloaded
+          ? `重启后升级至 ${update.latest?.version ?? "新版本"}`
+          : "静默退出后安装",
+      status: failStage === 3 ? "fail" : downloaded ? "done" : "pending",
     },
   ];
 }
@@ -86,7 +141,7 @@ export function About() {
   const demoRunning = demoStep >= 0 && demoStep < 4;
   const demoDone = demoStep === 4;
 
-  const busy = update.status === "checking" || update.status === "downloading";
+  const busy = update.status === "checking" || update.status === "downloading" || update.status === "verifying";
   const percent = Math.round(update.progress?.percent ?? 0);
   const checkedLabel = update.checkedAt ? " · 上次检查 " + fmtTime(update.checkedAt) : "";
   const errorText = actionError || (update.error ? updateMessage(update.error) : "");
@@ -101,6 +156,8 @@ export function About() {
         : update.status === "downloading" ? (update.progress?.total
           ? `正在下载 ${update.latest?.version ?? ""} · ${percent}% (${fmtBytes(update.progress.transferred)} / ${fmtBytes(update.progress.total)}${update.progress.bytesPerSecond > 0 ? " · " + fmtBytes(update.progress.bytesPerSecond) + "/s" : ""})`
           : "正在下载新版本安装包…")
+        : update.status === "verifying"
+          ? `正在校验 ${update.latest?.version ?? "新版本"} 安装包完整性…`
         : update.status === "downloaded"
           ? `新版本 ${update.latest?.version ?? ""} 已下载完成，重启后安装`
         : update.status === "available"
@@ -142,8 +199,10 @@ export function About() {
       <Button variant="secondary" size="compact" onClick={stopDemo}>取消</Button>
     ) : update.status === "downloaded" ? (
       <Button variant="primary" size="compact" onClick={() => updateActions.install()}>重启并更新</Button>
-    ) : update.status === "downloading" || update.status === "checking" ? (
-      <Button variant="secondary" size="compact" onClick={() => updateActions.cancel()}>{update.status === "checking" ? "取消检查" : "取消下载"}</Button>
+    ) : update.status === "downloading" || update.status === "checking" || update.status === "verifying" ? (
+      <Button variant="secondary" size="compact" disabled={update.status === "verifying"} onClick={() => updateActions.cancel()}>
+        {update.status === "checking" ? "取消检查" : update.status === "verifying" ? "正在校验…" : "取消下载"}
+      </Button>
     ) : <>
       {update.status === "available" && update.latest?.url
         ? <Button variant="primary" size="compact" onClick={() => updateActions.open(update.latest!.url!)}>打开发布页</Button>

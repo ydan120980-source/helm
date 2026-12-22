@@ -77,5 +77,5 @@ import type { UsageRow, ViewName } from "./types";
 type UsageData = { view(name: string): void; toast(message: string): void; rows?(): UsageRow[] };
 type SourcesUi = { focus(agent: string): void; openAttention?(kind?: string): void; openSetup?(agent: string): void };
 declare global { interface Window { usageData?: UsageData; sourcesUi?: SourcesUi } }
-export function showView(name: ViewName | "usage" | "cost" | "workbench") { window.usageData?.view(name); }
+export function showView(name: ViewName | "usage" | "cost" | "logs" | "workbench") { window.usageData?.view(name); }
 export function focusSource(agent: string) { if (agent === "all" || !window.sourcesUi) showView("sources"); else window.sourcesUi.focus(agent); }

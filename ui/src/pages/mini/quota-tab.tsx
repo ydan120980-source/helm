@@ -57,12 +57,15 @@ export function CreditBalanceRowView({
   const poolTitle = row.poolLabel?.trim() || localizeWindowLabel(row.window) || "";
   const headerSub = cleanAlias || (disambiguate && poolTitle && poolTitle !== row.agentName ? poolTitle : "");
 
-  const rawMetaNote = row.unit === "currency"
+  const fullMetaNote = row.unit === "currency"
     ? (row.poolLabel || localizeWindowLabel(row.window) || "账户余额")
     : (formatExpiryDate(row.expiresAt) || row.poolLabel || localizeWindowLabel(row.window) || "");
-  const metaNote = rawMetaNote && rawMetaNote === headerSub
+  const shortMeta = row.unit === "currency"
+    ? fullMetaNote.split(" · ")[0].split(/[（(]/)[0].trim()
+    : fullMetaNote;
+  const metaNote = shortMeta && shortMeta === headerSub
     ? (formatExpiryDate(row.expiresAt) || (row.unit === "currency" ? "账户余额" : ""))
-    : rawMetaNote;
+    : shortMeta;
 
   return (
     <MiniInteractiveRow
@@ -97,7 +100,7 @@ export function CreditBalanceRowView({
         ) : null}
       </div>
 
-      {metaNote ? <span className="mini-credit-sub mini-a1-credit-sub">{metaNote}</span> : null}
+      {metaNote ? <span className="mini-credit-sub mini-a1-credit-sub" title={fullMetaNote}>{metaNote}</span> : null}
     </MiniInteractiveRow>
   );
 }

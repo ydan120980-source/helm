@@ -90,7 +90,7 @@ export interface PriceTry { key: string; manual: boolean; current: PriceCoverage
 export interface PricePlanModels { models: { key: string; tokens: number; lower: number; agents: string[] }[]; tokens: number; lower: number }
 export interface PricePlan { before: PriceCoverage; after: PriceCoverage; matched: { key: string; target: string; tokens: number; lower: NullableNumber; agents: string[] }[]; undecided: { key: string; tokens: number; agents: string[]; candidates: number; why: string }[]; fallback: (PricePlanModels & { target: string }) | null; floor: PricePlanModels; mappings: Record<string, string> }
 export interface PriceRow extends PriceKey { rates: Partial<Rates>; origin: string; source?: string | null; target?: string | null; observed?: boolean; numbered?: boolean }
-export interface PriceSync { enabled: boolean; syncing: boolean; [key: string]: unknown }
+export interface PriceSync { enabled: boolean; syncing: boolean; error?: string | null; staleTargets?: string[]; lastSuccess?: string | null; [key: string]: unknown }
 export interface PriceSuggestion { total: number; ambiguous: boolean; candidates: { target: string; reason: string; provider: string; model: string; origin: string; source: string | null; rates: Rates }[] }
 export interface Pricing {
   version: string; obtainedAt: Timestamp; sha256: string; overrideSha256: string; basis: string; source: string; currencies: string[];

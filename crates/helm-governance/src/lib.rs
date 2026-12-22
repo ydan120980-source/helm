@@ -34,8 +34,8 @@ pub use models::{
     AcceptanceCriterion, ApprovedViolation, BreakerLevel, CheckRunResult, CircuitBreakerState,
     ContractStage, CoverageSummary, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry,
     FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
-    GovernanceDiagnostic, GovernanceLayer, HookSyncResult, HookSyncState, HookSyncStatus,
-    InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
+    GovernanceDiagnostic, GovernanceLayer, GovernanceProgressEvent, HookSyncResult, HookSyncState,
+    HookSyncStatus, InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
     ProtectedViolation, ScopeOverlapWarning, StaleApprovalNotice, TaskContract, TaskContractInput,
     ToolDoctorEntry, ToolchainDoctorReport, ViolationReason, WorktreeContractSummary,
 };

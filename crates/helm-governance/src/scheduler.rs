@@ -4,8 +4,8 @@
 //! - Blocks heavy runs early when free RAM (< 1024 MiB) or free disk (< 2048 MiB) is unsafe.
 
 use crate::adapters::{
-    check_tier_for_id, execute_single_check, execute_tier_checks, rebuild_outcome_summary,
-    run_protected_paths_check,
+    check_tier_for_id, execute_single_check, execute_tier_checks_with_progress,
+    rebuild_outcome_summary, run_protected_paths_check,
 };
 use crate::approval::{
     evaluate_violations_with_approvals, load_approvals, load_ignored_tools,
@@ -19,7 +19,8 @@ use crate::doctor::inspect_toolchain_doctor;
 use crate::hooks::inspect_hooks_status;
 use crate::models::{
     now_iso, CheckRunResult, CoverageSummary, EvidenceLedgerEntry, GateStatus, GateTier,
-    GovernanceLayer, OverallStatus, ProjectGovernanceState,
+    GovernanceLayer, GovernanceProgressEvent, OverallStatus, ProjectGovernanceState,
+    ToolchainDoctorReport,
 };
 use crate::policy::{collect_worktree_changes, load_policy_effective};
 use crate::runner::probe_system_resources;
@@ -141,6 +142,17 @@ impl GovernanceScheduler {
         worktree: &Path,
     ) -> ProjectGovernanceState {
         let doctor = inspect_toolchain_doctor(project_id, worktree);
+        self.inspect_state_with_doctor(data_root, project_id, worktree_id, worktree, doctor)
+    }
+
+    pub fn inspect_state_with_doctor(
+        &self,
+        data_root: &Path,
+        project_id: &str,
+        worktree_id: &str,
+        worktree: &Path,
+        doctor: ToolchainDoctorReport,
+    ) -> ProjectGovernanceState {
         let policy = load_policy_effective(data_root, project_id, worktree);
         let trusted = is_workspace_trusted(data_root, project_id, worktree);
         let contract = load_contract(data_root, project_id, worktree_id);
@@ -252,6 +264,26 @@ impl GovernanceScheduler {
         worktree: &Path,
         tier: GateTier,
     ) -> Result<EvidenceLedgerEntry, String> {
+        let (entry, _) = self.run_gates_with_progress(
+            data_root,
+            project_id,
+            worktree_id,
+            worktree,
+            tier,
+            &|_| {},
+        )?;
+        Ok(entry)
+    }
+
+    pub fn run_gates_with_progress(
+        &self,
+        data_root: &Path,
+        project_id: &str,
+        worktree_id: &str,
+        worktree: &Path,
+        tier: GateTier,
+        emit: &(dyn Fn(GovernanceProgressEvent) + Sync),
+    ) -> Result<(EvidenceLedgerEntry, ToolchainDoctorReport), String> {
         let key = (project_id.to_owned(), worktree_id.to_owned());
         let token = Arc::new(AtomicBool::new(false));
         {
@@ -280,9 +312,26 @@ impl GovernanceScheduler {
             return Err("GOVERNANCE_CANCELED".to_owned());
         };
 
+        emit(GovernanceProgressEvent {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            tier,
+            phase: "prepare".to_owned(),
+            check_id: None,
+            check_name: Some("读取工作区与工具链".to_owned()),
+            status: None,
+            completed: 0,
+            total: 1,
+            duration_ms: None,
+            summary: Some("正在扫描改动与可用检查工具…".to_owned()),
+        });
+
         let started_at = now_iso();
         let timer = Instant::now();
         let doctor = inspect_toolchain_doctor(project_id, worktree);
+        if is_canceled() {
+            return Err("GOVERNANCE_CANCELED".to_owned());
+        }
         let policy = load_policy_effective(data_root, project_id, worktree);
         let trusted = is_workspace_trusted(data_root, project_id, worktree);
         let contract = load_contract(data_root, project_id, worktree_id);
@@ -292,6 +341,9 @@ impl GovernanceScheduler {
             worktree,
             contract.as_ref().and_then(|c| c.base_sha.as_deref()),
         );
+        if is_canceled() {
+            return Err("GOVERNANCE_CANCELED".to_owned());
+        }
         sync_git_approval_mirror(worktree, worktree_id, &approvals);
 
         let run_id = {
@@ -365,11 +417,11 @@ impl GovernanceScheduler {
                 if let Ok(_guard) = self.ledger_lock.lock() {
                     let _ = append_ledger(data_root, project_id, entry.clone());
                 }
-                return Ok(entry);
+                return Ok((entry, doctor));
             }
         }
 
-        let outcome = execute_tier_checks(
+        let outcome = execute_tier_checks_with_progress(
             worktree,
             worktree_id,
             tier,
@@ -381,11 +433,40 @@ impl GovernanceScheduler {
             &doctor,
             trusted,
             &is_canceled,
+            &|phase, id, name, res, completed, total| {
+                emit(GovernanceProgressEvent {
+                    project_id: project_id.to_owned(),
+                    worktree_id: worktree_id.to_owned(),
+                    tier,
+                    phase: phase.to_owned(),
+                    check_id: Some(id.to_owned()),
+                    check_name: Some(name.to_owned()),
+                    status: res.map(|r| r.status),
+                    completed,
+                    total,
+                    duration_ms: res.map(|r| r.duration_ms),
+                    summary: res.map(|r| r.summary.clone()),
+                });
+            },
         );
 
         if is_canceled() {
             return Err("GOVERNANCE_CANCELED".to_owned());
         }
+
+        emit(GovernanceProgressEvent {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            tier,
+            phase: "finalize".to_owned(),
+            check_id: None,
+            check_name: Some("写入证据账本".to_owned()),
+            status: None,
+            completed: outcome.checks.len(),
+            total: outcome.checks.len().max(1),
+            duration_ms: None,
+            summary: Some(outcome.verdict_label.clone()),
+        });
 
         let entry = EvidenceLedgerEntry {
             run_id,
@@ -411,7 +492,7 @@ impl GovernanceScheduler {
         if let Ok(_guard) = self.ledger_lock.lock() {
             let _ = append_ledger(data_root, project_id, entry.clone());
         }
-        Ok(entry)
+        Ok((entry, doctor))
     }
 
     pub fn run_single_check(

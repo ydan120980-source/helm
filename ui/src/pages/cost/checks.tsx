@@ -50,7 +50,7 @@ export function Checks({ host, snapshot }: { host: CostHost; snapshot: CostSnaps
             <div className="flex min-w-0 flex-col gap-1">
               <strong className="text-subtitle font-semibold text-foreground">{full ? "全部 Token 已计入" : host.short(cov.unpricedTokens) + " Token 未计入"}</strong>
               <span className="text-caption text-muted-foreground">{"读取 " + new Set(view.rows.map(row => row.agent)).size + " 个 Agent · " +
-                view.items.filter(item => item.lower !== null).length + " / " + view.items.length + " 个模型有价格"}</span>
+                view.models.filter(item => item.lower !== null).length + " / " + view.models.length + " 个模型有价格"}</span>
             </div>
           </div>
           <ol className="flex flex-col divide-y divide-border/35">

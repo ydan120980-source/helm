@@ -39,6 +39,7 @@ enum Status {
     Latest,
     Available,
     Downloading,
+    Verifying,
     Downloaded,
     Error,
 }
@@ -332,17 +333,32 @@ impl UpdateHost {
 
     async fn download_stream(&self, url: Url, app: &AppHandle) -> Result<File> {
         let start = Instant::now();
+        let last_emit = Mutex::new((Instant::now() - Duration::from_secs(1), -1.0_f64));
         quota_engine::public_catalog::download_github_installer(
             url.as_str(),
             MAX_PACKAGE,
             |transferred, total| {
+                let next = Progress::read(transferred, total, start.elapsed());
                 self.change(|state| {
                     if state.view.status == Status::Downloading {
-                        state.view.progress =
-                            Some(Progress::read(transferred, total, start.elapsed()));
+                        state.view.progress = Some(next);
                     }
                 });
-                publish(app);
+                let should_emit = if let Ok(mut guard) = last_emit.lock() {
+                    let (prev_at, prev_pct) = *guard;
+                    let complete = total > 0 && transferred >= total;
+                    if complete || prev_at.elapsed() >= Duration::from_millis(120) || (next.percent - prev_pct).abs() >= 1.0 {
+                        *guard = (Instant::now(), next.percent);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                if should_emit {
+                    publish(app);
+                }
             },
         )
         .await
@@ -452,12 +468,20 @@ impl UpdateHost {
         // Keep ownership until verification exits as well. A running
         // spawn_blocking check cannot be detached by a cancellation.
         let result = match result {
-            Ok(Some(pending)) => tauri::async_runtime::spawn_blocking(move || {
-                let (_, verified) = verified_pending(&pending)?;
-                Ok(Some((pending, verified)))
-            })
-            .await
-            .unwrap_or(Err(FAILED)),
+            Ok(Some(pending)) => {
+                self.change(|state| {
+                    if !state.closed && !*stop.borrow() {
+                        state.view.status = Status::Verifying;
+                    }
+                });
+                publish(app);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let (_, verified) = verified_pending(&pending)?;
+                    Ok(Some((pending, verified)))
+                })
+                .await
+                .unwrap_or(Err(FAILED))
+            }
             Ok(None) => Ok(None),
             Err(error) => Err(error),
         };

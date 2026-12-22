@@ -2232,6 +2232,15 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   padding: 24px;
   background: var(--panel);
 }
+.pj-board-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  overflow: hidden;
+}
 .pj-board {
   flex: 1 1 auto;
   min-height: 0;
@@ -2239,15 +2248,23 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   box-sizing: border-box;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  padding: 14px 20px 20px;
+  padding: 14px 20px 16px;
   background: var(--panel);
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
 }
 @container pj-workbench (max-width: 1020px) {
   .pj-board {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    overflow-y: auto;
+  }
+  .pj-lane {
+    overflow: visible;
+  }
+  .pj-lane-cards {
+    overflow-y: visible;
   }
 }
 @container pj-workbench (max-width: 620px) {
@@ -2259,9 +2276,12 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   gap: 10px;
+  overflow: hidden;
 }
 .pj-lane-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2283,9 +2303,40 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   font-variant-numeric: tabular-nums;
 }
 .pj-lane-cards {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: 8px;
+}
+.pj-lane-cards::-webkit-scrollbar {
+  display: none;
+}
+.pj-board-idle-bar {
+  flex: none;
+  padding: 8px 20px 12px;
+  background: var(--panel);
+  border-top: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+}
+.pj-board-idle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--foreground);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.pj-board-idle-chip:hover {
+  background: var(--hover);
 }
 .pj-lane-empty {
   padding: 14px 10px;

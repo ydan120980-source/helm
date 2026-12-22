@@ -29,7 +29,7 @@ export interface ButtonProps {
 // Construct the native fluid element once so Radix can compose its own trigger
 // attributes without widening the public kit Button API.
 export function buttonElement({ variant, tone, size = "default", trimLabel, type = "button", leadingIcon, trailingIcon, loading, disabled, className, onClick, children, "aria-label": label, "aria-expanded": expanded, "aria-controls": controls }: ButtonProps) {
-  return <FluidButton type={type} variant={tone === "danger" ? "ghost" : variant} size={size}
+  return <FluidButton type={type} variant={variant} size={size}
     className={cn(tone === "danger" ? "text-destructive hover:text-destructive" : undefined, className)}
     leadingIcon={leadingIcon} trailingIcon={trailingIcon} loading={loading} disabled={disabled} trimLabel={trimLabel}
     aria-busy={loading || undefined} aria-label={label} aria-expanded={expanded} aria-controls={controls} onClick={onClick}>{children}</FluidButton>;
@@ -110,16 +110,16 @@ export function IconButton(props: IconButtonProps) {
   });
 }
 
-export function Segmented<T extends string>({ value, onChange, items, size = "default", "aria-label": label }: {
-  value: T; onChange: (value: T) => void; items: { value: T; label: string; count?: string | number; countTone?: "danger" | "warn"; icon?: IconComponent; disabled?: boolean }[]; size?: ControlSize; "aria-label": string;
+export function Segmented<T extends string>({ value, onChange, items, size = "default", fullWidth = false, "aria-label": label }: {
+  value: T; onChange: (value: T) => void; items: { value: T; label: string; count?: string | number; countTone?: "danger" | "warn"; icon?: IconComponent; disabled?: boolean }[]; size?: ControlSize; fullWidth?: boolean; "aria-label": string;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const hasSelection = items.some(item => item.value === value && !item.disabled);
   useLayoutEffect(() => {
     if (!hasSelection) list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.setAttribute("tabindex", "0");
   }, [hasSelection, items]);
-  return <Tabs value={value} onValueChange={next => { const item = items.find(item => item.value === next); if (item && !item.disabled) onChange(item.value); }} size={size}>
-    <TabsList ref={list} aria-label={label} onKeyDown={event => {
+  return <Tabs value={value} onValueChange={next => { const item = items.find(item => item.value === next); if (item && !item.disabled) onChange(item.value); }} size={size} className={fullWidth ? "w-full" : undefined}>
+    <TabsList ref={list} aria-label={label} className={fullWidth ? "grid w-full auto-cols-fr grid-flow-col" : undefined} onKeyDown={event => {
       if (isComposing(event) || !["Home", "End"].includes(event.key)) return;
       const enabled = items.filter(item => !item.disabled), item = event.key === "Home" ? enabled[0] : enabled.at(-1);
       if (item) onChange(item.value);

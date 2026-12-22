@@ -212,7 +212,7 @@ fn open_internal(
     .background_color(background)
     .decorations(false)
     .shadow(true)
-    .resizable(false)
+    .resizable(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)
@@ -228,11 +228,11 @@ fn open_internal(
     state.opening.store(false, Ordering::Release);
     let Ok(card) = result else { return };
 
+    apply_native_chrome(&card, dark);
     #[cfg(windows)]
     if let Ok(hwnd) = card.hwnd() {
         mini_chrome::install(hwnd, dark);
     }
-    apply_native_chrome(&card, dark);
     let _ = place_fixed(&card);
     state.opened_at.store(now_ms(), Ordering::Release);
 
@@ -278,9 +278,9 @@ mod mini_chrome {
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                BringWindowToTop, GetClientRect, SetForegroundWindow, SetWindowPos,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY,
+                BringWindowToTop, GetClientRect, SetForegroundWindow, SetWindowPos, HTCLIENT,
+                NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
             },
         },
     };
@@ -309,10 +309,32 @@ mod mini_chrome {
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
         }
-        // Eliminate the invisible Windows non-client border completely so WebView2 owns 100% of
-        // the rounded window surface with zero left/right/bottom black or white edge strips.
-        if msg == WM_NCCALCSIZE && wparam.0 != 0 {
-            return LRESULT(0);
+        // Match main window's proven DWM frame handling (`window_shell.rs`): keep WS_THICKFRAME
+        // so DWM paints a transparent rounded shadow without a thick solid white dialog frame,
+        // and strip only the 1-2px top inset while blocking resize hit-test borders below.
+        if msg == WM_NCCALCSIZE && lparam.0 != 0 {
+            let rect = if wparam.0 == 0 {
+                lparam.0 as *mut RECT
+            } else {
+                unsafe { std::ptr::addr_of_mut!((*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0]) }
+            };
+            let proposed_top = unsafe { (*rect).top };
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            let client = unsafe { &mut *rect };
+            let top_inset = client.top.saturating_sub(proposed_top);
+            if result.0 == 0 && (1..=2).contains(&top_inset) {
+                client.top = proposed_top;
+            }
+            return result;
+        }
+        if msg == WM_NCHITTEST {
+            let hit = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            // Convert resize border hit codes (HTLEFT=10 .. HTBOTTOMRIGHT=17) to HTCLIENT
+            // so the popup stays fixed-size while keeping DWM WS_THICKFRAME shadow hygiene.
+            if (10..=17).contains(&hit.0) {
+                return LRESULT(HTCLIENT as isize);
+            }
+            return hit;
         }
         if msg == WM_ERASEBKGND {
             let hdc = HDC(wparam.0 as *mut _);
@@ -667,13 +689,22 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
                 };
                 let window = item_window_label(item, pool).to_owned();
                 let clean_pool_label = pool_label.as_ref().and_then(|label| {
-                    if label.eq_ignore_ascii_case(&agent_name)
-                        || label.eq_ignore_ascii_case(agent)
-                        || label == &window
+                    let short = label
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(label.as_str())
+                        .split(['（', '('])
+                        .next()
+                        .unwrap_or(label.as_str())
+                        .trim();
+                    if short.is_empty()
+                        || short.eq_ignore_ascii_case(&agent_name)
+                        || short.eq_ignore_ascii_case(agent)
+                        || short == window.as_str()
                     {
                         None
                     } else {
-                        Some(label.clone())
+                        Some(short.to_owned())
                     }
                 });
                 let fresh = if item["freshness"]["state"].is_string() {
@@ -713,8 +744,24 @@ pub(crate) fn build_mini_quota_rows(accounts: &[Value]) -> Vec<Value> {
             for item in pool["windows"].as_array().into_iter().flatten() {
                 push_item(item, false);
             }
-            for item in pool["balances"].as_array().into_iter().flatten() {
-                push_item(item, true);
+            let balances = pool["balances"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let has_currency_total = balances
+                .iter()
+                .any(|b| b["unit"].as_str() == Some("currency") && b["id"].as_str() == Some("total"));
+            if has_currency_total {
+                // Mirror main card (`quota-model.js:figureOf`): pools that report total + component
+                // sub-balances (e.g. DeepSeek total/granted/topup) render only the single lead total
+                // card in the compact mini-window instead of duplicating 3 cards.
+                if let Some(lead) = balances
+                    .iter()
+                    .find(|b| b["id"].as_str() == Some("total"))
+                {
+                    push_item(lead, true);
+                }
+            } else {
+                for item in balances {
+                    push_item(item, true);
+                }
             }
         }
     }

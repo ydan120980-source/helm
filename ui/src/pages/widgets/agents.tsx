@@ -13,7 +13,8 @@ export function AgentsGraph({ config }: WidgetProps) {
     const recorded = new Set(usage.rows.map(row => row.agent));
     for (const source of usage.sources ?? []) {
       if (source.observedRecords > 0) recorded.add(source.agent);
-      if (source.status === "error") states.set(source.agent, { state: "warn", reason: "读取出错" });
+      const sessionOnly = source.status === "error" && (source.errors?.length ?? 0) > 0 && source.errors!.every(err => err === "USAGE_UNREPORTED");
+      if (source.status === "error" && !sessionOnly) states.set(source.agent, { state: "warn", reason: "读取出错" });
     }
     for (const entry of grid.live) {
       const agent = entry.item.agent; recorded.add(agent);

@@ -128,6 +128,8 @@ body.dark .brand-glyph-rest {
 .brand-glyph-h {
   font-weight: 780;
   font-variation-settings: "wght" 780, "opsz" 32;
+  padding-inline: 2px;
+  margin-inline: -2px;
 }
 .brand-glyph-rest {
   font-weight: 560;
@@ -199,10 +201,11 @@ body[data-motion='full'].integrated-titlebar:not(.sidebar-resizing):not(.shell-g
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption { height: 18px; margin: 14px 10px 6px; overflow: hidden; color: transparent; background: none; }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption:first-child { margin-top: 0; }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar nav .nav-caption:not(:first-child)::before { content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 1px; transform: translate(-50%, -50%); background: var(--hairline); }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand { align-self: flex-start; justify-content: flex-start; padding: 4px 14px 6px; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand { align-self: center; justify-content: center; width: 44px; padding: 4px 0 6px; }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-wordmark { letter-spacing: 0; }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-glyph-rest { display: none; }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-rule { left: 0.5px; width: 16px; transform-origin: left center; transform: scaleX(0.75); }
-.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand:hover .brand-rule { transform: scaleX(1); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand-rule { left: 50%; width: 16px; transform-origin: center; transform: translateX(-50%) scaleX(0.75); }
+.sidebar-collapsed:not(.sidebar-collapsing) .topbar .brand:hover .brand-rule { transform: translateX(-50%) scaleX(1); }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar nav button { justify-content: flex-start; padding: 6px 14px; }
 .sidebar-collapsed:not(.sidebar-collapsing) .topbar .sidebar-workspace { display: none; }
 
@@ -547,7 +550,7 @@ body[data-motion='full'] .summary-panel[data-summary-mode='float'][data-open='fa
   right: calc(100% + 10px);
   z-index: 45;
   width: 312px;
-  max-height: min(460px, calc(100dvh - 80px));
+  max-height: min(500px, calc(100dvh - 80px));
   padding: 12px;
   border-radius: 16px;
   background: color-mix(in srgb, var(--card) 97%, transparent);
@@ -567,6 +570,7 @@ body.dark .right-rail-credit-popover {
 }
 .right-rail-credit-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -578,54 +582,12 @@ body.dark .right-rail-credit-popover {
   gap: 8px;
   min-width: 0;
 }
-.right-rail-hub-refresh {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
-}
-.right-rail-hub-refresh:hover {
-  background: var(--ff-hover);
-  color: var(--text);
-}
-.right-rail-hub-refresh.is-busy svg {
+.right-rail-hub-refresh-spin svg {
   animation: right-rail-spin 900ms linear infinite;
 }
-.right-rail-hub-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--fill);
-}
-.right-rail-hub-tab {
-  flex: 1 1 0;
-  height: 26px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-caption2);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
-}
-.right-rail-hub-tab:hover {
-  color: var(--text);
-}
-.right-rail-hub-tab[data-active='true'] {
-  background: var(--card);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: var(--card-edge);
+.right-rail-hub-tabs-kit {
+  flex: none;
+  width: 100%;
 }
 .right-rail-credit-note[data-tone='warn'] {
   color: var(--warn-text);
@@ -635,25 +597,12 @@ body.dark .right-rail-credit-popover {
 }
 .right-rail-hub-foot {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--hairline);
-}
-.right-rail-credit-ghost {
-  border: 0;
-  padding: 4px 8px;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-caption2);
-  cursor: pointer;
-  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
-}
-.right-rail-credit-ghost:hover {
-  background: var(--ff-hover);
-  color: var(--text);
 }
 .right-rail-credit-title {
   font-size: var(--fs-caption);
@@ -667,13 +616,18 @@ body.dark .right-rail-credit-popover {
 }
 .right-rail-credit-list {
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   flex-direction: column;
   gap: 2px;
+  padding-bottom: 6px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: none;
 }
 .right-rail-credit-row {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -1591,7 +1545,7 @@ body[data-motion='reduced'] .right-rail-indicator::before {
 }
 body[data-motion='reduced'] .right-rail-btn.is-busy svg,
 body[data-motion='reduced'] .right-rail-credit-btn.is-busy svg,
-body[data-motion='reduced'] .right-rail-hub-refresh.is-busy svg {
+body[data-motion='reduced'] .right-rail-hub-refresh-spin svg {
   animation: none;
 }
 body[data-motion='off'],
@@ -1610,7 +1564,7 @@ body[data-motion='off'] .right-rail-indicator::before {
 }
 body[data-motion='off'] .right-rail-btn.is-busy svg,
 body[data-motion='off'] .right-rail-credit-btn.is-busy svg,
-body[data-motion='off'] .right-rail-hub-refresh.is-busy svg,
+body[data-motion='off'] .right-rail-hub-refresh-spin svg,
 body[data-motion='reduced'] .topbar nav button > span,
 body[data-motion='reduced'] .sidebar-identity,
 body[data-motion='reduced'] .sidebar-workspace {
@@ -1626,7 +1580,7 @@ body[data-motion='reduced'] .sidebar-workspace {
   }
   .right-rail-btn.is-busy svg,
   .right-rail-credit-btn.is-busy svg,
-  .right-rail-hub-refresh.is-busy svg,
+  .right-rail-hub-refresh-spin svg,
   .topbar nav button > span,
   .sidebar-identity,
   .sidebar-workspace {

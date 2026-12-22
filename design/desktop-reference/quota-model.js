@@ -439,9 +439,15 @@ function resourcesView(account,capability){
 }
 function gridView(){
  const caps=capabilities(),list=accounts(),connected=[],idle=[];
- for(const capability of caps){const items=cardsOf(list.filter(account=>account.agent===capability.provider));if(items.length)for(const item of items)connected.push({key:item.key,warn:Boolean(item.status.warn),item,capability,many:items.length>1});else idle.push({key:idleKey(capability.provider),capability});}
+ const providerOrdinals=new Map(),perProviderOrd=new Map();
+ for(const account of list){
+  const next=(perProviderOrd.get(account.agent)||0)+1;
+  perProviderOrd.set(account.agent,next);
+  providerOrdinals.set(account.id,next);
+ }
+ for(const capability of caps){const items=cardsOf(list.filter(account=>account.agent===capability.provider));if(items.length)for(const item of items)connected.push({key:item.key,warn:Boolean(item.status.warn),item:{...item,providerOrdinal:providerOrdinals.get(item.id)||1},capability,many:items.length>1});else idle.push({key:idleKey(capability.provider),capability});}
  const live=ordered(connected),visible=item=>context.showHidden||!context.prefs.hidden.includes(item.key),hiddenCount=[...live,...idle].filter(item=>context.prefs.hidden.includes(item.key)).length,shown=live.filter(visible),filtered=shown.filter(FILTERS[context.prefs.filter].match);
- return{caps,list,live,idle,hiddenCount,shown,filtered,visibleIdle:idle.filter(visible),hero:heroModel(caps,shown.map(e=>e.item)),warned:list.filter(account=>account.status.warn)};
+ return{caps,list,providerOrdinals,live,idle,hiddenCount,shown,filtered,visibleIdle:idle.filter(visible),hero:heroModel(caps,shown.map(e=>e.item)),warned:list.filter(account=>account.status.warn)};
 }
 function mergeOrder(live,shownKeys){const set=new Set(shownKeys),queue=[...shownKeys];return live.map(item=>set.has(item.key)?queue.shift():item.key);}
 function needleView(m,at){let resets=0,expiring=0;const now=Date.now(),offset=Math.max(0,Math.min(m.next.span,at-now)),rows=m.next.lanes.map(lane=>{let big,small,done=false;if(lane.kind==='stale'){big='待刷新';small='';}else if(lane.kind==='expiry'){const gone=lane.marks.filter(mark=>mark.at<=at);expiring+=gone.length;const next=lane.marks.find(mark=>mark.at>at);big=gone.length?gone.at(-1).after??null:lane.figure??null;small=next?m.clock(next.at)+' −'+next.text:'没有更多到期';done=gone.length>0;}else if(lane.at<=at){resets++;done=true;big=lane.after;small=m.clock(lane.at);}else{big=lane.value;small=m.span(lane.at-at)+'后';}return{big,small,done};});return{rows,resets,expiring,big:offset<60000?'现在':'+'+m.span(offset),sub:m.clock(at),valueText:(offset<60000?'现在':m.clock(at))+'，'+resets+' 个窗口已重置'};}

@@ -467,7 +467,7 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   );
   assert.ok(
     shellCss.includes('.right-rail-credit-btn.is-busy svg')
-    && shellCss.includes('.right-rail-hub-refresh.is-busy svg')
+    && shellCss.includes('.right-rail-hub-refresh-spin svg')
     && !shellCss.includes('.right-rail-pop-ctrl'),
     'Right-rail busy icons must honor reduced/off/prefers-reduced-motion rules with zero obsolete .right-rail-pop-ctrl selectors'
   );
@@ -479,9 +479,9 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && sortableTsx.includes('layout={full ? "position" : false}')
     && sortableTsx.includes('committedOrder.length === items.length')
     && appLayoutCss.includes('--drag-radius: var(--panel-radius)')
-    && appLayoutCss.includes('.quota-subrow-head')
+    && appLayoutCss.includes('.quota-subrow-top')
     && !demoPricingTs.includes('origin: "catalog"'),
-    'Drag interruptibility, zero-reflow WAAPI slot pulse, 16px widget drag radius, stacked quota subrows, named Qoder tickets, and localized demo pricing origins must stay guarded'
+    'Drag interruptibility, zero-reflow WAAPI slot pulse, 16px widget drag radius, 2-column quota telemetry tiles, named Qoder tickets, and localized demo pricing origins must stay guarded'
   );
 
   // Phase P1 300Hz zero-drop scroll & GPU/idle hygiene guards
@@ -557,5 +557,53 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && sessionsModelJs.includes('Number.isFinite(session.totals.priced)')
     && !sourcesPageCheck.includes('delete window.agentSetupUi; delete window.agentSetupUi;'),
     'Phase P3 Rust zero-alloc thread-local SIMD prefilter, offset coherence, single-pool parallel sweep, and Round-1/2 release fixes must stay guarded'
+  );
+
+  // Acceptance Wave 1-3 regression guards (2026-12-22: real-machine feedback & full-app audit)
+  const taskStageTsx = read('ui/src/kit/task-stage-card.tsx');
+  const miniCacheCheck = read('src-tauri/src/mini_cache.rs');
+  const priceSyncRs = read('src-tauri/src/price_sync.rs');
+  const githubHostRs = read('src-tauri/src/github_host.rs');
+  const updateHostRs = read('src-tauri/src/update_host.rs');
+  const govHostRs = read('src-tauri/src/governance_host.rs');
+  const boardStateRs = read('crates/project-workspace/src/board_state.rs');
+  const projectsIdxTsx = read('ui/src/pages/projects/index.tsx');
+  const actionBoardTsx = read('ui/src/pages/projects/action-board.tsx');
+  const shellExtrasTsx = read('ui/src/shell-extras.tsx');
+  const costChartsTsx = read('ui/src/pages/cost/charts.tsx');
+  const pricingSecTsx = read('ui/src/pages/settings/pricing/section.tsx');
+  const appNavCheck = read('ui/src/app-navigation.tsx');
+  assert.ok(
+    trayCard.includes('WM_NCHITTEST')
+    && trayCard.includes('.resizable(true)')
+    && miniCacheCheck.includes('PrivateWorkingSetSize')
+    && priceSyncRs.includes('stale_targets')
+    && githubHostRs.includes('GH_PROMPT_DISABLED')
+    && githubHostRs.includes('repositories_error')
+    && updateHostRs.includes('Status::Verifying')
+    && govHostRs.includes('"governance:progress"')
+    && govHostRs.includes('"governance:done"')
+    && boardStateRs.includes('WorktreePrimaryStatus::Idle'),
+    'Wave 1 Rust core fixes (borderless tray popup, resident working-set memory, graceful price sync carry-forward, gh CLI timeout & separated sync/repo errors, verifying update stage, live governance events, idle board filtering) must stay guarded'
+  );
+  assert.ok(
+    taskStageTsx.includes('MINI_COLS')
+    && taskStageTsx.includes('ResizeObserver')
+    && taskStageTsx.includes('function StageRail')
+    && !taskStageTsx.includes('function ElasticSpine')
+    && summaryCheck.includes('item.tokens / todayTokens')
+    && quotaModelJs.includes('providerOrdinals')
+    && shellExtrasTsx.includes('fullWidth')
+    && costChartsTsx.includes('variant="grid"')
+    && costChartsTsx.includes('min-h-7')
+    && pricingSecTsx.includes('data-pricing-stale-targets')
+    && projectsIdxTsx.includes('onGovernanceProgress')
+    && govTabTsx.includes('data-gov-live-bar')
+    && actionBoardTsx.includes('data-board-idle-bar')
+    && sourcesPageCheck.includes('toggleRowSynced')
+    && sourcesPageCheck.includes('items-start')
+    && shellCss.includes('padding-inline: 2px;')
+    && appNavCheck.includes('<Segmented'),
+    'Wave 2-3 frontend fixes (3 distinct DPR-aware dot blueprints + straight StageRail, normalized Today StackBar, canonical multi-account ordinals, Kit Segmented in Right Rail & QuotaFilter, zero-jump Cost monthly card, pricing stale-target banner, live governance progress, synced 2-col Sources expansion, unclipped collapsed H mark) must stay guarded'
   );
 });

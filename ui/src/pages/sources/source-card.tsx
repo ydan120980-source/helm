@@ -63,7 +63,7 @@ export function SourceCard({ id, active = true, section, issues, spark, today, p
     </div>
     <Collapse open={pathsOpen} id={"source-paths-" + id} aria-label={meta.name + " 读取位置"}>
       <div className="flex flex-col gap-2 pt-1">
-        {row.issues.length ? <p className="text-caption text-warn">{row.issues.join("；")}</p> : null}
+        {row.issues.length ? <p className="text-caption text-warn-text">{row.issues.join("；")}</p> : null}
         {row.quality ? <p className="text-caption text-muted-foreground">{row.quality}</p> : null}
         {row.source?.mixedRules ? <p className="text-caption text-muted-foreground">{"部分历史使用旧规则"}</p> : null}
         {row.source?.paths.map(entry => {

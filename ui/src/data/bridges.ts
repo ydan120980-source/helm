@@ -513,6 +513,8 @@ function installTauriReader(api: TauriApi) {
       projectId,
       worktreeId: worktreeId ?? null,
     }),
+    onGovernanceProgress: callback => listen("governance:progress", callback),
+    onGovernanceDone: callback => listen("governance:done", callback),
     governanceSaveContract: (projectId, input, worktreeId) => invoke("governance_save_contract", {
       projectId,
       worktreeId: worktreeId ?? null,

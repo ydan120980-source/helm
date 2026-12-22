@@ -33,6 +33,7 @@ import {
   type FileProvenanceHit,
   type GateTier,
   type GitState,
+  type GovernanceProgressEvent,
   type ProjectCollaborationState,
   type ProjectEntry,
   type ProjectGovernanceState,
@@ -93,6 +94,7 @@ export function GovernanceTab({
   loading,
   error = null,
   running,
+  progressEvents = [],
   onRun,
   onCancel,
   onRefresh,
@@ -111,6 +113,7 @@ export function GovernanceTab({
   loading: boolean;
   error?: string | null;
   running: boolean;
+  progressEvents?: GovernanceProgressEvent[];
   onRun: (tier: GateTier) => void;
   onCancel: () => void;
   onRefresh: () => void;
@@ -658,15 +661,83 @@ export function GovernanceTab({
     ? formatRunFreshness(inspectedRun.finishedAt, Boolean(state?.latestMatchesHead))
     : null;
 
+  const effectiveRunningTier = running
+    ? (progressEvents[0]?.tier ?? runningTier)
+    : runningTier;
+
+  const liveRunInfo = useMemo(() => {
+    if (!running) return null;
+    let total = 0;
+    let completed = 0;
+    let phase = "prepare";
+    let currentName: string | null = null;
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    const activeById = new Map<string, string>();
+    for (const ev of progressEvents) {
+      phase = ev.phase || phase;
+      if (ev.total > total) total = ev.total;
+      if (ev.completed > completed) completed = ev.completed;
+      if (ev.phase === "check_start" && ev.checkId) {
+        const label = ev.checkName || ev.checkId;
+        activeById.set(ev.checkId, label);
+        currentName = label;
+      } else if (ev.phase === "check_done" && ev.checkId) {
+        activeById.delete(ev.checkId);
+        const st = ev.status ?? "pass";
+        if (st === "pass" || st === "cached") passed += 1;
+        else if (st === "fail" || st === "blocked") failed += 1;
+        else skipped += 1;
+        currentName = activeById.size > 0 ? [...activeById.values()][activeById.size - 1] : null;
+      }
+    }
+    const ratio = total > 0 ? Math.max(0.05, Math.min(0.98, (completed + (currentName ? 0.35 : 0)) / total)) : undefined;
+    return { phase, total, completed, currentName, passed, failed, skipped, ratio };
+  }, [running, progressEvents]);
+
   const govStages: TaskStageItem[] = useMemo(() => {
     const checks = inspectedRun?.checks ?? [];
     if (running) {
-      const tierLabel = runningTier ? TIER_META[runningTier].label : "代码检查";
+      const tierLabel = effectiveRunningTier ? TIER_META[effectiveRunningTier].label : "代码检查";
+      const phase = liveRunInfo?.phase ?? "prepare";
+      const total = liveRunInfo?.total ?? 0;
+      const completed = liveRunInfo?.completed ?? 0;
+      const curName = liveRunInfo?.currentName ?? null;
+      const preparing = progressEvents.length === 0 || phase === "prepare";
+      const finalizing = phase === "finalize";
+      const done = phase === "done";
+      const runDetail = curName
+        ? `正在运行 ${curName} (${completed}/${total || "?"})`
+        : total > 0
+          ? `已完成 ${completed}/${total} 项检查`
+          : "正在准备检查项…";
       return [
-        { id: "snap", label: "读取工作区", detail: branchText, status: "done" },
-        { id: "run", label: `执行${tierLabel}`, detail: "正在顺序跑通检查项…", status: "active" },
-        { id: "rules", label: "核对保护规则", detail: "检查受保护目录与契约", status: "pending" },
-        { id: "ledger", label: "写入证据账本", detail: "完成后自动归档", status: "pending" },
+        {
+          id: "snap",
+          label: "读取工作区",
+          detail: preparing ? "扫描 Git 变更与工具环境…" : branchText,
+          status: preparing ? "active" : "done",
+        },
+        {
+          id: "run",
+          label: `执行${tierLabel}`,
+          detail: runDetail,
+          status: preparing ? "pending" : finalizing || done ? "done" : "active",
+          progress: liveRunInfo?.ratio,
+        },
+        {
+          id: "rules",
+          label: "核对保护规则",
+          detail: finalizing ? "正在核对受保护目录与契约边界…" : "检查受保护目录与契约",
+          status: done ? "done" : finalizing ? "active" : "pending",
+        },
+        {
+          id: "ledger",
+          label: "写入证据账本",
+          detail: done ? "已归档检查账本" : "完成后自动归档",
+          status: done ? "done" : "pending",
+        },
       ];
     }
     return checks.slice(0, 5).map(check => ({
@@ -680,7 +751,7 @@ export function GovernanceTab({
           ? "fail"
           : "pending",
     }));
-  }, [running, runningTier, branchText, inspectedRun]);
+  }, [running, effectiveRunningTier, liveRunInfo, progressEvents.length, branchText, inspectedRun]);
 
   const govPhase: "idle" | "running" | "done" | "fail" = running
     ? "running"
@@ -896,10 +967,14 @@ export function GovernanceTab({
                 data-task-stage="governance-run"
                 surface="inset"
                 layout="governance"
-                title={running ? `正在运行${runningTier ? TIER_META[runningTier].label : "检查"}` : `检查流水线 · ${inspectedRun ? TIER_META[inspectedRun.tier].label : "最近结果"}`}
+                title={running ? `正在运行${effectiveRunningTier ? TIER_META[effectiveRunningTier].label : "检查"}` : `检查流水线 · ${inspectedRun ? TIER_META[inspectedRun.tier].label : "最近结果"}`}
                 badge={inspectedRun?.headSha ? inspectedRun.headSha.slice(0, 7) : undefined}
                 subtitle={running
-                  ? "逐项执行并实时点亮检查阶段，完成后自动收起"
+                  ? liveRunInfo?.currentName
+                    ? `当前：${liveRunInfo.currentName} · 已完成 ${liveRunInfo.completed}/${liveRunInfo.total || "?"} 项`
+                    : liveRunInfo && liveRunInfo.total > 0
+                      ? `已完成 ${liveRunInfo.completed}/${liveRunInfo.total} 项，正在收尾归档…`
+                      : "正在逐项执行检查并实时回传进度，完成后自动收起"
                   : inspectedRun
                     ? `共 ${inspectedRun.checks.length} 项 · 耗时 ${formatDurationMs(inspectedRun.durationMs)} · 点击左侧点阵图可展开明细`
                     : "选择下方检查档位即可运行"}
@@ -918,7 +993,7 @@ export function GovernanceTab({
               {TIER_ORDER.map(tier => {
                 const meta = TIER_META[tier];
                 const counts = tierReadinessCounts(doctor, tier, ignoredTools);
-                const isRunningThis = running && runningTier === tier;
+                const isRunningThis = running && effectiveRunningTier === tier;
                 const isInspectedThis = !running && inspectedRun?.tier === tier;
                 const isLatestThis = !running && !isViewingHistory && state?.latestRun?.tier === tier;
                 return (
@@ -960,8 +1035,39 @@ export function GovernanceTab({
               })}
             </div>
 
-            {/* Coverage Bar (only when a run exists) */}
-            {inspectedRun && coverageSegments.length > 0 ? (
+            {/* Coverage Bar — show live running progress while running so stale prior-run counts never contradict active tier */}
+            {running ? (
+              <div className="flex flex-col gap-2" data-gov-live-bar>
+                <StackBar
+                  variant="cost-hero"
+                  height={6}
+                  segments={[
+                    {
+                      key: "live-done",
+                      label: "已完成",
+                      value: liveRunInfo && liveRunInfo.total > 0 ? liveRunInfo.completed / liveRunInfo.total : 0.08,
+                      tone: liveRunInfo && liveRunInfo.failed > 0 ? "warn" : "palette:green",
+                    },
+                    {
+                      key: "live-rest",
+                      label: "进行中",
+                      value: liveRunInfo && liveRunInfo.total > 0 ? Math.max(0, 1 - liveRunInfo.completed / liveRunInfo.total) : 0.92,
+                      tone: "muted",
+                    },
+                  ]}
+                  aria-label={`正在运行检查：已完成 ${liveRunInfo?.completed ?? 0} / ${liveRunInfo?.total ?? 0} 项`}
+                />
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground tabular-nums">
+                  <span>
+                    {liveRunInfo && liveRunInfo.total > 0
+                      ? `实时进度 ${liveRunInfo.completed} / ${liveRunInfo.total} 项${liveRunInfo.currentName ? ` · 当前 ${liveRunInfo.currentName}` : ""}`
+                      : "正在初始化检查环境…"}
+                  </span>
+                  {liveRunInfo && liveRunInfo.passed > 0 ? <span>{`已通过 ${liveRunInfo.passed} 项`}</span> : null}
+                  {liveRunInfo && liveRunInfo.failed > 0 ? <span className="pj-tone-error font-medium">{`需处理 ${liveRunInfo.failed} 项`}</span> : null}
+                </div>
+              </div>
+            ) : inspectedRun && coverageSegments.length > 0 ? (
               <div className="flex flex-col gap-2">
                 <StackBar
                   variant="cost-hero"

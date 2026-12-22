@@ -452,14 +452,54 @@ pub fn reclaim_process_memory() {
 pub fn reclaim_process_memory() {}
 
 #[cfg(windows)]
+#[cfg(windows)]
+#[repr(C)]
+#[allow(non_snake_case)]
+struct ProcessMemoryCountersEx2 {
+    cb: u32,
+    PageFaultCount: u32,
+    PeakWorkingSetSize: usize,
+    WorkingSetSize: usize,
+    QuotaPeakPagedPoolUsage: usize,
+    QuotaPagedPoolUsage: usize,
+    QuotaPeakNonPagedPoolUsage: usize,
+    QuotaNonPagedPoolUsage: usize,
+    PagefileUsage: usize,
+    PeakPagefileUsage: usize,
+    PrivateUsage: usize,
+    PrivateWorkingSetSize: usize,
+    SharedCommitUsage: u64,
+}
+
+#[cfg(windows)]
+fn is_helm_runtime_image(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "msedgewebview2.exe"
+            | "quotadock-desktop.exe"
+            | "helm.exe"
+            | "agent usage quota.exe"
+    )
+}
+
 fn handle_private_bytes(handle: windows::Win32::Foundation::HANDLE) -> Option<usize> {
     use std::mem::{size_of, zeroed};
     use windows::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
     };
+    // Prefer resident PrivateWorkingSetSize (matches Windows Task Manager's Memory column)
+    // rather than virtual pagefile commit `PrivateUsage` which Chromium inflates 2x-4x.
+    let mut ex2: ProcessMemoryCountersEx2 = unsafe { zeroed() };
+    ex2.cb = size_of::<ProcessMemoryCountersEx2>() as u32;
+    let ok_ex2 = unsafe {
+        K32GetProcessMemoryInfo(handle, (&mut ex2 as *mut ProcessMemoryCountersEx2).cast(), ex2.cb)
+    }
+    .as_bool();
+    if ok_ex2 && ex2.PrivateWorkingSetSize > 0 {
+        return Some(ex2.PrivateWorkingSetSize);
+    }
     let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    // SAFETY: `counters` is properly sized and owned on the stack for the duration of the call.
     let ok = unsafe {
         K32GetProcessMemoryInfo(
             handle,
@@ -471,10 +511,10 @@ fn handle_private_bytes(handle: windows::Win32::Foundation::HANDLE) -> Option<us
     if !ok {
         return None;
     }
-    Some(if counters.PrivateUsage > 0 {
-        counters.PrivateUsage
-    } else {
+    Some(if counters.WorkingSetSize > 0 {
         counters.WorkingSetSize
+    } else {
+        counters.PrivateUsage
     })
 }
 
@@ -527,18 +567,26 @@ pub fn process_memory_mb() -> Option<f64> {
     let self_bytes = handle_private_bytes(self_handle)?;
     let self_created = handle_creation_time(self_handle).unwrap_or(0);
 
-    // Build parent -> children map from a single ToolHelp snapshot.
-    let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+    // Build parent -> children map with image names from a single ToolHelp snapshot.
+    // Strictly whitelist Helm's own runtime images so external apps opened from Helm
+    // (Chrome, VS Code, Cursor, terminals) are never swept into Helm's memory readout.
+    let mut children_by_parent: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
     if let Ok(snap) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
         let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
             loop {
                 if entry.th32ProcessID != entry.th32ParentProcessID {
+                    let nul = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe_lower = String::from_utf16_lossy(&entry.szExeFile[..nul]).to_ascii_lowercase();
                     children_by_parent
                         .entry(entry.th32ParentProcessID)
                         .or_default()
-                        .push(entry.th32ProcessID);
+                        .push((entry.th32ProcessID, exe_lower));
                 }
                 if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                     break;
@@ -558,8 +606,9 @@ pub fn process_memory_mb() -> Option<f64> {
         let Some(children) = children_by_parent.get(&parent_pid) else {
             continue;
         };
-        for &child_pid in children {
-            if !visited.insert(child_pid) {
+        for (child_pid, exe_lower) in children {
+            let child_pid = *child_pid;
+            if !is_helm_runtime_image(exe_lower) || !visited.insert(child_pid) {
                 continue;
             }
             let Ok(handle) =

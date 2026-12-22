@@ -97,6 +97,8 @@ struct State {
     device: Option<PublicDevice>,
     connect_error: Option<&'static str>,
     sync_error: Option<&'static str>,
+    sync_stage: Option<&'static str>,
+    repositories_error: Option<&'static str>,
     repositories: Option<Vec<String>>,
     repo_catalog: Option<Vec<RepoSummary>>,
     closed: bool,
@@ -126,19 +128,50 @@ fn find_gh_executable() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub(crate) fn read_gh_cli_token() -> Result<Zeroizing<String>> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const GH_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
     let gh = find_gh_executable().ok_or("GITHUB_GH_NOT_INSTALLED")?;
-    let output = std::process::Command::new(gh)
+    let mut child = std::process::Command::new(gh)
         .args(["auth", "token"])
+        .env("GH_PROMPT_DISABLED", "1")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|_| "GITHUB_GH_NOT_LOGGED_IN")?;
-    if !output.status.success() {
+    let mut stdout = child.stdout.take().ok_or("GITHUB_GH_NOT_LOGGED_IN")?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.by_ref().take(4096).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + GH_TOKEN_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                break None;
+            }
+        }
+    };
+    let raw_bytes = reader.join().unwrap_or_default();
+    let Some(st) = status else {
+        return Err("GITHUB_GH_NOT_LOGGED_IN");
+    };
+    if !st.success() {
         return Err("GITHUB_GH_NOT_LOGGED_IN");
     }
-    let raw = String::from_utf8(output.stdout).map_err(|_| "GITHUB_GH_NOT_LOGGED_IN")?;
+    let raw = String::from_utf8(raw_bytes).map_err(|_| "GITHUB_GH_NOT_LOGGED_IN")?;
     let trimmed = raw.trim().to_owned();
     if trimmed.len() < 8 {
         return Err("GITHUB_GH_NOT_LOGGED_IN");
@@ -280,11 +313,13 @@ impl GithubHost {
             "sync": {
                 "enabled": sync.enabled, "repository": sync.repository,
                 "status": if job == Some(Job::Sync) { "syncing" } else if state.sync_error.is_some() { "error" } else if sync.last_success.is_some() { "ok" } else { "idle" },
+                "stage": state.sync_stage,
                 "lastSuccess": sync.last_success, "days": sync.days, "error": state.sync_error,
                 "device": state.saved.device,
             },
             "repositories": state.repositories,
             "repoCatalog": state.repo_catalog,
+            "repositoriesError": state.repositories_error,
             "repositoriesLoading": job == Some(Job::List),
             "installUrl": self.0.install_url,
             "tokenCreateUrl": github_api::TOKEN_CREATE_PAGE,
@@ -725,12 +760,20 @@ async fn list(app: &AppHandle) -> Result<Value> {
             Ok((repos, catalog)) => {
                 state.repositories = Some(repos);
                 state.repo_catalog = Some(catalog);
-                state.sync_error = None;
+                state.repositories_error = None;
             }
             Err(error) => {
                 state.repositories = None;
                 state.repo_catalog = None;
-                host.record_error(&mut state, error);
+                if error == AUTH_REQUIRED {
+                    if let Some(account) = state.saved.account.as_mut() {
+                        account.expired = true;
+                    }
+                    let _ = host.save(&state.saved);
+                }
+                if error != CANCELED {
+                    state.repositories_error = Some(error);
+                }
             }
         }
     }
@@ -772,14 +815,27 @@ async fn sync(app: &AppHandle) -> Result<Value> {
         };
         (repository, device)
     };
-    host.state()?.sync_error = None;
+    {
+        let mut state = host.state()?;
+        state.sync_error = None;
+        state.sync_stage = Some("auth");
+    }
+    changed(app);
     let at = iso_from_ms(now_ms());
     let result = cancellable(work.stop.clone(), async {
         let api = host.api()?;
         let (login, token) = host.credential().await?;
+        if let Ok(mut st) = host.state() {
+            st.sync_stage = Some("aggregate");
+        }
+        changed(app);
         let (payload, days) = app_bus::github_sync_body(app.clone(), device.to_string(), at.clone())
             .await
             .map_err(|_| FAILED)?;
+        if let Ok(mut st) = host.state() {
+            st.sync_stage = Some("push");
+        }
+        changed(app);
         api.put(&token.token, &login, &repository, device, &payload)
             .await?;
         Ok(days)
@@ -792,6 +848,7 @@ async fn sync(app: &AppHandle) -> Result<Value> {
                 let previous = state.saved.sync.clone();
                 state.saved.sync.last_success = Some(at);
                 state.saved.sync.days = Some(days);
+                state.sync_stage = Some("done");
                 if let Err(error) = host.save(&state.saved) {
                     state.saved.sync = previous;
                     host.record_error(&mut state, error);

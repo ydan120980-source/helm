@@ -2013,7 +2013,7 @@ fn untrusted_workspace_check(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn execute_tier_checks(
+pub fn execute_tier_checks_with_progress(
     worktree: &Path,
     worktree_id: &str,
     tier: GateTier,
@@ -2025,137 +2025,207 @@ pub fn execute_tier_checks(
     doctor: &ToolchainDoctorReport,
     trusted: bool,
     is_canceled: &(dyn Fn() -> bool + Sync),
+    on_progress: &(dyn Fn(&str, &str, &str, Option<&CheckRunResult>, usize, usize) + Sync),
 ) -> ExecutionOutcome {
     let profile = detect_repo_profile(worktree);
     let is_ignored = |id: &str| ignored_tools.iter().any(|t| t == id);
+    let mut planned: Vec<(&'static str, &'static str)> = vec![
+        ("protected-paths", "受保护路径与任务契约"),
+        ("builtin-cycle-scan", "循环依赖扫描"),
+    ];
+    if !is_ignored("gitleaks") { planned.push(("gitleaks", "Gitleaks 密钥扫描")); }
+    if !is_ignored("deslop-please") && (profile.has_rust || profile.has_ts_js || profile.has_python) { planned.push(("deslop-please", "宏观架构门禁")); }
+    if !is_ignored("biome") && profile.has_biome_config { planned.push(("biome", "Biome 静态检查")); }
+    if !is_ignored("eslint") && profile.has_eslint_config { planned.push(("eslint", "ESLint 静态检查")); }
+    if !is_ignored("ruff") && profile.has_python { planned.push(("ruff", "Ruff 静态检查")); }
+    if tier.is_heavy() {
+        if !is_ignored("tsc") && profile.tsconfig_rel.is_some() { planned.push(("tsc", "TypeScript 类型检查")); }
+        if !is_ignored("clippy") && profile.has_rust { planned.push(("clippy", "Cargo Clippy")); }
+        if profile.has_vitest && !is_ignored("project-tests-vitest") { planned.push(("project-tests-vitest", "Vitest 单元测试")); }
+        else if profile.test_script_name.is_some() && !is_ignored("project-tests-npm") { planned.push(("project-tests-npm", "项目单元测试 (npm)")); }
+        if !is_ignored("project-tests-rust") && profile.has_rust { planned.push(("project-tests-rust", "Cargo Test 单元测试")); }
+        if !is_ignored("project-tests-python") && profile.has_python { planned.push(("project-tests-python", "Python 单元测试")); }
+    }
+    if tier == GateTier::Full {
+        if !is_ignored("knip") && profile.has_knip_config { planned.push(("knip", "Knip 死代码扫描")); }
+        if !is_ignored("cargo-machete") && profile.has_rust { planned.push(("cargo-machete", "cargo-machete 依赖检查")); }
+        if !is_ignored("cargo-deny") && profile.has_rust { planned.push(("cargo-deny", "cargo-deny 供应链审计")); }
+        if !is_ignored("trivy") { planned.push(("trivy", "Trivy 安全扫描")); }
+        if !is_ignored("playwright") && profile.has_playwright_config { planned.push(("playwright", "Playwright 端到端回归")); }
+    }
+    let total = planned.len().max(1);
+    let mut completed = 0usize;
     let mut checks = Vec::new();
+    let push_done = |res: CheckRunResult, checks: &mut Vec<CheckRunResult>, completed: &mut usize| {
+        *completed += 1;
+        on_progress("check_done", &res.id, &res.name, Some(&res), *completed, total);
+        checks.push(res);
+    };
 
     // 1. Always run built-in L6 protected-paths & contract scope check first.
+    on_progress("check_start", "protected-paths", "受保护路径与任务契约", None, completed, total);
     let (protected_check, protected_violations) =
         run_protected_paths_check(worktree, worktree_id, changes, policy, contract, approvals);
-    checks.push(protected_check);
+    push_done(protected_check, &mut checks, &mut completed);
 
     // 2. Always run built-in zero-dependency L2 circular dependency scanner.
     if !is_canceled() {
-        checks.push(run_builtin_cycle_check(worktree));
+        on_progress("check_start", "builtin-cycle-scan", "循环依赖扫描", None, completed, total);
+        push_done(run_builtin_cycle_check(worktree), &mut checks, &mut completed);
     }
 
     // 3. Tier 1 external static gates (fast, non-compiling).
     if !is_canceled() && !is_ignored("gitleaks") {
-        checks.push(run_gitleaks(worktree, tier, changes, doctor, is_canceled));
+        on_progress("check_start", "gitleaks", "Gitleaks 密钥扫描", None, completed, total);
+        push_done(run_gitleaks(worktree, tier, changes, doctor, is_canceled), &mut checks, &mut completed);
     }
     if !is_canceled() && !is_ignored("deslop-please") && (profile.has_rust || profile.has_ts_js || profile.has_python) {
-        if trusted {
-            checks.push(run_deslop_please(worktree, is_canceled));
+        on_progress("check_start", "deslop-please", "宏观架构门禁", None, completed, total);
+        let res = if trusted {
+            run_deslop_please(worktree, is_canceled)
         } else {
-            checks.push(untrusted_workspace_check("deslop-please", "deslop-please（宏观架构门禁）", GovernanceLayer::L2, GateTier::Quick));
-        }
+            untrusted_workspace_check("deslop-please", "deslop-please（宏观架构门禁）", GovernanceLayer::L2, GateTier::Quick)
+        };
+        push_done(res, &mut checks, &mut completed);
     }
     if !is_canceled() && !is_ignored("biome") && profile.has_biome_config {
-        if trusted {
-            checks.push(run_biome(worktree, &profile, doctor, is_canceled));
+        on_progress("check_start", "biome", "Biome 静态检查", None, completed, total);
+        let res = if trusted {
+            run_biome(worktree, &profile, doctor, is_canceled)
         } else {
-            checks.push(untrusted_workspace_check("biome", "Biome（TS/JS 极速静态检查）", GovernanceLayer::L3, GateTier::Quick));
-        }
+            untrusted_workspace_check("biome", "Biome（TS/JS 极速静态检查）", GovernanceLayer::L3, GateTier::Quick)
+        };
+        push_done(res, &mut checks, &mut completed);
     }
     if !is_canceled() && !is_ignored("eslint") && profile.has_eslint_config {
-        if trusted {
-            checks.push(run_eslint(worktree, &profile, doctor, is_canceled));
+        on_progress("check_start", "eslint", "ESLint 静态检查", None, completed, total);
+        let res = if trusted {
+            run_eslint(worktree, &profile, doctor, is_canceled)
         } else {
-            checks.push(untrusted_workspace_check("eslint", "ESLint（JS/TS 静态检查）", GovernanceLayer::L3, GateTier::Quick));
-        }
+            untrusted_workspace_check("eslint", "ESLint（JS/TS 静态检查）", GovernanceLayer::L3, GateTier::Quick)
+        };
+        push_done(res, &mut checks, &mut completed);
     }
     if !is_canceled() && !is_ignored("ruff") && profile.has_python {
-        if trusted {
-            checks.push(run_ruff(worktree, doctor, is_canceled));
+        on_progress("check_start", "ruff", "Ruff 静态检查", None, completed, total);
+        let res = if trusted {
+            run_ruff(worktree, doctor, is_canceled)
         } else {
-            checks.push(untrusted_workspace_check("ruff", "Ruff（Python 极速静态检查）", GovernanceLayer::L3, GateTier::Quick));
-        }
+            untrusted_workspace_check("ruff", "Ruff（Python 极速静态检查）", GovernanceLayer::L3, GateTier::Quick)
+        };
+        push_done(res, &mut checks, &mut completed);
     }
 
     // 4. Tier 2 gates (typecheck, clippy, independent per-stack project tests — run in PreCommit & Full).
     if tier.is_heavy() {
         if !is_canceled() && !is_ignored("tsc") {
             if let Some(ref tsconfig) = profile.tsconfig_rel {
-                if trusted {
-                    checks.push(run_tsc(worktree, &profile, tsconfig, doctor, is_canceled));
+                on_progress("check_start", "tsc", "TypeScript 类型检查", None, completed, total);
+                let res = if trusted {
+                    run_tsc(worktree, &profile, tsconfig, doctor, is_canceled)
                 } else {
-                    checks.push(untrusted_workspace_check("tsc", "TypeScript 类型检查 (tsc)", GovernanceLayer::L3, GateTier::PreCommit));
-                }
+                    untrusted_workspace_check("tsc", "TypeScript 类型检查 (tsc)", GovernanceLayer::L3, GateTier::PreCommit)
+                };
+                push_done(res, &mut checks, &mut completed);
             }
         }
         if !is_canceled() && !is_ignored("clippy") && profile.has_rust {
-            if trusted {
-                checks.push(run_clippy(worktree, &profile, doctor, is_canceled));
+            on_progress("check_start", "clippy", "Cargo Clippy", None, completed, total);
+            let res = if trusted {
+                run_clippy(worktree, &profile, doctor, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("clippy", "Cargo Clippy（Rust 静态门禁）", GovernanceLayer::L3, GateTier::PreCommit));
-            }
+                untrusted_workspace_check("clippy", "Cargo Clippy（Rust 静态门禁）", GovernanceLayer::L3, GateTier::PreCommit)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() {
             if !trusted {
                 if profile.has_vitest && !is_ignored("project-tests-vitest") {
-                    checks.push(untrusted_workspace_check("project-tests-vitest", "Vitest（增量单元测试）", GovernanceLayer::L4, GateTier::PreCommit));
+                    on_progress("check_start", "project-tests-vitest", "Vitest 单元测试", None, completed, total);
+                    push_done(untrusted_workspace_check("project-tests-vitest", "Vitest（增量单元测试）", GovernanceLayer::L4, GateTier::PreCommit), &mut checks, &mut completed);
                 } else if profile.test_script_name.is_some() && !is_ignored("project-tests-npm") {
-                    checks.push(untrusted_workspace_check("project-tests-npm", "项目测试套件 (npm)", GovernanceLayer::L4, GateTier::PreCommit));
+                    on_progress("check_start", "project-tests-npm", "项目单元测试 (npm)", None, completed, total);
+                    push_done(untrusted_workspace_check("project-tests-npm", "项目测试套件 (npm)", GovernanceLayer::L4, GateTier::PreCommit), &mut checks, &mut completed);
                 }
-            } else if let Some(js_check) = run_js_tests(worktree, &profile, tier, changes, doctor, is_canceled) {
-                if !is_ignored(&js_check.id) {
-                    checks.push(js_check);
+            } else {
+                if profile.has_vitest && !is_ignored("project-tests-vitest") {
+                    on_progress("check_start", "project-tests-vitest", "Vitest 单元测试", None, completed, total);
+                } else if profile.test_script_name.is_some() && !is_ignored("project-tests-npm") {
+                    on_progress("check_start", "project-tests-npm", "项目单元测试 (npm)", None, completed, total);
+                }
+                if let Some(js_check) = run_js_tests(worktree, &profile, tier, changes, doctor, is_canceled) {
+                    if !is_ignored(&js_check.id) {
+                        push_done(js_check, &mut checks, &mut completed);
+                    }
                 }
             }
         }
         if !is_canceled() && !is_ignored("project-tests-rust") && profile.has_rust {
-            if trusted {
-                checks.push(run_rust_tests(worktree, &profile, doctor, is_canceled));
+            on_progress("check_start", "project-tests-rust", "Cargo Test 单元测试", None, completed, total);
+            let res = if trusted {
+                run_rust_tests(worktree, &profile, doctor, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("project-tests-rust", "Cargo Test（Rust 单元测试）", GovernanceLayer::L4, GateTier::PreCommit));
-            }
+                untrusted_workspace_check("project-tests-rust", "Cargo Test（Rust 单元测试）", GovernanceLayer::L4, GateTier::PreCommit)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() && !is_ignored("project-tests-python") && profile.has_python {
-            if trusted {
-                checks.push(run_python_tests(worktree, doctor, is_canceled));
+            on_progress("check_start", "project-tests-python", "Python 单元测试", None, completed, total);
+            let res = if trusted {
+                run_python_tests(worktree, doctor, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("project-tests-python", "Pytest / Python Unittest", GovernanceLayer::L4, GateTier::PreCommit));
-            }
+                untrusted_workspace_check("project-tests-python", "Pytest / Python Unittest", GovernanceLayer::L4, GateTier::PreCommit)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
     }
 
     // 5. Tier 3 gates (merge-ready full dead-code, supply-chain security & optional E2E).
     if tier == GateTier::Full {
         if !is_canceled() && !is_ignored("knip") && profile.has_knip_config {
-            if trusted {
-                checks.push(run_knip(worktree, &profile, is_canceled));
+            on_progress("check_start", "knip", "Knip 死代码扫描", None, completed, total);
+            let res = if trusted {
+                run_knip(worktree, &profile, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("knip", "Knip（TS/JS 死代码与未用依赖）", GovernanceLayer::L3, GateTier::Full));
-            }
+                untrusted_workspace_check("knip", "Knip（TS/JS 死代码与未用依赖）", GovernanceLayer::L3, GateTier::Full)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() && !is_ignored("cargo-machete") && profile.has_rust {
-            if trusted {
-                checks.push(run_cargo_machete(worktree, is_canceled));
+            on_progress("check_start", "cargo-machete", "cargo-machete 依赖检查", None, completed, total);
+            let res = if trusted {
+                run_cargo_machete(worktree, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("cargo-machete", "cargo-machete（Rust 冗余依赖扫描）", GovernanceLayer::L3, GateTier::Full));
-            }
+                untrusted_workspace_check("cargo-machete", "cargo-machete（Rust 冗余依赖扫描）", GovernanceLayer::L3, GateTier::Full)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() && !is_ignored("cargo-deny") && profile.has_rust {
-            if trusted {
-                checks.push(run_cargo_deny(worktree, is_canceled));
+            on_progress("check_start", "cargo-deny", "cargo-deny 供应链审计", None, completed, total);
+            let res = if trusted {
+                run_cargo_deny(worktree, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("cargo-deny", "cargo-deny（Rust 供应链漏洞与协议审计）", GovernanceLayer::L5, GateTier::Full));
-            }
+                untrusted_workspace_check("cargo-deny", "cargo-deny（Rust 供应链漏洞与协议审计）", GovernanceLayer::L5, GateTier::Full)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() && !is_ignored("trivy") {
-            if trusted {
-                checks.push(run_trivy(worktree, is_canceled));
+            on_progress("check_start", "trivy", "Trivy 安全扫描", None, completed, total);
+            let res = if trusted {
+                run_trivy(worktree, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("trivy", "Trivy（全栈依赖漏洞与配置审计）", GovernanceLayer::L5, GateTier::Full));
-            }
+                untrusted_workspace_check("trivy", "Trivy（全栈依赖漏洞与配置审计）", GovernanceLayer::L5, GateTier::Full)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
         if !is_canceled() && !is_ignored("playwright") && profile.has_playwright_config {
-            if trusted {
-                checks.push(run_playwright(worktree, &profile, is_canceled));
+            on_progress("check_start", "playwright", "Playwright 端到端回归", None, completed, total);
+            let res = if trusted {
+                run_playwright(worktree, &profile, is_canceled)
             } else {
-                checks.push(untrusted_workspace_check("playwright", "Playwright（端到端界面回归）", GovernanceLayer::L4, GateTier::Full));
-            }
+                untrusted_workspace_check("playwright", "Playwright（端到端界面回归）", GovernanceLayer::L4, GateTier::Full)
+            };
+            push_done(res, &mut checks, &mut completed);
         }
     }
 
