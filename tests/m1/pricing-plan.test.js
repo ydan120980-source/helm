@@ -152,6 +152,7 @@ test('C floors total-only session aggregates using lowest bucket rate without al
     output: null,
     cacheRead: null,
     cacheWrite: null,
+    reasoning: null,
     totalTokens: 1_000_000,
     entry: 'session-aggregate',
   };

@@ -185,8 +185,10 @@ function lowerBound(record, rates) {
     if (Number.isFinite(count) && count > 0 && Number.isFinite(rate)) { total += count * rate; any = true; }
   }
   if (!any) {
-    const allBucketsAbsent = !Number.isFinite(record.inputUncached) && !Number.isFinite(record.output)
-      && !Number.isFinite(record.cacheRead) && !Number.isFinite(record.cacheWrite);
+    const allBucketsAbsent = record.quality === 'partial'
+      && !Number.isFinite(record.inputUncached) && !Number.isFinite(record.output)
+      && !Number.isFinite(record.cacheRead) && !Number.isFinite(record.cacheWrite)
+      && !Number.isFinite(record.reasoning);
     const tok = record.totalTokens;
     const rIn = rates.inputUncached, rOut = rates.output, rCr = rates.cacheRead;
     if (allBucketsAbsent && Number.isFinite(tok) && tok > 0 && Number.isFinite(rIn) && Number.isFinite(rOut) && Number.isFinite(rCr)) {

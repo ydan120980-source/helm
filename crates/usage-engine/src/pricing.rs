@@ -573,10 +573,12 @@ pub fn lower_bound_view(record: &RecordView<'_>, rates: &Value) -> Option<f64> {
         // original rollout JSONL files no longer exist and only `totalTokens` is recorded):
         // when input, output, and cache-read rates are all known, `totalTokens * min(r_in, r_out, r_cr)`
         // is a mathematically airtight conservative lower bound under the opt-in `partialLowerBound` mode.
-        let all_buckets_absent = record.input_uncached.is_none()
+        let all_buckets_absent = record.quality == "partial"
+            && record.input_uncached.is_none()
             && record.output.is_none()
             && record.cache_read.is_none()
-            && record.cache_write.is_none();
+            && record.cache_write.is_none()
+            && record.reasoning.is_none();
         if all_buckets_absent {
             if let (Some(tok), Some(r_in), Some(r_out), Some(r_cr)) = (
                 record.total_tokens.filter(|t| t.is_finite() && *t > 0.0),
@@ -662,5 +664,19 @@ mod tests {
             "provenance": "models-dev"
         });
         assert!(lower_bound(&agg, &no_cr).is_none(), "missing cacheRead rate must keep total-only aggregate unpriced");
+
+        let reasoning_only = json!({
+            "agent": "codex",
+            "provider": "openai",
+            "model": "gpt-5",
+            "quality": "measured",
+            "inputUncached": null,
+            "output": null,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "reasoning": 5.0,
+            "totalTokens": 135.0
+        });
+        assert!(lower_bound(&reasoning_only, &rates).is_none(), "reasoning-only measured fixture must stay null");
     }
 }
