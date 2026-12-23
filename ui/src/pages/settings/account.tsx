@@ -301,6 +301,15 @@ export function AccountSection({ active }: { active: boolean }) {
               subtitle={syncSubtitle}
               phase={syncPhase}
               stages={syncStages}
+              priority={
+                syncPhase === "running"
+                  ? { label: "同步中", tone: "high" }
+                  : syncPhase === "fail"
+                    ? { label: "需处理", tone: "urgent" }
+                    : syncPhase === "done"
+                      ? { label: "已同步", tone: "ok" }
+                      : { label: "待同步", tone: "normal" }
+              }
               action={<div className="flex flex-wrap items-center gap-2">
                 {demoSyncRunning ? (
                   <Button variant="secondary" size="compact" onClick={stopDemoSync}>取消</Button>

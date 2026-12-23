@@ -708,7 +708,7 @@ export function GovernanceChecksView({
                       <span className="pj-pill pj-pill-neutral shrink-0">{display.category}</span>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">
+                      <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
                         {formatDurationMs(check.durationMs)}
                       </span>
                       {canRunSingleCheck && check.id !== "protected-paths" ? (
@@ -806,7 +806,7 @@ export function GovernanceChecksView({
                         {cleanCheckSummary(check, tool)}
                       </p>
                     </div>
-                    <span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">
+                    <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
                       {formatDurationMs(check.durationMs)}
                     </span>
                     <TreeChevron open={isOpen} />
@@ -817,7 +817,7 @@ export function GovernanceChecksView({
                         <div className="flex flex-wrap items-center gap-3">
                           {display.purpose ? <span>{`检查目的：${display.purpose}`}</span> : null}
                           {check.exitCode !== null && check.exitCode !== undefined ? (
-                            <span className="font-mono">{`退出码 ${check.exitCode}`}</span>
+                            <span className="tabular-nums">{`退出码 ${check.exitCode}`}</span>
                           ) : null}
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -1047,7 +1047,10 @@ export function GovernanceRulesView({
               <strong className="text-body font-semibold text-foreground">{contract.title}</strong>
               <span className="pj-pill pj-pill-head">{CONTRACT_STAGE_LABELS[contract.stage]}</span>
               {contract.baseSha ? (
-                <code className="pj-pill pj-pill-branch font-mono">{`基于 ${contract.baseSha.slice(0, 7)}`}</code>
+                <span className="pj-pill pj-pill-branch">
+                  {"基于 "}
+                  <code className="font-mono">{contract.baseSha.slice(0, 7)}</code>
+                </span>
               ) : null}
             </div>
             <p className="text-caption text-muted-foreground">{contract.goal}</p>

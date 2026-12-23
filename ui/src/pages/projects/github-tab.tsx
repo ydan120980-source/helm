@@ -399,7 +399,7 @@ export function GithubTab({
                       {ghAccount.sync.enabled && ghAccount.sync.repository ? (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono text-micro text-foreground">{"同步至 " + ghAccount.sync.repository}</span>
+                          <span className="text-micro text-foreground">{"同步至 " + ghAccount.sync.repository}</span>
                         </>
                       ) : null}
                     </>
@@ -694,7 +694,7 @@ export function GithubTab({
                                 onClick={() => setSelectedPrNum(pr.number)}
                               >
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="shrink-0 font-mono text-micro text-muted-foreground">{"#" + pr.number}</span>
+                                  <span className="shrink-0 text-micro text-muted-foreground tabular-nums">{"#" + pr.number}</span>
                                   <Marquee text={pr.title} className="min-w-0 flex-1 text-caption font-medium text-foreground" />
                                 </div>
                                 <div className="flex min-w-0 items-center justify-between gap-2 text-micro text-muted-foreground">
@@ -742,7 +742,7 @@ export function GithubTab({
                                   <span className={"pj-pill shrink-0 " + (issue.state === "OPEN" ? "pj-pill-ok" : "pj-pill-neutral")}>
                                     {issue.state}
                                   </span>
-                                  <span className="shrink-0 font-mono text-micro text-muted-foreground">{"#" + issue.number}</span>
+                                  <span className="shrink-0 text-micro text-muted-foreground tabular-nums">{"#" + issue.number}</span>
                                   <Marquee text={issue.title} className="min-w-0 flex-1 text-caption font-medium text-foreground" />
                                 </div>
                                 <div className="flex min-w-0 items-center justify-between gap-2 text-micro text-muted-foreground">
@@ -835,7 +835,7 @@ export function GithubTab({
                                   }>
                                     {activePr.isDraft ? "Draft" : activePr.state}
                                   </span>
-                                  <span className="shrink-0 font-mono text-caption text-muted-foreground">{"#" + activePr.number}</span>
+                                  <span className="shrink-0 text-caption text-muted-foreground tabular-nums">{"#" + activePr.number}</span>
                                   <h3 className="min-w-0 flex-1 truncate text-subtitle font-semibold text-foreground" title={activePr.title}>
                                     {activePr.title}
                                   </h3>
@@ -975,7 +975,7 @@ export function GithubTab({
                                           <div className="min-w-0 flex-1">
                                             <div className="truncate font-medium text-foreground">{ck.name}</div>
                                             {ck.summary ? (
-                                              <div className="truncate font-mono text-micro text-muted-foreground" title={ck.summary}>
+                                              <div className="truncate text-micro text-muted-foreground" title={ck.summary}>
                                                 {ck.summary}
                                               </div>
                                             ) : null}
@@ -1098,7 +1098,7 @@ export function GithubTab({
                                 <span className={"pj-pill " + (activeIssue.state === "OPEN" ? "pj-pill-ok" : "pj-pill-neutral")}>
                                   {activeIssue.state}
                                 </span>
-                                <span className="font-mono text-caption text-muted-foreground">{"#" + activeIssue.number}</span>
+                                <span className="text-caption text-muted-foreground tabular-nums">{"#" + activeIssue.number}</span>
                                 {activeIssue.labels.map(lbl => (
                                   <span key={lbl} className="pj-pill pj-pill-tag">{lbl}</span>
                                 ))}

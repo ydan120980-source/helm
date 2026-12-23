@@ -170,4 +170,11 @@ export const taskStage = {
   panel: { type: "spring" as const, duration: 0.34, bounce: 0, exit: { duration: 0.22 } },
   content: { type: "spring" as const, duration: 0.24, bounce: 0, exit: { duration: 0.14 } },
   popover: { type: "spring" as const, duration: 0.22, bounce: 0, exit: { duration: 0.14 } },
+  stepSwap: { type: "spring" as const, duration: 0.24, bounce: 0 },
+  chipSettle: (index: number) => ({
+    type: "spring" as const,
+    duration: 0.3,
+    bounce: 0.16,
+    delay: Math.min(index * 0.03, 0.12),
+  }),
 } as const;

@@ -1310,34 +1310,54 @@ function SessionsSummary({ active = true }: { active?: boolean }) {
   const sessionsHost = useSessionsHost(active);
   const list = useSessions(active);
   const usage = useUsage(active);
-  const [range, setRange] = useState<SessionRange>("today");
+  const [range, setRange] = useState<SessionRange>("all");
   const [query, setQuery] = useState("");
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [pinnedOnly, setPinnedOnly] = useState(false);
 
+  // Hold the full session list independently so the right drawer never clobbers SessionsPage's
+  // selected range and always retains real day-level token & cost totals across 今日 / 7 天 / 全部.
   useEffect(() => {
-    if (active) void sessionsHost?.ensure?.(range);
-  }, [active, range, sessionsHost]);
+    if (!active || !sessionsHost?.holdAll) return;
+    return sessionsHost.holdAll();
+  }, [active, sessionsHost]);
 
   const hostSnap = sessionsHost?.get();
-  const hostList = hostSnap?.list ?? list;
+  const fullList =
+    hostSnap?.all
+    ?? (hostSnap?.list && (!hostSnap.listRange || hostSnap.listRange === "all") ? hostSnap.list : null)
+    ?? (range === hostSnap?.listRange ? hostSnap?.list : null)
+    ?? list;
   const hostLabels = hostSnap?.labels ?? sessionsHost?.labels?.() ?? {};
 
   const view = useMemo(() => {
-    const rawSessions = hostList?.sessions ?? [];
-    if (!rawSessions.length && !hostList) return null;
+    if (!fullList) return null;
+    const rawSessions = fullList.sessions ?? [];
     const labels = hostLabels;
     const now = new Date();
     const fallbackToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const todayKey = usage?.today || fallbackToday;
+    const todayKey = fullList.today || usage?.today || fallbackToday;
     const cutoff = range === "today" ? todayKey : range === "7" ? shift(todayKey, -6) : null;
 
     const inRange = rawSessions
-      .filter(s => !cutoff || s.end.slice(0, 10) >= cutoff || s.days.some(d => d.date >= cutoff))
       .map(session => {
-        const priced = session.days.filter(day => day.estimatedCostUsd !== null);
-        const totalCost = priced.length ? priced.reduce((sum, day) => sum + day.estimatedCostUsd!, 0) : null;
-        const totalTok = session.days.reduce((sum, day) => sum + day.totalTokens, 0);
+        const matchingDays = cutoff
+          ? session.days.filter(day => day.date >= cutoff && day.date <= todayKey)
+          : session.days;
+        if (cutoff && !matchingDays.length) return null;
+        const pricedDays = matchingDays.filter(day => day.estimatedCostUsd !== null);
+        let totalCost = pricedDays.length ? pricedDays.reduce((sum, day) => sum + day.estimatedCostUsd!, 0) : null;
+        let totalTok = matchingDays.reduce((sum, day) => sum + day.totalTokens, 0);
+        // For "all" sessions whose days array was omitted or empty, recover totals from modelStats if present.
+        if (!cutoff && totalTok === 0 && session.modelStats?.length) {
+          totalTok = session.modelStats.reduce((sum, stat) => sum + (stat.totalTokens || 0), 0);
+          if (totalCost === null) {
+            const pricedStats = session.modelStats.filter(stat => stat.estimatedCostUsd !== null);
+            if (pricedStats.length) {
+              totalCost = pricedStats.reduce((sum, stat) => sum + stat.estimatedCostUsd!, 0);
+            }
+          }
+        }
         const label = labels[session.key];
         const name = label?.alias || session.title || session.project || "未知项目";
         return {
@@ -1350,6 +1370,7 @@ function SessionsSummary({ active = true }: { active?: boolean }) {
           tokens: totalTok,
         };
       })
+      .filter((row): row is NonNullable<typeof row> => row !== null)
       .sort((a, b) => b.session.end.localeCompare(a.session.end));
 
     const totalTokens = inRange.reduce((sum, row) => sum + row.tokens, 0);
@@ -1392,7 +1413,7 @@ function SessionsSummary({ active = true }: { active?: boolean }) {
       projects: [...byProjectMap.values()].sort((a, b) => b.tokens - a.tokens || b.count - a.count).slice(0, 4),
       filtered,
     };
-  }, [hostList, hostLabels, usage?.today, range, query, agentFilter, pinnedOnly]);
+  }, [fullList, hostLabels, usage?.today, range, query, agentFilter, pinnedOnly]);
 
   if (!view) {
     return (
@@ -1536,7 +1557,16 @@ function SessionsSummary({ active = true }: { active?: boolean }) {
         <Button variant="secondary" size="compact" leadingIcon={IconSearch} onClick={() => { window.dispatchEvent(new Event("quick-switch")); }}>
           {"快速切换"}
         </Button>
-        <Button variant="secondary" size="compact" leadingIcon={IconRefresh} onClick={() => window.sessionsHost?.load(range)}>
+        <Button
+          variant="secondary"
+          size="compact"
+          leadingIcon={IconRefresh}
+          onClick={() => {
+            void Promise.resolve(window.usageHost?.refresh?.())
+              .catch(() => undefined)
+              .then(() => sessionsHost?.reloadAll?.() ?? sessionsHost?.load?.(range));
+          }}
+        >
           {"刷新会话"}
         </Button>
       </div>
@@ -1817,7 +1847,7 @@ function ProjectsSummary({ active = true }: { active?: boolean }) {
         <Part
           title={"当前 · " + activeProject.name}
           action={
-            <span className="truncate font-mono text-micro text-muted-foreground">
+            <span className="truncate text-micro text-muted-foreground">
               {activeProject.branch ?? (activeProject.isGit ? "Git" : "本地目录")}
             </span>
           }

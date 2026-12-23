@@ -62,6 +62,10 @@ fn doctor_says_missing(doctor: &ToolchainDoctorReport, tool_id: &str) -> bool {
 }
 
 fn attach_safe_cargo_target_dir(spec: &mut RunSpec, worktree: &Path) {
+    if std::env::var_os("CARGO_PROFILE_TEST_DEBUG").is_none() {
+        spec.env
+            .insert("CARGO_PROFILE_TEST_DEBUG".to_owned(), "0".to_owned());
+    }
     if !cfg!(windows) || std::env::var_os("CARGO_TARGET_DIR").is_some() {
         return;
     }
@@ -1082,7 +1086,7 @@ fn run_rust_tests(
         args.extend(["-j".to_owned(), "2".to_owned()]);
         let preview = format!("cargo-nextest {}", args.join(" "));
         let mut spec = RunSpec::new(nextest, args, worktree.to_path_buf());
-        spec.timeout = Duration::from_secs(150);
+        spec.timeout = Duration::from_secs(300);
         attach_safe_cargo_target_dir(&mut spec, worktree);
         return run_generic_linter(
             "project-tests-rust",
@@ -1112,7 +1116,7 @@ fn run_rust_tests(
     args.extend(["-j".to_owned(), "2".to_owned()]);
     let preview = format!("cargo {}", args.join(" "));
     let mut spec = RunSpec::new(cargo, args, worktree.to_path_buf());
-    spec.timeout = Duration::from_secs(150);
+    spec.timeout = Duration::from_secs(300);
     attach_safe_cargo_target_dir(&mut spec, worktree);
     run_generic_linter(
         "project-tests-rust",
@@ -1314,8 +1318,24 @@ fn run_trivy(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -> CheckR
 fn run_playwright(
     worktree: &Path,
     profile: &DetectedRepoProfile,
+    doctor: &ToolchainDoctorReport,
     is_canceled: &(dyn Fn() -> bool + Sync),
 ) -> CheckRunResult {
+    if doctor_says_missing(doctor, "playwright") {
+        return not_run_check(
+            "playwright",
+            "Playwright（端到端界面回归）",
+            GovernanceLayer::L4,
+            GateTier::Full,
+            "npx playwright install",
+        );
+    }
+    let run_dir = profile
+        .playwright_cwd
+        .as_deref()
+        .map(|sub| worktree.join(sub))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| worktree.to_path_buf());
     if let Some(script) = profile.playwright_script_name.as_deref() {
         let Some(npm) = find_executable(&["npm.cmd", "npm.exe", "npm"], &[]) else {
             return not_run_check(
@@ -1330,7 +1350,7 @@ fn run_playwright(
         let mut spec = RunSpec::new(
             npm,
             vec!["run".to_owned(), script.to_owned()],
-            worktree.to_path_buf(),
+            run_dir,
         );
         spec.timeout = Duration::from_secs(180);
         return run_generic_linter(
@@ -1360,7 +1380,7 @@ fn run_playwright(
     let mut spec = RunSpec::new(
         exe,
         vec!["test".to_owned(), "--reporter=line".to_owned()],
-        worktree.to_path_buf(),
+        run_dir,
     );
     spec.timeout = Duration::from_secs(180);
     run_generic_linter(
@@ -1439,14 +1459,7 @@ fn run_generic_linter(
             } else if total > 0 {
                 format!("检查未通过（退出码 {:?}，定位 {total} 项问题）", out.exit_code.unwrap_or(1))
             } else {
-                let tail = out
-                    .stderr
-                    .lines()
-                    .chain(out.stdout.lines())
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .map(|l| truncate_msg(l, 140))
-                    .unwrap_or_else(|| "命令返回非零退出码".to_owned());
+                let tail = redact_secret_patterns(&extract_failure_headline(&out.stdout, &out.stderr));
                 format!("检查未通过（退出码 {}）：{tail}", out.exit_code.unwrap_or(1))
             };
             CheckRunResult {
@@ -1465,6 +1478,78 @@ fn run_generic_linter(
             }
         }
     }
+}
+
+fn extract_failure_headline(stdout: &str, stderr: &str) -> String {
+    let stdout_lines: Vec<&str> = stdout.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let stderr_lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let combined: Vec<&str> = stdout_lines.iter().chain(stderr_lines.iter()).copied().collect();
+    if combined.is_empty() {
+        return "命令返回非零退出码".to_owned();
+    }
+    let fail_count = combined.iter().find_map(|line| {
+        let rest = line.strip_prefix("ℹ fail ").or_else(|| line.strip_prefix("# fail "))?;
+        rest.trim().parse::<usize>().ok().filter(|n| *n > 0)
+    });
+    let ps_policy = combined.iter().any(|l| {
+        l.contains("about_Execution_Policies")
+            || l.contains("PSSecurityException")
+            || l.contains("running scripts is disabled")
+            || l.contains("禁止运行脚本")
+            || (l.contains("无法加载文件") && l.contains("数字签名"))
+    });
+    if ps_policy {
+        return match fail_count {
+            Some(n) => format!("{n} 项测试未通过（本机 PowerShell 执行策略禁止运行未签名脚本）"),
+            None => "本机 PowerShell 执行策略禁止运行未签名脚本".to_owned(),
+        };
+    }
+    // Tier 1: explicit test-case failures (prefer stdout test names over generic stderr `error: test failed`)
+    let specific_fail = combined.iter().find(|line| {
+        if let Some(rest) = line.strip_prefix("✖ ") {
+            !rest.starts_with("failing tests")
+        } else {
+            line.starts_with("not ok ")
+                || line.starts_with("FAIL ")
+                || line.starts_with("AssertionError")
+                || (line.starts_with("test ") && line.ends_with("FAILED"))
+        }
+    });
+    if let Some(hit) = specific_fail {
+        let cleaned = truncate_msg(hit, 120);
+        return match fail_count {
+            Some(n) => format!("{n} 项失败 · {cleaned}"),
+            None => cleaned,
+        };
+    }
+    // Tier 2: compiler / runtime errors
+    let generic_err = stderr_lines.iter().chain(stdout_lines.iter()).find(|line| {
+        line.starts_with("Error:")
+            || line.starts_with("error[E")
+            || line.starts_with("error:")
+    });
+    if let Some(hit) = generic_err {
+        let cleaned = truncate_msg(hit, 120);
+        return match fail_count {
+            Some(n) => format!("{n} 项失败 · {cleaned}"),
+            None => cleaned,
+        };
+    }
+    if let Some(n) = fail_count {
+        return format!("{n} 项测试未通过");
+    }
+    stderr_lines
+        .iter()
+        .chain(stdout_lines.iter())
+        .rev()
+        .find(|line| {
+            line.chars()
+                .any(|ch| ch.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&ch))
+                && !line.starts_with("✔ ")
+                && !line.starts_with("ok ")
+        })
+        .map(|l| truncate_msg(l, 140))
+        .unwrap_or_else(|| "命令返回非零退出码".to_owned())
 }
 
 fn rel_from_cwd(cwd: &Path, raw: &str) -> String {
@@ -2221,7 +2306,7 @@ pub fn execute_tier_checks_with_progress(
         if !is_canceled() && !is_ignored("playwright") && profile.has_playwright_config {
             on_progress("check_start", "playwright", "Playwright 端到端回归", None, completed, total);
             let res = if trusted {
-                run_playwright(worktree, &profile, is_canceled)
+                run_playwright(worktree, &profile, doctor, is_canceled)
             } else {
                 untrusted_workspace_check("playwright", "Playwright（端到端界面回归）", GovernanceLayer::L4, GateTier::Full)
             };
@@ -2312,7 +2397,7 @@ pub fn execute_single_check(
         "cargo-machete" => Ok((run_cargo_machete(worktree, is_canceled), None)),
         "cargo-deny" => Ok((run_cargo_deny(worktree, is_canceled), None)),
         "trivy" => Ok((run_trivy(worktree, is_canceled), None)),
-        "playwright" => Ok((run_playwright(worktree, &profile, is_canceled), None)),
+        "playwright" => Ok((run_playwright(worktree, &profile, doctor, is_canceled), None)),
         _ => Err("GOVERNANCE_CHECK_UNKNOWN".to_owned()),
     }
 }
@@ -2658,6 +2743,68 @@ fn build_agent_fix_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_headline_skips_closing_braces_and_surfaces_ps_policy() {
+        let out = "ℹ fail 14\n✖ Windows statusline helper\n  AssertionError: UnauthorizedAccess about_Execution_Policies\n  }\n";
+        let headline = extract_failure_headline(out, "");
+        assert!(headline.contains("14 项测试未通过"));
+        assert!(headline.contains("PowerShell"));
+        assert!(!headline.ends_with('}'));
+
+        let generic = "✔ passed test\n✖ should handle timeout\n  code: 'ERR'\n}\n";
+        let headline2 = extract_failure_headline(generic, "");
+        assert!(headline2.contains("should handle timeout"));
+        assert_ne!(headline2, "}");
+
+        // Auth test mentioning UnauthorizedAccess must NOT be hijacked as a PowerShell policy error.
+        let auth_out = "✖ API rejects UnauthorizedAccess token\n";
+        let auth_headline = extract_failure_headline(auth_out, "");
+        assert!(!auth_headline.contains("PowerShell"));
+        assert!(auth_headline.contains("UnauthorizedAccess"));
+
+        // Cargo test stdout failure must take priority over generic stderr `error: test failed`.
+        let cargo_stdout = "running 3 tests\ntest pricing::floor_matches ... FAILED\n";
+        let cargo_stderr = "error: test failed, to rerun pass `-p usage-engine`\n";
+        let cargo_headline = extract_failure_headline(cargo_stdout, cargo_stderr);
+        assert!(cargo_headline.contains("test pricing::floor_matches ... FAILED"));
+
+        // Secrets in failure headline must be redacted before surfacing in summary.
+        let secret_out = "Error: failed with Bearer sk-proj-secret1234567890abcdef\n";
+        let redacted = redact_secret_patterns(&extract_failure_headline(secret_out, ""));
+        assert!(!redacted.contains("sk-proj-secret1234567890abcdef"));
+    }
+
+    #[test]
+    fn doctor_detects_ui_playwright_cwd_and_ignores_bare_playwright_dep() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("package.json"),
+            r#"{"devDependencies":{"playwright":"^1.50.0"}}"#,
+        )
+        .unwrap();
+        let profile_bare = crate::doctor::detect_repo_profile(tmp.path());
+        assert!(!profile_bare.has_playwright_config);
+        assert_eq!(profile_bare.playwright_cwd, None);
+
+        std::fs::create_dir_all(tmp.path().join("ui")).unwrap();
+        std::fs::write(tmp.path().join("ui/playwright.config.ts"), "export default {};").unwrap();
+        let profile_ui = crate::doctor::detect_repo_profile(tmp.path());
+        assert!(profile_ui.has_playwright_config);
+        assert_eq!(profile_ui.playwright_cwd.as_deref(), Some("ui"));
+
+        // When root package.json defines test:e2e alongside ui/playwright.config.ts,
+        // playwright_cwd must reset to None so npm runs the root script from worktree root.
+        std::fs::write(
+            tmp.path().join("package.json"),
+            r#"{"scripts":{"test:e2e":"playwright test"}}"#,
+        )
+        .unwrap();
+        let profile_root_script = crate::doctor::detect_repo_profile(tmp.path());
+        assert!(profile_root_script.has_playwright_config);
+        assert_eq!(profile_root_script.playwright_script_name.as_deref(), Some("test:e2e"));
+        assert_eq!(profile_root_script.playwright_cwd, None);
+    }
 
     #[test]
     fn parses_v2_knip_machete_deny_and_trivy_diagnostics() {

@@ -1,7 +1,7 @@
 import { Suspense, createElement, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
-import { clearCodeTokenCache, clearMarkdownCache, Segmented } from "@ui/kit";
+import { AgentConcentricSpinner, AgentShimmerText, clearCodeTokenCache, clearMarkdownCache, Segmented } from "@ui/kit";
 import { appShell, useShell, viewNames } from "./app-store";
 import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
@@ -115,8 +115,17 @@ const CollectionStatusButton = memo(function CollectionStatusButton({
       onClick={onOpenSources}
       className="titlebar-status"
     >
-      <i aria-hidden="true" />
-      <span>{status?.[1] ?? ""}</span>
+      {status?.[0] === "busy" ? (
+        <>
+          <AgentConcentricSpinner size={13} tone="accent" />
+          <AgentShimmerText text={status[1]} active />
+        </>
+      ) : (
+        <>
+          <i aria-hidden="true" />
+          <span>{status?.[1] ?? ""}</span>
+        </>
+      )}
     </button>
   );
 });

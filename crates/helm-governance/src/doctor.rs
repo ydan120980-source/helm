@@ -24,6 +24,7 @@ pub struct DetectedRepoProfile {
     pub has_vitest: bool,
     pub vitest_cwd: Option<String>,
     pub has_playwright_config: bool,
+    pub playwright_cwd: Option<String>,
     pub playwright_script_name: Option<String>,
     pub tsconfig_rel: Option<String>,
     pub has_rust: bool,
@@ -131,7 +132,7 @@ pub fn detect_repo_profile(worktree: &Path) -> DetectedRepoProfile {
     } else {
         None
     };
-    let mut has_playwright_config = [
+    let root_playwright_config = [
         "playwright.config.ts",
         "playwright.config.js",
         "playwright.config.mjs",
@@ -139,6 +140,20 @@ pub fn detect_repo_profile(worktree: &Path) -> DetectedRepoProfile {
     ]
     .iter()
     .any(|name| worktree.join(name).is_file());
+    let ui_playwright_config = [
+        "ui/playwright.config.ts",
+        "ui/playwright.config.js",
+        "ui/playwright.config.mjs",
+        "ui/playwright.config.cjs",
+    ]
+    .iter()
+    .any(|name| worktree.join(name).is_file());
+    let mut has_playwright_config = root_playwright_config || ui_playwright_config;
+    let mut playwright_cwd = if !root_playwright_config && ui_playwright_config {
+        Some("ui".to_owned())
+    } else {
+        None
+    };
     let mut playwright_script_name: Option<String> = None;
 
     let mut test_script_name: Option<String> = None;
@@ -178,26 +193,26 @@ pub fn detect_repo_profile(worktree: &Path) -> DetectedRepoProfile {
                 }
                 has_vitest = true;
             }
-            if package_has_dep(&pkg, "@playwright/test") || package_has_dep(&pkg, "playwright") {
-                has_playwright_config = true;
-            }
-            if rel_pkg == "package.json" {
-                if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
-                    if test_script_name.is_none() {
-                        for preferred in ["test:unit", "test", "verify"] {
-                            if scripts.contains_key(preferred) && is_safe_script_name(preferred) {
-                                test_script_name = Some(preferred.to_owned());
-                                break;
-                            }
+            if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
+                if rel_pkg == "package.json" && test_script_name.is_none() {
+                    for preferred in ["test:unit", "test", "verify"] {
+                        if scripts.contains_key(preferred) && is_safe_script_name(preferred) {
+                            test_script_name = Some(preferred.to_owned());
+                            break;
                         }
                     }
-                    if playwright_script_name.is_none() {
-                        for preferred in ["test:e2e", "e2e"] {
-                            if scripts.contains_key(preferred) && is_safe_script_name(preferred) {
-                                playwright_script_name = Some(preferred.to_owned());
-                                has_playwright_config = true;
-                                break;
-                            }
+                }
+                if playwright_script_name.is_none() {
+                    for preferred in ["test:e2e", "e2e", "test:playwright"] {
+                        if scripts.contains_key(preferred) && is_safe_script_name(preferred) {
+                            playwright_script_name = Some(preferred.to_owned());
+                            has_playwright_config = true;
+                            playwright_cwd = if rel_pkg == "ui/package.json" {
+                                Some("ui".to_owned())
+                            } else {
+                                None
+                            };
+                            break;
                         }
                     }
                 }
@@ -257,6 +272,7 @@ pub fn detect_repo_profile(worktree: &Path) -> DetectedRepoProfile {
         has_vitest,
         vitest_cwd,
         has_playwright_config,
+        playwright_cwd,
         playwright_script_name,
         tsconfig_rel,
         has_rust,

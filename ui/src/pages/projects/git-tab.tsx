@@ -1117,12 +1117,12 @@ export function GitTab({
                                 <span className="pj-pill pj-pill-head shrink-0">{"主工作树"}</span>
                               ) : null}
                               {seat?.prNumber ? (
-                                <span className="pj-pill pj-pill-neutral shrink-0 font-mono">{`#${seat.prNumber}`}</span>
+                                <span className="pj-pill pj-pill-neutral shrink-0 tabular-nums">{`#${seat.prNumber}`}</span>
                               ) : null}
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
                               {seat && seat.estimatedCostUsd > 0 ? (
-                                <span className="font-mono text-micro text-muted-foreground tabular-nums">
+                                <span className="text-micro text-muted-foreground tabular-nums">
                                   {`$${seat.estimatedCostUsd.toFixed(2)}`}
                                 </span>
                               ) : null}

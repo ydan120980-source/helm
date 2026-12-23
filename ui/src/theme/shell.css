@@ -102,7 +102,7 @@ body.integrated-titlebar {
   position: relative;
   display: inline-flex;
   align-items: baseline;
-  font-family: Inter, var(--ui-font);
+  font-family: var(--ui-font);
   font-size: 21px;
   line-height: 1.05;
   letter-spacing: -0.055em;

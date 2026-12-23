@@ -553,7 +553,7 @@ export function GovernanceIssueDrawer({
                       </Button>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-micro text-muted-foreground tabular-nums">
-                      <span className="font-mono text-foreground">{`第 ${hit.turnNumber} 轮`}</span>
+                      <span className="font-medium text-foreground">{`第 ${hit.turnNumber} 轮`}</span>
                       <span className="font-mono">{hit.toolName}</span>
                       {hit.at ? <span>{formatClockTime(hit.at)}</span> : null}
                       {hit.calls > 1 ? <span>{`本会话共改动 ${hit.calls} 次`}</span> : null}
@@ -673,16 +673,16 @@ export function GovernanceIssueDrawer({
       }
     >
       {check ? (
-        <div className="flex flex-col gap-4 pb-2" data-gov-drawer="check">
+        <div className="flex min-h-full flex-1 flex-col gap-4 pb-2" data-gov-drawer="check">
           <div className="pj-gov-drawer-meta">
             <span className={`pj-pill ${statusPillClass(check.status)}`}>
               {GATE_STATUS_LABELS[check.status]}
             </span>
             <span className="pj-pill pj-pill-neutral">{display.category}</span>
             {check.exitCode !== null && check.exitCode !== undefined ? (
-              <code className="pj-pill pj-pill-neutral font-mono">{`退出码 ${check.exitCode}`}</code>
+              <span className="pj-pill pj-pill-neutral tabular-nums">{`退出码 ${check.exitCode}`}</span>
             ) : null}
-            <span className="font-mono text-micro text-muted-foreground tabular-nums">
+            <span className="text-micro text-muted-foreground tabular-nums">
               {formatDurationMs(check.durationMs)}
             </span>
           </div>
@@ -780,8 +780,8 @@ export function GovernanceIssueDrawer({
             </div>
           ) : null}
 
-          {/* Raw Output Log Section */}
-          <div className="pj-gov-drawer-section" data-gov-drawer-rawlog>
+          {/* Raw Output Log Section — grows to fill full Sheet height with zero empty bottom void */}
+          <div className="pj-gov-drawer-section flex min-h-0 flex-1 flex-col" data-gov-drawer-rawlog>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <strong className="text-caption font-semibold text-foreground">{"原始日志"}</strong>
               {check.rawOutput ? (

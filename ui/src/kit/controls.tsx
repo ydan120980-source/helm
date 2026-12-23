@@ -173,7 +173,7 @@ export function SearchField({ value, onChange, onSubmit, placeholder, maxLength,
         event.preventDefault();
         inputRef.current?.focus();
       }}
-      className="ff-search-bar flex h-9 w-full min-w-0 cursor-text items-center gap-2.5 rounded-xl px-3"
+      className="ff-search-bar flex h-9 min-h-9 w-full min-w-0 shrink-0 cursor-text items-center gap-2.5 rounded-xl px-3"
     >
       <IconSearch size={15} stroke={1.8} aria-hidden="true" className="ff-search-icon shrink-0" />
       <input

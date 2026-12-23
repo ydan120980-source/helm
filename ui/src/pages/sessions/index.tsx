@@ -94,7 +94,9 @@ export function SessionsPage() {
   }, [readingKey, away, active]);
   useEffect(() => { if(active) void host.ensure(range); }, [host, range, active]);
   const listQuery = scope === "sessions" ? query : "";
-  const model = useMemo(() => createSessionsModel({ list: data.list, agent, range, sort, query: listQuery, group: grouping, labels: data.labels }), [data.list, agent, range, sort, listQuery, grouping, data.labels]);
+  const listCoversRange = !data.listRange || data.listRange === range || data.listRange === "all";
+  const effectiveList = listCoversRange ? data.list : (data.all ?? null);
+  const model = useMemo(() => createSessionsModel({ list: effectiveList, agent, range, sort, query: listQuery, group: grouping, labels: data.labels }), [effectiveList, agent, range, sort, listQuery, grouping, data.labels]);
   const [everActive, setEverActive] = useState(active);
   if (active && !everActive) setEverActive(true);
   const lastSummaryRef = useRef<ReturnType<typeof model.pageSummary> | null>(null);
@@ -121,9 +123,9 @@ export function SessionsPage() {
   const readableSiblings = useMemo(() => summary?.list.flatMap(group => group.sessions.filter(session => host.readable(session.agent))) ?? [], [host, summary]);
   const agentOptions = useMemo(() => {
     const recorded = new Set<string>();
-    for (const session of data.list?.sessions ?? []) recorded.add(session.agent);
+    for (const session of effectiveList?.sessions ?? []) recorded.add(session.agent);
     return Object.entries(catalog).map(([id, meta]) => ({ id, name: meta.name, recorded: recorded.has(id) }));
-  }, [catalog, data.list]);
+  }, [catalog, effectiveList]);
   // The first project starts open until the person folds or opens something themselves.
   const isOpen = (id: string) => opened.has(id) || !touched && !opened.size && list[0]?.id === id;
   const reset = () => { setOpened(new Set()); setDrawers(new Set()); setTouched(false); };
@@ -203,9 +205,9 @@ export function SessionsPage() {
         </div>}
       </div>
     </div>
-    {content && data.list ? <Card><ContentSearch phrase={content} range={range} agent={agent} rangeLabel={summary.label + " · " + summary.agent} sessions={data.list.sessions} onClose={() => { setContent(null); setScope("sessions"); setQuery(""); }} /></Card> : null}
-    {content && data.list ? null : <Card>
-      {data.list && !host.snapshotOnly ? <div className="flex flex-wrap items-center justify-between gap-3">
+    {content && effectiveList ? <Card><ContentSearch phrase={content} range={range} agent={agent} rangeLabel={summary.label + " · " + summary.agent} sessions={effectiveList.sessions} onClose={() => { setContent(null); setScope("sessions"); setQuery(""); }} /></Card> : null}
+    {content && effectiveList ? null : <Card>
+      {effectiveList && !host.snapshotOnly ? <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-caption text-muted-foreground" role="status" data-session-summary>
         <b className="font-semibold tabular-nums text-foreground">{summary.sessions}</b>{" 个会话 · "}
         {grouping === "project" ? <><b className="font-semibold tabular-nums text-foreground">{list.filter(group => group.kind === "project").length}</b>{" 个项目 · "}</> : null}<Value value={summary.tokens} />{" Token · "}<Estimate value={summary.estimate} />
@@ -224,8 +226,8 @@ export function SessionsPage() {
     </div> : null}
       <div data-session-groups>
         {host.snapshotOnly ? <EmptyState message="当前预览不包含会话列表，请在桌面应用查看。" /> :
-          data.error && !data.list ? <EmptyState message="会话列表读取失败，请稍后刷新重试。" /> :
-          !data.list ? <EmptyState message="正在读取会话…" /> :
+          data.error && !effectiveList ? <EmptyState message="会话列表读取失败，请稍后刷新重试。" /> :
+          !effectiveList || (data.loading && !listCoversRange) ? <EmptyState message="正在读取会话…" /> :
           !list.length ? <EmptyState message={listQuery ? "没有匹配“" + listQuery + "”的会话。" : summary.label + "没有会话记录。"}
             action={listQuery ? <Button variant="tertiary" onClick={() => setQuery("")}>{"清空搜索条件"}</Button> : undefined} /> :
           <FoldList aria-label={grouping === "time" ? "按时间分组的会话" : "按项目分组的会话"} columns={columns} groups={list.map(group => projectGroup({

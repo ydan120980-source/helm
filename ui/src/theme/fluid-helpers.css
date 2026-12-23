@@ -442,9 +442,17 @@ body:not([data-motion="full"]) [data-landed] { animation: none; }
 }
 /* Unified Apple-grade borderless recessed tonal search bar across every page & sheet (zero harsh 1px wireframe boxes). */
 .ff-search-bar {
+  min-height: 36px;
+  flex-shrink: 0;
   background: color-mix(in srgb, var(--surface-2) 92%, var(--text) 2.5%);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 3%, transparent);
   transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out);
+}
+[data-summary-card] > * {
+  flex-shrink: 0;
+}
+[data-summary-card] > [data-summary-fusion-dock] {
+  flex-shrink: 1;
 }
 :where(.dark) .ff-search-bar {
   background: color-mix(in srgb, var(--surface-2) 86%, var(--text) 4.5%);
@@ -575,110 +583,461 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   max-width: calc(100vw - 32px);
 }
 
-/* ── Borderless in-flow TaskStageCard (tokens declared in design/desktop-reference/tokens.css) ── */
-.ff-task-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 176px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: stretch;
+/* ── Rebuilt Quota Detail Sheet Hero & Expiry Ladder Dots ── */
+.ff-quota-detail-hero {
+  border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
-@media (max-width: 640px) {
-  .ff-task-workspace {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-}
-.ff-task-well {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
-  min-height: 224px;
-}
-.ff-task-sheet {
-  width: 140px;
-  height: 186px;
-  background: var(--task-sheet-bg);
-  box-shadow: var(--card-edge);
-  overflow: hidden;
-}
-.ff-task-thumb {
-  width: 30px;
-  height: 40px;
-  background: var(--task-sheet-bg);
-  box-shadow: var(--card-edge);
-  overflow: hidden;
-  flex-shrink: 0;
-  transition: transform var(--motion-feedback) var(--motion-ease), box-shadow var(--motion-feedback) var(--motion-ease);
-}
-.ff-task-thumb:hover {
-  transform: scale(1.04);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), var(--card-edge);
-}
-.ff-task-timeline {
-  position: relative;
-  padding: 4px 0;
+[data-ladder-dot="ladder-0"] { background: var(--warn-text); }
+[data-ladder-dot="ladder-1"] { background: var(--cost-input); }
+[data-ladder-dot="ladder-2"] { background: var(--agent-antigravity); }
+[data-ladder-dot="ladder-3"] { background: var(--muted-foreground); }
+
+/* ── AffectUI-Inspired Agent Runtime & Task Stage Card (Light & Dark Token-Driven) ── */
+.ff-agent-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.ff-task-rail {
-  position: absolute;
-  left: 7.25px;
-  top: 14px;
-  bottom: 16px;
-  width: 1.5px;
-  border-radius: 999px;
-  background: var(--task-spine-track);
+  border-radius: 16px;
+  border: 1px solid var(--task-card-border);
+  background: var(--task-sheet-bg);
+  box-shadow: var(--task-card-shadow);
   overflow: hidden;
-  pointer-events: none;
+  transition: border-color var(--motion-feedback) var(--motion-ease), box-shadow var(--motion-feedback) var(--motion-ease);
 }
-.ff-task-rail-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  border-radius: 999px;
-  transition: height 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms var(--motion-ease);
+.ff-agent-card[data-task-surface="inset"] {
+  background: var(--card);
 }
-@keyframes ff-dot5-ripple {
-  0%, 100% { fill: var(--task-dot-idle); opacity: 0.55; }
-  45% { fill: var(--task-accent); opacity: 1; }
+.ff-agent-card:hover {
+  border-color: color-mix(in srgb, var(--task-accent) 24%, var(--task-card-border));
 }
-@keyframes ff-dot5-check {
-  from { fill: var(--task-dot-ghost); }
-  to { fill: var(--task-good); }
+.ff-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
 }
-.ff-dot5-active {
-  animation: ff-dot5-ripple 920ms ease-in-out infinite;
-  animation-delay: calc(var(--d, 0) * 52ms);
+.ff-agent-head-trigger {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
 }
-.ff-dot5-check {
-  animation: ff-dot5-check 130ms ease both;
-  animation-delay: calc(var(--cd, 0) * 22ms);
+.ff-agent-head-trigger:disabled {
+  cursor: default;
 }
-body[data-motion='reduced'] .ff-dot5-active { animation: none; fill: var(--task-accent); opacity: 0.9; }
-body[data-motion='reduced'] .ff-dot5-check { animation: none; fill: var(--task-good); }
-body[data-motion='off'] .ff-dot5-active,
-body[data-motion='off'] .ff-dot5-check { animation: none; }
-@media (prefers-reduced-motion: reduce) {
-  .ff-dot5-active { animation: none; fill: var(--task-accent); opacity: 0.9; }
-  .ff-dot5-check { animation: none; fill: var(--task-good); }
+.ff-agent-head-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.ff-agent-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: var(--task-accent-soft);
+  color: var(--task-accent);
+  transition: transform var(--motion-feedback) var(--motion-ease), background-color var(--motion-feedback) var(--motion-ease);
+}
+.ff-agent-emblem-sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.ff-agent-head-trigger:hover .ff-agent-emblem {
+  transform: scale(1.03);
+}
+.ff-agent-emblem[data-phase="fail"] {
+  background: color-mix(in srgb, var(--task-fail) 14%, transparent);
+  color: var(--task-fail);
+}
+.ff-agent-emblem[data-phase="done"] {
+  background: color-mix(in srgb, var(--task-good) 14%, transparent);
+  color: var(--task-good);
+}
+.ff-agent-head-right {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.ff-agent-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ff-agent-heat-track {
+  position: relative;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--track);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.ff-agent-heat-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background-image: linear-gradient(
+    90deg,
+    var(--task-heat-0) 0%,
+    var(--task-heat-25) 26%,
+    var(--task-heat-50) 52%,
+    var(--task-heat-75) 74%,
+    var(--task-heat-100) 100%
+  );
+  background-repeat: no-repeat;
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ff-agent-pct {
+  min-width: 30px;
+  text-align: right;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.ff-agent-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--motion-ease), color var(--motion-feedback) var(--motion-ease);
+}
+.ff-agent-more-btn:hover {
+  background: var(--hover);
+  color: var(--foreground);
+}
+.ff-agent-more-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
 }
 
-/* ── In-Flow TaskStageCard Row Grid ── */
-.ff-task-stage-row {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 10px;
+/* Expanded Timeline Rail + Curved Bézier S-Detour Spine */
+.ff-agent-expanded-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 14px 14px;
 }
-.ff-task-stage-icon {
+.ff-agent-timeline {
   position: relative;
-  z-index: 1;
-  border-radius: 4px;
+  display: grid;
+  grid-template-columns: var(--rail-w, 30px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.ff-agent-rail-svg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+.ff-agent-spine-seg {
+  stroke: var(--task-spine-track);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  transition: stroke 260ms var(--motion-ease);
+}
+.ff-agent-spine-seg[data-state="done"],
+.ff-agent-spine-seg[data-state="active"] {
+  stroke: var(--task-spine-done);
+  stroke-width: 1.5;
+}
+.ff-agent-spine-seg[data-state="fail"] {
+  stroke: var(--task-fail);
+  stroke-width: 1.5;
+}
+.ff-agent-node-pending {
+  fill: var(--task-sheet-bg);
+  stroke: var(--task-spine-pending);
+  stroke-width: 1.4;
+}
+.ff-agent-node-done {
+  fill: var(--task-spine-done);
+}
+.ff-agent-node-done[data-all-done="true"] {
+  fill: var(--task-good);
+}
+.ff-agent-node-fail {
+  fill: var(--task-fail);
+}
+.ff-agent-node-halo {
+  fill: var(--task-accent-ring);
+}
+.ff-agent-node-core {
+  fill: var(--task-accent);
+}
+.ff-agent-node-arc {
+  stroke: var(--task-accent);
+  stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ff-agent-spin 1.05s linear infinite;
+}
+@keyframes ff-agent-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Standalone Concentric Spinner Primitive */
+.ff-agent-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ff-agent-spinner-svg {
+  display: block;
+  overflow: visible;
+}
+.ff-agent-spinner-halo {
+  fill: var(--task-accent-ring);
+}
+.ff-agent-spinner-arc {
+  stroke: var(--task-accent);
+  stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ff-agent-spin 1.05s linear infinite;
+}
+.ff-agent-spinner-core {
+  fill: var(--task-accent);
+}
+.ff-agent-spinner[data-tone="warn"] .ff-agent-spinner-halo {
+  fill: color-mix(in srgb, var(--warn-text) 18%, transparent);
+}
+.ff-agent-spinner[data-tone="warn"] .ff-agent-spinner-arc {
+  stroke: var(--warn-text);
+}
+.ff-agent-spinner[data-tone="warn"] .ff-agent-spinner-core {
+  fill: var(--warn-text);
+}
+.ff-agent-spinner[data-tone="fail"] .ff-agent-spinner-halo {
+  fill: color-mix(in srgb, var(--task-fail) 18%, transparent);
+}
+.ff-agent-spinner[data-tone="fail"] .ff-agent-spinner-arc {
+  stroke: var(--task-fail);
+}
+.ff-agent-spinner[data-tone="fail"] .ff-agent-spinner-core {
+  fill: var(--task-fail);
+}
+
+.ff-agent-step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ff-agent-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.ff-agent-retry-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--fs-micro);
+  color: var(--muted-foreground);
+}
+.ff-agent-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 220ms var(--motion-ease), filter 220ms var(--motion-ease);
+}
+.ff-agent-row-icon[data-dim="true"] {
+  opacity: 0.34;
+  filter: grayscale(0.45);
+}
+
+/* Smooth Left-to-Right Streaming Text Shimmer */
+@keyframes ff-agent-shimmer-sweep {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+.ff-agent-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--task-shimmer-base) 0%,
+    var(--task-shimmer-base) 36%,
+    var(--task-shimmer-peak) 50%,
+    var(--task-shimmer-base) 64%,
+    var(--task-shimmer-base) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ff-agent-shimmer-sweep 2.1s linear infinite;
+}
+
+/* Metadata Grid + Priority 3-Bar Signal Icon */
+.ff-agent-meta-grid {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 7px 10px;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+.ff-agent-meta-key {
+  font-size: var(--fs-caption);
+  color: var(--muted-foreground);
+}
+.ff-agent-meta-val {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption);
+  color: var(--foreground);
+}
+.ff-agent-clock-icon {
+  color: var(--task-accent);
+  flex-shrink: 0;
+}
+.ff-agent-signal {
+  flex-shrink: 0;
+}
+.ff-agent-signal rect {
+  fill: color-mix(in srgb, var(--muted-foreground) 32%, transparent);
+}
+.ff-agent-signal[data-tone="urgent"] rect[data-lit="true"] {
+  fill: var(--task-fail);
+}
+.ff-agent-signal[data-tone="high"] rect[data-lit="true"] {
+  fill: var(--task-accent);
+}
+.ff-agent-signal[data-tone="ok"] rect[data-lit="true"] {
+  fill: var(--task-good);
+}
+.ff-agent-signal[data-tone="normal"] rect[data-lit="true"] {
+  fill: var(--muted-foreground);
+}
+
+/* Bottom Pill Chips (Expanded) <-> Overlapping Avatar Stack (Collapsed) */
+.ff-agent-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+.ff-agent-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ff-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background: var(--task-chip-bg);
+  border: 1px solid var(--task-chip-border);
+  color: var(--task-chip-text);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ff-agent-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 14px 12px;
+  cursor: pointer;
+}
+.ff-agent-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.ff-agent-avatar-disc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--task-chip-bg);
+  box-shadow: 0 0 0 1.5px var(--task-avatar-ring), inset 0 0 0 1px var(--task-chip-border);
+  margin-left: -6px;
+  flex-shrink: 0;
+}
+.ff-agent-avatar-disc:first-child {
+  margin-left: 0;
+}
+.ff-agent-avatar-more {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+body[data-motion='reduced'] .ff-agent-node-arc,
+body[data-motion='reduced'] .ff-agent-spinner-arc,
+body[data-motion='reduced'] .ff-agent-shimmer,
+body[data-motion='off'] .ff-agent-node-arc,
+body[data-motion='off'] .ff-agent-spinner-arc,
+body[data-motion='off'] .ff-agent-shimmer {
+  animation: none;
+}
+body[data-motion='reduced'] .ff-agent-shimmer,
+body[data-motion='off'] .ff-agent-shimmer {
+  background-image: none;
+  color: inherit;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+}
+body[data-motion='reduced'] .ff-agent-head-trigger:hover .ff-agent-emblem,
+body[data-motion='off'] .ff-agent-head-trigger:hover .ff-agent-emblem {
+  transform: none;
+}
+body[data-motion='reduced'] :is(.ff-agent-heat-fill, .ff-agent-emblem),
+body[data-motion='off'] :is(.ff-agent-heat-fill, .ff-agent-card, .ff-agent-emblem, .ff-agent-spine-seg, .ff-agent-more-btn, .ff-agent-row-icon) {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-agent-node-arc,
+  .ff-agent-spinner-arc,
+  .ff-agent-shimmer {
+    animation: none;
+  }
+  .ff-agent-shimmer {
+    background-image: none;
+    color: inherit;
+    -webkit-background-clip: initial;
+    background-clip: initial;
+  }
+  .ff-agent-head-trigger:hover .ff-agent-emblem {
+    transform: none;
+  }
+  .ff-agent-heat-fill,
+  .ff-agent-emblem,
+  .ff-agent-spine-seg {
+    transition: none;
+  }
 }
 
 /* ── Interactive Multi-Page Product Tour (Driver.js / Onborda SVG spotlight + Apple frosted popover) ── */

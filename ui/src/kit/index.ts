@@ -45,7 +45,21 @@ export { clearCodeTokenCache } from "./code-tokens";
 export type { MarkdownHeading } from "./markdown";
 export { Marquee, SlideIn, Appear, ViewportAppear, TabPanel, DropdownPanel } from "./marquee";
 export { AccentProgressBar, ScanPulseRow, StepPills, StepStage, type StepPillItem } from "./step-flow";
-export { TaskStageCard, type TaskStageCardProps, type TaskStageItem, type TaskStageLayout, type TaskStageStatus } from "./task-stage-card";
+export {
+  AgentAvatarStack,
+  AgentConcentricSpinner,
+  AgentHeatProgress,
+  AgentShimmerText,
+  AgentSignalBars,
+  AgentStageTimeline,
+  TaskStageCard,
+  type TaskAgentChip,
+  type TaskPriorityTone,
+  type TaskStageCardProps,
+  type TaskStageItem,
+  type TaskStageLayout,
+  type TaskStageStatus,
+} from "./task-stage-card";
 export { ProductTour, type ProductTourProps, type ProductTourStep } from "./product-tour";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 

@@ -2,20 +2,23 @@
 // M5: metadata/usage only. The small summary service is independent of the page.
 (()=>{
  const bridge=window.usageBridge,demo=new URLSearchParams(location.search).has('demo'),snapshotOnly=!bridge&&!demo&&window.previewUsage?.schemaVersion==='LocalUsagePreviewV1';
- const state={list:null,error:false,loading:false,stale:true,drill:null,range:'today',labels:{},reading:null,also:[],compare:null,all:null},summaries=new Map();let labelsRead=null;let drills=0;let epoch=0,reading=null,recentList=null,recentReading=null,recentEpoch=0,recentStale=false,recentFailed=false,recentFailures=0,recentRetryAfter=0,holds=0,allReading=null,allEpoch=0;
+ const state={list:null,listRange:null,error:false,loading:false,stale:true,drill:null,range:'today',labels:{},reading:null,also:[],compare:null,all:null},summaries=new Map();let labelsRead=null;let drills=0;let epoch=0,reading=null,reloadPending=false,recentList=null,recentReading=null,recentEpoch=0,recentStale=false,recentFailed=false,recentFailures=0,recentRetryAfter=0,holds=0,allReading=null,allEpoch=0;
  const nowMs=()=>typeof Date?.now==='function'?Date.now():0,backoffMs=failures=>Math.min(30000,3000*Math.pow(2,Math.max(0,failures-1)));
  const visible=()=>document.getElementById('main')?.dataset.currentView==='sessions',publish=()=>window.dispatchEvent(new Event('sessions-change'));
  const model=()=>window.sessionsModel.create({list:state.list,agent:'all',range:'today',sort:'cost',query:''},window),toast=text=>window.usageData?.toast(text);
+ const demoPayload=()=>{const list=model().demoList();return window.settingsHost?.demo.get()==='empty'?{...list,sessions:[],unattributed:{}}:list;};
  async function load(range=state.range,force=true){
   if(!['today','7','30','all'].includes(range))throw Error('SESSION_SELECTION_INVALID');
-  if(range!==state.range){state.range=range;state.stale=true;epoch++;}
-  if(snapshotOnly){state.list=null;publish();return;}
+  const alreadyCovers=!force&&state.list&&!state.stale&&!state.error&&(state.listRange===range||state.listRange==='all');
+  if(range!==state.range){state.range=range;if(!alreadyCovers){state.stale=true;epoch++;if(reading)reloadPending=true;}}
+  if(snapshotOnly){state.list=null;state.listRange=null;publish();return;}
   void loadLabels();
-  if(!bridge){const list=model().demoList();state.list=window.settingsHost?.demo.get()==='empty'?{...list,sessions:[],unattributed:{}}:list;state.stale=false;publish();return;}
+  if(!bridge){state.list=demoPayload();state.listRange='all';state.stale=false;if(holds)state.all=state.list;publish();return;}
+  if(alreadyCovers){publish();return;}
   if(reading)return reading;
-  if(!force&&state.list&&!state.stale&&!state.error)return;
-  const version=epoch;state.loading=true;publish();
-  reading=(async()=>{try{const list=await bridge.sessions({range:state.range});if(version===epoch){state.list=list;state.error=false;state.stale=false;}}catch{state.error=true;if(state.list&&visible())toast('会话列表刷新失败，显示的是上一次的结果。');}finally{reading=null;state.loading=false;if(version!==epoch&&visible())void load();else publish();}})();return reading;
+  if(!force&&state.list&&!state.stale&&!state.error&&state.listRange===state.range)return;
+  const reqRange=state.range,version=epoch;state.loading=true;publish();
+  reading=(async()=>{try{const list=await bridge.sessions({range:reqRange});if(version===epoch){state.list=list;state.listRange=reqRange;state.error=false;state.stale=false;if(reqRange==='all'&&holds)state.all=list;}}catch{state.error=true;if(state.list&&visible())toast('会话列表刷新失败，显示的是上一次的结果。');}finally{reading=null;state.loading=false;const rerun=reloadPending||(version!==epoch&&visible());reloadPending=false;if(rerun)void load();else publish();}})();return reading;
  }
  // Names and pins the person gives sessions (SESSIONS-NEXT-20261101.md): the app's own file, read once.
  function loadLabels(){if(labelsRead)return labelsRead;labelsRead=(async()=>{try{if(bridge?.sessionLabels){state.labels=await bridge.sessionLabels()||{};publish();}}catch{labelsRead=null;}})();return labelsRead;}
@@ -38,15 +41,16 @@
  function compare(keys){state.compare=Array.isArray(keys)&&keys.length?keys.slice(0,2):null;publish();}
  // Figures of a conversation for a comparison: read when asked, no text of the conversation, not kept here.
  // Every session, whatever range the page shows, while something needs them: the reading page and the quick switch. It is let go with the last of them.
- async function loadAll(){if(snapshotOnly){state.all=null;return;}if(allReading)return allReading;
+ async function loadAll(force=false){if(snapshotOnly){state.all=null;return;}if(!bridge){if(holds)state.all=demoPayload();publish();return;}if(allReading){if(force)allEpoch++;return allReading;}
   // The page already owns these exact saved facts. Share its reference while a reader
   // holds all. Consumers already see it through their fallback to state.list.
-  if(holds&&state.range==='all'&&state.list&&!state.stale&&!state.loading){
+  if(!force&&holds&&state.listRange==='all'&&state.list&&!state.stale&&!state.loading){
    state.all=state.list;
    return;
   }
-  const version=allEpoch;allReading=(async()=>{try{const list=bridge?await bridge.sessions({range:'all'}):model().demoList();if(version===allEpoch&&holds)state.all=list;}catch{/* The page's own list stands in. */}finally{allReading=null;publish();}})();return allReading;}
+  const version=allEpoch;allReading=(async()=>{try{const list=await bridge.sessions({range:'all'});if(version===allEpoch&&holds)state.all=list;}catch{/* The page's own list stands in. */}finally{allReading=null;if(version!==allEpoch&&holds)void loadAll();else publish();}})();return allReading;}
  function holdAll(){holds++;if(!state.all)void loadAll();return ()=>{holds--;if(!holds){state.all=null;allEpoch++;}};}
+ async function reloadAll(){allEpoch++;if(holds)await loadAll(true);if(visible())await load(state.range,true);}
  const demoInteractive=()=>!bridge&&!snapshotOnly;
  function demoSessionFor(key){
   const list=state.all?.sessions||state.list?.sessions||recentList?.sessions||[];
@@ -203,14 +207,14 @@
  }
  // Other pages open the sessions page on an Agent and range; the page may mount after the request.
  function drillDown(agent='all',range='today',query=null){state.drill={agent,range,query:typeof query==='string'?query.slice(0,120):null,seq:++drills};publish();}
- function trimMemory(){if(bridge?.sessionSummary&&!visible()&&!state.reading&&!holds){state.list=null;state.stale=true;}}
- window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly,trimMemory});
+ function trimMemory(){if(bridge?.sessionSummary&&!visible()&&!state.reading&&!holds){state.list=null;state.listRange=null;state.stale=true;}}
+ window.sessionsHost=Object.freeze({get:()=>state,list:()=>state.list,load,ensure:range=>load(range,false),reloadAll,labels:()=>state.labels,label,position,read,readAlso,readInSlot,closePane,compare,facts,renameGroup,holdAll,fileHistory,readable:isReadable,transcript,stamp,part,find,copyTurns,exportMarkdown,openLink,search,recent:()=>recentList,recentFailed:()=>recentFailed,loadRecent,wantRecent,summary,count,openFolder,copyResume,copyText,drillDown,snapshotOnly,trimMemory});
  // The pre-migration reader kept for the widgets, the usage page and the home page (list/loaded/reload/count).
  window.sessionsUi=Object.freeze({count,reload:load,drillDown,list:()=>state.list,get loaded(){return Boolean(state.list);}});
  window.addEventListener('ui-view-change',event=>{if(event.detail==='sessions'&&(!state.list||state.stale))void load(state.range,false);});
  // Collection busy/checkedAt notifications do not change the session facts.
  // The snapshot owner emits this only for changed facts (including repricing).
- window.addEventListener('usage-data-change',()=>{epoch++;state.stale=true;summaries.clear();recentEpoch++;recentStale=true;recentFailed=false;recentFailures=0;recentRetryAfter=0;allEpoch++;if(holds)void loadAll();if(visible())void load();else publish();});
- window.addEventListener('demo-state-change',()=>{void load();});
+ window.addEventListener('usage-data-change',()=>{epoch++;state.stale=true;summaries.clear();recentEpoch++;recentStale=true;recentFailed=false;recentFailures=0;recentRetryAfter=0;allEpoch++;if(holds)void loadAll(true);if(visible())void load();else publish();});
+ window.addEventListener('demo-state-change',()=>{void load();if(holds)void loadAll(true);});
  if(!bridge)void load();
 })();

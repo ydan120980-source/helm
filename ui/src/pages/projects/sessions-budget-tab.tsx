@@ -224,7 +224,7 @@ export function SessionsBudgetTab({
                     {groupedByWorktree.map(group => (
                       <div key={group.id} className="flex flex-col gap-1">
                         <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-1 px-2.5 py-1.5 text-micro">
-                          <span className="truncate font-mono font-semibold text-foreground">{group.label}</span>
+                          <span className="truncate font-semibold text-foreground">{group.label}</span>
                           <span className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
                             <span>{`${group.sessions.length} 会话`}</span>
                             <span>{compactTokens(group.tokens)}</span>
@@ -318,7 +318,7 @@ export function SessionsBudgetTab({
                             {hasMultipleWorktrees && wtMatch ? (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="truncate font-mono">{wtMatch.label}</span>
+                                <span className="truncate">{wtMatch.label}</span>
                               </>
                             ) : null}
                             {session.models[0] ? (

@@ -190,7 +190,7 @@ export function AgentHandoffSheet() {
                 ]}
               />
             </div>
-            <span className="font-mono text-micro text-muted-foreground tabular-nums">
+            <span className="text-micro text-muted-foreground tabular-nums">
               {formatTextMetrics(renderedText)}
             </span>
           </div>

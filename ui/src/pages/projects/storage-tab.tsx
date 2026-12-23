@@ -600,7 +600,7 @@ export function StorageTab({
                           >
                             <span className="pj-storage-legend-dot" data-cat={cat} aria-hidden="true" />
                             <span>{CATEGORY_LABELS[cat]}</span>
-                            <span className="font-mono tabular-nums">
+                            <span className="tabular-nums">
                               {formatBytes(scopedStats.byCategoryBytes[cat])}
                             </span>
                           </button>
@@ -823,7 +823,7 @@ export function StorageTab({
                               ) : null}
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              <span className="font-mono text-caption font-medium text-muted-foreground tabular-nums">
+                              <span className="text-caption font-medium text-muted-foreground tabular-nums">
                                 {formatBytes(group.totalBytes)}
                               </span>
                               {selectableBuilds.length > 0 ? (
@@ -924,7 +924,7 @@ export function StorageTab({
                                           }
                                         />
                                       ) : null}
-                                      <span className="shrink-0 font-mono text-caption font-semibold text-foreground tabular-nums">
+                                      <span className="shrink-0 text-caption font-semibold text-foreground tabular-nums">
                                         {formatBytes(art.sizeBytes) + (art.truncated ? "+" : "")}
                                       </span>
                                     </div>
@@ -954,13 +954,18 @@ export function StorageTab({
                 </div>
               </section>
 
-              {/* Footer Metadata Strip: Read-only Local Shared Caches */}
+              {/* Panel 3: Local Shared Caches — matches Panel 1 & 2 elevated surface & typography */}
               {activeStorage.sharedCaches.length > 0 ? (
-                <footer className="pj-storage-caches" aria-label="本机公共缓存状态">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-micro font-semibold text-muted-foreground">
-                      {"本机公共缓存"}
-                    </span>
+                <section className="pj-storage-panel pj-storage-caches-panel" aria-label="本机公共缓存状态">
+                  <div className="pj-storage-panel-bar">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="text-caption font-semibold text-foreground">
+                        {"本机公共缓存"}
+                      </span>
+                      <span className="text-micro text-muted-foreground tabular-nums">
+                        {`${activeStorage.sharedCaches.filter(c => c.status === "active").length}/${activeStorage.sharedCaches.length} 已启用`}
+                      </span>
+                    </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       {handoffCtx && activeStorage.sharedCaches.some(c => c.status !== "active") ? (
                         <AgentHandoffButton
@@ -978,35 +983,79 @@ export function StorageTab({
                           }
                         />
                       ) : null}
-                      <Button variant="ghost" size="compact" onClick={() => setCacheGuideOpen(true)}>
+                      <Button variant="secondary" size="compact" onClick={() => setCacheGuideOpen(true)}>
                         {"多工作树共享编译缓存 (sccache)"}
                       </Button>
                     </div>
                   </div>
+                  <div className="pj-storage-ruler" aria-hidden="true" />
                   <div className="pj-storage-cache-strip">
-                    {activeStorage.sharedCaches.map(cache => (
-                      <div
-                        key={cache.id}
-                        className="pj-storage-cache-cell"
-                        title={cache.path ? `${cache.hint}\n路径：${cache.path}` : cache.hint}
-                      >
-                        <div className="flex items-center gap-1.5">
+                    {activeStorage.sharedCaches.map(cache => {
+                      const isSccacheMissing = cache.id === "sccache" && cache.status !== "active";
+                      const actionable = Boolean(cache.path) || isSccacheMissing;
+                      const valueText = cache.sizeBytes !== null
+                        ? formatBytes(cache.sizeBytes) + (cache.truncated ? "+" : "")
+                        : CACHE_STATUS_TEXT[cache.status];
+                      const handleCacheClick = () => {
+                        if (isSccacheMissing) {
+                          setCacheGuideOpen(true);
+                          return;
+                        }
+                        if (cache.path) {
+                          const text = cache.path;
+                          const copy = window.usageBridge?.copyText
+                            ? window.usageBridge.copyText(text)
+                            : navigator.clipboard?.writeText?.(text);
+                          void Promise.resolve(copy)
+                            .then(() => toast.show(`已复制缓存路径：${cache.label}`))
+                            .catch(() => toast.show(text));
+                        }
+                      };
+                      const inner = (
+                        <>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="pj-status-dot shrink-0"
+                              data-tone={CACHE_DOT_TONE[cache.status]}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-micro text-muted-foreground">{cache.label}</span>
+                          </div>
                           <span
-                            className="pj-status-dot"
-                            data-tone={CACHE_DOT_TONE[cache.status]}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate text-micro text-muted-foreground">{cache.label}</span>
+                            className={
+                              "truncate text-body font-semibold tabular-nums " +
+                              (cache.sizeBytes !== null ? "text-foreground" : "text-muted-foreground")
+                            }
+                          >
+                            {valueText}
+                          </span>
+                          <span className="truncate text-micro text-muted-foreground">
+                            {isSccacheMissing ? "点击查看配置指南 ›" : cache.path ? "点击复制路径" : CACHE_STATUS_TEXT[cache.status]}
+                          </span>
+                        </>
+                      );
+                      return actionable ? (
+                        <button
+                          key={cache.id}
+                          type="button"
+                          onClick={handleCacheClick}
+                          className="pj-storage-cache-cell pj-storage-cache-btn text-left"
+                          title={cache.path ? `${cache.hint}\n路径：${cache.path}` : cache.hint}
+                        >
+                          {inner}
+                        </button>
+                      ) : (
+                        <div
+                          key={cache.id}
+                          className="pj-storage-cache-cell"
+                          title={cache.path ? `${cache.hint}\n路径：${cache.path}` : cache.hint}
+                        >
+                          {inner}
                         </div>
-                        <span className="font-mono text-caption font-semibold text-foreground tabular-nums">
-                          {cache.sizeBytes !== null
-                            ? formatBytes(cache.sizeBytes) + (cache.truncated ? "+" : "")
-                            : CACHE_STATUS_TEXT[cache.status]}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
-                </footer>
+                </section>
               ) : null}
             </>
           ) : null}
@@ -1066,7 +1115,7 @@ export function StorageTab({
                   {artifact.fullPath}
                 </div>
               </div>
-              <span className="shrink-0 font-mono text-caption font-semibold text-foreground tabular-nums">
+              <span className="shrink-0 text-caption font-semibold text-foreground tabular-nums">
                 {formatBytes(artifact.sizeBytes) + (artifact.truncated ? "+" : "")}
               </span>
             </div>

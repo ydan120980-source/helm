@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import { IconArrowUpRight } from "@tabler/icons-react";
 import {
+  AgentConcentricSpinner,
   AgentMark,
+  AgentShimmerText,
   IconButton,
   WidgetDetails,
   WidgetDotMatrix,
@@ -80,9 +82,17 @@ export function ProjectsBoard({ config }: WidgetProps) {
   const rows: DetailRow[] = summary.seats.length
     ? summary.seats.slice(0, config.size === "l" ? 5 : 3).map(seat => ({
         key: seat.projectId + ":" + seat.worktreeId,
-        lead: seat.primaryAgent ? <AgentMark agent={seat.primaryAgent} variant="icon" size={16} /> : undefined,
+        lead: seat.status === "working" ? (
+          <AgentConcentricSpinner size={14} tone="accent" />
+        ) : seat.primaryAgent ? (
+          <AgentMark agent={seat.primaryAgent} variant="icon" size={16} />
+        ) : undefined,
         name: seat.projectName + (seat.branch ? " · " + seat.branch : ""),
-        value: seat.statusLabel,
+        value: seat.status === "working" ? (
+          <AgentShimmerText text={seat.statusLabel} active />
+        ) : (
+          seat.statusLabel
+        ),
         share: seat.dirtyCount > 0 ? seat.dirtyCount + " 改动" : undefined,
       }))
     : projects.slice(0, config.size === "l" ? 5 : 3).map(proj => ({

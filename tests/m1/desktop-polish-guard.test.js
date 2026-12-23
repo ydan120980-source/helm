@@ -175,7 +175,7 @@ test('Mini-window theme, unified Kit exports, and canonical UI standard doc stay
   const fluidTaskCss = read('ui/src/theme/fluid-helpers.css');
   const tokensCssTask = read('design/desktop-reference/tokens.css');
   assert.ok(
-    tokensCssTask.includes('--task-band-0:') &&
+    tokensCssTask.includes('--task-heat-0:') &&
       fluidTaskCss.includes('.ff-tour-card') &&
       fluidTaskCss.includes('color: var(--muted-foreground);') &&
       !fluidTaskCss.includes('var(--muted)') &&
@@ -587,9 +587,8 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     'Wave 1 Rust core fixes (borderless tray popup, resident working-set memory, graceful price sync carry-forward, gh CLI timeout & separated sync/repo errors, verifying update stage, live governance events, idle board filtering) must stay guarded'
   );
   assert.ok(
-    taskStageTsx.includes('MINI_COLS')
-    && taskStageTsx.includes('ResizeObserver')
-    && taskStageTsx.includes('function StageRail')
+    taskStageTsx.includes('LANE_DETOUR_X')
+    && taskStageTsx.includes('export function AgentStageTimeline')
     && !taskStageTsx.includes('function ElasticSpine')
     && summaryCheck.includes('item.tokens / todayTokens')
     && quotaModelJs.includes('providerOrdinals')
@@ -604,10 +603,10 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && sourcesPageCheck.includes('items-start')
     && shellCss.includes('padding-inline: 2px;')
     && appNavCheck.includes('<Segmented'),
-    'Wave 2-3 frontend fixes (3 distinct DPR-aware dot blueprints + straight StageRail, normalized Today StackBar, canonical multi-account ordinals, Kit Segmented in Right Rail & QuotaFilter, zero-jump Cost monthly card, pricing stale-target banner, live governance progress, synced 2-col Sources expansion, unclipped collapsed H mark) must stay guarded'
+    'Wave 2-3 frontend fixes (AffectUI AgentStageTimeline + heat progress, normalized Today StackBar, canonical multi-account ordinals, Kit Segmented in Right Rail & QuotaFilter, zero-jump Cost monthly card, pricing stale-target banner, live governance progress, synced 2-col Sources expansion, unclipped collapsed H mark) must stay guarded'
   );
 
-  // Wave 4 acceptance regression guards (2026-12-22: crisp inline SVG logos, fluid TaskStageCard canvas, Cost hero decision cards, interactive right drawers, models.dev SHA-256 sync & total-only floor)
+  // Wave 4-5 acceptance regression guards (crisp inline SVG logos, AffectUI TaskStageCard, Cost hero decision cards, interactive right drawers, models.dev SHA-256 sync & total-only floor)
   const agentSvgDir = path.join(ROOT, 'design/desktop-reference/assets/agents');
   const badSvgs = fs.readdirSync(agentSvgDir).filter(name => name.endsWith('.svg')).filter(name => {
     const text = fs.readFileSync(path.join(agentSvgDir, name), 'utf8');
@@ -615,7 +614,6 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   });
   assert.deepEqual(badSvgs, [], `Agent SVGs must not use 1em sizing or feGaussianBlur: ${badSvgs.join(', ')}`);
   const agentMarksDesign = read('ui/src/design/agent-marks.tsx');
-  const canvasColorDesign = read('ui/src/design/canvas-color.ts');
   assert.ok(
     agentMarksDesign.includes('export const INLINE_AGENTS')
     && agentMarksDesign.includes('function escAttr')
@@ -628,14 +626,43 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     'Primary vector agent marks must render crisp inline SVG, escape all HTML attributes, fall back to ui/layout-grid, and avoid dark-mode filter rasterization on inline SVGs'
   );
   assert.ok(
-    taskStageTsx.includes('animRef')
-    && taskStageTsx.includes('smoothProgress')
-    && taskStageTsx.includes('waveClock')
-    && taskStageTsx.includes('tok("--task-good")')
-    && !taskStageTsx.includes('tok("--done")')
-    && canvasColorDesign.includes('export function mixRgb')
-    && !taskStageTsx.includes('setSizeTick'),
-    'TaskStageCard DotMatrixCanvas must keep persistent damped animation state, read --task-good token, and never tear down on ResizeObserver'
+    taskStageTsx.includes('export function AgentHeatProgress')
+    && taskStageTsx.includes('export function AgentConcentricSpinner')
+    && taskStageTsx.includes('export function AgentAvatarStack')
+    && taskStageTsx.includes('export function AgentShimmerText')
+    && taskStageTsx.includes('data-curved={node.x !== next.x ? "true" : undefined}')
+    && taskStageTsx.includes('data-stage-retry')
+    && fluidHelpersCss.includes('.ff-agent-heat-fill')
+    && fluidHelpersCss.includes('ff-agent-shimmer-sweep')
+    && fluidHelpersCss.includes('ff-agent-spin'),
+    'TaskStageCard and Agent runtime UI must provide AffectUI heat progress, concentric spinner, Bézier S-detour branch, retry badge, shimmer text, and avatar stack'
+  );
+  const controlsGuard = read('ui/src/kit/controls.tsx');
+  const sessionsHostGuard = read('design/desktop-reference/sessions-host.js');
+  const quotaDetailsGuard = read('ui/src/pages/quota/details.tsx');
+  const storageTabGuard = read('ui/src/pages/projects/storage-tab.tsx');
+  const projectsIdxGuard = read('ui/src/pages/projects/index.tsx');
+  const projectsCssGuard = read('ui/src/theme/projects.css');
+  const tokensCssGuard = read('design/desktop-reference/tokens.css');
+  const govDoctorGuard = read('crates/helm-governance/src/doctor.rs');
+  const govAdaptersGuard = read('crates/helm-governance/src/adapters.rs');
+  assert.ok(
+    controlsGuard.includes('min-h-9 w-full min-w-0 shrink-0')
+    && fluidHelpersCss.includes('[data-summary-card] > *')
+    && sessionsHostGuard.includes('listRange:')
+    && !sessionsHostGuard.includes('if(version!==epoch&&visible())void load()')
+    && summaryCheck.includes('sessionsHost.holdAll()')
+    && tokensCssGuard.includes("--mono-font: 'Geist Mono', 'Noto Sans SC'")
+    && !projectsIdxGuard.includes('pj-nav-tail shrink-0 font-mono')
+    && storageTabGuard.includes('pj-storage-caches-panel')
+    && projectsCssGuard.includes('flex: 1 1 280px;')
+    && !govDoctorGuard.includes('package_has_dep(&pkg, "playwright")')
+    && govAdaptersGuard.includes('CARGO_PROFILE_TEST_DEBUG')
+    && govAdaptersGuard.includes('fn extract_failure_headline')
+    && quotaDetailsGuard.includes('placement="right"')
+    && quotaDetailsGuard.includes('packIdenticalEntries')
+    && quotaDetailsGuard.includes('cleanResourceMeta'),
+    'Wave-5 fixes must guard non-crushed SearchField, sessions listRange/holdAll, unified Noto Sans SC mono fallback, storage cache panel, full-height log sheet, governance doctor/adapters, and rebuilt QuotaDetails sheet'
   );
   const costModelJs = read('design/desktop-reference/cost-model.js');
   const costHeroTsx = read('ui/src/pages/cost/hero.tsx');

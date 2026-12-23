@@ -220,7 +220,7 @@ export function GovernanceOverviewHint({
         />
         <span className="truncate text-caption font-medium text-foreground" title={hintTitle}>{hintTitle}</span>
         {latest ? (
-          <span className="hidden shrink-0 font-mono text-micro text-muted-foreground tabular-nums sm:inline">
+          <span className="hidden shrink-0 text-micro text-muted-foreground tabular-nums sm:inline">
             {formatDurationMs(latest.durationMs)}
           </span>
         ) : null}
@@ -972,21 +972,21 @@ export function GovernanceBudgetGuardBar({
       <div className="pj-guard-metrics">
         <div className="pj-guard-metric">
           <span className="text-micro text-muted-foreground">{"今日估算"}</span>
-          <span className={"font-mono text-caption tabular-nums " + (dailyOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
+          <span className={"text-caption tabular-nums " + (dailyOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
             {`$${spendStats.todayCostUsd.toFixed(2)}`}
             <span className="text-micro font-normal text-muted-foreground">{`/$${policy.maxDailyCostUsd}`}</span>
           </span>
         </div>
         <div className="pj-guard-metric">
           <span className="text-micro text-muted-foreground">{"24h 单会话峰值"}</span>
-          <span className={"font-mono text-caption tabular-nums " + (sessionOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
+          <span className={"text-caption tabular-nums " + (sessionOver ? "pj-tone-warn font-semibold" : "text-foreground")}>
             {`$${spendStats.maxSessionCostUsd.toFixed(2)}`}
             <span className="text-micro font-normal text-muted-foreground">{`/$${policy.maxSessionCostUsd}`}</span>
           </span>
         </div>
         <div className="pj-guard-metric">
           <span className="text-micro text-muted-foreground">{"连续失败"}</span>
-          <span className={"font-mono text-caption tabular-nums " + (breakerTripped ? "pj-tone-error font-semibold" : breakerWarn ? "pj-tone-warn font-semibold" : "text-foreground")}>
+          <span className={"text-caption tabular-nums " + (breakerTripped ? "pj-tone-error font-semibold" : breakerWarn ? "pj-tone-warn font-semibold" : "text-foreground")}>
             {`${breaker.consecutiveFailures}`}
             <span className="text-micro font-normal text-muted-foreground">{`/${breaker.threshold} 次`}</span>
           </span>

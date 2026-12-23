@@ -41,3 +41,43 @@ test('A19: summary transient failure does not poison cache forever and retries o
  await flush();
  assert.equal(host.count({agent:'codex'}),5);
 });
+test('R1 regressions: concurrent loadAll retries after usage-data-change, hidden in-flight load stays deferred, trimMemory resets listRange, and demo empty applies to holdAll',async()=>{
+ const {host,calls,update,show}=fixture();
+ // 1. Concurrent loadAll() + usage-data-change must retry automatically rather than stranding state.all as null.
+ const release=host.holdAll();
+ assert.equal(calls.list.length,1);
+ update();
+ calls.list[0].resolve({sequence:1,sessions:[{key:'stale'}]});
+ await flush();
+ assert.equal(calls.list.length,2,'loadAll retries when epoch advanced mid-flight');
+ calls.list[1].resolve({sequence:2,sessions:[{key:'fresh'}]});
+ await flush();
+ assert.equal(host.get().all?.sequence,2);
+ release();
+ // 2. In-flight load() hidden when usage-data-change fires must defer reload until visible again.
+ show('sessions');
+ const inflight=host.load('today');
+ assert.equal(calls.list.length,3);
+ show('usage');
+ update();
+ calls.list[2].resolve({sequence:3,sessions:[]});
+ await inflight;
+ await flush();
+ assert.equal(calls.list.length,3,'hidden page must not reissue background bridge.sessions');
+ // 3. trimMemory() clears listRange alongside list.
+ show('sessions');
+ const loaded=host.load('all');
+ calls.list[3].resolve({sequence:4,sessions:[{key:'a'}]});
+ await loaded;
+ assert.equal(host.get().listRange,'all');
+ show('usage');
+ host.trimMemory();
+ assert.equal(host.get().list,null);
+ assert.equal(host.get().listRange,null);
+ // 4. Demo empty mode must also return empty sessions for holdAll().
+ const events=new EventTarget(),win={previewUsage:null,sessionsModel:require('../../design/desktop-reference/sessions-model'),usageMath:require('../../src/m1/usage-math'),displayValues:{mergePerf:()=>null,formatPerf:()=>null},agentCatalog:require('../../src/m1/agent-catalog'),settingsHost:{demo:{get:()=>'empty'}},dispatchEvent:e=>events.dispatchEvent(e),addEventListener:(...a)=>events.addEventListener(...a)};
+ vm.runInNewContext(source,{window:win,location:{search:'?demo=1'},document:{getElementById:()=>({dataset:{currentView:'usage'}})},Event,URLSearchParams,navigator:{}});
+ const relDemo=win.sessionsHost.holdAll();
+ assert.equal(win.sessionsHost.get().all?.sessions?.length,0);
+ relDemo();
+});

@@ -17,7 +17,10 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import {
+  AgentAvatarStack,
+  AgentConcentricSpinner,
   AgentMark,
+  AgentShimmerText,
   Banner,
   Button,
   Disclosure,
@@ -1592,7 +1595,7 @@ export function ProjectsPage() {
                                 <IconGitFork size={14} className="text-muted-foreground" aria-hidden="true" />
                               )
                             }
-                            tail={project.worktreeCount > 1 ? `工作树 ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount}改` : undefined}
+                            tail={project.worktreeCount > 1 ? `工作树 ${project.worktreeCount}` : project.dirtyCount ? `${project.dirtyCount} 改` : undefined}
                             below={
                               <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
                                 <span className="min-w-0 flex-1 truncate">{project.branch || (project.isGit ? "Git" : "目录")}</span>
@@ -1667,7 +1670,7 @@ export function ProjectsPage() {
                   }}
                   options={git.worktrees.map(wt => ({
                     value: wt.id,
-                    label: `${wt.branch || wt.name}${wt.dirtyFiles.length ? ` · ${wt.dirtyFiles.length}改` : ""}`,
+                    label: `${wt.branch || wt.name}${wt.dirtyFiles.length ? ` · ${wt.dirtyFiles.length} 改` : ""}`,
                   }))}
                 />
               </div>
@@ -1864,7 +1867,7 @@ export function ProjectsPage() {
                         <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
                         {item.tail ? (
                           <span
-                            className="pj-nav-tail shrink-0 font-mono text-micro text-muted-foreground tabular-nums"
+                            className="pj-nav-tail shrink-0 text-micro text-muted-foreground tabular-nums"
                             data-tone={item.tailTone && item.tailTone !== "neutral" ? item.tailTone : undefined}
                           >
                             {item.tail}
@@ -1932,18 +1935,30 @@ export function ProjectsPage() {
                                 }
                                 void loadGitOnly(selectedProject.id, { wtId: wt.id });
                               }}
-                              lead={<span className="pj-seat-dot" data-tone={dotTone} aria-hidden="true" />}
+                              lead={
+                                dotTone === "work" ? (
+                                  <AgentConcentricSpinner size={13} tone="accent" />
+                                ) : (
+                                  <span className="pj-seat-dot" data-tone={dotTone} aria-hidden="true" />
+                                )
+                              }
                               tail={seatCostText ?? (wt.dirtyFiles.length ? String(wt.dirtyFiles.length) : undefined)}
                               below={
                                 <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-micro text-muted-foreground">
-                                  <span className="min-w-0 flex-1 truncate" title={seatStatusText}>
-                                    {seatStatusText}
-                                  </span>
-                                  {uniqueAgents.length ? (
-                                    <span className="flex shrink-0 items-center gap-0.5">
-                                      {uniqueAgents.map(ag => (
-                                        <AgentMark key={ag} agent={ag} variant="icon" size={14} />
-                                      ))}
+                                  <AgentShimmerText
+                                    text={seatStatusText}
+                                    active={dotTone === "work"}
+                                    className="min-w-0 flex-1 truncate"
+                                  />
+                                  {uniqueAgents.length > 1 ? (
+                                    <AgentAvatarStack
+                                      items={uniqueAgents.map(ag => ({ id: ag, agent: ag, label: ag }))}
+                                      size={18}
+                                      max={3}
+                                    />
+                                  ) : uniqueAgents.length === 1 ? (
+                                    <span className="flex shrink-0 items-center">
+                                      <AgentMark agent={uniqueAgents[0]} variant="icon" size={14} />
                                     </span>
                                   ) : null}
                                 </span>

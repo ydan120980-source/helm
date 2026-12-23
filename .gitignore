@@ -24,3 +24,6 @@ target/
 !/crates/quota-engine/data/
 /crates/quota-engine/data/*
 !/crates/quota-engine/data/provider-catalog.json
+
+# Playwright default output directory
+test-results/

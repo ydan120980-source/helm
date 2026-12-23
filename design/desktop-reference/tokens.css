@@ -116,7 +116,7 @@
 
   /* Type: cross-platform system UI, CJK & color emoji stack, fixed scale. Smallest step is 11px. */
   --ui-font: Inter, 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
-  --mono-font: 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Consolas, 'DejaVu Sans Mono', monospace;
+  --mono-font: 'Geist Mono', 'Noto Sans SC', ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Consolas, 'DejaVu Sans Mono', monospace;
   --text-caption2: 11px;
   --text-caption: 12px;
   --text-footnote: 13px;
@@ -442,20 +442,29 @@ body {
   --ff-shadow-8: var(--ff-shadow-7), 0 96px 96px -48px var(--ff-shadow-color);
   --ff-shadow-2-inset: inset 0 0 0 1px var(--ff-shadow-color), 0 1px 1px -.5px var(--ff-shadow-color);
   --ff-shadow-3-inset: var(--ff-shadow-2-inset), 0 3px 3px -1.5px var(--ff-shadow-color);
-  /* In-flow TaskStageCard dot-matrix monochrome ladder + calm system blue (zero AI purple). */
+  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Light). */
   --task-sheet-bg: var(--card);
-  --task-dot-idle: #cdcfd6;
-  --task-dot-hero: #c7d6ec;
-  --task-dot-ghost: #e4e5ea;
-  --task-band-0: #1f2024;
-  --task-band-1: #3366cc;
-  --task-band-2: #3c3e46;
-  --task-band-3: #52555f;
   --task-accent: #2563eb;
+  --task-accent-soft: #dfe8fe;
+  --task-accent-ring: rgba(37, 99, 235, 0.24);
   --task-good: #18794e;
   --task-fail: #cc3333;
-  --task-spine-track: #dcdde3;
-  --task-spine-done: #b8bbc4;
+  --task-heat-0: #e05346;
+  --task-heat-25: #e3733f;
+  --task-heat-50: #e6a53a;
+  --task-heat-75: #c7b13f;
+  --task-heat-100: #79ac50;
+  --task-chip-bg: #f1f2f5;
+  --task-chip-border: rgba(15, 23, 42, 0.07);
+  --task-chip-text: #3f4148;
+  --task-avatar-ring: #ffffff;
+  --task-shimmer-base: #7c7f88;
+  --task-shimmer-peak: #111318;
+  --task-spine-track: rgba(37, 99, 235, 0.28);
+  --task-spine-done: #2563eb;
+  --task-spine-pending: #7ca8f8;
+  --task-card-border: rgba(15, 23, 42, 0.08);
+  --task-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
   /* Interactive multi-page product tour spotlight & ring tokens */
   --tour-scrim: rgba(15, 17, 22, 0.38);
   --tour-ring: rgba(0, 122, 255, 0.44);
@@ -511,20 +520,29 @@ body.dark {
   --ff-overlay: 255 255 255;
   --ff-hover: rgb(255 255 255 / .06);
   --ff-active: rgb(255 255 255 / .1);
-  /* Dark obsidian dot-matrix monochrome ladder + Helm --blue (zero AI purple). */
-  --task-sheet-bg: #101014;
-  --task-dot-idle: #494b58;
-  --task-dot-hero: #384e6e;
-  --task-dot-ghost: #2e303a;
-  --task-band-0: #d6d8e0;
-  --task-band-1: #5ea0ff;
-  --task-band-2: #a3a6b3;
-  --task-band-3: #838694;
-  --task-accent: #5ea0ff;
+  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Dark). */
+  --task-sheet-bg: #0f0f12;
+  --task-accent: #5181fb;
+  --task-accent-soft: #1c253d;
+  --task-accent-ring: rgba(81, 129, 251, 0.28);
   --task-good: #6bc48c;
   --task-fail: #e06c6c;
-  --task-spine-track: #2e303a;
-  --task-spine-done: #4c5060;
+  --task-heat-0: #ea5b44;
+  --task-heat-25: #e67d45;
+  --task-heat-50: #e9ad42;
+  --task-heat-75: #c9b649;
+  --task-heat-100: #85b554;
+  --task-chip-bg: #1c1c21;
+  --task-chip-border: rgba(255, 255, 255, 0.08);
+  --task-chip-text: #c2c3ca;
+  --task-avatar-ring: #121216;
+  --task-shimmer-base: #8e9099;
+  --task-shimmer-peak: #f3f3f6;
+  --task-spine-track: rgba(81, 129, 251, 0.30);
+  --task-spine-done: #3b82f6;
+  --task-spine-pending: #5282e5;
+  --task-card-border: rgba(255, 255, 255, 0.08);
+  --task-card-shadow: 0 6px 20px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --tour-scrim: rgba(4, 4, 7, 0.58);
   --tour-ring: rgba(94, 160, 255, 0.48);
   --tour-glow: rgba(94, 160, 255, 0.18);

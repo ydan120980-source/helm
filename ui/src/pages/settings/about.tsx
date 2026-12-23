@@ -230,7 +230,7 @@ export function About() {
           <SettingRow
             title="应用版本"
             control={<span className="flex items-center gap-2 text-body text-muted-foreground" data-about-version>
-              <span className="font-mono text-foreground">{displayVersion}</span>
+              <span className="text-foreground tabular-nums">{displayVersion}</span>
               <Badge tone="neutral">{isPreview ? "预览通道" : "正式通道"}</Badge>
             </span>}
           />
@@ -244,6 +244,15 @@ export function About() {
               subtitle={summary}
               phase={stagePhase}
               stages={stages}
+              priority={
+                stagePhase === "running"
+                  ? { label: "更新中", tone: "high" }
+                  : stagePhase === "fail"
+                    ? { label: "需处理", tone: "urgent" }
+                    : stagePhase === "done"
+                      ? { label: "已就绪", tone: "ok" }
+                      : { label: "待检查", tone: "normal" }
+              }
               action={control}
             />
           </div>

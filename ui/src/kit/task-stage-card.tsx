@@ -1,21 +1,44 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import {
+  IconClock,
+  IconCloudUpload,
+  IconDots,
+  IconDownload,
+  IconRefresh,
+  IconShieldCheck,
+  IconSparkles,
+} from "@tabler/icons-react";
 import { instant, reducedFade, taskStage } from "@ui/design/motion";
-import { mixRgb, parseColor, rgbaStr, TASK_SHEET_FALLBACK } from "@ui/design/canvas-color";
-import { subscribeBodyClass } from "./body-class";
+import { AgentMark } from "./agent-mark";
 import { useKitMotion } from "./motion-mode";
 
 export type TaskStageStatus = "pending" | "active" | "done" | "fail";
-export type TaskStageLayout = "update" | "governance" | "sync";
+export type TaskStageLayout = "update" | "governance" | "sync" | "agent";
+export type TaskPriorityTone = "urgent" | "high" | "normal" | "ok";
 
 export interface TaskStageItem {
   id: string;
   label: string;
+  /** Optional live streaming sub-step label shown while this stage is active (shimmered in place). */
+  liveText?: string;
   detail?: string;
   duration?: string;
   status: TaskStageStatus;
-  /** Real 0..1 progress inside the active stage (omit for smooth continuous sweep). */
+  /** Real 0..1 progress inside the active stage (omit for smooth interpolation). */
   progress?: number;
+  /** Participating agent ID shown on the right rail (dimmed when pending, vivid when active/done). */
+  agent?: string;
+  /** Retry / repeat count (>0 draws the curved S-detour branch and `↻ N` badge). */
+  retries?: number;
+  /** Explicitly shift this stage onto the curved S-detour branch (handoff / recovery). */
+  branched?: boolean;
+}
+
+export interface TaskAgentChip {
+  id: string;
+  label?: string;
+  agent?: string;
 }
 
 export interface TaskStageCardProps {
@@ -29,889 +52,652 @@ export interface TaskStageCardProps {
   surface?: "inset" | "card";
   /** Right-side native Kit action controls (e.g. <Button />). */
   action?: ReactNode;
+  /** Priority / urgency metadata row shown in AffectUI-style metadata grid & collapsed footer. */
+  priority?: { label: string; tone?: TaskPriorityTone };
+  /** Participating agents / tools rendered as pill chips (expanded) ↔ overlapping circular avatar stack (collapsed). */
+  agents?: TaskAgentChip[];
+  /** Optional explicit progress percentage (0..100). Derived smoothly from stages when omitted. */
+  progressPct?: number;
+  /** Optional fixed runtime in milliseconds (when running, ticks live every second from this baseline). */
+  elapsedMs?: number;
+  /** Click header to morph smoothly between expanded timeline and compact 2-row card (default true). */
+  collapsible?: boolean;
+  /** Initial collapsed state (default false). */
+  defaultCollapsed?: boolean;
+  /** Controlled collapsed state. */
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  /** Optional custom icon inside the top-left tinted rounded-square badge. */
+  icon?: ReactNode;
   "data-task-stage"?: string;
 }
 
-const FULL_COLS = 28;
-const FULL_ROWS = 36;
-const MINI_COLS = 11;
-const MINI_ROWS = 14;
-const CHECK_ORDER = [10, 16, 12, 8, 4];
-const CROSS_SET = new Set([6, 8, 12, 16, 18]);
+const ROW_PITCH = 32;
+const LANE_PRIMARY_X = 15;
+const LANE_DETOUR_X = 27;
 
-interface DotPoint {
-  c: number;
-  r: number;
-  band: number;
-  heroHint: boolean;
-  u: number;
-}
-
-interface DotBlueprint {
-  cols: number;
-  rows: number;
-  points: DotPoint[];
-}
-
-function finalizeBlueprint(
-  cols: number,
-  rows: number,
-  raw: { c: number; r: number; band: number; heroHint: boolean }[],
-  bandCount: number
-): DotBlueprint {
-  const safeBands = Math.max(1, bandCount);
-  const mapped = raw.map(d => ({
-    ...d,
-    band: Math.min(safeBands - 1, Math.floor((d.band * safeBands) / 4)),
-  }));
-  const ranges = Array.from({ length: safeBands }, () => ({ min: Infinity, max: -Infinity }));
-  for (const d of mapped) {
-    const proj = d.c * 0.68 + d.r * 0.32;
-    if (proj < ranges[d.band].min) ranges[d.band].min = proj;
-    if (proj > ranges[d.band].max) ranges[d.band].max = proj;
-  }
-  const points = mapped.map(d => {
-    const span = Math.max(1, ranges[d.band].max - ranges[d.band].min);
-    return { ...d, u: (d.c * 0.68 + d.r * 0.32 - ranges[d.band].min) / span };
-  });
-  return { cols, rows, points };
-}
-
-/**
- * Three completely distinct domain dot-matrix emblems (governance shield & gates,
- * update release package & download arrow, sync local-bars → filter → cloud mirror)
- * with both full-size (28×36) and dedicated crisp thumbnail (11×14) blueprints.
- */
-function buildDotBlueprint(layout: TaskStageLayout, bandCount: number, compact = false): DotBlueprint {
-  const raw: { c: number; r: number; band: number; heroHint: boolean }[] = [];
-
-  if (compact) {
-    for (let r = 0; r < MINI_ROWS; r++) {
-      for (let c = 0; c < MINI_COLS; c++) {
-        let on = false;
-        let band = 0;
-        let heroHint = false;
-
-        if (layout === "governance") {
-          // Shield & gate checks
-          if (r === 1 && ((c >= 1 && c <= 3) || (c >= 6 && c <= 9))) {
-            band = 0;
-            on = true;
-          } else if (r >= 3 && r <= 9) {
-            band = 1;
-            heroHint = true;
-            const dx = Math.abs(c - 5);
-            const halfW = r <= 5 ? 3 : r === 6 ? 3 : r === 7 ? 2 : r === 8 ? 1 : 0;
-            const outline = (r === 3 && dx <= 3) || (r > 3 && dx === halfW);
-            const check = (r === 6 && c === 4) || (r === 7 && c === 5) || (r === 5 && c === 6);
-            on = outline || check;
-          } else if (r === 11 && (c === 2 || (c >= 4 && c <= 8))) {
-            band = 2;
-            on = true;
-          } else if (r === 12 && c >= 2 && c <= 8) {
-            band = 3;
-            on = true;
-          }
-        } else if (layout === "update") {
-          // Release beacon + downward download arrow into tray + verify diamond
-          if (r === 1 && c >= 3 && c <= 7) {
-            band = 0;
-            on = true;
-          } else if (r >= 3 && r <= 9) {
-            band = 1;
-            heroHint = true;
-            const shaft = c === 5 && r >= 3 && r <= 7;
-            const head = (r === 6 && (c === 3 || c === 7)) || (r === 7 && (c === 4 || c === 6));
-            const tray = (r === 9 && c >= 2 && c <= 8) || (r === 8 && (c === 2 || c === 8));
-            on = shaft || head || tray;
-          } else if (r === 11 && (c === 3 || c === 5 || c === 7)) {
-            band = 2;
-            on = true;
-          } else if (r === 12 && c >= 3 && c <= 7) {
-            band = 3;
-            on = true;
-          }
-        } else {
-          // Sync: local bars → filter line → cloud arc → mirrored parity nodes
-          if (r >= 1 && r <= 3) {
-            band = 0;
-            on = (c === 2 && r >= 2) || (c === 4 && r >= 1) || (c === 6 && r >= 2) || (c === 8 && r >= 1);
-          } else if (r === 5 && (c === 2 || c === 4 || c === 6 || c === 8)) {
-            band = 1;
-            on = true;
-          } else if (r >= 7 && r <= 10) {
-            band = 2;
-            heroHint = true;
-            const top = r === 7 && c >= 4 && c <= 6;
-            const mid = r === 8 && (c === 3 || c === 7 || c === 5);
-            const bot = r === 9 && c >= 2 && c <= 8 && c !== 5;
-            const base = r === 10 && c >= 2 && c <= 8;
-            on = top || mid || bot || base;
-          } else if (r === 12 && (c === 2 || c === 3 || c === 5 || c === 7 || c === 8)) {
-            band = 3;
-            on = true;
-          }
-        }
-
-        if (on) raw.push({ c, r, band, heroHint });
-      }
-    }
-    return finalizeBlueprint(MINI_COLS, MINI_ROWS, raw, bandCount);
-  }
-
-  for (let r = 0; r < FULL_ROWS; r++) {
-    for (let c = 0; c < FULL_COLS; c++) {
-      let on = false;
-      let band = 0;
-      let heroHint = false;
-
-      if (layout === "governance") {
-        // Band 0 (rows 2..6): Git branch fork + workspace scan header
-        if (r >= 2 && r <= 6) {
-          band = 0;
-          const forkStem = c === 4 && r >= 2 && r <= 6;
-          const forkBranch = (r === 2 && c === 7) || (r === 3 && c === 7) || (r === 4 && (c === 5 || c === 6));
-          const scanLines =
-            (r === 3 && c >= 11 && c <= 21) ||
-            (r === 5 && ((c >= 11 && c <= 16) || (c >= 18 && c <= 23)));
-          const beacon = (r === 3 || r === 4) && (c === 24 || c === 25);
-          on = forkStem || forkBranch || scanLines || beacon;
-        }
-        // Band 1 (rows 9..21): Crisp geometric Security Shield with inner checkmark
-        else if (r >= 9 && r <= 21) {
-          band = 1;
-          heroHint = true;
-          const cx = 13.5;
-          const dx = Math.abs(c - cx);
-          const halfW =
-            r <= 14
-              ? 7.5
-              : r === 15
-                ? 7.0
-                : r === 16
-                  ? 6.2
-                  : r === 17
-                    ? 5.2
-                    : r === 18
-                      ? 4.0
-                      : r === 19
-                        ? 2.8
-                        : r === 20
-                          ? 1.6
-                          : 0.6;
-          const topEdge = (r === 9 || r === 10) && dx <= 7.5;
-          const sideEdge = r > 10 && dx <= halfW && dx >= Math.max(0, halfW - 1.55);
-          const checkLeft = (r === 15 && (c === 10 || c === 11)) || (r === 16 && (c === 11 || c === 12)) || (r === 17 && (c === 12 || c === 13));
-          const checkRight =
-            (r === 16 && (c === 13 || c === 14)) ||
-            (r === 15 && (c === 14 || c === 15)) ||
-            (r === 14 && (c === 15 || c === 16)) ||
-            (r === 13 && (c === 16 || c === 17));
-          on = topEdge || sideEdge || checkLeft || checkRight;
-        }
-        // Band 2 (rows 24..29): Three policy/contract rule check rails
-        else if (r >= 24 && r <= 29) {
-          band = 2;
-          const rowActive = r === 24 || r === 26 || r === 28;
-          const badge = rowActive && (c === 3 || c === 4);
-          const barEnd = r === 24 ? 23 : r === 26 ? 20 : 24;
-          const rail = rowActive && c >= 7 && c <= barEnd;
-          const okTick = rowActive && (c === 25 && r !== 26 || (c === 24 && r === 26));
-          on = badge || rail || okTick;
-        }
-        // Band 3 (rows 31..33): Sealed evidence ledger bar
-        else if (r >= 31 && r <= 33) {
-          band = 3;
-          const frame = (r === 31 || r === 33) && c >= 3 && c <= 24;
-          const ends = r === 32 && (c === 3 || c === 24 || (c >= 11 && c <= 16));
-          on = frame || ends;
-        }
-      } else if (layout === "update") {
-        // Band 0 (rows 2..6): Release channel beacon & version tag arcs
-        if (r >= 2 && r <= 6) {
-          band = 0;
-          const d = Math.hypot(c - 13.5, r - 6.5);
-          const outerArc = r <= 5 && d >= 4.2 && d <= 5.2;
-          const innerArc = r <= 5 && d >= 1.9 && d <= 2.9;
-          const centerDot = r === 5 && (c === 13 || c === 14);
-          const sideTicks = r === 5 && ((c >= 3 && c <= 6) || (c >= 21 && c <= 24));
-          on = outerArc || innerArc || centerDot || sideTicks;
-        }
-        // Band 1 (rows 9..20): Crisp downward transfer arrow into open package tray
-        else if (r >= 9 && r <= 20) {
-          band = 1;
-          heroHint = true;
-          const shaft = (c === 13 || c === 14) && r >= 9 && r <= 15;
-          const head =
-            (r === 13 && (c === 9 || c === 10 || c === 17 || c === 18)) ||
-            (r === 14 && (c === 10 || c === 11 || c === 16 || c === 17)) ||
-            (r === 15 && (c === 11 || c === 12 || c === 15 || c === 16)) ||
-            (r === 16 && c >= 12 && c <= 15);
-          const trayWall = r >= 16 && r <= 20 && (c === 5 || c === 6 || c === 21 || c === 22);
-          const trayBase = (r === 19 || r === 20) && c >= 5 && c <= 22;
-          on = shaft || head || trayWall || trayBase;
-        }
-        // Band 2 (rows 23..29): SHA-512 integrity verification ring + digest flanks
-        else if (r >= 23 && r <= 29) {
-          band = 2;
-          const dist = Math.hypot(c - 13.5, r - 26);
-          const ring = dist >= 2.2 && dist <= 3.35;
-          const core = dist <= 0.9;
-          const digestFlank =
-            (r === 25 && ((c >= 3 && c <= 7) || (c >= 20 && c <= 24))) ||
-            (r === 27 && ((c >= 4 && c <= 8) || (c >= 19 && c <= 23)));
-          on = ring || core || digestFlank;
-        }
-        // Band 3 (rows 32..34): Ready-to-restart launch pill
-        else if (r >= 32 && r <= 34) {
-          band = 3;
-          const rail = r === 33 && ((c >= 4 && c <= 10) || (c >= 17 && c <= 23));
-          const chevron =
-            (r === 32 && (c === 13 || c === 14)) ||
-            (r === 33 && (c === 12 || c === 15)) ||
-            (r === 34 && (c === 13 || c === 14));
-          on = rail || chevron;
-        }
-      } else {
-        // Sync: Local daily usage bars → privacy filter sieve → private cloud/repo → parity bridge
-        // Band 0 (rows 2..9): Ascending local daily aggregation columns
-        if (r >= 2 && r <= 9) {
-          band = 0;
-          const b1 = (c === 5 || c === 6) && r >= 6 && r <= 8;
-          const b2 = (c === 9 || c === 10) && r >= 4 && r <= 8;
-          const b3 = (c === 13 || c === 14) && r >= 2 && r <= 8;
-          const b4 = (c === 17 || c === 18) && r >= 5 && r <= 8;
-          const b5 = (c === 21 || c === 22) && r >= 3 && r <= 8;
-          const axis = r === 9 && c >= 4 && c <= 23;
-          on = b1 || b2 || b3 || b4 || b5 || axis;
-        }
-        // Band 1 (rows 12..16): Whitelist privacy funnel / filter aperture
-        else if (r >= 12 && r <= 16) {
-          band = 1;
-          const row1 = r === 12 && c >= 5 && c <= 22 && c % 2 === 1;
-          const row2 = r === 14 && c >= 8 && c <= 19 && c % 2 === 0;
-          const row3 = r === 16 && c >= 11 && c <= 16;
-          on = row1 || row2 || row3;
-        }
-        // Band 2 (rows 19..28): Private cloud / remote repository silhouette with upload arrow
-        else if (r >= 19 && r <= 28) {
-          band = 2;
-          heroHint = true;
-          const topDome = Math.hypot(c - 13.5, (r - 22.8) * 1.15) <= 4.3 && r <= 23;
-          const leftLobe = Math.hypot(c - 8.2, (r - 24.8) * 1.1) <= 3.5 && r <= 27;
-          const rightLobe = Math.hypot(c - 18.8, (r - 24.8) * 1.1) <= 3.5 && r <= 27;
-          const flatBase = r >= 24 && r <= 27 && c >= 7 && c <= 20;
-          const inside = topDome || leftLobe || rightLobe || flatBase;
-          const upShaft = (c === 13 || c === 14) && r >= 22 && r <= 26;
-          const upHead = (r === 23 && (c === 11 || c === 12 || c === 15 || c === 16)) || (r === 22 && (c === 12 || c === 15));
-          // Cut out an crisp negative-space upload arrow inside the cloud mass
-          on = inside && !upShaft && !upHead;
-        }
-        // Band 3 (rows 31..34): Mirrored local ↔ remote parity bridge
-        else if (r >= 31 && r <= 34) {
-          band = 3;
-          const leftNode = r >= 31 && r <= 34 && c >= 4 && c <= 7 && (r === 31 || r === 34 || c === 4 || c === 7);
-          const rightNode = r >= 31 && r <= 34 && c >= 20 && c <= 23 && (r === 31 || r === 34 || c === 20 || c === 23);
-          const bridge = (r === 32 || r === 33) && c >= 10 && c <= 17 && (r === 32 ? c % 2 === 0 : c % 2 === 1);
-          on = leftNode || rightNode || bridge;
-        }
-      }
-
-      if (on) raw.push({ c, r, band, heroHint });
-    }
-  }
-
-  return finalizeBlueprint(FULL_COLS, FULL_ROWS, raw, bandCount);
-}
-
-function DotMatrixCanvas({
-  blueprint,
-  stages,
-  running,
-  compact,
-  hostRef,
+/** Multi-stop heat gradient progress bar (coral-red -> amber-orange -> gold -> olive -> sage green). */
+export function AgentHeatProgress({
+  percent,
+  width = 76,
+  showPercent = true,
+  "aria-label": ariaLabel = "任务进度",
 }: {
-  blueprint: DotBlueprint;
-  stages: TaskStageItem[];
-  running: boolean;
-  compact: boolean;
-  hostRef: React.RefObject<HTMLDivElement | null>;
+  percent: number;
+  width?: number;
+  showPercent?: boolean;
+  "aria-label"?: string;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { full } = useKitMotion();
-  const stagesRef = useRef(stages);
-  stagesRef.current = stages;
-  const runningRef = useRef(running);
-  runningRef.current = running;
-  const fullRef = useRef(full);
-  fullRef.current = full;
-  const wakeRef = useRef<(() => void) | null>(null);
-
-  // Persistent fluid animation state across stage updates and layout resizes — never resets or stalls!
-  const animRef = useRef<{
-    blueprint: DotBlueprint | null;
-    dotDone: Float32Array;
-    dotEnergy: Float32Array;
-    dotFail: Float32Array;
-    smoothProgress: number;
-    lastActiveIdx: number;
-    waveClock: number;
-    lastNow: number;
-    cssW: number;
-    cssH: number;
-    dpr: number;
-  }>({
-    blueprint: null,
-    dotDone: new Float32Array(0),
-    dotEnergy: new Float32Array(0),
-    dotFail: new Float32Array(0),
-    smoothProgress: 0,
-    lastActiveIdx: -1,
-    waveClock: 0,
-    lastNow: 0,
-    cssW: 0,
-    cssH: 0,
-    dpr: 1,
-  });
-
-  const [themeTick, setThemeTick] = useState(0);
-  useEffect(() => subscribeBodyClass(() => setThemeTick(v => v + 1)), []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const host = hostRef.current;
-    if (!canvas || !host) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const cs = getComputedStyle(host);
-    const tok = (name: string) => cs.getPropertyValue(name).trim();
-    const sheetHex = tok("--task-sheet-bg") || TASK_SHEET_FALLBACK;
-    const pal = {
-      sheet: sheetHex,
-      idle: parseColor(tok("--task-dot-idle"), { r: 80, g: 84, b: 94, a: 0.45 }),
-      hero: parseColor(tok("--task-dot-hero"), { r: 120, g: 126, b: 140, a: 0.65 }),
-      accent: parseColor(tok("--task-accent"), { r: 96, g: 165, b: 250, a: 1 }),
-      done: parseColor(tok("--task-good"), { r: 107, g: 196, b: 140, a: 1 }),
-      fail: parseColor(tok("--task-fail"), { r: 239, g: 68, b: 68, a: 1 }),
-      bands: [
-        parseColor(tok("--task-band-0"), { r: 180, g: 196, b: 224, a: 0.92 }),
-        parseColor(tok("--task-band-1"), { r: 160, g: 202, b: 252, a: 0.96 }),
-        parseColor(tok("--task-band-2"), { r: 148, g: 212, b: 174, a: 0.96 }),
-        parseColor(tok("--task-band-3"), { r: 134, g: 224, b: 168, a: 1 }),
-      ],
-    };
-    const colorForBand = (band: number) => pal.bands[Math.min(band, pal.bands.length - 1)] || pal.bands[2];
-
-    const dots = blueprint.points;
-    const anim = animRef.current;
-    if (anim.blueprint !== blueprint || anim.dotDone.length !== dots.length) {
-      const list = stagesRef.current;
-      anim.blueprint = blueprint;
-      anim.dotDone = new Float32Array(dots.length);
-      anim.dotEnergy = new Float32Array(dots.length);
-      anim.dotFail = new Float32Array(dots.length);
-      for (let i = 0; i < dots.length; i++) {
-        const st = list[dots[i].band]?.status ?? "pending";
-        anim.dotDone[i] = st === "done" ? 1 : 0;
-        anim.dotFail[i] = st === "fail" ? 1 : 0;
-        anim.dotEnergy[i] = 0;
-      }
-      anim.lastNow = 0;
-    }
-
-    let raf = 0;
-    let alive = true;
-    let layoutDirty = true;
-    let w = compact ? 30 : 140;
-    let h = compact ? 40 : 186;
-    let dpr = Math.max(1, window.devicePixelRatio || 1);
-    let pitch = 4;
-    let offsetX = 0;
-    let offsetY = 0;
-    let baseR = 1;
-    let xs = new Float32Array(dots.length);
-    let ys = new Float32Array(dots.length);
-
-    const syncGeometry = () => {
-      const rect = canvas.getBoundingClientRect();
-      const nextW = Math.max(compact ? 24 : 96, Math.round(rect.width) || (compact ? 30 : 140));
-      const nextH = Math.max(compact ? 32 : 120, Math.round(rect.height) || (compact ? 40 : 186));
-      const nextDpr = Math.max(1, window.devicePixelRatio || 1);
-      const pxW = Math.round(nextW * nextDpr);
-      const pxH = Math.round(nextH * nextDpr);
-      if (layoutDirty || canvas.width !== pxW || canvas.height !== pxH || nextW !== w || nextH !== h || nextDpr !== dpr) {
-        w = nextW;
-        h = nextH;
-        dpr = nextDpr;
-        if (canvas.width !== pxW || canvas.height !== pxH) {
-          canvas.width = pxW;
-          canvas.height = pxH;
-        }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const padX = compact ? 3 : 8;
-        const padY = compact ? 3.5 : 8;
-        pitch = Math.min(
-          (w - padX * 2) / Math.max(1, blueprint.cols - 1),
-          (h - padY * 2) / Math.max(1, blueprint.rows - 1)
-        );
-        offsetX = (w - pitch * (blueprint.cols - 1)) * 0.5;
-        offsetY = (h - pitch * (blueprint.rows - 1)) * 0.5;
-        baseR = Math.max(compact ? 0.92 : 1.25, pitch * (compact ? 0.39 : 0.34));
-        if (xs.length !== dots.length) {
-          xs = new Float32Array(dots.length);
-          ys = new Float32Array(dots.length);
-        }
-        for (let i = 0; i < dots.length; i++) {
-          xs[i] = Math.round((offsetX + dots[i].c * pitch) * dpr) / dpr;
-          ys[i] = Math.round((offsetY + dots[i].r * pitch) * dpr) / dpr;
-        }
-        anim.cssW = w;
-        anim.cssH = h;
-        anim.dpr = dpr;
-        layoutDirty = false;
-      }
-    };
-
-    const draw = (now: number) => {
-      raf = 0;
-      if (!alive) return;
-      syncGeometry();
-
-      const dt = anim.lastNow > 0 ? Math.min(0.05, Math.max(0.001, (now - anim.lastNow) / 1000)) : 1 / 60;
-      anim.lastNow = now;
-
-      const list = stagesRef.current;
-      const isRunning = runningRef.current;
-      const isFull = fullRef.current;
-      const activeIdx = list.findIndex(s => s.status === "active");
-      const activeItem = activeIdx >= 0 ? list[activeIdx] : null;
-
-      // Reset smooth frontier gently when stepping into a new active band
-      if (activeIdx !== anim.lastActiveIdx) {
-        anim.lastActiveIdx = activeIdx;
-        if (activeIdx >= 0) {
-          const initP = activeItem && typeof activeItem.progress === "number" ? Math.max(0, Math.min(1, activeItem.progress)) : 0;
-          anim.smoothProgress = Math.min(anim.smoothProgress, initP);
-        }
-      }
-
-      // Advance continuous living radar clock (never freezes even while a long discrete check runs at e.g. 4/9)
-      if (isRunning && isFull && activeIdx >= 0) {
-        anim.waveClock = (anim.waveClock + dt * 0.52) % 1;
-      }
-
-      const hasExplicitProgress = Boolean(activeItem && typeof activeItem.progress === "number");
-      const targetProgress = hasExplicitProgress ? Math.max(0, Math.min(1, activeItem!.progress!)) : 0;
-      const progressRate = 1 - Math.exp(-dt * 5.2);
-      if (hasExplicitProgress) {
-        anim.smoothProgress += (targetProgress - anim.smoothProgress) * progressRate;
-      } else {
-        anim.smoothProgress = anim.waveClock;
-      }
-
-      // Frontier position for explicit progress + continuous scanning pulse across the active band
-      const frontierPos = hasExplicitProgress ? anim.smoothProgress * 1.06 : -1;
-      const sweepPos = -0.22 + anim.waveClock * 1.48;
-      const dotRate = isFull ? 1 - Math.exp(-dt * 8.5) : 1;
-      const energyRate = isFull ? 1 - Math.exp(-dt * 11) : 1;
-
-      ctx.fillStyle = pal.sheet;
-      ctx.fillRect(0, 0, w, h);
-
-      let settled = true;
-      const allDone = !isRunning && list.length > 0 && list.every(s => s.status === "done");
-      for (let i = 0; i < dots.length; i++) {
-        const d = dots[i];
-        const st = list[d.band]?.status ?? "pending";
-        const baseColor = d.heroHint ? pal.hero : pal.idle;
-        const rawBandColor = colorForBand(d.band);
-        const bandColor = allDone && d.heroHint ? mixRgb(rawBandColor, pal.done, 0.72) : allDone ? mixRgb(rawBandColor, pal.done, 0.28) : rawBandColor;
-
-        let targetDone = 0;
-        let targetEnergy = 0;
-        let targetFail = 0;
-
-        if (st === "fail") {
-          targetFail = 1;
-        } else if (st === "done") {
-          targetDone = 1;
-        } else if (st === "active") {
-          if (!isFull) {
-            targetEnergy = 0.85;
-          } else if (hasExplicitProgress) {
-            // Smoothly filled up to frontierPos + continuous subtle living radar sweep across the whole band
-            const behindFrontier = frontierPos - d.u;
-            const fillLevel = Math.max(0, Math.min(1, (behindFrontier + 0.08) / 0.16));
-            targetDone = fillLevel;
-            const frontierGlow = Math.exp(-Math.pow((behindFrontier - 0.02) / 0.13, 2)) * 0.92;
-            const sweepGlow = Math.exp(-Math.pow((sweepPos - d.u) / 0.18, 2)) * (fillLevel > 0.5 ? 0.55 : 0.85);
-            targetEnergy = Math.max(frontierGlow, sweepGlow);
-          } else {
-            const dist = sweepPos - d.u;
-            targetDone = Math.max(0, Math.min(1, (dist - 0.06) / 0.24)) * 0.72;
-            targetEnergy = Math.exp(-Math.pow((dist - 0.02) / 0.16, 2));
-          }
-        }
-
-        const nextDone = anim.dotDone[i] + (targetDone - anim.dotDone[i]) * dotRate;
-        const nextEnergy = anim.dotEnergy[i] + (targetEnergy - anim.dotEnergy[i]) * energyRate;
-        const nextFail = anim.dotFail[i] + (targetFail - anim.dotFail[i]) * dotRate;
-
-        if (
-          Math.abs(targetDone - nextDone) > 0.008 ||
-          Math.abs(targetEnergy - nextEnergy) > 0.008 ||
-          Math.abs(targetFail - nextFail) > 0.008
-        ) {
-          settled = false;
-        }
-
-        anim.dotDone[i] = Math.abs(targetDone - nextDone) <= 0.004 ? targetDone : nextDone;
-        anim.dotEnergy[i] = Math.abs(targetEnergy - nextEnergy) <= 0.004 ? targetEnergy : nextEnergy;
-        anim.dotFail[i] = Math.abs(targetFail - nextFail) <= 0.004 ? targetFail : nextFail;
-
-        let color = mixRgb(baseColor, bandColor, anim.dotDone[i]);
-        if (anim.dotEnergy[i] > 0.01) {
-          color = mixRgb(color, pal.accent, Math.min(1, anim.dotEnergy[i]));
-        }
-        if (anim.dotFail[i] > 0.01) {
-          color = mixRgb(color, pal.fail, anim.dotFail[i]);
-        }
-        const r = baseR * (1 + 0.22 * anim.dotEnergy[i]);
-
-        ctx.fillStyle = rgbaStr(color);
-        ctx.beginPath();
-        ctx.arc(xs[i], ys[i], r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const keepSpinning = isFull && ((isRunning && activeIdx >= 0) || !settled);
-      if (keepSpinning) {
-        raf = requestAnimationFrame(draw);
-      } else {
-        anim.lastNow = 0;
-      }
-    };
-
-    const wake = () => {
-      if (!alive || raf) return;
-      raf = requestAnimationFrame(draw);
-    };
-    wakeRef.current = wake;
-
-    const markResize = () => {
-      layoutDirty = true;
-      wake();
-    };
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(markResize) : null;
-    ro?.observe(canvas);
-    window.addEventListener("resize", markResize);
-
-    wake();
-    return () => {
-      alive = false;
-      wakeRef.current = null;
-      if (raf) cancelAnimationFrame(raf);
-      ro?.disconnect();
-      window.removeEventListener("resize", markResize);
-    };
-  }, [blueprint, compact, full, themeTick, hostRef]);
-
-  useEffect(() => {
-    wakeRef.current?.();
-  }, [stages, running]);
-
-  return <canvas ref={canvasRef} className="block h-full w-full" aria-hidden="true" />;
+  const clamped = Math.max(0, Math.min(100, Math.round(Number.isFinite(percent) ? percent : 0)));
+  return (
+    <div className="ff-agent-progress-wrap" role="progressbar" aria-label={ariaLabel} aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}>
+      <div className="ff-agent-heat-track" style={{ width }}>
+        <div
+          className="ff-agent-heat-fill"
+          style={{
+            width: `${clamped}%`,
+            backgroundSize: `${width}px 100%`,
+          }}
+        />
+      </div>
+      {showPercent ? <span className="ff-agent-pct tabular-nums">{`${clamped}%`}</span> : null}
+    </div>
+  );
 }
 
-function StageDotIcon({ status }: { status: TaskStageStatus }) {
+/** Concentric solid blue core dot wrapped in a smoothly rotating 265° active arc + subtle halo. */
+export function AgentConcentricSpinner({
+  size = 16,
+  tone = "accent",
+}: {
+  size?: number;
+  tone?: "accent" | "warn" | "fail";
+}) {
   return (
-    <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
-      {Array.from({ length: 25 }, (_, idx) => {
-        const r = Math.floor(idx / 5);
-        const c = idx % 5;
-        const cx = 2 + c * 3;
-        const cy = 2 + r * 3;
-        if (status === "active") {
-          return (
-            <circle
-              key={idx}
-              cx={cx}
-              cy={cy}
-              r={0.96}
-              className="ff-dot5-active"
-              style={{ ["--d" as string]: c + r } as CSSProperties}
-            />
-          );
-        }
-        if (status === "done") {
-          const order = CHECK_ORDER.indexOf(idx);
-          if (order >= 0) {
-            return (
-              <circle
-                key={idx}
-                cx={cx}
-                cy={cy}
-                r={0.96}
-                className="ff-dot5-check"
-                style={{ ["--cd" as string]: order } as CSSProperties}
-              />
-            );
-          }
-          return <circle key={idx} cx={cx} cy={cy} r={0.96} fill="var(--task-dot-ghost)" />;
-        }
-        if (status === "fail") {
-          return (
-            <circle
-              key={idx}
-              cx={cx}
-              cy={cy}
-              r={0.96}
-              fill={CROSS_SET.has(idx) ? "var(--task-fail)" : "var(--task-dot-ghost)"}
-            />
-          );
-        }
-        return <circle key={idx} cx={cx} cy={cy} r={0.96} fill="var(--task-dot-idle)" />;
-      })}
+    <span
+      className="ff-agent-spinner"
+      data-tone={tone}
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 16 16" width={size} height={size} fill="none" className="ff-agent-spinner-svg">
+        <circle cx="8" cy="8" r="6.4" className="ff-agent-spinner-halo" />
+        <circle
+          cx="8"
+          cy="8"
+          r="5.6"
+          className="ff-agent-spinner-arc"
+          strokeDasharray="24 12"
+          strokeLinecap="round"
+        />
+        <circle cx="8" cy="8" r="2.4" className="ff-agent-spinner-core" />
+      </svg>
+    </span>
+  );
+}
+
+/** 3-bar ascending signal glyph used for Priority / Urgency indicators (matches video's Urgent icon). */
+export function AgentSignalBars({ tone = "normal" }: { tone?: TaskPriorityTone }) {
+  const activeBars = tone === "urgent" ? 3 : tone === "high" ? 2 : tone === "ok" ? 3 : 1;
+  return (
+    <svg width={13} height={12} viewBox="0 0 13 12" fill="none" aria-hidden="true" className="ff-agent-signal" data-tone={tone}>
+      <rect x="1" y="7" width="2.4" height="4" rx="1" data-lit={activeBars >= 1 ? "true" : undefined} />
+      <rect x="5.2" y="4.5" width="2.4" height="6.5" rx="1" data-lit={activeBars >= 2 ? "true" : undefined} />
+      <rect x="9.4" y="1.5" width="2.4" height="9.5" rx="1" data-lit={activeBars >= 3 ? "true" : undefined} />
     </svg>
   );
 }
 
-/** Crisp straight vertical progress rail aligned directly through the 16px stage icons. */
-function StageRail({ stages, phase }: { stages: TaskStageItem[]; phase: TaskStageCardProps["phase"] }) {
-  const count = Math.max(2, stages.length);
-  const stepPct = 100 / (count - 1);
-  const failIdx = stages.findIndex(s => s.status === "fail");
-  const activeIdx = stages.findIndex(s => s.status === "active");
-  const doneCount = stages.filter(s => s.status === "done").length;
-  const isDone = phase === "done" || (doneCount === stages.length && stages.length > 0);
-
-  if (failIdx >= 0) {
-    const donePct = Math.max(0, Math.min(100, (failIdx - 1) * stepPct));
-    const failPct = Math.max(0, Math.min(100, failIdx * stepPct));
-    return (
-      <div className="ff-task-rail" aria-hidden="true">
-        {donePct > 0 ? (
-          <span className="ff-task-rail-fill" style={{ height: `${donePct.toFixed(1)}%`, background: "var(--task-spine-done)" }} />
-        ) : null}
-        <span
-          className="ff-task-rail-fill"
-          style={{
-            top: `${donePct.toFixed(1)}%`,
-            height: `${Math.max(0, failPct - donePct).toFixed(1)}%`,
-            background: "var(--task-fail)",
-          }}
-        />
-      </div>
-    );
-  }
-
-  let pct = 0;
-  if (isDone) {
-    pct = 100;
-  } else if (activeIdx >= 0) {
-    const localP = typeof stages[activeIdx].progress === "number" ? stages[activeIdx].progress! : 0.45;
-    pct = Math.min(100, Math.max(4, activeIdx * stepPct + localP * stepPct * 0.72));
-  } else if (doneCount > 0) {
-    pct = Math.min(100, (doneCount - 1) * stepPct);
-  }
-
+/** Left-to-right shimmering live status text (inner span avoids Chromium transparent ellipsis clipping). */
+export function AgentShimmerText({
+  text,
+  active = true,
+  className = "",
+}: {
+  text: string;
+  active?: boolean;
+  className?: string;
+}) {
   return (
-    <div className="ff-task-rail" aria-hidden="true">
-      {pct > 0 ? (
+    <span className={className} title={text}>
+      <span className={active ? "ff-agent-shimmer" : undefined}>{text}</span>
+    </span>
+  );
+}
+
+/** Overlapping circular avatar stack shown in collapsed cards & compact widgets. */
+export function AgentAvatarStack({
+  items,
+  size = 24,
+  max = 4,
+}: {
+  items: TaskAgentChip[];
+  size?: number;
+  max?: number;
+}) {
+  if (!items.length) return null;
+  const shown = items.slice(0, max);
+  const extra = items.length - shown.length;
+  return (
+    <div className="ff-agent-avatar-stack" aria-label={shown.map(i => i.label || i.agent || i.id).join("、")}>
+      {shown.map((item, idx) => (
         <span
-          className="ff-task-rail-fill"
-          style={{
-            height: `${pct.toFixed(1)}%`,
-            background: isDone ? "var(--task-good)" : "var(--task-accent)",
-          }}
-        />
+          key={item.id}
+          className="ff-agent-avatar-disc"
+          style={{ width: size, height: size, zIndex: shown.length - idx }}
+          title={item.label || item.agent || item.id}
+        >
+          {item.agent ? (
+            <AgentMark agent={item.agent} variant="icon" size={size <= 20 ? 12 : 14} />
+          ) : (
+            <span className="text-micro font-semibold text-foreground">{(item.label || item.id).slice(0, 1).toUpperCase()}</span>
+          )}
+        </span>
+      ))}
+      {extra > 0 ? (
+        <span className="ff-agent-avatar-disc ff-agent-avatar-more tabular-nums" style={{ width: size, height: size }}>
+          {`+${extra}`}
+        </span>
       ) : null}
     </div>
   );
 }
 
+function DomainEmblem({ layout }: { layout: TaskStageLayout }) {
+  if (layout === "governance") return <IconShieldCheck size={16} stroke={1.9} aria-hidden="true" />;
+  if (layout === "update") return <IconDownload size={16} stroke={1.9} aria-hidden="true" />;
+  if (layout === "sync") return <IconCloudUpload size={16} stroke={1.9} aria-hidden="true" />;
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 1.6L13.3 4.65V10.75L8 13.8L2.7 10.75V4.65L8 1.6Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="7.7" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function formatRuntimeSeconds(ms: number | null): string | null {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms > 0 && ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
+}
+
+function computeStageProgress(stages: TaskStageItem[], phase: TaskStageCardProps["phase"]): number {
+  if (phase === "done") return 100;
+  if (!stages.length) return phase === "running" ? 12 : 0;
+  let score = 0;
+  for (const s of stages) {
+    if (s.status === "done") {
+      score += 1;
+    } else if (s.status === "active") {
+      score += typeof s.progress === "number" && Number.isFinite(s.progress)
+        ? Math.max(0.15, Math.min(0.95, s.progress))
+        : 0.48;
+    } else if (s.status === "fail") {
+      score += 0.65;
+    }
+  }
+  const pct = Math.round((score / stages.length) * 100);
+  if (phase === "running") return Math.max(6, Math.min(96, pct));
+  return Math.max(0, Math.min(100, pct));
+}
+
+export function AgentStageTimeline({
+  stages,
+  phase,
+  fullMotion: fullMotionProp,
+}: {
+  stages: TaskStageItem[];
+  phase: TaskStageCardProps["phase"];
+  fullMotion?: boolean;
+}) {
+  const { full } = useKitMotion();
+  const fullMotion = fullMotionProp ?? full;
+  // Compute lane x-position for each stage: shifts rightward (+12px) on a smooth cubic Bézier S-detour
+  // whenever a stage retries, fails, or explicitly branches (and stays on that branch downstream, matching the video).
+  const layoutNodes = useMemo(() => {
+    let shifted = false;
+    return stages.map((stage, idx) => {
+      const triggersDetour = Boolean(stage.branched || (stage.retries ?? 0) > 0 || stage.status === "fail");
+      if (triggersDetour && idx > 0) shifted = true;
+      const x = shifted ? LANE_DETOUR_X : LANE_PRIMARY_X;
+      const cy = idx * ROW_PITCH + ROW_PITCH / 2;
+      return { stage, x, cy, isDetour: shifted };
+    });
+  }, [stages]);
+
+  const svgHeight = Math.max(ROW_PITCH, stages.length * ROW_PITCH);
+  const railWidth = layoutNodes.some(n => n.isDetour) ? 42 : 30;
+
+  return (
+    <div className="ff-agent-timeline" data-task-timeline style={{ ["--rail-w" as string]: `${railWidth}px` } as CSSProperties}>
+      {/* Continuous SVG spine + cubic Bézier S-detour branches + node indicators */}
+      <svg
+        className="ff-agent-rail-svg"
+        width={railWidth}
+        height={svgHeight}
+        viewBox={`0 0 ${railWidth} ${svgHeight}`}
+        fill="none"
+        aria-hidden="true"
+      >
+        {layoutNodes.map((node, idx) => {
+          if (idx === layoutNodes.length - 1) return null;
+          const next = layoutNodes[idx + 1];
+          const midY = (node.cy + next.cy) / 2;
+          const d =
+            node.x === next.x
+              ? `M ${node.x} ${node.cy + 4} L ${next.x} ${next.cy - 4}`
+              : `M ${node.x} ${node.cy + 4} C ${node.x} ${midY + 2}, ${next.x} ${midY - 2}, ${next.x} ${next.cy - 4}`;
+          const segState =
+            node.stage.status === "done"
+              ? "done"
+              : node.stage.status === "fail"
+                ? "fail"
+                : node.stage.status === "active"
+                  ? "active"
+                  : "pending";
+          return (
+            <path
+              key={`seg-${node.stage.id}-${next.stage.id}`}
+              d={d}
+              className="ff-agent-spine-seg"
+              data-state={segState}
+              data-curved={node.x !== next.x ? "true" : undefined}
+            />
+          );
+        })}
+
+        {layoutNodes.map(({ stage, x, cy }) => {
+          if (stage.status === "active") {
+            return (
+              <g key={`node-${stage.id}`} className="ff-agent-node-active-g">
+                <circle cx={x} cy={cy} r={7.2} className="ff-agent-node-halo" />
+                <circle
+                  cx={x}
+                  cy={cy}
+                  r={6.2}
+                  className="ff-agent-node-arc"
+                  strokeDasharray="26 14"
+                  strokeLinecap="round"
+                />
+                <circle cx={x} cy={cy} r={2.6} className="ff-agent-node-core" />
+              </g>
+            );
+          }
+          if (stage.status === "done") {
+            return (
+              <circle
+                key={`node-${stage.id}`}
+                cx={x}
+                cy={cy}
+                r={3.1}
+                className="ff-agent-node-done"
+                data-all-done={phase === "done" ? "true" : undefined}
+              />
+            );
+          }
+          if (stage.status === "fail") {
+            return <circle key={`node-${stage.id}`} cx={x} cy={cy} r={3.3} className="ff-agent-node-fail" />;
+          }
+          return <circle key={`node-${stage.id}`} cx={x} cy={cy} r={3} className="ff-agent-node-pending" />;
+        })}
+      </svg>
+
+      {/* Step copy rows aligned 1:1 with the SVG spine pitch */}
+      <ol className="ff-agent-step-list">
+        {layoutNodes.map(({ stage }) => {
+          const isActive = stage.status === "active";
+          const isDone = stage.status === "done";
+          const isFail = stage.status === "fail";
+          const activeLabel = isActive ? (stage.liveText || stage.detail || stage.label) : stage.label;
+          const secondaryCopy = !isActive && stage.detail && stage.detail !== stage.label && isFail ? stage.detail : null;
+
+          return (
+            <li
+              key={stage.id}
+              data-stage-status={stage.status}
+              className="ff-agent-step-row"
+              style={{ height: ROW_PITCH }}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  {fullMotion ? (
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      <motion.span
+                        key={`${stage.id}:${stage.status}:${activeLabel}`}
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={taskStage.stepSwap}
+                        className="block truncate"
+                      >
+                        {isActive ? (
+                          <AgentShimmerText text={activeLabel} active={phase === "running"} className="text-caption font-medium" />
+                        ) : (
+                          <span
+                            className={
+                              "text-caption " +
+                              (isFail
+                                ? "font-medium text-destructive"
+                                : isDone
+                                  ? "text-muted-foreground"
+                                  : "text-muted-foreground/55")
+                            }
+                            title={secondaryCopy ? `${stage.label} — ${secondaryCopy}` : stage.label}
+                          >
+                            {stage.label}
+                          </span>
+                        )}
+                      </motion.span>
+                    </AnimatePresence>
+                  ) : (
+                    <span className="block truncate">
+                      {isActive ? (
+                        <AgentShimmerText text={activeLabel} active={false} className="text-caption font-medium text-foreground" />
+                      ) : (
+                        <span
+                          className={
+                            "text-caption " +
+                            (isFail
+                              ? "font-medium text-destructive"
+                              : isDone
+                                ? "text-muted-foreground"
+                                : "text-muted-foreground/55")
+                          }
+                        >
+                          {stage.label}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {stage.retries && stage.retries > 0 ? (
+                  <span
+                    className="ff-agent-retry-badge tabular-nums"
+                    title={`已重试 ${stage.retries} 次`}
+                    data-stage-retry={stage.retries}
+                  >
+                    <IconRefresh size={11} stroke={2} aria-hidden="true" />
+                    <span>{stage.retries}</span>
+                  </span>
+                ) : null}
+
+                {stage.duration ? (
+                  <span className="text-micro tabular-nums text-muted-foreground">{stage.duration}</span>
+                ) : null}
+
+                {stage.agent ? (
+                  <span
+                    className="ff-agent-row-icon"
+                    data-dim={stage.status === "pending" ? "true" : undefined}
+                  >
+                    <AgentMark agent={stage.agent} variant="icon" size={14} />
+                  </span>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
 /**
- * In-flow borderless dot-matrix task progress card embedded directly inside Helm pages.
- * Expands in-place while running, holds briefly on completion, and folds cleanly back to a
- * compact bar preserving the materialized miniature preview.
+ * AffectUI-inspired Agent Runtime & Task Stage Card:
+ * - Clickable header smoothly morphs between Expanded (SVG timeline + spinning concentric active arc +
+ *   curved Bézier S-detour branch + metadata + pill chips) and Collapsed (compact 2-row summary + overlapping avatar stack).
+ * - Multi-stop heat gradient progress bar (coral -> orange -> gold -> sage green) + tabular percentage.
+ * - Live ticking tabular runtime counter (`0 s` -> `N s`) while running; 0% idle CPU when settled.
  */
 export function TaskStageCard({
   title,
   badge,
   subtitle,
-  layout = "update",
+  layout = "governance",
   phase,
   stages,
   surface = "inset",
   action,
-  "data-task-stage": dataTag,
+  priority,
+  agents,
+  progressPct,
+  elapsedMs,
+  collapsible = true,
+  defaultCollapsed = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
+  icon,
+  "data-task-stage": dataTaskStage,
 }: TaskStageCardProps) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const { full, fade } = useKitMotion();
-  const [expanded, setExpanded] = useState(phase === "running" || phase === "fail");
-  const inspectingRef = useRef(false);
-  const pendingCollapseRef = useRef(false);
-  const prevPhaseRef = useRef(phase);
+  const { mode, full, fade } = useKitMotion();
+  const off = mode === "off";
+  const bodyId = useId();
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(defaultCollapsed);
+  const isCollapsed = controlledCollapsed ?? uncontrolledCollapsed;
+  const toggleCollapsed = () => {
+    if (!collapsible) return;
+    const next = !isCollapsed;
+    if (controlledCollapsed === undefined) setUncontrolledCollapsed(next);
+    onCollapsedChange?.(next);
+  };
 
-  const fullBlueprint = useMemo(() => buildDotBlueprint(layout, stages.length, false), [layout, stages.length]);
-  const miniBlueprint = useMemo(() => buildDotBlueprint(layout, stages.length, true), [layout, stages.length]);
-
+  // Live ticking runtime clock strictly while running; resets on idle/project switch & freezes sub-second runs on completion.
+  const startRef = useRef<number>(Date.now());
+  const prevPhaseRef = useRef<TaskStageCardProps["phase"]>(phase);
+  const [liveMs, setLiveMs] = useState<number | null>(() => (typeof elapsedMs === "number" ? elapsedMs : phase === "running" ? 0 : null));
   useEffect(() => {
-    const prev = prevPhaseRef.current;
+    const prevPhase = prevPhaseRef.current;
     prevPhaseRef.current = phase;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    if (phase === "running" || phase === "fail") {
-      inspectingRef.current = false;
-      pendingCollapseRef.current = false;
-      setExpanded(true);
-    } else if (phase === "done" && prev === "running") {
-      timer = setTimeout(() => {
-        if (inspectingRef.current) {
-          pendingCollapseRef.current = true;
-          return;
-        }
-        setExpanded(false);
-      }, 1050);
-    } else if (phase === "idle" && prev === "running") {
-      setExpanded(false);
+    if (phase === "running") {
+      const base = typeof elapsedMs === "number" ? elapsedMs : 0;
+      startRef.current = Date.now() - base;
+      setLiveMs(base);
+      const id = window.setInterval(() => {
+        setLiveMs(Date.now() - startRef.current);
+      }, 1000);
+      return () => window.clearInterval(id);
     }
+    if (typeof elapsedMs === "number") {
+      setLiveMs(elapsedMs);
+    } else if (phase === "idle") {
+      setLiveMs(null);
+    } else if (prevPhase === "running") {
+      setLiveMs(Math.max(100, Date.now() - startRef.current));
+    } else {
+      setLiveMs(null);
+    }
+  }, [phase, elapsedMs]);
 
-    return () => {
-      if (timer) clearTimeout(timer);
-    };
-  }, [phase]);
+  const effectiveProgress = useMemo(
+    () => (typeof progressPct === "number" ? progressPct : computeStageProgress(stages, phase)),
+    [progressPct, stages, phase],
+  );
 
-  const canToggle = stages.length > 0 && phase !== "running";
-  const panelTransition = full ? taskStage.panel : fade ? reducedFade : instant;
-  const contentTransition = full ? taskStage.content : fade ? reducedFade : instant;
+  const effectivePriority = useMemo<{ label: string; tone: TaskPriorityTone }>(() => {
+    if (priority) return { label: priority.label, tone: priority.tone ?? "normal" };
+    if (phase === "fail") return { label: "需处理", tone: "urgent" };
+    if (phase === "running") return { label: "运行中", tone: "high" };
+    if (phase === "done") return { label: "已完成", tone: "ok" };
+    return { label: "待命", tone: "normal" };
+  }, [priority, phase]);
 
-  const containerCls =
-    surface === "card"
-      ? "ff-task-stage flex min-w-0 flex-col overflow-hidden rounded-2xl bg-card shadow-card"
-      : "ff-task-stage flex min-w-0 flex-col overflow-hidden rounded-xl bg-surface-2";
-  const wellCls =
-    surface === "card"
-      ? "ff-task-well rounded-xl bg-surface-2"
-      : "ff-task-well rounded-xl bg-card";
+  // Derive agent chips automatically from stages if caller didn't pass explicit `agents`.
+  const effectiveAgents = useMemo<TaskAgentChip[]>(() => {
+    if (agents?.length) return agents;
+    const seen = new Set<string>();
+    const list: TaskAgentChip[] = [];
+    for (const s of stages) {
+      if (s.agent && !seen.has(s.agent)) {
+        seen.add(s.agent);
+        list.push({ id: s.agent, agent: s.agent, label: s.agent });
+      }
+    }
+    return list;
+  }, [agents, stages]);
 
-  const iconBackCls = surface === "card" ? "bg-card" : "bg-surface-2";
+  const runtimeLabel = formatRuntimeSeconds(liveMs);
+  const bodyTransition = off ? instant : full ? taskStage.panel : reducedFade;
+  const bodyInitial = full ? { opacity: 0, height: 0 } : fade ? { opacity: 0 } : false;
+  const bodyAnimate = full ? { opacity: 1, height: "auto" } : { opacity: 1 };
+  const bodyExit = full ? { opacity: 0, height: 0 } : fade ? { opacity: 0 } : undefined;
 
   return (
     <div
-      ref={hostRef}
-      data-task-stage={dataTag || layout}
+      data-task-stage={dataTaskStage ?? layout}
       data-task-layout={layout}
       data-task-phase={phase}
-      data-task-expanded={expanded || undefined}
-      className={containerCls}
-      onPointerLeave={() => {
-        inspectingRef.current = false;
-        if (pendingCollapseRef.current && phase === "done") {
-          pendingCollapseRef.current = false;
-          setExpanded(false);
-        }
-      }}
+      data-task-surface={surface}
+      data-collapsed={isCollapsed ? "true" : undefined}
+      className="ff-agent-card"
     >
-      <AnimatePresence initial={false}>
-        {expanded && stages.length > 0 ? (
-          <motion.div
-            key="workspace"
-            initial={full ? { height: 0, opacity: 0 } : fade ? { opacity: 0 } : false}
-            animate={full ? { height: "auto", opacity: 1 } : { opacity: 1 }}
-            exit={full ? { height: 0, opacity: 0, transition: taskStage.panel.exit } : fade ? { opacity: 0, transition: reducedFade } : undefined}
-            transition={panelTransition}
-            className="overflow-hidden"
-            onPointerMove={() => {
-              if (phase === "running" || phase === "done") inspectingRef.current = true;
-            }}
-          >
-            <motion.div
-              initial={full ? { opacity: 0 } : false}
-              animate={{ opacity: 1 }}
-              exit={full ? { opacity: 0, transition: taskStage.content.exit } : undefined}
-              transition={contentTransition}
-              className="ff-task-workspace p-3 pb-1"
-            >
-              <div className={wellCls}>
-                <div className="ff-task-sheet rounded-lg">
-                  <DotMatrixCanvas blueprint={fullBlueprint} stages={stages} running={phase === "running"} compact={false} hostRef={hostRef} />
-                </div>
-              </div>
-              <div className="ff-task-timeline">
-                <StageRail stages={stages} phase={phase} />
-                {stages.map(stage => {
-                  const activeOrDone = stage.status === "active" || stage.status === "done" || stage.status === "fail";
-                  return (
-                    <div key={stage.id} data-stage-status={stage.status} className="ff-task-stage-row">
-                      <span className={"ff-task-stage-icon mt-0.5 flex items-center justify-center py-0.5 " + iconBackCls}>
-                        <StageDotIcon status={stage.status} />
-                      </span>
-                      <div className="flex min-w-0 flex-col">
-                        <span className={"text-body font-medium leading-tight " + (activeOrDone ? "text-foreground" : "text-muted-foreground")}>
-                          {stage.label}
-                        </span>
-                        {stage.detail ? (
-                          <span
-                            className={
-                              "truncate font-mono text-micro leading-snug " +
-                              (stage.status === "fail" ? "text-destructive" : "text-muted-foreground")
-                            }
-                          >
-                            {stage.detail}
-                          </span>
-                        ) : null}
-                      </div>
-                      {stage.duration ? (
-                        <span
-                          className={
-                            "shrink-0 font-mono text-micro tabular-nums " +
-                            (stage.status === "fail" ? "text-destructive" : "text-muted-foreground")
-                          }
-                        >
-                          {stage.duration}
-                        </span>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </motion.div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      {/* Header Row — clickable expand/collapse morph trigger */}
+      <div className="ff-agent-head">
+        <button
+          type="button"
+          className="ff-agent-head-trigger"
+          disabled={!collapsible}
+          aria-expanded={!isCollapsed}
+          aria-controls={bodyId}
+          onClick={toggleCollapsed}
+        >
+          <span className="ff-agent-emblem" data-phase={phase}>
+            {icon ?? <DomainEmblem layout={layout} />}
+          </span>
+          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+            <span className="truncate text-body font-semibold text-foreground">{title}</span>
+            {badge ? (
+              <span className="shrink-0 truncate rounded-lg bg-surface-2 px-1.5 py-0.5 text-micro text-muted-foreground tabular-nums">
+                {badge}
+              </span>
+            ) : null}
+          </span>
+        </button>
 
-      {/* Compact bar (native borderless tonal surface, zero nested wireframe boxes) */}
-      <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          {!expanded ? (
+        <div className="ff-agent-head-right">
+          <AgentHeatProgress percent={effectiveProgress} width={76} aria-label={`${title} 进度`} />
+          {collapsible ? (
             <button
               type="button"
-              disabled={!canToggle}
-              onClick={() => { if (canToggle) setExpanded(true); }}
-              aria-label={canToggle ? "展开执行明细" : title}
-              className={"ff-task-thumb rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-ring " + (canToggle ? "cursor-pointer" : "cursor-default")}
+              className="ff-agent-more-btn"
+              onClick={toggleCollapsed}
+              aria-label={isCollapsed ? "展开任务详情" : "收起任务详情"}
+              title={isCollapsed ? "展开任务详情" : "收起为紧凑卡片"}
             >
-              <DotMatrixCanvas blueprint={miniBlueprint} stages={stages} running={false} compact hostRef={hostRef} />
+              <IconDots size={15} stroke={1.9} aria-hidden="true" />
             </button>
           ) : null}
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <button
-                type="button"
-                disabled={!canToggle}
-                onClick={() => { if (canToggle) setExpanded(v => !v); }}
-                className={"truncate text-left text-body font-semibold text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring " + (canToggle ? "cursor-pointer" : "cursor-default")}
-              >
-                {title}
-              </button>
-              {badge ? <span className="shrink-0 font-mono text-micro text-muted-foreground">{badge}</span> : null}
-            </div>
-            <span className="truncate text-caption text-muted-foreground tabular-nums">{subtitle}</span>
-          </div>
         </div>
-        {action ? <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div> : null}
+      </div>
+
+      {/* Morphing Body: single smooth transition without zero-height double jump; respects full/reduced/off */}
+      <div id={bodyId}>
+        <AnimatePresence initial={false}>
+          {isCollapsed ? (
+            <motion.div
+              key="compact"
+              initial={bodyInitial}
+              animate={bodyAnimate}
+              exit={bodyExit}
+              transition={bodyTransition}
+              className="overflow-hidden"
+            >
+              <div className="ff-agent-compact-row" onClick={collapsible ? toggleCollapsed : undefined}>
+                <div className="flex min-w-0 items-center gap-3 text-caption">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <AgentSignalBars tone={effectivePriority.tone} />
+                    <span>{effectivePriority.label}</span>
+                  </span>
+                  {runtimeLabel ? (
+                    <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
+                      <IconClock size={13} stroke={1.8} className="ff-agent-clock-icon" aria-hidden="true" />
+                      <span>{runtimeLabel}</span>
+                    </span>
+                  ) : null}
+                  {subtitle && subtitle.trim() !== effectivePriority.label.trim() ? (
+                    <span className="hidden truncate text-micro text-muted-foreground sm:inline">{subtitle}</span>
+                  ) : null}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2" onClick={e => e.stopPropagation()}>
+                  {effectiveAgents.length > 0 ? <AgentAvatarStack items={effectiveAgents} size={22} /> : null}
+                  {action ? <div className="flex shrink-0 items-center gap-1.5">{action}</div> : null}
+                </div>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="expanded"
+              initial={bodyInitial}
+              animate={bodyAnimate}
+              exit={bodyExit}
+              transition={bodyTransition}
+              className="overflow-hidden"
+            >
+            <div className="ff-agent-expanded-body">
+              {stages.length > 0 ? (
+                <AgentStageTimeline stages={stages} phase={phase} fullMotion={full} />
+              ) : null}
+
+              {/* Clean AffectUI Metadata Grid: Priority + Live Runtime */}
+              <div className="ff-agent-meta-grid">
+                <span className="ff-agent-meta-key">{"状态"}</span>
+                <span className="ff-agent-meta-val">
+                  <AgentSignalBars tone={effectivePriority.tone} />
+                  <span className="font-medium text-foreground">{effectivePriority.label}</span>
+                  {subtitle && subtitle.trim() !== effectivePriority.label.trim() ? (
+                    <span className="truncate text-micro text-muted-foreground">{" · " + subtitle}</span>
+                  ) : null}
+                </span>
+
+                <span className="ff-agent-meta-key">{"耗时"}</span>
+                <span className="ff-agent-meta-val tabular-nums">
+                  <IconClock size={13} stroke={1.8} className="ff-agent-clock-icon" aria-hidden="true" />
+                  <span className={runtimeLabel ? "font-medium text-foreground" : "text-muted-foreground"}>
+                    {runtimeLabel ?? "—"}
+                  </span>
+                </span>
+              </div>
+
+              {/* Bottom Pill Chips (with subtle spring settle) + Action Controls */}
+              {effectiveAgents.length > 0 || action ? (
+                <div className="ff-agent-footer-row">
+                  <div className="ff-agent-chip-row" data-agent-chips>
+                    {effectiveAgents.map((chip, idx) => (
+                      <motion.span
+                        key={chip.id}
+                        className="ff-agent-chip"
+                        initial={full ? { opacity: 0, y: 5, scale: 0.96 } : false}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={full ? taskStage.chipSettle(idx) : instant}
+                      >
+                        {chip.agent ? (
+                          <AgentMark agent={chip.agent} variant="icon" size={14} />
+                        ) : (
+                          <IconSparkles size={12} className="text-muted-foreground" aria-hidden="true" />
+                        )}
+                        <span>{chip.label || chip.agent || chip.id}</span>
+                      </motion.span>
+                    ))}
+                  </div>
+                  {action ? <div className="flex shrink-0 flex-wrap items-center gap-1.5">{action}</div> : null}
+                </div>
+              ) : null}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

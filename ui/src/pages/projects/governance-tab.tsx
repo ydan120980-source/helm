@@ -50,6 +50,7 @@ import {
   cleanPlainText,
   extractInstallHint,
   formatRunFreshness,
+  getCheckDisplay,
   summarizeGovernanceState,
   summarizeHookStatus,
   summarizeToolReadiness,
@@ -696,6 +697,21 @@ export function GovernanceTab({
     return { phase, total, completed, currentName, passed, failed, skipped, ratio };
   }, [running, progressEvents]);
 
+  const govAgentChips = useMemo(() => {
+    const activeSeat = collaboration?.seats.find(s => !worktreeId || s.worktreeId === worktreeId) ?? collaboration?.seats[0] ?? null;
+    const ids = activeSeat?.activeAgents?.length ? activeSeat.activeAgents : activeSeat?.primaryAgent ? [activeSeat.primaryAgent] : [];
+    return ids.slice(0, 4).map(id => ({ id, agent: id, label: id.charAt(0).toUpperCase() + id.slice(1) }));
+  }, [collaboration?.seats, worktreeId]);
+
+  const repeatedCountsById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const fp of breaker?.repeatedErrorFingerprints ?? []) {
+      const m = /^([a-z0-9_-]+).*?(\d+)\s*次/i.exec(fp.trim());
+      if (m) map.set(m[1], Number(m[2]));
+    }
+    return map;
+  }, [breaker?.repeatedErrorFingerprints]);
+
   const govStages: TaskStageItem[] = useMemo(() => {
     const checks = inspectedRun?.checks ?? [];
     if (running) {
@@ -707,8 +723,8 @@ export function GovernanceTab({
       const preparing = progressEvents.length === 0 || phase === "prepare";
       const finalizing = phase === "finalize";
       const done = phase === "done";
-      const runDetail = curName
-        ? `正在运行 ${curName} (${completed}/${total || "?"})`
+      const runLive = curName
+        ? `正在运行 ${curName}（${completed}/${total || "?"}）`
         : total > 0
           ? `已完成 ${completed}/${total} 项检查`
           : "正在准备检查项…";
@@ -716,20 +732,24 @@ export function GovernanceTab({
         {
           id: "snap",
           label: "读取工作区",
-          detail: preparing ? "扫描 Git 变更与工具环境…" : branchText,
+          liveText: "扫描 Git 变更与工具环境…",
+          detail: branchText,
           status: preparing ? "active" : "done",
         },
         {
           id: "run",
           label: `执行${tierLabel}`,
-          detail: runDetail,
+          liveText: runLive,
+          detail: runLive,
           status: preparing ? "pending" : finalizing || done ? "done" : "active",
           progress: liveRunInfo?.ratio,
+          agent: govAgentChips[0]?.agent,
         },
         {
           id: "rules",
           label: "核对保护规则",
-          detail: finalizing ? "正在核对受保护目录与契约边界…" : "检查受保护目录与契约",
+          liveText: "核对受保护目录与任务边界…",
+          detail: "检查受保护目录与契约",
           status: done ? "done" : finalizing ? "active" : "pending",
         },
         {
@@ -740,18 +760,24 @@ export function GovernanceTab({
         },
       ];
     }
-    return checks.slice(0, 5).map(check => ({
-      id: check.id,
-      label: check.name,
-      detail: check.summary ? cleanPlainText(check.summary) : check.status === "pass" || check.status === "cached" ? "已通过" : "需要处理",
-      duration: check.durationMs > 0 ? formatDurationMs(check.durationMs) : undefined,
-      status: check.status === "pass" || check.status === "cached"
-        ? "done"
-        : check.status === "fail" || check.status === "blocked"
-          ? "fail"
-          : "pending",
-    }));
-  }, [running, effectiveRunningTier, liveRunInfo, progressEvents.length, branchText, inspectedRun]);
+    return checks.slice(0, 5).map(check => {
+      const disp = getCheckDisplay(check.id, check.name, check.layer, doctorToolsById.get(check.id)?.reason);
+      const retries = repeatedCountsById.get(check.id) ?? 0;
+      return {
+        id: check.id,
+        label: disp.title,
+        detail: check.summary ? cleanPlainText(check.summary) : check.status === "pass" || check.status === "cached" ? "已通过" : "需要处理",
+        duration: check.durationMs > 0 ? formatDurationMs(check.durationMs) : undefined,
+        retries: retries > 1 ? retries : undefined,
+        branched: check.status === "fail" || check.status === "blocked" || retries > 1,
+        status: check.status === "pass" || check.status === "cached"
+          ? "done"
+          : check.status === "fail" || check.status === "blocked"
+            ? "fail"
+            : "pending",
+      };
+    });
+  }, [running, effectiveRunningTier, liveRunInfo, progressEvents.length, branchText, inspectedRun, govAgentChips, doctorToolsById, repeatedCountsById]);
 
   const govPhase: "idle" | "running" | "done" | "fail" = running
     ? "running"
@@ -961,7 +987,7 @@ export function GovernanceTab({
               ) : null}
             </div>
 
-            {/* In-flow dot-matrix execution card for live & latest governance check pipeline */}
+            {/* AffectUI-inspired live execution & latest governance pipeline card */}
             {running || govStages.length > 0 ? (
               <TaskStageCard
                 data-task-stage="governance-run"
@@ -971,15 +997,24 @@ export function GovernanceTab({
                 badge={inspectedRun?.headSha ? inspectedRun.headSha.slice(0, 7) : undefined}
                 subtitle={running
                   ? liveRunInfo?.currentName
-                    ? `当前：${liveRunInfo.currentName} · 已完成 ${liveRunInfo.completed}/${liveRunInfo.total || "?"} 项`
+                    ? `当前：${liveRunInfo.currentName} · ${liveRunInfo.completed}/${liveRunInfo.total || "?"}`
                     : liveRunInfo && liveRunInfo.total > 0
-                      ? `已完成 ${liveRunInfo.completed}/${liveRunInfo.total} 项，正在收尾归档…`
-                      : "正在逐项执行检查并实时回传进度，完成后自动收起"
+                      ? `已完成 ${liveRunInfo.completed}/${liveRunInfo.total} 项`
+                      : "实时回传检查进度"
                   : inspectedRun
-                    ? `共 ${inspectedRun.checks.length} 项 · 耗时 ${formatDurationMs(inspectedRun.durationMs)} · 点击左侧点阵图可展开明细`
+                    ? `共 ${inspectedRun.checks.length} 项检查`
                     : "选择下方检查档位即可运行"}
                 phase={govPhase}
                 stages={govStages}
+                agents={govAgentChips}
+                elapsedMs={running ? undefined : inspectedRun?.durationMs}
+                priority={
+                  running
+                    ? { label: "执行中", tone: "high" }
+                    : govPhase === "fail"
+                      ? { label: `${issueCount || 1} 项需处理`, tone: "urgent" }
+                      : { label: "全部通过", tone: "ok" }
+                }
                 action={running ? (
                   <Button variant="secondary" size="compact" leadingIcon={IconPlayerStop} onClick={onCancel}>{"停止"}</Button>
                 ) : (
@@ -1226,11 +1261,21 @@ export function GovernanceTab({
             <div className="flex flex-col gap-1.5 text-micro">
               <span>{cleanPlainText(breaker.message)}</span>
               {breaker.repeatedErrorFingerprints.length ? (
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-medium">{"重复报错点："}</span>
-                  {breaker.repeatedErrorFingerprints.map(fp => (
-                    <code key={fp} className="pj-gov-path-chip pj-pill-error font-mono" title={fp}>{fp}</code>
-                  ))}
+                  {breaker.repeatedErrorFingerprints.map(fp => {
+                    const match = /^([a-z0-9_-]+)(.*)$/i.exec(fp.trim());
+                    const rawId = match?.[1] ?? fp;
+                    const suffix = match?.[2] ?? "";
+                    const tool = doctorToolsById.get(rawId);
+                    const checkMatch = inspectedRun?.checks.find(c => c.id === rawId);
+                    const friendly = match
+                      ? `${getCheckDisplay(rawId, checkMatch?.name ?? tool?.name ?? rawId, checkMatch?.layer ?? "L4", tool?.reason).title}${suffix}`
+                      : fp;
+                    return (
+                      <span key={fp} className="pj-gov-path-chip pj-pill-error" title={fp}>{friendly}</span>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>

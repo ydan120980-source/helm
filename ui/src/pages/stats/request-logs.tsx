@@ -358,8 +358,8 @@ export function RequestLogsPane({ active }: { active: boolean }) {
                       className="request-logs-grid request-logs-row min-h-11 cursor-pointer rounded-xl px-2 py-1.5 text-caption tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
                       <span className="flex min-w-0 flex-col leading-tight" title={row.timestamp}>
-                        <span className="font-mono text-caption text-foreground">{ts.primary}</span>
-                        {ts.secondary ? <span className="font-mono text-micro text-muted-foreground">{ts.secondary}</span> : null}
+                        <span className="text-caption text-foreground tabular-nums">{ts.primary}</span>
+                        {ts.secondary ? <span className="text-micro text-muted-foreground tabular-nums">{ts.secondary}</span> : null}
                       </span>
                       <span className="flex min-w-0 items-center gap-2.5">
                         <AgentMark agent={row.agent} variant="icon" size={20} />
@@ -523,7 +523,7 @@ export function RequestLogsPane({ active }: { active: boolean }) {
             <section className="flex flex-col gap-1.5 text-caption">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-muted-foreground">时间</span>
-                <span className="font-mono text-foreground tabular-nums">{formatLocalDateTime(inspected.timestamp)}</span>
+                <span className="text-foreground tabular-nums">{formatLocalDateTime(inspected.timestamp)}</span>
               </div>
               {inspected.sessionTitle ? (
                 <div className="flex items-baseline justify-between gap-3">

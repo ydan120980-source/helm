@@ -2015,29 +2015,38 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
 .pj-storage-row[data-locked="true"] {
   opacity: 0.78;
 }
-.pj-storage-caches {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 6px 4px 0;
+.pj-storage-caches-panel {
+  overflow: hidden;
 }
 .pj-storage-cache-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px 14px;
-  padding-top: 10px;
-  border-top: 1px solid var(--pj-hairline);
-}
-@container pj-storage (max-width: 760px) {
-  .pj-storage-cache-strip {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  }
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  padding: 14px 18px 18px;
 }
 .pj-storage-cache-cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid transparent;
+  transition: background-color var(--motion-feedback) var(--ease-out), border-color var(--motion-feedback) var(--ease-out);
+}
+.pj-storage-cache-btn {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.pj-storage-cache-btn:hover {
+  background: var(--hover);
+  border-color: var(--pj-hairline);
+}
+.pj-storage-cache-btn:focus-visible {
+  outline: none;
+  border-color: var(--focus-ring);
 }
 .pj-storage-preview-list {
   display: flex;
@@ -2404,8 +2413,8 @@ body.dark .pj-board-card:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--mono-font);
   font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   min-width: 0;
 }
@@ -2918,17 +2927,18 @@ body.dark .pj-gov-diag-row button:not(:hover) {
 }
 .pj-gov-raw-log {
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
   border: 1px solid var(--pj-hairline);
   background: var(--surface-1);
   color: var(--foreground);
   font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: var(--fs-micro);
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 340px;
+  flex: 1 1 280px;
+  min-height: 240px;
   overflow: auto;
 }
 body.dark .pj-gov-raw-log {
