@@ -8,17 +8,18 @@ const DIFF_BUCKET_ROWS = 10;
 
 // A change as lines: "*** path" before each file, "@@" for a place in it, then lines added, removed and kept.
 // The tints say which side of the change a line is on, not whether it is good.
-export const DiffBlock = memo(function DiffBlock({ text, query = "", current, fill = false, embedded = false }: { text: string; query?: string; current?: boolean; fill?: boolean; embedded?: boolean }) {
+export const DiffBlock = memo(function DiffBlock({ text, resetKey, query = "", current, fill = false, embedded = false }: { text: string; resetKey?: string; query?: string; current?: boolean; fill?: boolean; embedded?: boolean }) {
   const lines = useMemo(() => text.split("\n"), [text]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
   const [scrollWindow, setScrollWindow] = useState({ bucket: 0, viewport: 640 });
   const virtualized = !query && lines.length > DIFF_VIRT_THRESHOLD;
 
+  const effectiveReset = resetKey !== undefined ? resetKey : text.slice(0, 64);
   useEffect(() => {
     setScrollWindow(prev => (prev.bucket === 0 ? prev : { ...prev, bucket: 0 }));
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
-  }, [text]);
+  }, [effectiveReset]);
   useEffect(() => () => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
   }, []);

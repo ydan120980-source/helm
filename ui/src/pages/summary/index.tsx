@@ -288,7 +288,7 @@ function formatLogCost(row: RequestLogRow): string {
 function StatsSummary({ active = true }: { active?: boolean }) {
   const shell = useShell();
   const activeTab = shell.statsTab;
-  const usage = useUsage();
+  const usage = useUsage(active);
   const usageHost = useUsageHost();
   const costHost = useCostHost();
   const uState = usageHost.get().state;
@@ -1010,8 +1010,8 @@ function openSummarySession(session: { key: string; agent: string; title?: strin
 }
 
 /** Bottom-anchored Today Pulse + quick actions that eliminate empty vertical voids in docked summaries. */
-function SummaryTodayPulse() {
-  const usage = useUsage();
+function SummaryTodayPulse({ active = true }: { active?: boolean }) {
+  const usage = useUsage(active);
   const pulse = useMemo(() => {
     if (!usage?.today) return null;
     const todayRows = usage.rows.filter(row => row.date === usage.today);
@@ -1074,7 +1074,7 @@ function SummaryTodayPulse() {
 }
 
 function QuotaSummary({ active = true }: { active?: boolean }) {
-  const { host, grid } = useWidgetQuota(), m = host.model, next = nextReset(host, grid, "all");
+  const { host, grid } = useWidgetQuota(active), m = host.model, next = nextReset(host, grid, "all");
   const list = useSessions(active);
   const githubState = useGithub().state;
   const canSync = (githubState.connection.status === "connected" || githubState.connection.status === "expired")
@@ -1266,7 +1266,7 @@ function QuotaSummary({ active = true }: { active?: boolean }) {
       </Part>
 
       <div className="flex flex-1 flex-col gap-4 border-t border-border pt-4" data-summary-fusion-dock>
-        <SummaryTodayPulse />
+        <SummaryTodayPulse active={active} />
         {recentSessions.length ? (
           <Part
             title="最近会话"
@@ -1584,7 +1584,7 @@ const SOURCE_STATE: Record<string, string> = {
 
 /** Interactive Sources overview drawer: filter by status, inspect record counts & alerts, click any Agent to jump & expand its paths. */
 function SourcesSummary({ active = true }: { active?: boolean }) {
-  const usage = useUsage(), host = useSourcesHost(active), hostState = host.get();
+  const usage = useUsage(active), host = useSourcesHost(active), hostState = host.get();
   const insights = useInsightsHost(active);
   const [filter, setFilter] = useState<"all" | "recorded" | "attention">("all");
   const [query, setQuery] = useState("");
@@ -2015,40 +2015,29 @@ const BUCKET_PAGES: Record<SummaryBucket, (props: { active: boolean }) => ReactN
 };
 export function PageSummary({ view, animateSwitch = true }: { view: string; animateSwitch?: boolean }) {
   const bucket = BUCKET_OF[view];
-  const [visited, setVisited] = useState<Partial<Record<SummaryBucket, boolean>>>(() => (bucket ? { [bucket]: true } : {}));
-  if (bucket && !visited[bucket]) {
-    setVisited(prev => (prev[bucket] ? prev : { ...prev, [bucket]: true }));
-  }
-  const paneRefs = useRef<Partial<Record<SummaryBucket, HTMLDivElement | null>>>({});
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const prevBucketRef = useRef<SummaryBucket | undefined>(bucket);
   useLayoutEffect(() => {
     if (!bucket) return;
     const changed = prevBucketRef.current !== undefined && prevBucketRef.current !== bucket;
     prevBucketRef.current = bucket;
     if (changed && animateSwitch) {
-      playSurfaceReveal(paneRefs.current[bucket] ?? null, "summary");
+      playSurfaceReveal(paneRef.current, "summary");
     }
   }, [bucket, animateSwitch]);
 
   if (!bucket) return null;
-  const buckets = Object.keys(visited) as SummaryBucket[];
+  const Page = BUCKET_PAGES[bucket];
   return (
     <div className="flex min-h-full w-full min-w-0 flex-1 flex-col" data-page-summary={view} data-fill="">
-      {buckets.map(key => {
-        const Page = BUCKET_PAGES[key];
-        const active = key === bucket;
-        return (
-          <div
-            key={key}
-            ref={node => { paneRefs.current[key] = node; }}
-            hidden={!active}
-            data-summary-pane={key}
-            className="flex min-h-full w-full min-w-0 flex-1 flex-col"
-          >
-            <Page active={active} />
-          </div>
-        );
-      })}
+      <div
+        key={bucket}
+        ref={paneRef}
+        data-summary-pane={bucket}
+        className="flex min-h-full w-full min-w-0 flex-1 flex-col"
+      >
+        <Page active />
+      </div>
     </div>
   );
 }

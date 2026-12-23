@@ -169,15 +169,15 @@ export function About() {
   const stages: TaskStageItem[] = useMemo(() => {
     if (demoStep >= 0) {
       const specs = [
-        { id: "check", label: "检查版本", run: "核对发布通道", done: "v0.2.0 差分包", dur: "0.9s" },
-        { id: "download", label: "下载安装包", run: "拉取差分区块", done: "1.18 MB", dur: "1.0s" },
-        { id: "verify", label: "校验完整性", run: "核对 SHA-512", done: "校验通过", dur: "0.9s" },
-        { id: "ready", label: "准备重启", run: "写入更新指令", done: "重启即可升级", dur: "1.0s" },
+        { id: "check", label: "检查版本", run: "正在核对发布通道与最新版本清单", pending: "比对当前版本与远端发布清单", done: "已命中 v0.2.0 差分包 · GitHub Releases", dur: "0.9s" },
+        { id: "download", label: "下载安装包", run: "正在拉取差分区块 · 支持断点增量校验", pending: "按差分块下载本次更新内容", done: "已完成 1.18 MB 差分区块下载", dur: "1.0s" },
+        { id: "verify", label: "校验完整性", run: "正在核对安装包 SHA-512 完整性摘要", pending: "核对安装包 SHA-512 完整性摘要", done: "SHA-512 摘要与字节边界校验通过", dur: "0.9s" },
+        { id: "ready", label: "准备重启", run: "正在写入更新指令并准备平滑重启", pending: "写入更新指令并在重启后静默应用", done: "更新指令已就绪 · 重启即可升级", dur: "1.0s" },
       ];
       return specs.map((spec, idx) => ({
         id: spec.id,
         label: spec.label,
-        detail: idx < demoStep ? spec.done : idx === demoStep ? spec.run : "等待执行",
+        detail: idx < demoStep ? spec.done : idx === demoStep ? spec.run : spec.pending,
         duration: idx < demoStep ? spec.dur : undefined,
         status: idx < demoStep ? "done" : idx === demoStep ? "active" : "pending",
       }));

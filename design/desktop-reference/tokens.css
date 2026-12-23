@@ -442,11 +442,18 @@ body {
   --ff-shadow-8: var(--ff-shadow-7), 0 96px 96px -48px var(--ff-shadow-color);
   --ff-shadow-2-inset: inset 0 0 0 1px var(--ff-shadow-color), 0 1px 1px -.5px var(--ff-shadow-color);
   --ff-shadow-3-inset: var(--ff-shadow-2-inset), 0 3px 3px -1.5px var(--ff-shadow-color);
-  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Light). */
+  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Light: Apple monochrome-first + calm system blue). */
   --task-sheet-bg: var(--card);
-  --task-accent: #2563eb;
-  --task-accent-soft: #dfe8fe;
-  --task-accent-ring: rgba(37, 99, 235, 0.24);
+  --task-matrix-well: color-mix(in srgb, var(--text) 3.5%, transparent);
+  --task-dot-idle: rgba(15, 23, 42, 0.12);
+  --task-dot-hero: rgba(15, 23, 42, 0.24);
+  --task-band-0: #2b2f38;
+  --task-band-1: #1d2028;
+  --task-band-2: #3a3f4b;
+  --task-band-3: #4b5160;
+  --task-accent: #007aff;
+  --task-accent-soft: color-mix(in srgb, #007aff 10%, transparent);
+  --task-accent-ring: rgba(0, 122, 255, 0.20);
   --task-good: #18794e;
   --task-fail: #cc3333;
   --task-heat-0: #e05346;
@@ -454,17 +461,17 @@ body {
   --task-heat-50: #e6a53a;
   --task-heat-75: #c7b13f;
   --task-heat-100: #79ac50;
-  --task-chip-bg: #f1f2f5;
-  --task-chip-border: rgba(15, 23, 42, 0.07);
+  --task-chip-bg: color-mix(in srgb, var(--text) 5.5%, transparent);
+  --task-chip-border: transparent;
   --task-chip-text: #3f4148;
   --task-avatar-ring: #ffffff;
-  --task-shimmer-base: #7c7f88;
+  --task-shimmer-base: #5a5d66;
   --task-shimmer-peak: #111318;
-  --task-spine-track: rgba(37, 99, 235, 0.28);
-  --task-spine-done: #2563eb;
-  --task-spine-pending: #7ca8f8;
-  --task-card-border: rgba(15, 23, 42, 0.08);
-  --task-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --task-spine-track: rgba(15, 23, 42, 0.12);
+  --task-spine-done: rgba(15, 23, 42, 0.26);
+  --task-spine-pending: rgba(15, 23, 42, 0.26);
+  --task-card-border: transparent;
+  --task-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
   /* Interactive multi-page product tour spotlight & ring tokens */
   --tour-scrim: rgba(15, 17, 22, 0.38);
   --tour-ring: rgba(0, 122, 255, 0.44);
@@ -520,11 +527,18 @@ body.dark {
   --ff-overlay: 255 255 255;
   --ff-hover: rgb(255 255 255 / .06);
   --ff-active: rgb(255 255 255 / .1);
-  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Dark). */
-  --task-sheet-bg: #0f0f12;
-  --task-accent: #5181fb;
-  --task-accent-soft: #1c253d;
-  --task-accent-ring: rgba(81, 129, 251, 0.28);
+  /* AffectUI-inspired Agent Runtime & Task Stage tokens (Dark: obsidian monochrome-first + calm system blue). */
+  --task-sheet-bg: #141418;
+  --task-matrix-well: color-mix(in srgb, #ffffff 3.5%, transparent);
+  --task-dot-idle: rgba(255, 255, 255, 0.13);
+  --task-dot-hero: rgba(255, 255, 255, 0.24);
+  --task-band-0: #d8dbe4;
+  --task-band-1: #eef0f6;
+  --task-band-2: #c5c9d4;
+  --task-band-3: #b0b5c2;
+  --task-accent: #5ea0ff;
+  --task-accent-soft: color-mix(in srgb, #5ea0ff 12%, transparent);
+  --task-accent-ring: rgba(94, 160, 255, 0.22);
   --task-good: #6bc48c;
   --task-fail: #e06c6c;
   --task-heat-0: #ea5b44;
@@ -532,17 +546,17 @@ body.dark {
   --task-heat-50: #e9ad42;
   --task-heat-75: #c9b649;
   --task-heat-100: #85b554;
-  --task-chip-bg: #1c1c21;
-  --task-chip-border: rgba(255, 255, 255, 0.08);
-  --task-chip-text: #c2c3ca;
-  --task-avatar-ring: #121216;
-  --task-shimmer-base: #8e9099;
-  --task-shimmer-peak: #f3f3f6;
-  --task-spine-track: rgba(81, 129, 251, 0.30);
-  --task-spine-done: #3b82f6;
-  --task-spine-pending: #5282e5;
-  --task-card-border: rgba(255, 255, 255, 0.08);
-  --task-card-shadow: 0 6px 20px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --task-chip-bg: color-mix(in srgb, #ffffff 7%, transparent);
+  --task-chip-border: transparent;
+  --task-chip-text: #d0d2da;
+  --task-avatar-ring: #16161b;
+  --task-shimmer-base: #9a9da8;
+  --task-shimmer-peak: #f5f6fa;
+  --task-spine-track: rgba(255, 255, 255, 0.13);
+  --task-spine-done: rgba(255, 255, 255, 0.26);
+  --task-spine-pending: rgba(255, 255, 255, 0.26);
+  --task-card-border: transparent;
+  --task-card-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
   --tour-scrim: rgba(4, 4, 7, 0.58);
   --tour-ring: rgba(94, 160, 255, 0.48);
   --tour-glow: rgba(94, 160, 255, 0.18);
@@ -607,6 +621,27 @@ html:has(body.integrated-titlebar) body[data-scroll-locked] {
     --ff-muted-foreground: GrayText;
     --ff-border: ButtonBorder;
     --ff-focus-ring: Highlight;
+    --task-sheet-bg: Canvas;
+    --task-matrix-well: Canvas;
+    --task-dot-idle: GrayText;
+    --task-dot-hero: CanvasText;
+    --task-band-0: CanvasText;
+    --task-band-1: CanvasText;
+    --task-band-2: CanvasText;
+    --task-band-3: CanvasText;
+    --task-accent: Highlight;
+    --task-accent-soft: ButtonFace;
+    --task-accent-ring: ButtonFace;
+    --task-good: CanvasText;
+    --task-fail: Highlight;
+    --task-chip-bg: ButtonFace;
+    --task-chip-text: ButtonText;
+    --task-avatar-ring: Canvas;
+    --task-shimmer-base: CanvasText;
+    --task-shimmer-peak: Highlight;
+    --task-spine-track: ButtonBorder;
+    --task-spine-done: CanvasText;
+    --task-spine-pending: GrayText;
   }
 
   /* Primary buttons use inverted foreground/background tokens; paint directly with system Highlight
@@ -689,10 +724,34 @@ html:has(body.integrated-titlebar) body[data-scroll-locked] {
     background-color: ButtonBorder !important;
   }
 
-  /* Preserve visible card & panel outlines once box-shadows are stripped by forced colors. */
+  /* Preserve visible card, progress, shimmer & borderless pill outlines once box-shadows and gradients are stripped by forced colors. */
+  .ff-agent-heat-track {
+    border: 1px solid ButtonBorder !important;
+    background-color: Canvas !important;
+  }
+  .ff-agent-heat-fill {
+    forced-color-adjust: none;
+    background-image: none !important;
+    background-color: Highlight !important;
+  }
+  .ff-agent-shimmer {
+    background-image: none !important;
+    color: CanvasText !important;
+    -webkit-background-clip: initial !important;
+    background-clip: initial !important;
+  }
   .quota-card,
   .pj-gov-panel,
   .pj-worktree-card,
+  .ff-agent-card,
+  .ff-agent-matrix-well,
+  .pj-board-card,
+  .ff-session-subagent-pill,
+  .ff-session-active-pill,
+  .ff-reader-live-btn,
+  .ff-agent-chip,
+  .pj-commit-sessions-more,
+  .pj-wt-agent-chip,
   [data-ui-root] .bg-card,
   [data-ui-root] .shadow-card,
   [data-ui-root] .shadow-surface-1,

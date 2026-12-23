@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import { IconButton, Segmented } from "./controls";
 import { DiffBlock } from "./diff-block";
@@ -104,61 +104,93 @@ function computeWordDiff(oldText: string, newText: string): {
   newSegments: WordSegment[];
 } | null {
   if (oldText === newText) return null;
-  if (!oldText || !newText || oldText.length > 500 || newText.length > 500) return null;
+  if (!oldText || !newText || oldText.length > 360 || newText.length > 360) return null;
   const a = tokenizeLine(oldText);
   const b = tokenizeLine(newText);
-  const n = a.length;
-  const m = b.length;
-  if (!n || !m || n > 110 || m > 110) return null;
+  if (!a.length || !b.length || a.length > 120 || b.length > 120) return null;
 
-  const dp = new Uint16Array((n + 1) * (m + 1));
-  const cols = m + 1;
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
-        dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
-      } else {
-        const down = dp[(i + 1) * cols + j];
-        const right = dp[i * cols + (j + 1)];
-        dp[i * cols + j] = down >= right ? down : right;
-      }
-    }
+  // Strip common prefix and suffix in O(n) so LCS DP only runs on the changed core slice.
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
   }
+
+  const midA = a.slice(prefix, a.length - suffix);
+  const midB = b.slice(prefix, b.length - suffix);
+  const n = midA.length;
+  const m = midB.length;
+  if (n > 72 || m > 72) return null;
 
   const oldSegs: WordSegment[] = [];
   const newSegs: WordSegment[] = [];
   const pushSeg = (target: WordSegment[], text: string, changed: boolean) => {
+    if (!text) return;
     const prev = target[target.length - 1];
     if (prev && prev.changed === changed) prev.text += text;
     else target.push({ text, changed });
   };
 
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      pushSeg(oldSegs, a[i], false);
-      pushSeg(newSegs, b[j], false);
-      i++;
-      j++;
-    } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-      pushSeg(oldSegs, a[i], true);
-      i++;
-    } else {
-      pushSeg(newSegs, b[j], true);
-      j++;
-    }
+  if (prefix > 0) {
+    const preText = a.slice(0, prefix).join("");
+    pushSeg(oldSegs, preText, false);
+    pushSeg(newSegs, preText, false);
   }
-  while (i < n) pushSeg(oldSegs, a[i++], true);
-  while (j < m) pushSeg(newSegs, b[j++], true);
+
+  if (n === 0 || m === 0) {
+    if (n > 0) pushSeg(oldSegs, midA.join(""), true);
+    if (m > 0) pushSeg(newSegs, midB.join(""), true);
+  } else {
+    const dp = new Uint16Array((n + 1) * (m + 1));
+    const cols = m + 1;
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        if (midA[i] === midB[j]) {
+          dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
+        } else {
+          const down = dp[(i + 1) * cols + j];
+          const right = dp[i * cols + (j + 1)];
+          dp[i * cols + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (midA[i] === midB[j]) {
+        pushSeg(oldSegs, midA[i], false);
+        pushSeg(newSegs, midB[j], false);
+        i++;
+        j++;
+      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+        pushSeg(oldSegs, midA[i], true);
+        i++;
+      } else {
+        pushSeg(newSegs, midB[j], true);
+        j++;
+      }
+    }
+    while (i < n) pushSeg(oldSegs, midA[i++], true);
+    while (j < m) pushSeg(newSegs, midB[j++], true);
+  }
+
+  if (suffix > 0) {
+    const sufText = a.slice(a.length - suffix).join("");
+    pushSeg(oldSegs, sufText, false);
+    pushSeg(newSegs, sufText, false);
+  }
 
   return { oldSegments: oldSegs, newSegments: newSegs };
 }
 
 const SPLIT_VIRT_THRESHOLD = 160;
-const SPLIT_ROW_H = 20;
-const SPLIT_OVERSCAN = 32;
-const SPLIT_BUCKET_ROWS = 8;
+const SPLIT_OVERSCAN = 40;
 
 const wordDiffCache = new WeakMap<SplitLine, { oldSegments: WordSegment[]; newSegments: WordSegment[] } | null>();
 
@@ -336,6 +368,7 @@ export const SplitDiff = memo(function SplitDiff({
   text,
   title,
   filePath,
+  resetKey,
   added,
   removed,
   truncated = false,
@@ -348,6 +381,8 @@ export const SplitDiff = memo(function SplitDiff({
   text: string;
   title?: string;
   filePath?: string | null;
+  /** Stable identity for the currently inspected file/commit; scroll resets only when this or view mode changes. */
+  resetKey?: string;
   added?: number;
   removed?: number;
   truncated?: boolean;
@@ -359,7 +394,7 @@ export const SplitDiff = memo(function SplitDiff({
 }) {
   const [mode, setMode] = useState<DiffViewMode>(query ? "unified" : defaultMode);
   const [activeHunk, setActiveHunk] = useState(0);
-  const [scrollWindow, setScrollWindow] = useState({ scrollTop: 0, viewport: 720, width: 960 });
+  const [scrollWindow, setScrollWindow] = useState({ scrollTop: 0, viewport: 720, width: 720 });
   const scrollerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
 
@@ -374,6 +409,9 @@ export const SplitDiff = memo(function SplitDiff({
   const slicedText = useMemo(() => {
     if (!text) return "";
     if (!filePath) return text;
+    // Fast-path: already a single-file diff (avoid re-splitting multi-file commits on every click).
+    const firstDiff = text.indexOf("diff --git ");
+    if (firstDiff !== -1 && text.indexOf("diff --git ", firstDiff + 11) === -1) return text;
     const perFile = splitDiffByFile(text);
     if (!perFile.size) return text;
     const key = filePath.replaceAll("\\", "/");
@@ -386,6 +424,30 @@ export const SplitDiff = memo(function SplitDiff({
       : { rows: [], hunkCount: 0, hunkRowIndices: [], pureSide: null, capped: false }),
     [mode, slicedText, filePath],
   );
+
+  const hasScroller = Boolean(text.trim()) && (mode === "unified" || splitRows.length > 0);
+
+  // Measure real container width/height before paint & via ResizeObserver so the very first wheel scroll
+  // never mutates container width and triggers a rowOffsets height jump / scroll rebound.
+  useLayoutEffect(() => {
+    if (!hasScroller) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const w = Math.max(360, Math.round((el.clientWidth || 720) / 80) * 80);
+      const h = Math.max(320, el.clientHeight || 720);
+      setScrollWindow(prev => (
+        prev.width === w && Math.abs(prev.viewport - h) < 40
+          ? prev
+          : { ...prev, width: w, viewport: h }
+      ));
+    };
+    syncSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, resetKey, filePath, hasScroller, pureSide]);
 
   const virtualized = splitRows.length > SPLIT_VIRT_THRESHOLD;
   const rowOffsets = useMemo(() => {
@@ -424,22 +486,19 @@ export const SplitDiff = memo(function SplitDiff({
       scrollRafRef.current = null;
       const el = scrollerRef.current;
       if (!el) return;
-      const quantTop = Math.floor(el.scrollTop / 120) * 120;
-      const viewport = Math.max(320, el.clientHeight || 720);
-      const width = Math.max(480, Math.round((el.clientWidth || 960) / 80) * 80);
-      setScrollWindow(prev => (
-        prev.scrollTop === quantTop && Math.abs(prev.viewport - viewport) < 40 && prev.width === width
-          ? prev
-          : { scrollTop: quantTop, viewport, width }
-      ));
+      const quantTop = Math.floor(el.scrollTop / 160) * 160;
+      setScrollWindow(prev => (prev.scrollTop === quantTop ? prev : { ...prev, scrollTop: quantTop }));
     });
   };
 
+  // Reset scroll position ONLY when switching to a different file/commit or toggling split/unified mode —
+  // never when async full-file diff hydration replaces the truncated preview for the same file.
+  const effectiveResetKey = resetKey !== undefined ? `${resetKey}:${mode}` : `${filePath ?? ""}:${mode}:${slicedText.slice(0, 64)}`;
   useEffect(() => {
     setActiveHunk(0);
     setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
-  }, [slicedText, mode]);
+  }, [effectiveResetKey]);
 
   const jumpHunk = (delta: number) => {
     if (!hunkCount || !scrollerRef.current) return;
@@ -507,7 +566,7 @@ export const SplitDiff = memo(function SplitDiff({
 
       {mode === "unified" ? (
         <div ref={scrollerRef} className="pj-diff-scroll">
-          <DiffBlock text={slicedText} query={query} current={current} fill={!embedded} embedded={embedded} />
+          <DiffBlock text={slicedText} resetKey={effectiveResetKey} query={query} current={current} fill={!embedded} embedded={embedded} />
         </div>
       ) : splitRows.length === 0 ? (
         <div className="pj-split-diff flex items-center justify-center p-6">

@@ -2225,9 +2225,13 @@ fn release_store_inner(app: &AppHandle) {
         if let Ok(mut scan) = reader.scan_cache.lock() {
             scan.take();
         }
+        if let Ok(mut walk) = reader.last_walk.lock() {
+            walk.take();
+        }
         if let Ok(mut version) = reader.snapshot_version.lock() {
             version.last_selected = None;
         }
+        reader.projects.trim_caches();
         crate::mini_cache::reclaim_process_memory();
     }
 }

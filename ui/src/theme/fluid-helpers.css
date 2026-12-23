@@ -592,22 +592,23 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 [data-ladder-dot="ladder-2"] { background: var(--agent-antigravity); }
 [data-ladder-dot="ladder-3"] { background: var(--muted-foreground); }
 
-/* ── AffectUI-Inspired Agent Runtime & Task Stage Card (Light & Dark Token-Driven) ── */
+/* ── AffectUI-Inspired Agent Runtime & Task Stage Card (Borderless Tonal + Left Morphing Matrix) ── */
 .ff-agent-card {
+  container-name: task-card;
+  container-type: inline-size;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   border-radius: 16px;
-  border: 1px solid var(--task-card-border);
+  border: 0;
   background: var(--task-sheet-bg);
   box-shadow: var(--task-card-shadow);
   overflow: hidden;
-  transition: border-color var(--motion-feedback) var(--motion-ease), box-shadow var(--motion-feedback) var(--motion-ease);
+  transition: background-color var(--motion-feedback) var(--motion-ease), box-shadow var(--motion-feedback) var(--motion-ease);
 }
 .ff-agent-card[data-task-surface="inset"] {
-  background: var(--card);
-}
-.ff-agent-card:hover {
-  border-color: color-mix(in srgb, var(--task-accent) 24%, var(--task-card-border));
+  background: var(--surface-2);
+  box-shadow: none;
 }
 .ff-agent-head {
   display: flex;
@@ -615,6 +616,17 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   justify-content: space-between;
   gap: 10px;
   padding: 12px 14px;
+}
+.ff-agent-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: var(--task-matrix-well);
+  overflow: hidden;
 }
 .ff-agent-head-trigger {
   display: flex;
@@ -728,12 +740,53 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   outline: 1.5px solid var(--focus-ring);
 }
 
-/* Expanded Timeline Rail + Curved Bézier S-Detour Spine */
+/* Expanded Workspace: Original 2-Part Borderless Layout (Left Frosted Dot-Matrix + Right Timeline & Metadata) */
 .ff-agent-expanded-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 2px 14px 14px;
+}
+.ff-agent-workspace {
+  display: grid;
+  grid-template-columns: 144px minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+}
+.ff-agent-matrix-well {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 144px;
+  height: 144px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--task-matrix-well);
+  overflow: hidden;
+}
+.ff-agent-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ff-agent-action-row {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+@container task-card (max-width: 460px) {
+  .ff-agent-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ff-agent-matrix-well {
+    display: none;
+  }
 }
 .ff-agent-timeline {
   position: relative;
@@ -753,14 +806,31 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   stroke-linecap: round;
   transition: stroke 260ms var(--motion-ease);
 }
-.ff-agent-spine-seg[data-state="done"],
-.ff-agent-spine-seg[data-state="active"] {
+.ff-agent-spine-seg[data-state="done"] {
   stroke: var(--task-spine-done);
+  stroke-width: 1.45;
+}
+.ff-agent-spine-seg[data-state="done"][data-all-done="true"] {
+  stroke: color-mix(in srgb, var(--task-good) 46%, transparent);
+}
+.ff-agent-spine-seg[data-state="active"] {
+  stroke: var(--task-accent);
   stroke-width: 1.5;
 }
 .ff-agent-spine-seg[data-state="fail"] {
   stroke: var(--task-fail);
   stroke-width: 1.5;
+}
+.ff-agent-branch-seg {
+  stroke: var(--task-spine-track);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+.ff-agent-branch-seg[data-state="active"] {
+  stroke: color-mix(in srgb, var(--task-accent) 26%, var(--task-spine-done));
+}
+.ff-agent-branch-dot {
+  fill: var(--task-spine-done);
 }
 .ff-agent-node-pending {
   fill: var(--task-sheet-bg);
@@ -794,8 +864,9 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   to { transform: rotate(360deg); }
 }
 
-/* Standalone Concentric Spinner Primitive */
+/* Standalone Concentric Spinner Primitive (GPU-composited outer SVG rotation) */
 .ff-agent-spinner {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -805,18 +876,24 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   display: block;
   overflow: visible;
 }
+.ff-agent-spinner-rot {
+  position: absolute;
+  inset: 0;
+  animation: ff-agent-spin 1.05s linear infinite;
+}
 .ff-agent-spinner-halo {
   fill: var(--task-accent-ring);
 }
 .ff-agent-spinner-arc {
   stroke: var(--task-accent);
   stroke-width: 1.5;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ff-agent-spin 1.05s linear infinite;
 }
 .ff-agent-spinner-core {
   fill: var(--task-accent);
+}
+.ff-agent-branch-svg {
+  display: block;
+  overflow: visible;
 }
 .ff-agent-spinner[data-tone="warn"] .ff-agent-spinner-halo {
   fill: color-mix(in srgb, var(--warn-text) 18%, transparent);
@@ -849,8 +926,30 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
+}
+.ff-agent-step-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 18px;
+}
+.ff-agent-step-detail {
+  min-width: 0;
+  line-height: 18px;
+}
+@container task-card (min-width: 640px) {
+  .ff-agent-step-text {
+    display: grid;
+    grid-template-columns: minmax(112px, 148px) minmax(0, 1fr);
+    align-items: center;
+    column-gap: 18px;
+  }
+  .ff-agent-step-sep {
+    display: none;
+  }
 }
 .ff-agent-retry-badge {
   display: inline-flex;
@@ -870,12 +969,15 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   filter: grayscale(0.45);
 }
 
-/* Smooth Left-to-Right Streaming Text Shimmer */
+/* Smooth Left-to-Right Streaming Text Shimmer (paced & paint-contained for 240Hz/300Hz efficiency) */
 @keyframes ff-agent-shimmer-sweep {
   0% { background-position: 120% 0; }
   100% { background-position: -120% 0; }
 }
 .ff-agent-shimmer {
+  display: inline-block;
+  contain: style paint;
+  line-height: inherit;
   background-image: linear-gradient(
     90deg,
     var(--task-shimmer-base) 0%,
@@ -888,17 +990,36 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: ff-agent-shimmer-sweep 2.1s linear infinite;
+  animation: ff-agent-shimmer-sweep 2.2s steps(28, end) infinite;
 }
 
-/* Metadata Grid + Priority 3-Bar Signal Icon */
+/* Metadata Strip: aligned horizontal flow on wide cards, compact 2-row stack on narrow cards */
 .ff-agent-meta-grid {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 7px 10px;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  gap: 8px 28px;
+  padding-top: 2px;
+}
+.ff-agent-meta-item {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+.ff-agent-meta-runtime {
+  flex-shrink: 0;
+}
+@container task-card (max-width: 639px) {
+  .ff-agent-meta-grid {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .ff-agent-meta-key {
+    width: 42px;
+    flex-shrink: 0;
+  }
 }
 .ff-agent-meta-key {
   font-size: var(--fs-caption);
@@ -913,7 +1034,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   color: var(--foreground);
 }
 .ff-agent-clock-icon {
-  color: var(--task-accent);
+  color: var(--muted-foreground);
   flex-shrink: 0;
 }
 .ff-agent-signal {
@@ -957,8 +1078,8 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   height: 26px;
   padding: 0 10px;
   border-radius: 9999px;
+  border: 0;
   background: var(--task-chip-bg);
-  border: 1px solid var(--task-chip-border);
   color: var(--task-chip-text);
   font-size: var(--fs-micro);
   font-weight: 500;
@@ -982,11 +1103,15 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   justify-content: center;
   border-radius: 9999px;
   background: var(--task-chip-bg);
-  box-shadow: 0 0 0 1.5px var(--task-avatar-ring), inset 0 0 0 1px var(--task-chip-border);
+  box-shadow: 0 0 0 1.5px var(--task-avatar-ring);
   margin-left: -6px;
   flex-shrink: 0;
 }
-.ff-agent-avatar-disc:first-child {
+.ff-agent-avatar-stack[data-compact="true"] .ff-agent-avatar-disc {
+  margin-left: -3px;
+}
+.ff-agent-avatar-disc:first-child,
+.ff-agent-avatar-stack[data-compact="true"] .ff-agent-avatar-disc:first-child {
   margin-left: 0;
 }
 .ff-agent-avatar-more {
@@ -995,10 +1120,98 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   color: var(--muted-foreground);
 }
 
+/* Unified AffectUI Agent Session Pills & Container-Queried Non-Overlapping FoldList Grid */
+[data-fold-list] {
+  container-name: fold-list;
+  container-type: inline-size;
+}
+.ff-fold-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 82px 72px 86px 124px;
+  align-items: center;
+  column-gap: 10px;
+}
+@container fold-list (max-width: 719px) {
+  .ff-fold-grid {
+    grid-template-columns: minmax(0, 1fr) 76px 64px 74px 124px;
+    column-gap: 8px;
+  }
+}
+@container fold-list (max-width: 579px) {
+  .ff-fold-grid {
+    grid-template-columns: minmax(0, 1fr) 62px 68px 124px;
+    column-gap: 6px;
+  }
+  .ff-fold-grid > [data-fold-cell="when"] {
+    display: none;
+  }
+}
+.ff-session-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--task-chip-bg);
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.ff-session-subagent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--task-chip-bg);
+  color: var(--task-chip-text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--motion-feedback) var(--motion-ease), color var(--motion-feedback) var(--motion-ease);
+}
+.ff-session-subagent-pill:hover,
+.ff-session-subagent-pill[data-open="true"] {
+  background: var(--hover);
+  color: var(--foreground);
+}
+.ff-session-subagent-pill:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+}
+.ff-reader-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--task-chip-bg);
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--motion-feedback) var(--motion-ease);
+}
+.ff-reader-live-btn:hover {
+  background: var(--hover);
+}
+.ff-reader-live-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+}
+
+/* Pause ALL infinite agent runtime animations inside hidden tabs or when window is minimized/in tray */
+[hidden] :is(.ff-agent-shimmer, .ff-agent-node-arc, .ff-agent-spinner-rot, .ff-agent-spinner-arc, .ff-scan-pulse),
+body.window-hidden :is(.ff-agent-shimmer, .ff-agent-node-arc, .ff-agent-spinner-rot, .ff-agent-spinner-arc, .ff-scan-pulse) {
+  animation-play-state: paused;
+}
+
 body[data-motion='reduced'] .ff-agent-node-arc,
+body[data-motion='reduced'] .ff-agent-spinner-rot,
 body[data-motion='reduced'] .ff-agent-spinner-arc,
 body[data-motion='reduced'] .ff-agent-shimmer,
 body[data-motion='off'] .ff-agent-node-arc,
+body[data-motion='off'] .ff-agent-spinner-rot,
 body[data-motion='off'] .ff-agent-spinner-arc,
 body[data-motion='off'] .ff-agent-shimmer {
   animation: none;
@@ -1015,11 +1228,12 @@ body[data-motion='off'] .ff-agent-head-trigger:hover .ff-agent-emblem {
   transform: none;
 }
 body[data-motion='reduced'] :is(.ff-agent-heat-fill, .ff-agent-emblem),
-body[data-motion='off'] :is(.ff-agent-heat-fill, .ff-agent-card, .ff-agent-emblem, .ff-agent-spine-seg, .ff-agent-more-btn, .ff-agent-row-icon) {
+body[data-motion='off'] :is(.ff-agent-heat-fill, .ff-agent-card, .ff-agent-emblem, .ff-agent-spine-seg, .ff-agent-more-btn, .ff-agent-row-icon, .ff-session-subagent-pill, .ff-reader-live-btn) {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .ff-agent-node-arc,
+  .ff-agent-spinner-rot,
   .ff-agent-spinner-arc,
   .ff-agent-shimmer {
     animation: none;
@@ -1034,8 +1248,13 @@ body[data-motion='off'] :is(.ff-agent-heat-fill, .ff-agent-card, .ff-agent-emble
     transform: none;
   }
   .ff-agent-heat-fill,
+  .ff-agent-card,
   .ff-agent-emblem,
-  .ff-agent-spine-seg {
+  .ff-agent-spine-seg,
+  .ff-agent-more-btn,
+  .ff-agent-row-icon,
+  .ff-session-subagent-pill,
+  .ff-reader-live-btn {
     transition: none;
   }
 }

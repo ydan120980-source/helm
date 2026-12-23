@@ -4,13 +4,13 @@ import { IconChevronRight } from "@tabler/icons-react";
 import { reducedFade, rubberband, spring } from "@ui/design/motion";
 import { useKitMotion } from "./motion-mode";
 
-// Grouped rows that fold (sessions by project). A group's head row and its rows share one 12-column
-// grid, so the columns line up across groups. No rules: groups stand apart by space, rows that open
-// something light up under the pointer. A head folds from its chevron button (keyboard) or a click
-// anywhere on the head outside its own buttons; the body grows and shrinks with spring.moderate and
-// cross-fades under reduced motion.
+// Grouped rows that fold (sessions by project). A group's head row and its rows share one responsive
+// container-queried `.ff-fold-grid`, so columns line up across groups without timestamp or action overlap.
+// No rules: groups stand apart by space, rows that open something light up under the pointer. A head folds
+// from its chevron button (keyboard) or a click anywhere on the head outside its own buttons; the body
+// grows and shrinks with spring.moderate and cross-fades under reduced motion.
 
-export interface FoldColumn { key: string; span: 1 | 2 | 3 | 4 | 5 | 6; align?: "start" | "end" }
+export interface FoldColumn { key: string; span?: 1 | 2 | 3 | 4 | 5 | 6; align?: "start" | "end" }
 export interface FoldRow { key: string; cells: Record<string, ReactNode>; onOpen?: () => void; attributes?: Record<string, string> }
 export interface FoldGroup {
   key: string; label: string; open: boolean; onOpenChange: (open: boolean) => void;
@@ -18,12 +18,11 @@ export interface FoldGroup {
   pinnedKey?: string | null;
 }
 
-const spans = { 1: "col-span-1", 2: "col-span-2", 3: "col-span-3", 4: "col-span-4", 5: "col-span-5", 6: "col-span-6" };
 const interactive = "button, a, input, select, textarea, [role=button]";
 
 function Cells({ columns, cells, first }: { columns: FoldColumn[]; cells: Record<string, ReactNode>; first?: ReactNode }) {
   return <>{columns.map((column, index) => <div key={column.key} data-fold-cell={column.key}
-    className={spans[column.span] + " flex min-w-0 items-center gap-2 " + (column.align === "end" ? "justify-end text-right" : "")}>
+    className={"flex min-w-0 items-center gap-2 " + (index === 0 ? "overflow-hidden " : "") + (column.align === "end" ? "justify-end text-right" : "")}>
     {index === 0 && first !== undefined ? first : cells[column.key]}
   </div>)}</>;
 }
@@ -34,7 +33,7 @@ const FOLD_OVERSCAN = 10;
 
 function FoldRowItem({ row, columns }: { row: FoldRow; columns: FoldColumn[] }) {
   return <div data-fold-row={row.key} {...row.attributes}
-    className={"ff-fold-row grid min-h-12 grid-cols-12 items-center gap-x-3 rounded-xl px-2 " + (row.onOpen ? "cursor-pointer hover:bg-hover" : "")}
+    className={"ff-fold-row ff-fold-grid min-h-12 rounded-xl px-2 " + (row.onOpen ? "cursor-pointer hover:bg-hover" : "")}
     onClick={row.onOpen ? event => { if (!(event.target as Element).closest(interactive)) row.onOpen!(); } : undefined}>
     <Cells columns={columns} cells={row.cells} first={<span className="flex w-full min-w-0 items-center gap-2 pl-6">{row.cells[columns[0].key]}</span>} />
   </div>;
@@ -161,7 +160,7 @@ function Group({ group, columns }: { group: FoldGroup; columns: FoldColumn[] }) 
   const animateHeight = full && !large;
   const enter = animateHeight ? { height: 0, opacity: 0 } : (full || fade) ? { opacity: 0 } : false;
   return <section data-fold-group={group.key} data-open={group.open} className="flex flex-col" {...group.attributes}>
-    <div data-fold-head className="grid min-h-12 cursor-pointer grid-cols-12 items-center gap-x-3 rounded-xl px-2 hover:bg-hover"
+    <div data-fold-head className="ff-fold-grid min-h-12 cursor-pointer rounded-xl px-2 hover:bg-hover"
       onClick={event => { if (!(event.target as Element).closest(interactive)) toggle(); }}>
       <Cells columns={columns} cells={group.head} first={<button type="button" aria-expanded={group.open} aria-controls={id} aria-label={group.label}
         onClick={toggle} className="flex min-w-0 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">

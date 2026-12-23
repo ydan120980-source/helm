@@ -136,6 +136,27 @@ pub(super) struct ProjectHost {
     workspace_db: Mutex<Option<WorkspaceStateDb>>,
 }
 
+impl ProjectHost {
+    /// Release heavy serialized Git/overview payloads when parking or trimming process memory.
+    pub(super) fn trim_caches(&self) {
+        if let Ok(mut guard) = self.overview_cache.lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+        if let Ok(mut guard) = self.git_state_cache.lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+        if let Ok(mut guard) = self.parsed_git_cache.lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+        if let Ok(mut guard) = self.shared_caches.lock() {
+            *guard = None;
+        }
+    }
+}
+
 fn dir_mtime_ms(path: &Path) -> u64 {
     fs::symlink_metadata(path)
         .ok()
@@ -717,7 +738,7 @@ pub(super) async fn project_overview(
         let overview = project_workspace::inspect_project_overview(&entry.root, &entry.id)?;
         let payload = json!({ "ok": true, "overview": overview });
         if let Ok(mut guard) = reader.projects.overview_cache.lock() {
-            if guard.len() >= 32 {
+            if guard.len() >= 6 {
                 guard.clear();
             }
             guard.insert(entry.id.clone(), (stamp, Instant::now(), payload.clone()));
@@ -957,14 +978,14 @@ pub(super) async fn project_git_state(
         let payload = json!({ "ok": true, "git": &git });
         if opts.worktree_id.is_none() && opts.branch.is_none() && opts.query.is_none() {
             if let Ok(mut guard) = reader.projects.parsed_git_cache.lock() {
-                if guard.len() >= 32 {
+                if guard.len() >= 4 {
                     guard.clear();
                 }
                 guard.insert(entry.id.clone(), (stamp, Instant::now(), std::sync::Arc::new(git)));
             }
         }
         if let Ok(mut guard) = reader.projects.git_state_cache.lock() {
-            if guard.len() >= 64 {
+            if guard.len() >= 6 {
                 guard.clear();
             }
             guard.insert(cache_key, (stamp, Instant::now(), payload.clone()));
@@ -2083,7 +2104,7 @@ fn build_project_collaboration(reader: &Reader, entry: &RegisteredProject) -> Re
                 },
             ));
             if let Ok(mut guard) = reader.projects.parsed_git_cache.lock() {
-                if guard.len() >= 32 {
+                if guard.len() >= 4 {
                     guard.clear();
                 }
                 guard.insert(entry.id.clone(), (stamp, Instant::now(), std::sync::Arc::clone(&fresh)));

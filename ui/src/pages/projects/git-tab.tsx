@@ -17,6 +17,7 @@ import {
   Sheet,
   SplitDiff,
   SplitPane,
+  TreeChevron,
   firstDiffLine,
   formatBytes,
   splitDiffByFile,
@@ -143,6 +144,7 @@ export function GitTab({
   const [commitLoading, setCommitLoading] = useState(false);
   const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(null);
   const [commitFileDiff, setCommitFileDiff] = useState<GitFileDiff | null>(null);
+  const [commitSessionsOpen, setCommitSessionsOpen] = useState(false);
 
   const [changesPaneMode, setChangesPaneMode] = useState<"changes" | "stash">("changes");
   const [selectedFile, setSelectedFile] = useState<{ path: string; staged: boolean } | null>(null);
@@ -177,9 +179,13 @@ export function GitTab({
   const scopeOverlaps = collaboration?.scopeOverlaps ?? [];
 
   useEffect(() => {
-    if (!active) return;
+    setCommitSessionsOpen(false);
+  }, [selectedHash, project.id]);
+
+  useEffect(() => {
+    if (!active || (subView !== "graph" && subView !== "worktrees")) return;
     void sessionsHost.ensure("all");
-  }, [active, sessionsHost]);
+  }, [active, subView, sessionsHost]);
 
   const loadedCommitRef = useRef<{ git: typeof git; key: string } | null>(null);
   const loadedDiffRef = useRef<{ git: typeof git; key: string } | null>(null);
@@ -348,7 +354,7 @@ export function GitTab({
         const db = Math.abs(Date.parse(b.end) - commitMs);
         return da - db;
       })
-      .slice(0, 3);
+      .slice(0, 12);
   }, [commitDetail, allSessions, project.root, project.worktreePaths, project.aliasPaths]);
 
   const handleRemoveWorktree = async (wt: GitWorktreeInfo, force = false) => {
@@ -768,29 +774,66 @@ export function GitTab({
                           </div>
                         );
                       })()}
-                      {commitRelatedSessions.length > 0 ? (
-                        <div className="mt-1 flex flex-wrap items-center gap-1" data-commit-sessions>
-                          <span className="text-micro text-muted-foreground">{"关联会话"}</span>
-                          {commitRelatedSessions.map(s => {
-                            const localClock = Number.isFinite(Date.parse(s.end))
-                              ? new Date(s.end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
-                              : s.end.slice(11, 16);
-                            const sTitle = sessionsHost.labels()[s.key]?.alias || s.title || s.subagentRole || localClock;
-                            return (
+                      {commitRelatedSessions.length > 0 ? (() => {
+                        const formatSessionLabel = (s: SessionRow) => {
+                          const localClock = Number.isFinite(Date.parse(s.end))
+                            ? new Date(s.end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+                            : s.end.slice(11, 16);
+                          return sessionsHost.labels()[s.key]?.alias || s.title || s.subagentRole || localClock;
+                        };
+                        const first = commitRelatedSessions[0];
+                        const firstTitle = formatSessionLabel(first);
+                        const restCount = commitRelatedSessions.length - 1;
+                        const sessionsListId = `pj-commit-sessions-${selectedHash ?? "current"}`;
+                        return (
+                          <div className="pj-commit-sessions" data-commit-sessions>
+                            <div className="pj-commit-sessions-row">
+                              <span className="shrink-0 text-micro text-muted-foreground">{"关联会话"}</span>
                               <button
-                                key={s.key}
                                 type="button"
-                                className="pj-wt-agent-chip"
-                                title={"回溯对话：" + sTitle}
-                                onClick={() => openSessionInReader(s)}
+                                className="pj-wt-agent-chip pj-commit-session-lead"
+                                title={"回溯对话：" + firstTitle}
+                                onClick={() => openSessionInReader(first)}
                               >
-                                <AgentMark agent={s.agent} variant="icon" size={12} />
-                                <span className="max-w-36 truncate tabular-nums">{sTitle}</span>
+                                <AgentMark agent={first.agent} variant="icon" size={12} />
+                                <span className="min-w-0 truncate tabular-nums">{firstTitle}</span>
                               </button>
-                            );
-                          })}
-                        </div>
-                      ) : null}
+                              {restCount > 0 ? (
+                                <button
+                                  type="button"
+                                  className="pj-commit-sessions-more"
+                                  aria-expanded={commitSessionsOpen}
+                                  aria-controls={sessionsListId}
+                                  aria-label={commitSessionsOpen ? "收起其余关联会话" : `展开其余 ${restCount} 个关联会话`}
+                                  onClick={() => setCommitSessionsOpen(v => !v)}
+                                >
+                                  <span className="tabular-nums">{`+${restCount}`}</span>
+                                  <TreeChevron open={commitSessionsOpen} />
+                                </button>
+                              ) : null}
+                            </div>
+                            {commitSessionsOpen && restCount > 0 ? (
+                              <div id={sessionsListId} className="pj-commit-sessions-list" data-commit-sessions-expanded>
+                                {commitRelatedSessions.slice(1).map(s => {
+                                  const sTitle = formatSessionLabel(s);
+                                  return (
+                                    <button
+                                      key={s.key}
+                                      type="button"
+                                      className="pj-wt-agent-chip pj-commit-session-item"
+                                      title={"回溯对话：" + sTitle}
+                                      onClick={() => openSessionInReader(s)}
+                                    >
+                                      <AgentMark agent={s.agent} variant="icon" size={12} />
+                                      <span className="min-w-0 truncate tabular-nums">{sTitle}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })() : null}
                     </div>
                     <div className="pj-pane-scroll px-1.5 py-1.5">
                       <FileTree
@@ -815,7 +858,14 @@ export function GitTab({
                 second={
                   <div className="pj-pane p-2">
                     <SplitDiff
-                      text={commitFileDiff ? commitFileDiff.diff : commitDetail.diff}
+                      text={
+                        commitFileDiff
+                          ? commitFileDiff.diff
+                          : (selectedCommitFile
+                              ? (commitDiffByFile?.get(selectedCommitFile.replaceAll("\\", "/")) ?? commitDetail.diff)
+                              : commitDetail.diff)
+                      }
+                      resetKey={`${commitDetail.hash}:${selectedCommitFile ?? ""}`}
                       filePath={selectedCommitFile}
                       added={selectedCommitFileEntry?.added}
                       removed={selectedCommitFileEntry?.removed}
@@ -972,6 +1022,7 @@ export function GitTab({
               ) : fileDiff ? (
                 <SplitDiff
                   text={fileDiff.diff}
+                  resetKey={`${fileDiff.path}:${selectedFile?.staged ? 1 : 0}`}
                   filePath={fileDiff.path}
                   added={selectedWorkingChange?.added}
                   removed={selectedWorkingChange?.removed}

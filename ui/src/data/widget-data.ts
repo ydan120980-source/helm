@@ -83,9 +83,22 @@ export function useSessions(active = true) {
   return useMemo(() => window.sessionsHost?.recent() ?? null, [version]);
 }
 
-/** The quota host and its grid, sharing one visibility-aware 30s timer. */
-export function useWidgetQuota() {
-  const host = useQuotaHost(), tick = useSyncExternalStore(subscribeAgeTick, getAgeTick), version = host.gridVersion();
+/** The quota host and its grid, sharing one visibility-aware 30s timer (paused when inactive). */
+export function useWidgetQuota(active = true) {
+  const host = useQuotaHost(active);
+  const frozenTick = useRef<number | null>(null);
+  const tick = useSyncExternalStore(
+    active ? subscribeAgeTick : noopSubscribe,
+    () => {
+      if (active) {
+        const next = getAgeTick();
+        frozenTick.current = next;
+        return next;
+      }
+      return frozenTick.current ?? (frozenTick.current = getAgeTick());
+    },
+  );
+  const version = host.gridVersion();
   const grid = useMemo(() => host.model.gridView(), [host, version, tick]);
   return { host, grid };
 }

@@ -88,7 +88,7 @@ import { AgentHandoffSheet, closeAgentHandoff, copyAgentHandoffPack, openAgentHa
 const LOCAL_BRANCH_INITIAL_LIMIT = 20;
 const OVERVIEW_CACHE_TTL_MS = 15_000;
 const GIT_CACHE_TTL_MS = 10_000;
-const PROJECT_CACHE_MAX = 8;
+const PROJECT_CACHE_MAX = 3;
 
 const MemoOverviewTab = memo(OverviewTab);
 const MemoGitTab = memo(GitTab);
@@ -110,6 +110,16 @@ const moduleProjectCache = new Map<string, { overview: ProjectOverview | null; g
 const moduleStorageCache = new Map<string, StorageScanResult>();
 const moduleGovernanceCache = new Map<string, ProjectGovernanceState>();
 const moduleCollabCache = new Map<string, ProjectCollaborationState>();
+
+// Release cached Git graphs, governance logs, and storage trees whenever the shell trims memory.
+if (typeof window !== "undefined") {
+  window.addEventListener("helm-trim-caches", () => {
+    moduleProjectCache.clear();
+    moduleStorageCache.clear();
+    moduleGovernanceCache.clear();
+    moduleCollabCache.clear();
+  });
+}
 
 function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, max = PROJECT_CACHE_MAX) {
   map.delete(key);
@@ -716,7 +726,7 @@ export function ProjectsPage() {
         if (ovReply.ok) {
           const nextFp = overviewFingerprint(ovReply.overview);
           const prevCache = projectCacheRef.current.get(selectedProjectId);
-          projectCacheRef.current.set(selectedProjectId, {
+          touchProjectCache(selectedProjectId, {
             overview: ovReply.overview,
             git: prevCache?.git ?? null,
             overviewAt: Date.now(),
@@ -749,7 +759,7 @@ export function ProjectsPage() {
           const isDefaultWorktree = !initialWt || gitReply.git.worktrees.find(w => w.id === initialWt)?.isMain === true;
           if (isDefaultWorktree) {
             const prevCache = projectCacheRef.current.get(selectedProjectId);
-            projectCacheRef.current.set(selectedProjectId, {
+            touchProjectCache(selectedProjectId, {
               overview: prevCache?.overview ?? null,
               git: gitReply.git,
               overviewAt: prevCache?.overviewAt ?? 0,
@@ -1087,7 +1097,7 @@ export function ProjectsPage() {
       if (storageSeqRef.current !== reqSeq) return;
       setStorageLoading(false);
       if (reply.ok) {
-        storageCacheRef.current.set(cacheKey, reply.storage);
+        setBoundedMap(storageCacheRef.current, cacheKey, reply.storage);
         storageDisplayedKeyRef.current = cacheKey;
         setStorageResult(reply.storage);
       } else {

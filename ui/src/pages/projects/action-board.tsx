@@ -97,7 +97,7 @@ function stagesForSeat(seat: DerivedWorktreeSeat): TaskStageItem[] {
     {
       id: "edit",
       label: seat.dirtyCount > 0 ? `已改动 ${seat.dirtyCount} 个文件` : "Agent 编写改动",
-      liveText: seat.dirtyCount > 0 ? `持续修改中 · ${seat.dirtyCount} 处本地变更` : seat.statusLabel,
+      liveText: seat.dirtyCount > 0 ? "持续修改中" : seat.statusLabel,
       status: isWorking ? "active" : "done",
       agent: leadAgent,
     },
@@ -293,10 +293,10 @@ export function ActionBoard({
                         <AgentHeatProgress percent={progress} width={52} aria-label={`${title} 进度`} />
                       </div>
 
-                      {/* Collapsible Direct Inline Timeline — zero nested card-in-card or duplicate header */}
+                      {/* Collapsible Direct Inline Timeline — zero nested card-in-card or harsh internal divider */}
                       <div onClick={e => e.stopPropagation()}>
                         <Collapse open={expanded} id={panelId} aria-label={`${title} 执行轨迹`}>
-                          <div className="flex flex-col gap-2.5 border-t border-border/45 pt-2.5 pb-1">
+                          <div className="flex flex-col gap-2.5 pt-2 pb-1">
                             <AgentStageTimeline
                               stages={stagesForSeat(seat)}
                               phase={tone === "err" ? "fail" : tone === "ok" ? "done" : "running"}

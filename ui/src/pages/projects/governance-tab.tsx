@@ -763,10 +763,19 @@ export function GovernanceTab({
     return checks.slice(0, 5).map(check => {
       const disp = getCheckDisplay(check.id, check.name, check.layer, doctorToolsById.get(check.id)?.reason);
       const retries = repeatedCountsById.get(check.id) ?? 0;
+      const summaryText = check.summary
+        ? cleanPlainText(check.summary)
+        : check.status === "pass" || check.status === "cached"
+          ? "已通过"
+          : "需要处理";
+      const cmdPreview = check.commandPreview?.trim();
+      const detailText = cmdPreview && summaryText.length < 24 && !summaryText.includes(cmdPreview)
+        ? `${summaryText} · ${cmdPreview}`
+        : summaryText;
       return {
         id: check.id,
         label: disp.title,
-        detail: check.summary ? cleanPlainText(check.summary) : check.status === "pass" || check.status === "cached" ? "已通过" : "需要处理",
+        detail: detailText,
         duration: check.durationMs > 0 ? formatDurationMs(check.durationMs) : undefined,
         retries: retries > 1 ? retries : undefined,
         branched: check.status === "fail" || check.status === "blocked" || retries > 1,

@@ -51,17 +51,22 @@ export function AccountSection({ active }: { active: boolean }) {
   };
 
   const syncStages: TaskStageItem[] = useMemo(() => {
+    const aggDone = demoSyncStep >= 0
+      ? "已聚合最近 42 天各 Agent 与模型汇总"
+      : sync.days !== null
+        ? `已聚合最近 ${sync.days} 天各 Agent 与模型汇总`
+        : "已聚合本地各 Agent 与模型按日汇总";
     const specs = [
-      { id: "agg", label: "汇总每日用量", run: "合并本地按日记录", done: sync.days !== null ? `${sync.days} 天汇总` : "42 天汇总", dur: "0.8s" },
-      { id: "mask", label: "白名单脱敏校验", run: "过滤路径与密钥", done: "100% 脱敏", dur: "0.9s" },
-      { id: "push", label: "写入私有仓库", run: "推送结构化快照", done: repository ?? "helm-usage-sync", dur: "0.9s" },
-      { id: "check", label: "校验远端一致", run: "回读提交摘要", done: "远端已最新", dur: "0.8s" },
+      { id: "agg", label: "汇总每日用量", run: "正在合并本地按日 Token 与费用记录", pending: "按天汇总各 Agent 与模型用量", done: aggDone, dur: "0.8s" },
+      { id: "mask", label: "白名单脱敏校验", run: "正在按白名单过滤本机路径与全部密钥", pending: "按白名单剥离本机路径、正文与凭证", done: "100% 脱敏 · 已剥离路径、正文与密钥", dur: "0.9s" },
+      { id: "push", label: "写入私有仓库", run: "正在推送结构化每日汇总至私有仓库", pending: "将脱敏每日汇总推送至目标私有仓库", done: `已推送结构化快照至 ${repository ?? "helm-usage-sync"}`, dur: "0.9s" },
+      { id: "check", label: "校验远端一致", run: "正在回读远端提交摘要并核对一致性", pending: "回读远端提交摘要确认写入一致", done: "远端提交哈希一致 · 备份已是最新", dur: "0.8s" },
     ];
     if (demoSyncStep >= 0) {
       return specs.map((spec, idx) => ({
         id: spec.id,
         label: spec.label,
-        detail: idx < demoSyncStep ? spec.done : idx === demoSyncStep ? spec.run : "等待执行",
+        detail: idx < demoSyncStep ? spec.done : idx === demoSyncStep ? spec.run : spec.pending,
         duration: idx < demoSyncStep ? spec.dur : undefined,
         status: idx < demoSyncStep ? "done" : idx === demoSyncStep ? "active" : "pending",
       }));

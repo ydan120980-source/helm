@@ -52,6 +52,7 @@ export {
   AgentShimmerText,
   AgentSignalBars,
   AgentStageTimeline,
+  AgentSubagentConnector,
   TaskStageCard,
   type TaskAgentChip,
   type TaskPriorityTone,

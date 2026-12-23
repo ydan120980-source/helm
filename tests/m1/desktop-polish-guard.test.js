@@ -400,8 +400,8 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   assert.ok(
     motionCheck.includes('export const pageTransition')
     && shellTransCheck.includes('export function playSurfaceReveal')
-    && summaryCheck.includes('data-summary-pane={key}'),
-    'Main views and right summary panel must use warm-pooled GPU playSurfaceReveal transitions from design/motion.ts'
+    && summaryCheck.includes('data-summary-pane={bucket}'),
+    'Main views and right summary panel must use GPU playSurfaceReveal transitions from design/motion.ts without retaining hidden summary DOM panes'
   );
 
   // Round-1 review-loop-frontend regression guards (2026-12-15: R1-01..R1-09)
@@ -442,8 +442,8 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
   assert.ok(
     summaryCheck.includes('function StatsSummary({ active = true }: { active?: boolean })')
     && summaryCheck.includes('enabled: active && Boolean(bridge)')
-    && summaryCheck.includes('<Page active={active} />'),
-    'Warm-pooled StatsSummary must pause pricingCoverage and requestLogs IPC fetches while hidden and resync on return'
+    && summaryCheck.includes('<Page active />'),
+    'PageSummary mounts only the active summary pane and StatsSummary gates pricingCoverage/requestLogs IPC fetches by active'
   );
   assert.ok(
     windowShellCheck.includes('0x00e7_e5e5') && !windowShellCheck.includes('0x00e2_e2e5')
@@ -630,12 +630,17 @@ test('Mini chrome edge hygiene, summary drawer scroll, right-rail agent rings, a
     && taskStageTsx.includes('export function AgentConcentricSpinner')
     && taskStageTsx.includes('export function AgentAvatarStack')
     && taskStageTsx.includes('export function AgentShimmerText')
+    && taskStageTsx.includes('export function AgentSubagentConnector')
+    && taskStageTsx.includes('function DotMatrixCanvas')
     && taskStageTsx.includes('data-curved={node.x !== next.x ? "true" : undefined}')
     && taskStageTsx.includes('data-stage-retry')
     && fluidHelpersCss.includes('.ff-agent-heat-fill')
+    && fluidHelpersCss.includes('.ff-agent-matrix-well')
+    && fluidHelpersCss.includes('.ff-session-subagent-pill')
+    && fluidHelpersCss.includes('body.window-hidden')
     && fluidHelpersCss.includes('ff-agent-shimmer-sweep')
     && fluidHelpersCss.includes('ff-agent-spin'),
-    'TaskStageCard and Agent runtime UI must provide AffectUI heat progress, concentric spinner, Bézier S-detour branch, retry badge, shimmer text, and avatar stack'
+    'TaskStageCard and Agent runtime UI must provide AffectUI heat progress, left morphing dot-matrix, GPU concentric spinner, Bézier S-detour branch, retry badge, shimmer text, avatar stack, Sessions subagent connector, and window-hidden animation pause'
   );
   const controlsGuard = read('ui/src/kit/controls.tsx');
   const sessionsHostGuard = read('design/desktop-reference/sessions-host.js');

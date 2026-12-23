@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconArrowLeft, IconArrowsMinimize, IconBook2, IconBrain, IconChevronDown, IconChevronUp, IconLayoutSidebarRight, IconListTree, IconPaperclip, IconPhoto, IconRobot, IconSearch, IconTerminal2, IconTool, IconX } from "@tabler/icons-react";
-import { clearCodeTokenCache, clearMarkdownCache, WindowedList, WindowedItem, AgentMark, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, ValueButton, firstDiffLine, useOpenWithApps, type RailMark, SideRow, TreeChevron } from "@ui/kit";
+import { clearCodeTokenCache, clearMarkdownCache, WindowedList, WindowedItem, AgentConcentricSpinner, AgentMark, AgentShimmerText, Appear, ViewportAppear, Badge, Button, Collapse, CopyButton, Disclosure, EmptyState, Highlight, IconButton, LabelRow, Markdown, Marquee, Menu, OpenWithMenu, OutlineNav, PositionRail, ResizableBox, SearchField, Segmented, Sheet, SidePanel, SlideOver, SplitDiff, TipCard, ValueButton, firstDiffLine, useOpenWithApps, type RailMark, SideRow, TreeChevron } from "@ui/kit";
 import { getGlobals, useSessionsHost, type SessionReading, type SessionRow, type Transcript, type TranscriptFind, type TranscriptItem } from "@ui/data";
 import { Part } from "../cost/detail";
 import { ComparePanel, COMPARE_OTHERS, useSessionRow } from "./compare";
@@ -1012,7 +1012,17 @@ function ReaderPane({ reading, siblings, split, leading, focused, otherPanes, ca
           </span>
           {follow ? (
             <span data-reader-follow data-on="true">
-              <Button variant="primary" size="compact" onClick={() => setFollow(false)}>{"跟随中"}</Button>
+              <button
+                type="button"
+                className="ff-reader-live-btn"
+                aria-pressed="true"
+                aria-label="正在跟随新消息，点击停止自动跟随"
+                onClick={() => setFollow(false)}
+                title="点击停止自动跟随"
+              >
+                <AgentConcentricSpinner size={12} tone="accent" />
+                <AgentShimmerText text="跟随中" active className="text-micro font-medium" />
+              </button>
             </span>
           ) : null}
           {!split && session?.resumable ? (
