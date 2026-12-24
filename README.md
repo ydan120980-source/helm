@@ -9,6 +9,8 @@
 ![Desktop](https://img.shields.io/badge/desktop-Tauri%20v2%20%2B%20Rust-orange)
 ![Node](https://img.shields.io/badge/node-%3E%3D22.15.0-green)
 
+![Helm overview — quota windows, daily cost, today's tokens](docs/assets/screenshots/overview.png)
+
 ## Why Helm / 为什么需要 Helm
 
 If you use more than one AI coding agent — Codex, Claude Code, Cursor, OpenCode, Qoder, Antigravity — your usage is scattered across a dozen local folders, your costs are guesses, and quota limits only show up when you hit them.
@@ -16,6 +18,20 @@ If you use more than one AI coding agent — Codex, Claude Code, Cursor, OpenCod
 Helm reads those local records, **read-only**, and turns them into one dashboard: how many tokens each agent used, what that would cost at API prices, how much quota is left, and what each session actually did. Nothing leaves your machine.
 
 如果你同时用好几个 AI 编程 Agent，用量散在十几个本地目录里，费用靠猜，额度总在用完时才发现。Helm 只读解析这些本地记录，汇总成一个面板：每个 Agent 用了多少 Token、按 API 价算多少钱、额度还剩多少、每次会话到底做了什么。数据不出本机。
+
+## Screenshots / 界面一览
+
+| Usage statistics / 用量统计 | Session reader / 会话阅读 |
+| --- | --- |
+| ![Statistics](docs/assets/screenshots/statistics.png) | ![Session reader](docs/assets/screenshots/session-reader.png) |
+| **Project workbench — Git graph & diff / 项目工作台** | **Agent management / Agent 管理** |
+| ![Project Git graph](docs/assets/screenshots/project-git.png) | ![Agent management](docs/assets/screenshots/agent-management.png) |
+
+**Tray mini card / 托盘小卡片** — the tightest quota, today's cost, and recent sessions without opening the main window. 不打开主窗口也能看最紧张的额度、今日费用和最近会话。
+
+| Overview / 总览 | Statistics / 统计 | Per-agent quota / 单 Agent 额度 |
+| --- | --- | --- |
+| ![Tray overview](docs/assets/screenshots/tray-overview.png) | ![Tray statistics](docs/assets/screenshots/tray-statistics.png) | ![Tray Claude quota](docs/assets/screenshots/tray-claude.png) |
 
 ## Features / 功能
 
@@ -46,9 +62,11 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 
 ### Project Workbench & Local Config / 项目工作台与本地配置
 
-- **Git / worktree project workbench**: browse projects, worktrees, and file changes across sessions.
+- **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, file changes across sessions.
 - Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
 - **Source management**: per-source status, add local directories, disable or exclude locations. Disabling a source stops collection; history is kept.
+
+![Project docs and README browser](docs/assets/screenshots/project-docs.png)
 
 ## Download & Verification / 下载与校验
 
@@ -56,10 +74,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.9-preview.1_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.9-preview.6_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.9-preview.1**.
+- Current release: **v0.1.9-preview.6**.
 
 ## Privacy & Security / 隐私与安全
 
