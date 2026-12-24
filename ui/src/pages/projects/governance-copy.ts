@@ -73,6 +73,11 @@ const CHECK_META_BY_ID: Record<string, CheckMeta> = {
     category: "架构",
     purpose: "扫描 TS/JS 与 Rust 内部是否存在模块互相引用死环",
   },
+  "builtin-ui-visual-audit": {
+    title: "前端视觉与动效静态红线",
+    category: "界面视觉",
+    purpose: "毫秒级扫描改动样式中的全属性过渡、布局属性动效、无名容器查询与字体混用",
+  },
   gitleaks: {
     title: "密钥与凭据防泄露",
     toolTag: "Gitleaks",

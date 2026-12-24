@@ -75,25 +75,36 @@ export function Trend({ host, snapshot }: { host: CostHost; snapshot: CostSnapsh
           </div>
         </header>{trend && read?.known ?
           <>
-            <div data-cost-trend-readout className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="text-caption text-muted-foreground tabular-nums">{read.when}</span>
-              <b className="text-figure-sm font-semibold text-foreground tabular-nums">
+            <div data-cost-trend-readout className="flex min-h-7 flex-nowrap items-baseline gap-x-3 overflow-hidden">
+              <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground tabular-nums">{read.when}</span>
+              <b className="shrink-0 whitespace-nowrap text-figure-sm font-semibold text-foreground tabular-nums">
                 <Value value={read.total} unknown="—" />
               </b>
-              <small className="text-caption text-muted-foreground">{note}</small>{view.span.from ?
+              <small className="min-w-0 truncate text-caption text-muted-foreground" title={note || undefined}>{note}</small>{view.span.from ?
                 <Button variant="ghost" size="compact" onClick={() => host.period("all")}>{"回到累计"}</Button> : null}
             </div>
             <div data-cost-trend-legend>
               <ChartLegend
-                variant="inline"
+                variant="stable-grid"
                 minVisible={1}
                 onToggle={host.toggleSeries}
 
-                items={read.legend.map(item => ({
-                  ...item, note:
-                    <span data-series-value={item.key}>{item.value}</span>,
-                  title: (item.hidden ? "显示 " : "隐藏 ") + item.label,
-                }))} />
+                items={read.legend.map(item => {
+                  const isEmpty = item.value === "没有记录" || item.value === "未计入";
+                  return {
+                    ...item,
+                    note: (
+                      <span
+                        data-series-value={item.key}
+                        className={isEmpty ? "text-muted-foreground" : undefined}
+                      >
+                        {item.value === "没有记录" ? "—" : item.value}
+                      </span>
+                    ),
+                    title: `${item.hidden ? "显示 " : "隐藏 "}${item.label}（${item.value}）`,
+                    ariaLabel: `${item.label} ${item.value}`,
+                  };
+                })} />
             </div>
             <div className="min-w-0">
               <LineChart

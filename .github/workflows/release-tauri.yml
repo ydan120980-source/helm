@@ -1,17 +1,19 @@
 name: release-tauri
 
-# Draft-only Helm Tauri Windows x64 NSIS release workflow with SignPath Foundation support.
-# Never auto-publishes; owner reviews and publishes the draft on GitHub Releases.
+# Helm Tauri Windows x64 NSIS release workflow with Tauri Ed25519 updater + optional SignPath Foundation Authenticode.
+# Supports both `v*` tag push (creates draft) and manual `workflow_dispatch` (with optional direct publish).
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing version tag to build, e.g. v0.1.9 or v0.1.9-preview.16'
+        description: 'Existing version tag to build, e.g. v0.1.9 or v0.1.10-preview.1'
         required: true
       manual_preview:
-        description: 'Build manual preview without Tauri updater manifest (true) or full updater release with latest-tauri.json (false)'
+        description: 'Build manual preview without Tauri updater manifest (true) or full signed updater release with latest-tauri.json (false)'
         type: boolean
-        default: true
+        default: false
       signing_provider:
         description: 'Windows Authenticode provider: signpath (SignPath Foundation), custom (WINDOWS_SIGN_COMMAND/THUMBPRINT), or unsigned'
         type: choice
@@ -20,12 +22,16 @@ on:
           - unsigned
           - signpath
           - custom
+      publish_release:
+        description: 'Publish GitHub Release immediately (true) so Helm auto-updater sees it right away, or keep as Draft (false)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-tauri-${{ github.event.inputs.tag }}
+  group: release-tauri-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -34,9 +40,38 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Resolve release parameters
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_MANUAL_PREVIEW: ${{ github.event.inputs.manual_preview }}
+          INPUT_SIGNING_PROVIDER: ${{ github.event.inputs.signing_provider }}
+          INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish_release }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
+          $manualPreview = if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:INPUT_MANUAL_PREVIEW -eq 'true') { 'true' } else { 'false' }
+          } else {
+            if ($tag -like '*-preview*') { 'true' } else { 'false' }
+          }
+          $signingProvider = if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_SIGNING_PROVIDER) {
+            $env:INPUT_SIGNING_PROVIDER
+          } else { 'unsigned' }
+          $publishRelease = if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_PUBLISH_RELEASE -eq 'true') {
+            'true'
+          } else { 'false' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "manual_preview=$manualPreview" >> $env:GITHUB_OUTPUT
+          "signing_provider=$signingProvider" >> $env:GITHUB_OUTPUT
+          "publish_release=$publishRelease" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved release: tag=$tag manual_preview=$manualPreview signing_provider=$signingProvider publish_release=$publishRelease"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -72,8 +107,8 @@ jobs:
       - name: Confirm tag matches Tauri version
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          MANUAL_PREVIEW: ${{ steps.meta.outputs.manual_preview }}
         run: |
           $tag = $env:RELEASE_TAG
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -87,15 +122,15 @@ jobs:
         id: build
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
-          SIGNING_PROVIDER: ${{ inputs.signing_provider }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          MANUAL_PREVIEW: ${{ steps.meta.outputs.manual_preview }}
+          SIGNING_PROVIDER: ${{ steps.meta.outputs.signing_provider }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           QUOTADOCK_UPDATER_PUBLIC_KEY: ${{ vars.QUOTADOCK_UPDATER_PUBLIC_KEY }}
-          WINDOWS_SIGN_COMMAND: ${{ inputs.signing_provider == 'custom' && secrets.WINDOWS_SIGN_COMMAND || '' }}
-          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_CERTIFICATE_THUMBPRINT || '' }}
-          WINDOWS_TIMESTAMP_URL: ${{ inputs.signing_provider == 'custom' && vars.WINDOWS_TIMESTAMP_URL || '' }}
+          WINDOWS_SIGN_COMMAND: ${{ steps.meta.outputs.signing_provider == 'custom' && secrets.WINDOWS_SIGN_COMMAND || '' }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.meta.outputs.signing_provider == 'custom' && vars.WINDOWS_CERTIFICATE_THUMBPRINT || '' }}
+          WINDOWS_TIMESTAMP_URL: ${{ steps.meta.outputs.signing_provider == 'custom' && vars.WINDOWS_TIMESTAMP_URL || '' }}
         run: |
           $runnerDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
           $targetRoot = if ($runnerDrive.AvailableFreeSpace -ge 16GB) {
@@ -132,7 +167,7 @@ jobs:
 
       - name: Upload unsigned installer artifact for SignPath
         id: upload-unsigned
-        if: ${{ inputs.signing_provider == 'signpath' }}
+        if: ${{ steps.meta.outputs.signing_provider == 'signpath' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: helm-unsigned-installer
@@ -140,7 +175,7 @@ jobs:
           retention-days: 7
 
       - name: Sign installer via SignPath Foundation
-        if: ${{ inputs.signing_provider == 'signpath' }}
+        if: ${{ steps.meta.outputs.signing_provider == 'signpath' }}
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -153,7 +188,7 @@ jobs:
           output-artifact-directory: ${{ runner.temp }}/helm-tauri-signed
 
       - name: Verify SignPath signature and refresh receipt
-        if: ${{ inputs.signing_provider == 'signpath' }}
+        if: ${{ steps.meta.outputs.signing_provider == 'signpath' }}
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP 'helm-tauri-release'
@@ -191,11 +226,11 @@ jobs:
           }
 
       - name: Sign final installer for Tauri Updater and write latest-tauri.json
-        if: ${{ !inputs.manual_preview }}
+        if: ${{ steps.meta.outputs.manual_preview != 'true' }}
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          SIGNING_PROVIDER: ${{ inputs.signing_provider }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          SIGNING_PROVIDER: ${{ steps.meta.outputs.signing_provider }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -232,12 +267,13 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $outDir 'latest-tauri.json') -Encoding utf8NoBOM
 
-      - name: Create or update draft release
+      - name: Create or update release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          MANUAL_PREVIEW: ${{ inputs.manual_preview }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          MANUAL_PREVIEW: ${{ steps.meta.outputs.manual_preview }}
+          PUBLISH_RELEASE: ${{ steps.meta.outputs.publish_release }}
         run: |
           $tag = $env:RELEASE_TAG
           $version = $tag.TrimStart('v')
@@ -256,18 +292,23 @@ jobs:
             }
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($env:PUBLISH_RELEASE -eq 'true') {
+              gh release edit $tag --draft=false
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           } else {
             $authNote = if ($receipt.authenticodeStatus -eq 'Valid') {
               'Windows Authenticode signed and timestamped (Free code signing provided by SignPath.io, certificate by SignPath Foundation).'
             } else {
-              'Unsigned preview build (SmartScreen may warn). Official signed releases use free code signing provided by SignPath.io, certificate by SignPath Foundation; see docs/CODE-SIGNING-POLICY.md.'
+              'Unsigned build (SmartScreen may warn). Official signed releases use free code signing provided by SignPath.io, certificate by SignPath Foundation; see docs/CODE-SIGNING-POLICY.md.'
             }
             $notes = if ($env:MANUAL_PREVIEW -eq 'true') {
               "Helm Windows x64 preview build (Tauri NSIS). $authNote Verify SHA-256 in nsis-receipt.json before installing."
             } else {
               "Helm Windows x64 Tauri NSIS release with signed updater manifest latest-tauri.json and .sig. $authNote"
             }
-            $createArgs = @($tag) + $assets + @('--verify-tag', '--draft', '--title', "Helm $version", '--notes', $notes)
+            $createArgs = @($tag) + $assets + @('--verify-tag', '--title', "Helm $version", '--notes', $notes)
+            if ($env:PUBLISH_RELEASE -ne 'true') { $createArgs += '--draft' }
             if ($version -like '*-*') { $createArgs += '--prerelease' }
             gh release create @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -2,6 +2,11 @@
 name = "quotadock-desktop"
 version.workspace = true
 edition.workspace = true
+default-run = "helm"
+
+[[bin]]
+name = "helm"
+path = "src/main.rs"
 
 [lints]
 workspace = true
@@ -10,6 +15,7 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+helm-agent-mesh = { path = "../crates/helm-agent-mesh" }
 helm-governance = { path = "../crates/helm-governance" }
 project-workspace = { path = "../crates/project-workspace" }
 quota-engine = { path = "../crates/quota-engine" }

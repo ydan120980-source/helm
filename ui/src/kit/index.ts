@@ -62,6 +62,7 @@ export {
   type TaskStageStatus,
 } from "./task-stage-card";
 export { ProductTour, type ProductTourProps, type ProductTourStep } from "./product-tour";
+export { SpringPhysicsTrack, type SpringDemoPreset } from "./spring-demo";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 
 export { WindowedList, WindowedItem } from "./windowed-list";

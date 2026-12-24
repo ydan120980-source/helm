@@ -146,7 +146,10 @@ impl DesktopShell {
             login_notified: Mutex::new(HashSet::new()),
             notices,
             startup: if notices {
-                std::env::current_exe().ok().and_then(|file| StartupRegistration::new(&file))
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|file| StartupRegistration::new(&file))
+                    .inspect(|reg| reg.migrate_legacy_sibling())
             } else {
                 None
             },

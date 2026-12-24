@@ -55,6 +55,7 @@ import {
   type GateTier,
   type GitState,
   type GovernanceProgressEvent,
+  type MeshSnapshot,
   type ProjectCollaborationState,
   type ProjectGovernanceState,
   type ProjectOverview,
@@ -68,7 +69,7 @@ import { summarizeGovernanceState, type GovernanceTone } from "./governance-copy
 import { GovernanceTab } from "./governance-tab";
 import { SessionsBudgetTab } from "./sessions-budget-tab";
 import { StorageTab } from "./storage-tab";
-import { ActionBoard } from "./action-board";
+import { AgentBoard } from "./agent-board";
 import { TimelineSheet, type TimelineSheetTarget } from "./timeline-sheet";
 import {
   aggregateWorktreeConflicts,
@@ -96,7 +97,7 @@ const MemoGithubTab = memo(GithubTab);
 const MemoGovernanceTab = memo(GovernanceTab);
 const MemoSessionsBudgetTab = memo(SessionsBudgetTab);
 const MemoStorageTab = memo(StorageTab);
-const MemoActionBoard = memo(ActionBoard);
+const MemoAgentBoard = memo(AgentBoard);
 
 // Freeze hidden kept-alive tab subtrees so switching tabs never reconciles hidden tabs or their inline callbacks.
 const FrozenTabPane = memo(
@@ -191,7 +192,13 @@ export function ProjectsPage() {
   const sessionsHost = useSessionsHost(active);
   const allSessions = (sessionsHost.get().all ?? sessionsHost.get().list)?.sessions ?? [];
 
-  const [viewMode, setViewMode] = useState<"workbench" | "board">(() => savedProjectsUi.viewMode);
+  const [viewMode, setViewMode] = useState<"workbench" | "board">(() => {
+    if (typeof window !== "undefined" && window.__helmPendingOpenBoard) {
+      window.__helmPendingOpenBoard = false;
+      return "board";
+    }
+    return savedProjectsUi.viewMode;
+  });
   const workbenchRef = useRef<HTMLDivElement>(null);
   const prevProjectsPaneRef = useRef<{ mode: "workbench" | "board"; tab: string }>({ mode: viewMode, tab: sel.tab });
   useLayoutEffect(() => {
@@ -222,6 +229,8 @@ export function ProjectsPage() {
   const [boardQuery, setBoardQuery] = useState(() => savedProjectsUi.boardQuery);
   const [boardSnapshot, setBoardSnapshot] = useState<ActionBoardSnapshot | null>(null);
   const [boardLoading, setBoardLoading] = useState(false);
+  const [meshSnapshot, setMeshSnapshot] = useState<MeshSnapshot | null>(null);
+  const [meshLoading, setMeshLoading] = useState(false);
   const [collaboration, setCollaboration] = useState<ProjectCollaborationState | null>(() => (initialProjectId ? moduleCollabCache.get(initialProjectId) ?? null : null));
   const [timelineTarget, setTimelineTarget] = useState<TimelineSheetTarget | null>(null);
   const [projectQuery, setProjectQuery] = useState(() => savedProjectsUi.projectQuery);
@@ -252,6 +261,7 @@ export function ProjectsPage() {
   const [creatingWt, setCreatingWt] = useState(false);
   const collabSeqRef = useRef(0);
   const boardSeqRef = useRef(0);
+  const meshSeqRef = useRef(0);
 
   const [storageScope, setStorageScope] = useState<"project" | "all">(() => savedProjectsUi.storageScope);
   useEffect(() => {
@@ -478,10 +488,52 @@ export function ProjectsPage() {
     }
   }, [bridge]);
 
+  const loadMesh = useCallback(async (scopeId: string | null, focusId?: string | null) => {
+    if (!bridge?.meshSnapshot) {
+      setMeshSnapshot(null);
+      return;
+    }
+    const seq = ++meshSeqRef.current;
+    setMeshLoading(true);
+    try {
+      const reply = await bridge.meshSnapshot(scopeId, focusId ?? scopeId ?? selectedProjectId);
+      if (meshSeqRef.current !== seq) return;
+      setMeshLoading(false);
+      if (reply.ok) setMeshSnapshot(reply);
+    } catch {
+      if (meshSeqRef.current === seq) setMeshLoading(false);
+    }
+  }, [bridge, selectedProjectId]);
+
+  useEffect(() => {
+    const onOpenBoard = () => {
+      if (typeof window !== "undefined") window.__helmPendingOpenBoard = false;
+      setSwitcherOpen(false);
+      setViewMode("board");
+    };
+    window.addEventListener("projects-open-board", onOpenBoard);
+    if (typeof window !== "undefined" && window.__helmPendingOpenBoard) {
+      window.__helmPendingOpenBoard = false;
+      setViewMode("board");
+    }
+    return () => window.removeEventListener("projects-open-board", onOpenBoard);
+  }, []);
+
   useEffect(() => {
     if (!active || viewMode !== "board") return;
     void loadBoard(boardScopeProjectId);
-  }, [active, viewMode, boardScopeProjectId, loadBoard]);
+    void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
+  }, [active, viewMode, boardScopeProjectId, selectedProjectId, loadBoard, loadMesh]);
+
+  useEffect(() => {
+    if (!active || viewMode !== "board") return;
+    const onFocus = () => {
+      void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
+      void loadBoard(boardScopeProjectId);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [active, viewMode, boardScopeProjectId, selectedProjectId, loadMesh, loadBoard]);
 
   useEffect(() => {
     if (!active || !selectedProjectId) return;
@@ -666,11 +718,14 @@ export function ProjectsPage() {
       void loadGitOnly(selectedProjectId, undefined, true);
       void loadGovernance(selectedProjectId, activeWorktreeIdRef.current);
       void loadCollaboration(selectedProjectId);
-      if (viewMode === "board") void loadBoard(boardScopeProjectId);
+      if (viewMode === "board") {
+        void loadBoard(boardScopeProjectId);
+        void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
+      }
     };
     window.addEventListener("projects-refresh-request", onRefreshRequest);
     return () => window.removeEventListener("projects-refresh-request", onRefreshRequest);
-  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly, loadGovernance, loadCollaboration, loadBoard, viewMode, boardScopeProjectId]);
+  }, [active, selectedProjectId, loadOverviewOnly, loadGitOnly, loadGovernance, loadCollaboration, loadBoard, loadMesh, viewMode, boardScopeProjectId]);
 
   useEffect(() => {
     if (!active || !selectedProjectId || !bridge) return;
@@ -1000,7 +1055,10 @@ export function ProjectsPage() {
     }
     await loadGitOnly(selectedProject.id, createdWtId ? { wtId: createdWtId } : undefined, true);
     void loadCollaboration(selectedProject.id);
-    if (viewMode === "board") void loadBoard(boardScopeProjectId);
+    if (viewMode === "board") {
+      void loadBoard(boardScopeProjectId);
+      void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProject.id);
+    }
     void projectNavigation.refreshList();
     if (contractInput) {
       let freshGov: ProjectGovernanceState | null = null;
@@ -1213,6 +1271,29 @@ export function ProjectsPage() {
       toast.show(projectErrorMessage(reply.error, "无法使用该方式打开文件"), { tone: "warn" });
     }
   }, [bridge, selectedProjectId]);
+
+  const openMeshFile = useCallback(async (
+    projectId: string,
+    wtId: string | null,
+    appId: string,
+    relPath: string,
+    line?: number | null,
+  ) => {
+    if (!projectId) return;
+    if (!bridge?.openWith) {
+      if (appId === "explorer") void bridge?.openFolder(projectId, wtId);
+      else toast.show("请在桌面端中使用本机编辑器打开方式", { tone: "warn" });
+      return;
+    }
+    const reply = await bridge.openWith(projectId, appId, {
+      relPath,
+      worktreeId: wtId,
+      line: line ?? null,
+    });
+    if (!reply.ok) {
+      toast.show(projectErrorMessage(reply.error, "无法使用该方式打开文件"), { tone: "warn" });
+    }
+  }, [bridge]);
 
   const govSummary = useMemo(
     () => summarizeGovernanceState(governance, governanceRunning),
@@ -1535,7 +1616,7 @@ export function ProjectsPage() {
                 aria-haspopup="listbox"
                 data-project-switcher
                 onClick={() => setSwitcherOpen(open => !open)}
-                title={viewMode === "board" ? "切换行动看板项目范围" : (selectedProject?.root ?? "选择或添加本地项目")}
+                title={viewMode === "board" ? "切换看板项目范围" : (selectedProject?.root ?? "选择或添加本地项目")}
               >
                 {viewMode === "workbench" && conflictCount > 0 ? (
                   <IconAlertTriangle size={14} className="shrink-0 text-destructive" aria-hidden="true" />
@@ -1693,9 +1774,9 @@ export function ProjectsPage() {
                 <SearchField
                   value={boardQuery}
                   onChange={setBoardQuery}
-                  placeholder="搜索任务、分支或 PR…"
+                  placeholder="搜索会话、项目或分支…"
                   variant="filled"
-                  aria-label="搜索行动看板"
+                  aria-label="搜索 Agent 协同看板"
                 />
               </div>
             ) : selectedProject && topbarHandoffItems.length ? (
@@ -1769,11 +1850,11 @@ export function ProjectsPage() {
             <span className="shrink-0" data-topbar-refresh>
               <IconButton
                 icon={IconRefresh}
-                label={viewMode === "board" ? "刷新行动看板" : "刷新当前项目"}
+                label={viewMode === "board" ? "刷新协同看板" : "刷新当前项目"}
                 size="compact"
                 loading={
                   viewMode === "board"
-                    ? boardLoading
+                    ? boardLoading || meshLoading
                     : sel.loading
                       || (sel.tab === "overview" && overviewLoading)
                       || (sel.tab === "git" && gitLoading)
@@ -1782,7 +1863,10 @@ export function ProjectsPage() {
                 }
                 onClick={() => {
                   if (viewMode === "board") {
-                    return loadBoard(boardScopeProjectId);
+                    return Promise.allSettled([
+                      loadBoard(boardScopeProjectId),
+                      loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId),
+                    ]);
                   }
                   const tasks: Promise<unknown>[] = [projectNavigation.refreshList()];
                   if (selectedProject) {
@@ -1838,13 +1922,36 @@ export function ProjectsPage() {
           {visitedBoard ? (
             <div className="pj-stage-layer" hidden={viewMode !== "board"} data-board-stage>
               <FrozenTabPane active={active && viewMode === "board"}>
-                <MemoActionBoard
-                  snapshot={boardSnapshot}
-                  loading={boardLoading}
+                <MemoAgentBoard
+                  project={
+                    boardScopeProjectId
+                      ? (sel.projects.find(p => p.id === boardScopeProjectId) ?? selectedProject)
+                      : selectedProject
+                  }
+                  projects={sel.projects}
+                  meshSnapshot={meshSnapshot}
+                  meshLoading={meshLoading}
+                  boardSnapshot={boardSnapshot}
+                  boardLoading={boardLoading}
                   query={boardQuery}
+                  onRefreshMesh={async () => {
+                    await Promise.allSettled([
+                      loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId),
+                      loadBoard(boardScopeProjectId),
+                    ]);
+                  }}
                   onOpenSeat={handleOpenBoardSeat}
                   onOpenTimeline={setTimelineTarget}
                   onCopySeatHandoff={handleCopySeatHandoff}
+                  onNavigateStorage={() => {
+                    setViewMode("workbench");
+                    projectNavigation.setTab("storage");
+                  }}
+                  onNavigateGovernance={() => {
+                    setViewMode("workbench");
+                    projectNavigation.setTab("governance");
+                  }}
+                  onOpenFile={(projectId, wtId, appId, relPath, line) => void openMeshFile(projectId, wtId, appId, relPath, line)}
                 />
               </FrozenTabPane>
             </div>

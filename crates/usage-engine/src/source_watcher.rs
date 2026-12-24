@@ -2,7 +2,7 @@
 //!
 //! On Windows, uses native `ReadDirectoryChangesW` with overlapped I/O and
 //! manual-reset event handles so idle polling drops to 0% CPU and real writes
-//! trigger debounced incremental scans within ~350 ms.
+//! trigger debounced incremental scans with strict path filtering.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -11,6 +11,36 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::sync::Notify;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchTarget {
+    pub agent: String,
+    pub path: PathBuf,
+    /// When set, only changes whose file name matches this value (ASCII case-insensitive) wake the watcher.
+    pub exact_filename: Option<String>,
+    /// Whether `ReadDirectoryChangesW` should watch subdirectories (`bWatchSubtree`).
+    pub recursive: bool,
+}
+
+impl WatchTarget {
+    pub fn recursive_dir(agent: String, path: PathBuf) -> Self {
+        Self {
+            agent,
+            path,
+            exact_filename: None,
+            recursive: true,
+        }
+    }
+
+    pub fn exact_file(agent: String, dir: PathBuf, filename: String) -> Self {
+        Self {
+            agent,
+            path: dir,
+            exact_filename: Some(filename),
+            recursive: false,
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct WatchBatch {
@@ -25,18 +55,20 @@ struct SharedState {
     dirty_paths: HashSet<String>,
     needs_full_survey: bool,
     has_pending: bool,
-    current_roots_key: Vec<(String, String, bool)>,
-    desired_roots: Option<Vec<(String, PathBuf)>>,
+    current_roots_key: Vec<(String, String, Option<String>, bool, bool)>,
+    desired_roots: Option<Vec<WatchTarget>>,
 }
 
-fn canonical_roots_key(roots: &[(String, PathBuf)]) -> Vec<(String, String, bool)> {
-    let mut keys: Vec<(String, String, bool)> = roots
+fn canonical_roots_key(roots: &[WatchTarget]) -> Vec<(String, String, Option<String>, bool, bool)> {
+    let mut keys: Vec<(String, String, Option<String>, bool, bool)> = roots
         .iter()
-        .map(|(a, p)| {
+        .map(|t| {
             (
-                a.clone(),
-                p.to_string_lossy().to_ascii_lowercase(),
-                p.exists(),
+                t.agent.clone(),
+                t.path.to_string_lossy().to_ascii_lowercase(),
+                t.exact_filename.as_ref().map(|f| f.to_ascii_lowercase()),
+                t.recursive,
+                t.path.exists(),
             )
         })
         .collect();
@@ -57,25 +89,41 @@ pub struct SourceWatcher {
 
 impl SourceWatcher {
     pub fn start(roots: Vec<(String, PathBuf)>, wake: Arc<Notify>) -> Option<Self> {
+        let targets = roots
+            .into_iter()
+            .map(|(agent, path)| WatchTarget::recursive_dir(agent, path))
+            .collect();
+        Self::start_targets(targets, wake)
+    }
+
+    pub fn start_targets(targets: Vec<WatchTarget>, wake: Arc<Notify>) -> Option<Self> {
         #[cfg(windows)]
         {
-            Self::start_windows(roots, wake)
+            Self::start_windows(targets, wake)
         }
         #[cfg(not(windows))]
         {
-            let _ = (roots, wake);
+            let _ = (targets, wake);
             None
         }
     }
 
     pub fn update_roots(&self, roots: Vec<(String, PathBuf)>) {
-        let next_key = canonical_roots_key(&roots);
+        let targets = roots
+            .into_iter()
+            .map(|(agent, path)| WatchTarget::recursive_dir(agent, path))
+            .collect();
+        self.update_targets(targets);
+    }
+
+    pub fn update_targets(&self, targets: Vec<WatchTarget>) {
+        let next_key = canonical_roots_key(&targets);
         let changed = if let Ok(mut guard) = self.state.lock() {
             if guard.current_roots_key == next_key {
                 false
             } else {
                 guard.current_roots_key = next_key;
-                guard.desired_roots = Some(roots);
+                guard.desired_roots = Some(targets);
                 true
             }
         } else {
@@ -183,7 +231,7 @@ mod win_impl {
         | FILE_NOTIFY_CHANGE_LAST_WRITE
         | FILE_NOTIFY_CHANGE_SIZE;
     const BUF_LEN: usize = 32 * 1024;
-    const DEBOUNCE_MS: u64 = 350;
+    const DEBOUNCE_MS: u64 = 2500;
     const MAX_WATCHED_DIRS: usize = 60; // WaitForMultipleObjects limit is 64 (reserve 1 for control_event).
 
     #[repr(align(4))]
@@ -192,6 +240,8 @@ mod win_impl {
     struct DirWatch {
         agent: String,
         root: PathBuf,
+        exact_filename_lower: Option<String>,
+        recursive: bool,
         dir_handle: *mut core::ffi::c_void,
         event_handle: *mut core::ffi::c_void,
         overlapped: Box<OVERLAPPED>,
@@ -216,7 +266,12 @@ mod win_impl {
     }
 
     impl DirWatch {
-        fn open(agent: String, watch_dir: PathBuf) -> Option<Self> {
+        fn open(
+            agent: String,
+            watch_dir: PathBuf,
+            exact_filename: Option<String>,
+            recursive: bool,
+        ) -> Option<Self> {
             let wide: Vec<u16> = OsStr::new(&watch_dir)
                 .encode_wide()
                 .chain(std::iter::once(0))
@@ -247,6 +302,8 @@ mod win_impl {
             let mut watch = Self {
                 agent,
                 root: watch_dir,
+                exact_filename_lower: exact_filename.map(|f| f.to_ascii_lowercase()),
+                recursive,
                 dir_handle,
                 event_handle,
                 overlapped,
@@ -270,7 +327,7 @@ mod win_impl {
                     self.dir_handle,
                     self.buffer.0.as_mut_ptr() as *mut core::ffi::c_void,
                     BUF_LEN as u32,
-                    1,
+                    if self.recursive { 1 } else { 0 },
                     NOTIFY_FILTER,
                     &mut returned,
                     self.overlapped.as_mut(),
@@ -376,9 +433,10 @@ mod win_impl {
             return false;
         }
         // Reject obvious high-churn non-usage artifacts (screenshots, media, scratch, caches, locks).
-        const IGNORED_EXTS: [&str; 17] = [
+        const IGNORED_EXTS: [&str; 20] = [
             ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".mp4", ".webm",
             ".html", ".css", ".js", ".ts", ".md", ".txt", ".log", ".lock",
+            ".tmp", ".part", "-journal",
         ];
         if IGNORED_EXTS.iter().any(|ext| file_name.ends_with(ext)) {
             return false;
@@ -417,15 +475,37 @@ mod win_impl {
         path.to_string_lossy().to_ascii_lowercase()
     }
 
-    fn build_watches(roots: &[(String, PathBuf)]) -> (Vec<DirWatch>, bool) {
+    fn matches_watch_filter(watch: &DirWatch, full_str: &str) -> bool {
+        if let Some(ref exact_lower) = watch.exact_filename_lower {
+            let name = std::path::Path::new(full_str)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            return name.as_deref() == Some(exact_lower.as_str());
+        }
+        is_relevant_watch_path(&watch.agent, full_str)
+    }
+
+    fn build_watches(targets: &[WatchTarget]) -> (Vec<DirWatch>, bool) {
         let mut watches = Vec::new();
         let mut seen = HashSet::new();
         let mut truncated = false;
-        for (agent, root) in roots {
-            let Some(watch_dir) = resolve_watch_dir(root) else {
+        for target in targets {
+            let Some(watch_dir) = resolve_watch_dir(&target.path) else {
                 continue;
             };
-            let key = format!("{}\0{}", agent, normalize_dir_key(&watch_dir));
+            let exact_key = target
+                .exact_filename
+                .as_ref()
+                .map(|f| f.to_ascii_lowercase())
+                .unwrap_or_default();
+            let key = format!(
+                "{}\0{}\0{}\0{}",
+                target.agent,
+                normalize_dir_key(&watch_dir),
+                exact_key,
+                target.recursive
+            );
             if !seen.insert(key) {
                 continue;
             }
@@ -433,7 +513,12 @@ mod win_impl {
                 truncated = true;
                 break;
             }
-            if let Some(w) = DirWatch::open(agent.clone(), watch_dir) {
+            if let Some(w) = DirWatch::open(
+                target.agent.clone(),
+                watch_dir,
+                target.exact_filename.clone(),
+                target.recursive,
+            ) {
                 watches.push(w);
             }
         }
@@ -442,7 +527,7 @@ mod win_impl {
 
     impl SourceWatcher {
         pub(super) fn start_windows(
-            roots: Vec<(String, PathBuf)>,
+            roots: Vec<WatchTarget>,
             wake: Arc<Notify>,
         ) -> Option<Self> {
             // SAFETY: Creates an unnamed manual-reset Win32 Event used to wake or stop the watcher thread.
@@ -519,7 +604,7 @@ mod win_impl {
                                 Ok(paths) => {
                                     let mut relevant_any = false;
                                     for p in paths {
-                                        if !is_relevant_watch_path(&agent, &p) {
+                                        if !matches_watch_filter(&watches[idx], &p) {
                                             continue;
                                         }
                                         relevant_any = true;
@@ -622,11 +707,11 @@ mod tests {
             .build()
             .unwrap();
         let notified = rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), wake.notified())
+            tokio::time::timeout(Duration::from_secs(5), wake.notified())
                 .await
                 .is_ok()
         });
-        assert!(notified, "watcher should notify within 3s of file write");
+        assert!(notified, "watcher should notify within 5s of file write");
         let batch = watcher.drain_dirty().expect("dirty batch should exist");
         assert!(batch.dirty_agents.contains("codex"));
         assert!(watcher.drain_dirty().is_none());
@@ -671,13 +756,59 @@ mod tests {
             .build()
             .unwrap();
         let notified = rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), wake.notified())
+            tokio::time::timeout(Duration::from_secs(5), wake.notified())
                 .await
                 .is_ok()
         });
         assert!(notified, "newly created agent root should be watched after update_roots");
         let batch = watcher.drain_dirty().expect("dirty batch should exist");
         assert!(batch.dirty_agents.contains("continue"));
+    }
+
+    #[test]
+    fn exact_filename_non_recursive_watch_ignores_sibling_and_nested_writes() {
+        let dir = tempdir().unwrap();
+        let nested = dir.path().join("statusline");
+        std::fs::create_dir_all(&nested).unwrap();
+        let wake = Arc::new(Notify::new());
+        let watcher = SourceWatcher::start_targets(
+            vec![WatchTarget::exact_file(
+                "cursor".to_owned(),
+                dir.path().to_path_buf(),
+                "cursor-synced-usage.csv".to_owned(),
+            )],
+            Arc::clone(&wake),
+        )
+        .expect("exact-file watcher should start");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(watcher.is_healthy());
+
+        // Writing Helm's own quota state files in the same directory or nested folder must NOT trigger a wake.
+        for i in 0..5 {
+            std::fs::write(dir.path().join("quota-accounts.json"), format!("{{\"tick\":{i}}}")).unwrap();
+            std::fs::write(dir.path().join("read-history.json"), format!("{{\"tick\":{i}}}")).unwrap();
+            std::fs::write(nested.join("claude.json"), format!("{{\"tick\":{i}}}")).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(2800));
+        assert!(
+            watcher.drain_dirty().is_none(),
+            "unrelated sibling/nested files in Helm quota dir must never self-trigger cursor watch"
+        );
+
+        // Writing the exact target file MUST still wake the watcher cleanly.
+        std::fs::write(dir.path().join("cursor-synced-usage.csv"), "date,model\n").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let notified = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), wake.notified())
+                .await
+                .is_ok()
+        });
+        assert!(notified, "exact target CSV write should notify watcher");
+        let batch = watcher.drain_dirty().expect("dirty batch should exist");
+        assert!(batch.dirty_agents.contains("cursor"));
     }
 
     #[test]

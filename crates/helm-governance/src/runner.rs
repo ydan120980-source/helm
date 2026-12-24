@@ -177,6 +177,16 @@ pub fn probe_system_resources(target_dir: &Path) -> SystemResources {
     }
 }
 
+/// Internal host runtime environment variable prefixes that MUST NOT leak from the Helm
+/// desktop process into repository lint/test subprocesses (e.g. `QUOTADOCK_CURSOR_SYNC_CSV`
+/// would otherwise pollute isolated usage-engine tests running under `cargo test`).
+pub(crate) fn is_host_internal_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("QUOTADOCK_")
+        || upper.starts_with("HELM_INTERNAL_")
+        || upper.starts_with("TAURI_")
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::*;
@@ -372,7 +382,7 @@ mod win_impl {
         let mut merged: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
         for (k, v) in env::vars_os() {
             if let Some(ks) = k.to_str() {
-                if !ks.is_empty() && !ks.contains('=') {
+                if !ks.is_empty() && !ks.contains('=') && !is_host_internal_env_key(ks) {
                     merged.insert(ks.to_ascii_uppercase(), (k, v));
                 }
             }
@@ -719,6 +729,13 @@ mod unix_impl {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (k, _) in env::vars_os() {
+            if let Some(ks) = k.to_str() {
+                if is_host_internal_env_key(ks) {
+                    cmd.env_remove(&k);
+                }
+            }
+        }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }

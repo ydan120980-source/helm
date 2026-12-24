@@ -31,10 +31,10 @@ use usage_engine::{
     cost_export, local_snapshot, policy,
     session_labels::SessionLabels,
     session_list::valid_key,
-    source_watcher::{SourceWatcher, WatchBatch},
+    source_watcher::{SourceWatcher, WatchBatch, WatchTarget},
     sources::{
-        scan_sources_incremental, source_stamp, survey, survey_agents, Scan, ScanCache,
-        ScanDeltaInfo, SurveyEntry,
+        clear_ephemeral_caches, scan_sources_incremental_for_agents, source_stamp, survey,
+        survey_agents, Scan, ScanCache, ScanDeltaInfo, SurveyEntry,
     },
     store::Store,
     time::{iso_from_ms, now_ms},
@@ -70,6 +70,9 @@ mod project_host;
 
 #[path = "governance_host.rs"]
 mod governance_host;
+
+#[path = "agent_mesh_host.rs"]
+mod agent_mesh_host;
 
 #[tauri::command]
 async fn usage_export_statistics(
@@ -445,8 +448,8 @@ struct CollectionStatus {
     failure: Option<CollectionFailure>,
 }
 
-fn watch_dirs_from_roots(roots: &Value) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
+fn watch_dirs_from_roots(roots: &Value) -> Vec<WatchTarget> {
+    let mut out: Vec<WatchTarget> = Vec::new();
     let Some(map) = roots.as_object() else {
         return out;
     };
@@ -460,7 +463,7 @@ fn watch_dirs_from_roots(roots: &Value) -> Vec<(String, PathBuf)> {
                 // Watch parent product dir so `brain`, `conversations/{id}.db`, and `conversation_summaries.db` are all covered.
                 if p.file_name().and_then(|s| s.to_str()) == Some("brain") {
                     if let Some(parent) = p.parent() {
-                        out.push((agent.clone(), parent.to_path_buf()));
+                        out.push(WatchTarget::recursive_dir(agent.clone(), parent.to_path_buf()));
                         continue;
                     }
                 }
@@ -468,24 +471,34 @@ fn watch_dirs_from_roots(roots: &Value) -> Vec<(String, PathBuf)> {
                 // Watch `~/.codex` parent so `sessions`, `session_index.jsonl`, and `state_*.sqlite` are all covered.
                 if p.file_name().and_then(|s| s.to_str()) == Some("sessions") {
                     if let Some(parent) = p.parent() {
-                        out.push((agent.clone(), parent.to_path_buf()));
+                        out.push(WatchTarget::recursive_dir(agent.clone(), parent.to_path_buf()));
                         continue;
                     }
                 }
             } else if agent == "continue" {
                 if let Some(parent) = p.parent().and_then(Path::parent) {
-                    out.push((agent.clone(), parent.to_path_buf()));
+                    out.push(WatchTarget::recursive_dir(agent.clone(), parent.to_path_buf()));
                     continue;
                 }
             }
-            out.push((agent.clone(), p));
+            out.push(WatchTarget::recursive_dir(agent.clone(), p));
         }
     }
     if let Ok(sync_csv) = env::var("QUOTADOCK_CURSOR_SYNC_CSV") {
         let trimmed = sync_csv.trim();
         if !trimmed.is_empty() {
-            if let Some(parent) = Path::new(trimmed).parent() {
-                out.push(("cursor".to_owned(), parent.to_path_buf()));
+            let sync_path = Path::new(trimmed);
+            if let (Some(parent), Some(file_name)) = (
+                sync_path.parent(),
+                sync_path.file_name().and_then(|s| s.to_str()),
+            ) {
+                // Non-recursive exact filename watch so Helm's own writes to `quota/*.json`
+                // (`quota-accounts.json`, `read-history.json`, `statusline/*.json`) NEVER self-trigger a scan.
+                out.push(WatchTarget::exact_file(
+                    "cursor".to_owned(),
+                    parent.to_path_buf(),
+                    file_name.to_owned(),
+                ));
             }
         }
     }
@@ -674,12 +687,12 @@ impl Reader {
         if self.probe || self.shutdown_pending.load(Ordering::Acquire) {
             return;
         }
-        let dirs = watch_dirs_from_roots(roots);
+        let targets = watch_dirs_from_roots(roots);
         if let Ok(mut guard) = self.source_watcher.lock() {
             if let Some(ref watcher) = *guard {
-                watcher.update_roots(dirs);
+                watcher.update_targets(targets);
             } else {
-                *guard = SourceWatcher::start(dirs, std::sync::Arc::clone(&self.watcher_wake));
+                *guard = SourceWatcher::start_targets(targets, std::sync::Arc::clone(&self.watcher_wake));
             }
         }
     }
@@ -752,13 +765,14 @@ impl Reader {
                 ScanCache::load_from_dir(&self.usage_dir, salt)
             });
         }
-        let (scan, delta) = scan_sources_incremental(
+        let (scan, delta) = scan_sources_incremental_for_agents(
             roots,
             salt,
             &mut audit,
             guard.as_mut(),
             Some(&walk),
             store_seq,
+            if force { None } else { dirty_agents },
         );
         Ok((stamp, Some((scan, delta))))
     }
@@ -935,6 +949,19 @@ impl Reader {
         });
         // Flush `scan-cache-v2.db` AFTER releasing `self.store` mutex so UI IPC calls never stall on disk I/O.
         self.flush_scan_cache_outside_store(pending_cache_flush);
+        if !self.active.load(Ordering::Acquire) {
+            // Tray mode: immediately drop revived ScanCache/walk/static metadata caches and return pages to OS.
+            if let Ok(mut scan) = self.scan_cache.lock() {
+                scan.take();
+            }
+            if let Ok(mut walk) = self.last_walk.lock() {
+                walk.take();
+            }
+            clear_ephemeral_caches();
+            crate::mini_cache::reclaim_process_memory();
+        } else if matches!(result, Ok(CollectOutcome::Updated)) {
+            crate::mini_cache::reclaim_idle_allocator_pages();
+        }
         result
     }
 
@@ -1276,6 +1303,7 @@ fn start_collection_timer(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let reader = app.state::<Reader>();
+        let mut last_watcher_collect: Option<std::time::Instant> = None;
         loop {
             let interval = blocking(app.clone(), Reader::scheduled_interval).await;
             let wake = reader.collection_wake.notified();
@@ -1292,6 +1320,19 @@ fn start_collection_timer(app: &AppHandle) {
                 _ = tokio::time::sleep(Duration::from_millis(delay)) => false,
             };
             if triggered_by_watcher {
+                // Enforce minimum cooldown between watcher-driven scans (8s active / 45s tray)
+                // so high-frequency active agent log writes coalesce cleanly without pegging CPU.
+                let min_cooldown = if reader.active.load(Ordering::Acquire) {
+                    Duration::from_secs(8)
+                } else {
+                    Duration::from_secs(45)
+                };
+                if let Some(prev) = last_watcher_collect {
+                    let elapsed = prev.elapsed();
+                    if elapsed < min_cooldown {
+                        tokio::time::sleep(min_cooldown - elapsed).await;
+                    }
+                }
                 // Prevent error loops from bypassing backoff via continuous watcher events.
                 let retry = reader
                     .collection_status
@@ -1302,6 +1343,7 @@ fn start_collection_timer(app: &AppHandle) {
                     let watcher_backoff_ms = [3_000u64, 8_000, 20_000][(retry as usize - 1).min(2)];
                     tokio::time::sleep(Duration::from_millis(watcher_backoff_ms)).await;
                 }
+                last_watcher_collect = Some(std::time::Instant::now());
             }
             let collected = if triggered_by_watcher {
                 let batch = reader
@@ -2231,6 +2273,7 @@ fn release_store_inner(app: &AppHandle) {
         if let Ok(mut version) = reader.snapshot_version.lock() {
             version.last_selected = None;
         }
+        clear_ephemeral_caches();
         reader.projects.trim_caches();
         crate::mini_cache::reclaim_process_memory();
     }
@@ -3170,12 +3213,24 @@ pub fn run() -> Result<(), String> {
             governance_host::governance_init_review,
             governance_host::governance_sync_hooks,
             governance_host::governance_save_budget,
+            governance_host::governance_reset_breaker,
             governance_host::governance_approve_violation,
             governance_host::governance_revoke_approval,
             governance_host::governance_revert_file,
             governance_host::governance_run_check,
             governance_host::governance_set_tool_ignored,
             governance_host::governance_trace_files,
+            agent_mesh_host::mesh_snapshot,
+            agent_mesh_host::mesh_connect_mcp,
+            agent_mesh_host::mesh_connect_hooks,
+            agent_mesh_host::mesh_open_review,
+            agent_mesh_host::mesh_delete_review,
+            agent_mesh_host::mesh_cleanup_directive,
+            agent_mesh_host::mesh_clean_orphan_cargo,
+            agent_mesh_host::mesh_import_playbook,
+            agent_mesh_host::mesh_open_playbooks_dir,
+            agent_mesh_host::mesh_scorecard_evaluate,
+            agent_mesh_host::mesh_launch_agent_terminal,
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {

@@ -655,12 +655,17 @@ main > section {
   opacity: .28;
 }
 .app-titlebar button img {
+  display: block;
   width: 16px;
   height: 16px;
 }
 .app-titlebar .window-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
-  padding: 6px;
+  height: 28px;
+  padding: 0;
 }
 .app-titlebar .window-icon:first-child {
   margin-right: 2px;
@@ -687,17 +692,22 @@ main > section {
   gap: 6px;
   min-width: 0;
   max-width: 240px;
-  padding: 4px 10px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--radius-pill);
   color: var(--muted);
+  line-height: 1;
 }
 .titlebar-status[hidden] {
   display: none;
 }
-.titlebar-status span {
+.titlebar-status > .titlebar-status-text {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.25;
 }
 .titlebar-status i {
   flex: none;
@@ -1025,7 +1035,7 @@ body[data-motion='off'] .summary-panel {
   .nav-caption {
     display: none;
   }
-  .titlebar-status span {
+  .titlebar-status > .titlebar-status-text {
     display: none;
   }
   .integrated-titlebar main {

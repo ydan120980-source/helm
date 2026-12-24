@@ -429,6 +429,23 @@ pub fn project_mini_summary(
     })
 }
 
+/// Gently returns free allocator segments to the OS without trimming the active working set.
+#[cfg(windows)]
+pub fn reclaim_idle_allocator_pages() {
+    #[cfg(not(test))]
+    {
+        unsafe extern "C" {
+            fn mi_collect(force: bool);
+        }
+        // SAFETY: mimalloc is our global allocator; non-forced collect returns abandoned
+        // segments cheaply without disrupting active UI working set.
+        unsafe { mi_collect(false) };
+    }
+}
+
+#[cfg(not(windows))]
+pub fn reclaim_idle_allocator_pages() {}
+
 /// Reclaims idle allocator pages and trims the Windows process working set
 /// when transitioning into extreme lightweight mode.
 #[cfg(windows)]

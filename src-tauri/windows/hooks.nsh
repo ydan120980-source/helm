@@ -4,6 +4,9 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   ; Preserve global user settings, configurations, usage ledger, and Agent logins after install/upgrade.
+  ; Clean up legacy pre-rename binary if the new helm.exe is in place (/REBOOTOK handles brief exit locks).
+  IfFileExists "$INSTDIR\helm.exe" 0 +2
+    Delete /REBOOTOK "$INSTDIR\quotadock-desktop.exe"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

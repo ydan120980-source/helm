@@ -156,7 +156,7 @@ body.dark .pj-mode-seg-thumb {
   font-weight: 600;
 }
 .pj-topbar-search {
-  width: 196px;
+  width: 236px;
   min-width: 0;
 }
 
@@ -1658,10 +1658,30 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
 .pj-gov-issue-card {
   display: flex;
   flex-direction: column;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--destructive) 6.5%, var(--pj-inset));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive) 14%, transparent);
+  background: var(--pj-inset);
+  box-shadow: inset 0 0 0 1px var(--pj-hairline);
+}
+.pj-gov-issue-row-wrap + .pj-gov-issue-row-wrap {
+  border-top: 1px solid color-mix(in srgb, var(--border) 34%, transparent);
+}
+.pj-gov-issue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 8px;
+  border-radius: 10px;
+  background: transparent;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-gov-issue-row:hover {
+  background: var(--surface-1);
+}
+.pj-gov-issue-sub {
+  padding: 0 8px 10px 40px;
 }
 .pj-gov-diags {
   display: flex;
@@ -1713,6 +1733,214 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   flex-shrink: 0;
   background: color-mix(in srgb, var(--good-text) 12%, transparent);
   color: var(--good-text);
+}
+.pj-gov-row-icon[data-tone="error"] {
+  background: color-mix(in srgb, var(--destructive) 11%, transparent);
+  color: var(--destructive);
+}
+.pj-gov-row-icon[data-tone="warn"] {
+  background: color-mix(in srgb, var(--warn-text) 12%, transparent);
+  color: var(--warn-text);
+}
+
+/* Redesigned Agent Mesh Board (minimalist frameless Apple-grade surfaces, named container queries) */
+.pj-mesh-canvas {
+  container-type: inline-size;
+  container-name: mesh-board;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 18px 20px 28px;
+}
+.pj-mesh-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.pj-mesh-pulse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--card-edge);
+}
+.pj-mesh-launch-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+@container mesh-board (max-width: 960px) {
+  .pj-mesh-launch-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container mesh-board (max-width: 520px) {
+  .pj-mesh-launch-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pj-mesh-launch-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--card-edge);
+  text-align: left;
+  transition: transform 140ms var(--ease-out), background-color var(--motion-feedback) var(--ease-out);
+}
+button.pj-mesh-launch-card {
+  cursor: pointer;
+}
+button.pj-mesh-launch-card:hover {
+  background: var(--surface-1);
+  transform: translateY(-1px);
+}
+button.pj-mesh-launch-card:active {
+  transform: scale(0.988);
+}
+.pj-mesh-launch-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 10px;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  color: var(--accent-text);
+}
+.pj-mesh-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.pj-mesh-notice[data-tone="error"] {
+  color: var(--destructive);
+}
+.pj-mesh-notice[data-tone="ok"] {
+  color: var(--good-text);
+}
+.pj-mesh-dom-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.pj-mesh-dom-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.pj-mesh-dom-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--foreground);
+}
+.pj-mesh-dom-cell[data-bad="true"] {
+  color: var(--destructive);
+}
+.pj-mesh-scope-box {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.pj-mesh-pb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pj-mesh-pb-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-1);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-mesh-pb-card:hover {
+  background: var(--hover);
+}
+.pj-mesh-pb-card[data-active="true"] {
+  background: var(--selected);
+}
+.pj-mesh-pb-preview {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+.pj-mesh-spring-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-1);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-mesh-spring-row:hover {
+  background: var(--hover);
+}
+.pj-mesh-spring-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 76px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: var(--card-edge);
+  flex-shrink: 0;
+}
+.pj-mesh-spring-dot {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent-text);
+}
+.pj-mesh-typo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pj-mesh-activity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+}
+.pj-mesh-activity-row + .pj-mesh-activity-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 30%, transparent);
 }
 .pj-gov-row-detail {
   display: flex;

@@ -1,6 +1,6 @@
 {
   "productName": "Helm",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "identifier": "dev.quotadock.reader",
   "build": {
     "frontendDist": "../artifacts/tauri-reader-ui"

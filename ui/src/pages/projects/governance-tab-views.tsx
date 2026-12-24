@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
   IconAdjustmentsHorizontal,
+  IconAlertCircle,
+  IconAlertTriangle,
   IconArrowRight,
   IconCheck,
   IconClock,
@@ -25,13 +27,12 @@ import {
   Collapse,
   Disclosure,
   EmptyState,
+  IconButton,
   OpenWithMenu,
   TreeChevron,
 } from "@ui/kit";
 import {
   CONTRACT_STAGE_LABELS,
-  GATE_STATUS_LABELS,
-  statusPillClass,
   type CheckRunResult,
   type EvidenceLedgerEntry,
   type FileProvenanceEntry,
@@ -642,28 +643,33 @@ export function GovernanceChecksView({
   const hasProtectedIssueInRun = groupedChecks.issues.some(c => c.id === "protected-paths");
   const showStandaloneLiveViolations = !isViewingHistory && liveViolations.length > 0 && !hasProtectedIssueInRun;
   const visibleMissingChecks = groupedChecks.missing.filter(c => !ignoredSet.has(c.id));
-  const totalIssueCards = groupedChecks.issues.length + (showStandaloneLiveViolations ? 1 : 0);
+  const isEnvBlockedCheck = (c: CheckRunResult) =>
+    c.failureKind === "environment_blocked" ||
+    (c.status === "fail" && /PowerShell\s*执行策略|环境受限/.test(c.summary));
+  const codeIssues = groupedChecks.issues.filter(c => !isEnvBlockedCheck(c));
+  const envBlockedIssues = groupedChecks.issues.filter(isEnvBlockedCheck);
+  const totalCodeIssueRows = codeIssues.length + (showStandaloneLiveViolations ? 1 : 0);
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Group 1: Needs Attention (Failed / Blocked) */}
-      {totalIssueCards > 0 ? (
+      {/* Group 1: Needs Attention (Real Code / Boundary Issues — frameless hairline rows matching Passed) */}
+      {totalCodeIssueRows > 0 ? (
         <div className="pj-gov-section">
           <div className="pj-gov-section-head">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex items-center gap-2">
                 <span className="pj-gov-legend-dot" data-kind="fail" aria-hidden="true" />
                 <span className="text-caption font-semibold text-foreground">
-                  {`需要处理 (${totalIssueCards})`}
+                  {`需要处理 (${totalCodeIssueRows})`}
                 </span>
               </div>
               <span className="text-micro text-muted-foreground">
-                {"点击文件或「详情与日志」查看 Diff、来源会话并处理"}
+                {"点击条目查看定位、原始日志与来源会话，或直接交给 Agent 处理"}
               </span>
             </div>
             <AgentHandoffButton
               variant="secondary"
-              label="复制问题报告"
+              label="交给 Agent"
               copiedLabel="已复制"
               withPreview
               previewIconOnly
@@ -672,69 +678,88 @@ export function GovernanceChecksView({
             />
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col">
             {showStandaloneLiveViolations ? (
-              <div className="pj-gov-issue-card" data-gov-issue-card="protected-paths-live">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="pj-pill pj-pill-error shrink-0">{"受阻"}</span>
-                    <strong className="truncate text-caption font-semibold text-foreground">
-                      {"改动边界与受保护文件"}
-                    </strong>
-                    <span className="pj-pill pj-pill-neutral shrink-0">{"实时工作区"}</span>
+              <div className="pj-gov-issue-row-wrap" data-gov-issue-card="protected-paths-live">
+                <div className="pj-gov-issue-row" data-tone="error">
+                  <span className="pj-gov-row-icon" data-tone="error" aria-hidden="true">
+                    <IconLock size={13} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-caption font-medium text-foreground">{"改动边界与受保护文件"}</span>
+                      <span className="text-micro text-muted-foreground">{"实时工作区"}</span>
+                    </div>
+                    <p className="mt-0.5 text-micro text-muted-foreground">
+                      {`检测到 ${liveViolations.length} 处受保护文件或任务范围改动，请核对后放行或还原`}
+                    </p>
                   </div>
                 </div>
-                <p className="mt-1.5 text-caption text-foreground">
-                  {`当前工作区实时检测到 ${liveViolations.length} 处受保护文件或任务范围违规，需先核对后放行或还原`}
-                </p>
-                {renderViolationRows(liveViolations)}
+                <div className="pj-gov-issue-sub">
+                  {renderViolationRows(liveViolations)}
+                </div>
               </div>
             ) : null}
 
-            {groupedChecks.issues.map(check => {
+            {codeIssues.map(check => {
               const tool = doctorToolsById.get(check.id);
               const display = getCheckDisplay(check.id, check.name, check.layer, tool?.reason);
               const isProtectedCard = check.id === "protected-paths" && !isViewingHistory && liveViolations.length > 0;
+              const summaryLine = cleanCheckSummary(check, tool);
+              const hasSubContent = isProtectedCard || check.diagnostics.length > 0;
               return (
-                <div key={check.id} className="pj-gov-issue-card" data-gov-issue-card={check.id}>
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className={`pj-pill ${statusPillClass(check.status)} shrink-0`}>
-                        {GATE_STATUS_LABELS[check.status]}
-                      </span>
-                      <strong className="truncate text-caption font-semibold text-foreground" title={display.title}>
-                        {display.title}
-                      </strong>
-                      <span className="pj-pill pj-pill-neutral shrink-0">{display.category}</span>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <div key={check.id} className="pj-gov-issue-row-wrap" data-gov-issue-card={check.id}>
+                  <div className="pj-gov-issue-row" data-tone="error">
+                    <span className="pj-gov-row-icon" data-tone="error" aria-hidden="true">
+                      <IconAlertCircle size={13} />
+                    </span>
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left outline-none focus-visible:underline"
+                      onClick={() => {
+                        if (check.id !== "protected-paths") {
+                          onOpenDrawer({ kind: "check", checkId: check.id });
+                        }
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-caption font-medium text-foreground" title={display.title}>
+                          {display.title}
+                        </span>
+                        {display.toolTag ? (
+                          <span className="font-mono text-micro text-muted-foreground">{display.toolTag}</span>
+                        ) : null}
+                        <span className="text-micro text-muted-foreground">{display.category}</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-micro text-muted-foreground" title={summaryLine}>
+                        {summaryLine}
+                      </p>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
                         {formatDurationMs(check.durationMs)}
                       </span>
                       {canRunSingleCheck && check.id !== "protected-paths" ? (
-                        <Button
-                          variant="ghost"
+                        <IconButton
+                          icon={IconPlayerPlay}
                           size="compact"
-                          leadingIcon={IconPlayerPlay}
+                          label={`重跑 ${display.title}`}
                           loading={rerunningCheckIds.has(check.id)}
                           onClick={() => onRerunCheck(check.id)}
-                        >
-                          {"重跑此项"}
-                        </Button>
+                        />
                       ) : null}
                       {check.id !== "protected-paths" ? (
                         <Button
-                          variant="secondary"
+                          variant="ghost"
                           size="compact"
-                          leadingIcon={IconTerminal2}
                           onClick={() => onOpenDrawer({ kind: "check", checkId: check.id })}
                         >
-                          {"详情与日志"}
+                          {"详情"}
                         </Button>
                       ) : null}
                       <AgentHandoffButton
-                        variant="ghost"
-                        label="交接本项"
+                        variant="secondary"
+                        label="交给 Agent"
                         copiedLabel="已复制"
                         withPreview
                         previewIconOnly
@@ -743,18 +768,83 @@ export function GovernanceChecksView({
                       />
                     </div>
                   </div>
-                  <p className="mt-1.5 text-caption text-foreground">
-                    {cleanCheckSummary(check, tool)}
-                  </p>
-                  {isProtectedCard
-                    ? renderViolationRows(liveViolations)
-                    : renderCheckDiagnostics(check, handoffCtx, onOpenFile, traceByPath, traceLoading, onJumpSessionHit)}
-                  {check.commandPreview ? (
-                    <div className="mt-2 flex items-center gap-1.5 font-mono text-micro text-muted-foreground">
-                      <IconTerminal2 size={12} className="shrink-0" aria-hidden="true" />
-                      <code className="truncate" title={check.commandPreview}>{check.commandPreview}</code>
+                  {hasSubContent ? (
+                    <div className="pj-gov-issue-sub">
+                      {isProtectedCard
+                        ? renderViolationRows(liveViolations)
+                        : renderCheckDiagnostics(check, handoffCtx, onOpenFile, traceByPath, traceLoading, onJumpSessionHit)}
                     </div>
                   ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Group 1.5: Host Environment Constraints (not code defects — never trips circuit breaker) */}
+      {envBlockedIssues.length > 0 ? (
+        <div className="pj-gov-section" data-gov-env-blocked-section>
+          <div className="pj-gov-section-head">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="pj-status-dot" data-tone="warn" aria-hidden="true" />
+                <span className="text-caption font-semibold text-foreground">
+                  {`本机环境受限 (${envBlockedIssues.length})`}
+                </span>
+              </div>
+              <span className="text-micro text-muted-foreground">
+                {"由宿主机系统策略或本地环境导致，并非代码本身缺陷，不计入连续失败熔断"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            {envBlockedIssues.map(check => {
+              const tool = doctorToolsById.get(check.id);
+              const display = getCheckDisplay(check.id, check.name, check.layer, tool?.reason);
+              const summaryLine = cleanCheckSummary(check, tool);
+              return (
+                <div key={check.id} className="pj-gov-issue-row-wrap" data-gov-issue-card={check.id}>
+                  <div className="pj-gov-issue-row" data-tone="warn">
+                    <span className="pj-gov-row-icon" data-tone="warn" aria-hidden="true">
+                      <IconAlertTriangle size={13} />
+                    </span>
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left outline-none focus-visible:underline"
+                      onClick={() => onOpenDrawer({ kind: "check", checkId: check.id })}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-caption font-medium text-foreground">{display.title}</span>
+                        <span className="pj-pill pj-pill-warn">{"环境受限"}</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-micro text-muted-foreground" title={summaryLine}>
+                        {summaryLine}
+                      </p>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                        {formatDurationMs(check.durationMs)}
+                      </span>
+                      {canRunSingleCheck ? (
+                        <IconButton
+                          icon={IconPlayerPlay}
+                          size="compact"
+                          label={`重跑 ${display.title}`}
+                          loading={rerunningCheckIds.has(check.id)}
+                          onClick={() => onRerunCheck(check.id)}
+                        />
+                      ) : null}
+                      <Button
+                        variant="ghost"
+                        size="compact"
+                        onClick={() => onOpenDrawer({ kind: "check", checkId: check.id })}
+                      >
+                        {"详情"}
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               );
             })}

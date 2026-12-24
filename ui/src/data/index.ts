@@ -36,3 +36,4 @@ export {
   statusPillClass,
 } from "./governance-host";
 export type * from "./governance-host";
+export type * from "./mesh-host";

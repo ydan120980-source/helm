@@ -21,7 +21,7 @@ assert(process.platform === 'win32' && installed && upgradeSetup && electronExec
 const installDir = path.dirname(installed);
 assert(path.basename(installDir) === 'tauri-installed'
   && path.basename(path.dirname(installDir)) === 'temporary'
-  && path.basename(installed) === 'quotadock-desktop.exe', 'EXPECTED_OWNED_TEST_INSTALLATION');
+  && ['helm.exe', 'quotadock-desktop.exe'].includes(path.basename(installed)), 'EXPECTED_OWNED_TEST_INSTALLATION');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'quotadock-m6-install-'));
 const sourceHome = path.join(scratch, 'home');
 const legacy = path.join(scratch, 'legacy-electron');

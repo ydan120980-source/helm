@@ -13,7 +13,7 @@ $scratch = Join-Path $tempRoot ('quotadock-memory-package-' + [Guid]::NewGuid().
 New-Item -ItemType Directory -Path $scratch | Out-Null
 
 try {
-    Copy-Item -LiteralPath $source -Destination (Join-Path $scratch 'quotadock-desktop.exe')
+    Copy-Item -LiteralPath $source -Destination (Join-Path $scratch 'helm.exe')
     @'
 Unicode true
 Name "QuotaDock Memory Gate"
@@ -23,7 +23,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Section
   SetOutPath "$INSTDIR"
-  File "quotadock-desktop.exe"
+  File "helm.exe"
 SectionEnd
 '@ | Set-Content -LiteralPath (Join-Path $scratch 'memory-gate.nsi') -Encoding ascii
 

@@ -391,9 +391,22 @@ pub fn file_url_to_path(url: &str) -> Result<String, String> {
 type SummaryEntry = (Option<String>, Option<String>);
 type SummaryCacheMap = HashMap<String, (String, HashMap<String, SummaryEntry>)>;
 
+const SUMMARY_CACHE_MAX_ENTRIES: usize = 256;
+
 fn summary_cache() -> &'static Mutex<SummaryCacheMap> {
     static CACHE: OnceLock<Mutex<SummaryCacheMap>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn clear_ephemeral_caches() {
+    if let Ok(mut guard) = gen_meta_cache().lock() {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
+    if let Ok(mut guard) = summary_cache().lock() {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
 }
 
 fn id_regex() -> &'static Regex {
@@ -533,6 +546,9 @@ fn load_summaries_map(db_path: &str, audit: &mut Audit) -> Option<HashMap<String
     })
     .ok()?;
     if let Ok(mut guard) = summary_cache().lock() {
+        if guard.len() >= SUMMARY_CACHE_MAX_ENTRIES {
+            guard.clear();
+        }
         guard.insert(db_path.to_owned(), (stamp, loaded.clone()));
     }
     Some(loaded)

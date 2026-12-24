@@ -60,9 +60,11 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Up to 3 sessions side by side**; drag to rearrange; cross-session search ("which other sessions touched this file"); `Ctrl+K` quick switch.
 - Records in formats Helm does not recognize fold away instead of disappearing.
 
-### Project Workbench & Local Config / 项目工作台与本地配置
+### Project Workbench, Native MCP Server & Agent Board / 项目工作台、原生 MCP 与 Agent 协同看板
 
-- **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, file changes across sessions.
+- **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, code governance checks (with environment-blocked separation and circuit-breaker controls), and stale build-artifact cleanup.
+- **Built-in Stdio MCP Server (`helm.exe --mcp-server`) & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no HTTP/TCP ports; exposes **12 Tools, 10+ Resources, and 6 Prompts** for multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), Apple UI/Motion/Typography redlines + `dom-audit.js`, 7-dimension sprint scorecards, and safe two-step stale artifact cleanup.
+- **Redesigned Agent Collaboration Board**: one-click backup-safe MCP connect/disconnect for Antigravity, Claude Code (strictly project-level `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, OpenCode, and Gemini CLI, plus hot-reloaded community Markdown playbooks.
 - Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
 - **Source management**: per-source status, add local directories, disable or exclude locations. Disabling a source stops collection; history is kept.
 
@@ -74,10 +76,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.9-preview.6_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.9_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.9-preview.6**.
+- Current release: **v0.1.9** (with signed Tauri updater manifest `latest-tauri.json`).
 
 ## Privacy & Security / 隐私与安全
 
@@ -124,10 +126,13 @@ Built-in pricing snapshots (`src/m1/models-dev-prices.json` and `src/m1/prices.j
 ## Architecture / 架构
 
 ```text
-crates/usage-engine/        Rust usage collector, pricing, transcript reader, project workspace
+crates/usage-engine/        Rust usage collector, pricing, transcript reader
                             — usage ledger stored in local SQLite (WAL) with an incremental snapshot cache
 crates/quota-engine/        Rust provider catalog, quota adapters, DPAPI vault, GitHub & update clients
-src-tauri/                  Tauri v2 Windows desktop host, IPC commands, WebView2 login, tray, updater
+crates/project-workspace/   Rust Git / worktree, storage scanner, GitHub PR & board derivation
+crates/helm-governance/     Rust multi-tier code governance, protected-paths guard, UI visual audit & breaker
+crates/helm-agent-mesh/     Rust independent review-loop engine, 7-dimension scorecard & hot-reloaded playbooks
+src-tauri/                  Tauri v2 Windows desktop host (`helm.exe`), built-in Stdio MCP server, hooks, tray & updater
 ui/                         React 19 + TypeScript + Tailwind v4 frontend source
 design/desktop-reference/   Renderer host assets & built UI bundle
 src/m1/, src/quota/         Reference JS implementation & parity baseline

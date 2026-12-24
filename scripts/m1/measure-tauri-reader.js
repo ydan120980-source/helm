@@ -90,7 +90,7 @@ function processRoles(pids) {
   const filter = pids.filter(pid => Number.isInteger(pid) && pid > 0).map(pid => 'ProcessId=' + pid).join(' OR ');
   if (!filter) return [];
   const command = `Get-CimInstance Win32_Process -Filter '${filter}' -ErrorAction Stop | ForEach-Object {
-    if ($_.Name -eq 'quotadock-desktop.exe') { 'host' }
+    if ($_.Name -in @('helm.exe','quotadock-desktop.exe')) { 'host' }
     elseif ($_.Name -in @('conhost.exe','OpenConsole.exe')) { 'console' }
     elseif ($_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -match '--type=crashpad-handler(?:\\s|$)') { 'webview2-crash-reporter' }
     elseif ($_.Name -eq 'msedgewebview2.exe') { 'webview2' }

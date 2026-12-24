@@ -6,6 +6,7 @@ import {
   IconPlayerStop,
   IconPlus,
   IconRefresh,
+  IconRobot,
 } from "@tabler/icons-react";
 import {
   Banner,
@@ -146,6 +147,7 @@ export function GovernanceTab({
   const [budgetSheetOpen, setBudgetSheetOpen] = useState(false);
   const [creatingReview, setCreatingReview] = useState(false);
   const [clearingContract, setClearingContract] = useState(false);
+  const [resettingBreaker, setResettingBreaker] = useState(false);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -792,7 +794,7 @@ export function GovernanceTab({
     ? "running"
     : !inspectedRun
       ? "idle"
-      : inspectedRun.overallStatus === "fail" || inspectedRun.overallStatus === "blocked"
+      : summary.tone === "error"
         ? "fail"
         : "done";
 
@@ -837,6 +839,17 @@ export function GovernanceTab({
                 ]}
               />
             ) : null}
+            <Button
+              variant="secondary"
+              size="compact"
+              leadingIcon={IconRobot}
+              onClick={() => {
+                window.__helmPendingOpenBoard = true;
+                window.dispatchEvent(new Event("projects-open-board"));
+              }}
+            >
+              {"AI 精审看板"}
+            </Button>
             <Button
               variant="secondary"
               size="compact"
@@ -1252,19 +1265,45 @@ export function GovernanceTab({
             animate={false}
             title={
               breaker.level === "tripped"
-                ? `已触发连续失败熔断（连败 ${breaker.consecutiveFailures}/${breaker.threshold} 次）`
+                ? `连续失败熔断（${breaker.consecutiveFailures}/${breaker.threshold} 次）`
                 : `连续失败提醒（${breaker.consecutiveFailures}/${breaker.threshold} 次）`
             }
             action={
-              <AgentHandoffButton
-                variant="secondary"
-                label="复制熔断交接单"
-                copiedLabel="已复制"
-                withPreview
-                previewIconOnly
-                handoffTag="gov-breaker"
-                getPack={() => buildGovernanceBreakerHandoff(handoffCtx)}
-              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {bridge?.governanceResetBreaker ? (
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    loading={resettingBreaker}
+                    onClick={async () => {
+                      if (!bridge?.governanceResetBreaker) return;
+                      setResettingBreaker(true);
+                      try {
+                        const res = await bridge.governanceResetBreaker(project.id, worktreeId);
+                        if (res.ok) {
+                          onStateChange(res.state);
+                          toast.show("已重置连续失败计数");
+                        } else {
+                          toast.show(governanceErrorMessage(res.error), { tone: "warn" });
+                        }
+                      } finally {
+                        setResettingBreaker(false);
+                      }
+                    }}
+                  >
+                    {"重置计数"}
+                  </Button>
+                ) : null}
+                <AgentHandoffButton
+                  variant="secondary"
+                  label="交给 Agent 定位"
+                  copiedLabel="已复制"
+                  withPreview
+                  previewIconOnly
+                  handoffTag="gov-breaker"
+                  getPack={() => buildGovernanceBreakerHandoff(handoffCtx)}
+                />
+              </div>
             }
           >
             <div className="flex flex-col gap-1.5 text-micro">
@@ -1282,7 +1321,7 @@ export function GovernanceTab({
                       ? `${getCheckDisplay(rawId, checkMatch?.name ?? tool?.name ?? rawId, checkMatch?.layer ?? "L4", tool?.reason).title}${suffix}`
                       : fp;
                     return (
-                      <span key={fp} className="pj-gov-path-chip pj-pill-error" title={fp}>{friendly}</span>
+                      <span key={fp} className="pj-gov-path-chip pj-pill-neutral" title={fp}>{friendly}</span>
                     );
                   })}
                 </div>

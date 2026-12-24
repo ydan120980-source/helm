@@ -1429,10 +1429,142 @@ fn cursor_transcript_files(selected_roots: &Value) -> Vec<String> {
 
 type ComposerEntry = (Option<String>, Option<String>, Option<String>);
 
+/// Reusable small fixed-size worker pool (<= 4 OS threads) for source scanning.
+/// Reusing persistent threads avoids creating/destroying short-lived OS threads per scan,
+/// which otherwise accumulates mimalloc abandoned segments and inflates Windows virtual arenas.
+struct ScanWorkerPool {
+    tx: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send + 'static>>,
+}
+
+std::thread_local! {
+    static IN_SCAN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn scan_worker_pool() -> &'static ScanWorkerPool {
+    static POOL: OnceLock<ScanWorkerPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send + 'static>>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 4);
+        for idx in 0..worker_count {
+            let rx_clone = std::sync::Arc::clone(&rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("helm-scan-worker-{idx}"))
+                .spawn(move || {
+                    IN_SCAN_WORKER.with(|flag| flag.set(true));
+                    loop {
+                        let job = {
+                            let Ok(guard) = rx_clone.lock() else { break };
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(task) => {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                });
+        }
+        ScanWorkerPool { tx }
+    })
+}
+
+fn run_on_scan_pool<T, F>(jobs: Vec<F>) -> Vec<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let total = jobs.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let nested = IN_SCAN_WORKER.with(|flag| flag.get());
+    if total == 1 || nested {
+        return jobs.into_iter().map(|f| f()).collect();
+    }
+    let slots: std::sync::Arc<Vec<std::sync::Mutex<Option<T>>>> = std::sync::Arc::new(
+        (0..total).map(|_| std::sync::Mutex::new(None)).collect(),
+    );
+    let done = std::sync::Arc::new((
+        std::sync::Mutex::new(0usize),
+        std::sync::Condvar::new(),
+    ));
+    struct DoneGuard {
+        done: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+        total: usize,
+    }
+    impl Drop for DoneGuard {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.done;
+            let mut count = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            *count += 1;
+            if *count >= self.total {
+                cvar.notify_one();
+            }
+        }
+    }
+    let pool = scan_worker_pool();
+    for (idx, job) in jobs.into_iter().enumerate() {
+        let slots_c = std::sync::Arc::clone(&slots);
+        let done_c = std::sync::Arc::clone(&done);
+        let boxed: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+            let _guard = DoneGuard { done: done_c, total };
+            let value = job();
+            if let Ok(mut slot) = slots_c[idx].lock() {
+                *slot = Some(value);
+            }
+        });
+        if let Err(std::sync::mpsc::SendError(fallback)) = pool.tx.send(boxed) {
+            fallback();
+        }
+    }
+    let (lock, cvar) = &*done;
+    if let Ok(mut count) = lock.lock() {
+        while *count < total {
+            match cvar.wait(count) {
+                Ok(guard) => count = guard,
+                Err(poisoned) => count = poisoned.into_inner(),
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(total);
+    for slot in slots.iter() {
+        if let Ok(mut guard) = slot.lock() {
+            if let Some(val) = guard.take() {
+                out.push(val);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 struct CursorMetaCache {
     global: Option<(String, String, HashMap<String, ComposerEntry>)>,
     workspaces: HashMap<String, (String, Vec<(String, ComposerEntry)>)>,
+}
+
+fn cursor_meta_cache() -> &'static std::sync::Mutex<CursorMetaCache> {
+    static CACHE: OnceLock<std::sync::Mutex<CursorMetaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(CursorMetaCache::default()))
+}
+
+/// Clears process-wide ephemeral metadata caches (Cursor workspace metadata and Antigravity
+/// DB summary caches) when transitioning to tray or finishing a tray collection pass.
+pub fn clear_ephemeral_caches() {
+    if let Ok(mut guard) = cursor_meta_cache().lock() {
+        guard.global = None;
+        guard.workspaces.clear();
+        guard.workspaces.shrink_to_fit();
+    }
+    crate::antigravity::clear_ephemeral_caches();
 }
 
 fn cursor_db_stamp(path_str: &str) -> Option<String> {
@@ -1450,9 +1582,7 @@ fn cursor_db_stamp(path_str: &str) -> Option<String> {
 }
 
 fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMap<String, ComposerEntry> {
-    use std::sync::Mutex;
-    static CACHE: OnceLock<Mutex<CursorMetaCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(CursorMetaCache::default()));
+    let cache = cursor_meta_cache();
 
     let mut by_id: HashMap<String, ComposerEntry> = HashMap::new();
     let Some(home) = std::env::var("USERPROFILE")
@@ -1715,39 +1845,67 @@ fn cursor_composer_metadata(selected_roots: &Value, audit: &mut Audit) -> HashMa
                     }
                 }
             } else {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                let cursor = AtomicUsize::new(0);
-                let workers = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(2)
-                    .clamp(2, 8)
-                    .min(pending.len());
-                let slots: Vec<Mutex<Option<(u64, Option<(String, String, Vec<(String, ComposerEntry)>)>)>>> =
-                    (0..pending.len()).map(|_| Mutex::new(None)).collect();
-                std::thread::scope(|scope| {
-                    for _ in 0..workers {
-                        let cursor = &cursor;
-                        let pending = &pending;
-                        let slots = &slots;
-                        let parse_one = &parse_one;
-                        scope.spawn(move || loop {
-                            let idx = cursor.fetch_add(1, Ordering::Relaxed);
-                            if idx >= pending.len() {
-                                break;
+                let jobs: Vec<_> = pending
+                    .into_iter()
+                    .map(|task| {
+                        move || {
+                            let mut local_audit = Audit::new();
+                            let Ok(raw_ws) = std::fs::read_to_string(&task.ws_json_path) else {
+                                return (0u64, None);
+                            };
+                            let Ok(ws_val) = serde_json::from_str::<Value>(&raw_ws) else {
+                                return (0u64, None);
+                            };
+                            let Some(uri) = ws_val.get("folder").and_then(|v| v.as_str()) else {
+                                return (0u64, None);
+                            };
+                            let Ok(local_path) = antigravity::file_url_to_path(uri) else {
+                                return (0u64, None);
+                            };
+                            let Some(ws_cwd) = sessions::directory(Some(&json!(local_path))) else {
+                                return (0u64, None);
+                            };
+                            let Ok(db_meta) = std::fs::symlink_metadata(&task.ws_db) else {
+                                return (0u64, None);
+                            };
+                            if !db_meta.is_file() || db_meta.file_type().is_symlink() || db_meta.len() > 64 * 1024 * 1024 {
+                                return (0u64, None);
                             }
-                            let res = parse_one(&pending[idx]);
-                            if let Ok(mut slot) = slots[idx].lock() {
-                                *slot = Some(res);
+                            let mut extracted: Vec<(String, ComposerEntry)> = Vec::new();
+                            let ws_ok = read_database(&task.ws_db_str, &mut local_audit, &mut |db| {
+                                let rows = query(db, "SELECT value FROM ItemTable WHERE key = 'composer.composerData'")?;
+                                for row in rows {
+                                    let Some(raw) = row.get("value").and_then(|v| v.as_str()) else { continue };
+                                    let Ok(parsed) = serde_json::from_str::<Value>(raw) else { continue };
+                                    let Some(all) = parsed.get("allComposers").and_then(|v| v.as_array()) else { continue };
+                                    for comp in all {
+                                        let Some(cid) = comp.get("composerId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                                            continue;
+                                        };
+                                        let title = sessions::title(comp.get("name"));
+                                        let ms = [comp.get("lastUpdatedAt"), comp.get("createdAt")]
+                                            .into_iter()
+                                            .filter_map(parse_ts_ms)
+                                            .find(|&v| v > 0);
+                                        let at = ms.map(iso_from_ms);
+                                        extracted.push((cid.to_owned(), (title, at, Some(ws_cwd.clone()))));
+                                    }
+                                }
+                                Ok(())
+                            })
+                            .is_ok();
+                            if ws_ok {
+                                (local_audit.reads, Some((task.ws_key, task.combined_stamp, extracted)))
+                            } else {
+                                (local_audit.reads, None)
                             }
-                        });
-                    }
-                });
-                for slot in slots {
-                    if let Some((reads, res)) = slot.into_inner().ok().flatten() {
-                        audit.reads += reads;
-                        if let Some(entry) = res {
-                            fresh_ws.push(entry);
                         }
+                    })
+                    .collect();
+                for (reads, res) in run_on_scan_pool(jobs) {
+                    audit.reads += reads;
+                    if let Some(entry) = res {
+                        fresh_ws.push(entry);
                     }
                 }
             }
@@ -1922,7 +2080,7 @@ fn list_files(agent: &str, selected_roots: &Value, audit: &mut Audit) -> ListedF
             }
         }
     }
-    if agent == "cursor" {
+    if agent == "cursor" && selected_roots.get("cursor").is_some() {
         if let Ok(sync_csv) = std::env::var("QUOTADOCK_CURSOR_SYNC_CSV") {
             let trimmed = sync_csv.trim();
             if !trimmed.is_empty() {
@@ -1981,40 +2139,23 @@ pub fn survey_agents(
             .map(|agent| survey_one_agent(agent, selected_roots, audit))
             .collect();
     }
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let cursor = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(2, 12)
-        .min(target_agents.len());
-    let slots: Vec<std::sync::Mutex<Option<(u64, SurveyEntry)>>> = (0..target_agents.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let cursor = &cursor;
-            let slots = &slots;
-            let target_agents = &target_agents;
-            scope.spawn(move || loop {
-                let idx = cursor.fetch_add(1, Ordering::Relaxed);
-                if idx >= target_agents.len() {
-                    break;
-                }
+    let roots_arc = std::sync::Arc::new(selected_roots.clone());
+    let jobs: Vec<_> = target_agents
+        .into_iter()
+        .map(|agent| {
+            let roots_ref = std::sync::Arc::clone(&roots_arc);
+            move || {
                 let mut local_audit = Audit::new();
-                let entry = survey_one_agent(target_agents[idx].clone(), selected_roots, &mut local_audit);
-                if let Ok(mut slot) = slots[idx].lock() {
-                    *slot = Some((local_audit.reads, entry));
-                }
-            });
-        }
-    });
-    let mut out = Vec::with_capacity(target_agents.len());
-    for slot in slots {
-        if let Some((reads, entry)) = slot.into_inner().ok().flatten() {
-            audit.reads += reads;
-            out.push(entry);
-        }
+                let entry = survey_one_agent(agent, &roots_ref, &mut local_audit);
+                (local_audit.reads, entry)
+            }
+        })
+        .collect();
+    let results = run_on_scan_pool(jobs);
+    let mut out = Vec::with_capacity(results.len());
+    for (reads, entry) in results {
+        audit.reads += reads;
+        out.push(entry);
     }
     out
 }
@@ -3238,18 +3379,19 @@ impl ScanCache {
             },
         ) {
             let skipped_set: HashSet<&str> = skipped_keys.iter().map(String::as_str).collect();
-            // Evict in-memory `outcome.records` for every row now safely stored on disk.
+            // Evict in-memory `outcome.records` for every written row (and oversized skipped rows too
+            // so a >64 MiB log never stays permanently pinned in heap RAM; skipped rows stay tracked
+            // in `unpersisted_keys` for reconciliation).
             for key in &keys_to_write {
-                if !skipped_set.contains(key.as_str()) {
-                    if let Some(entry) = self.files.get_mut(key) {
-                        if entry.summary.is_none() {
-                            entry.summary = Some(FileSummary::from_outcome(&entry.outcome));
-                        }
-                        entry.outcome.records = None;
-                        entry.records_evicted = true;
+                if let Some(entry) = self.files.get_mut(key) {
+                    if entry.summary.is_none() {
+                        entry.summary = Some(FileSummary::from_outcome(&entry.outcome));
                     }
+                    entry.outcome.records = None;
+                    entry.records_evicted = true;
                 }
             }
+            let _ = skipped_set;
             if self.reset_db {
                 self.unpersisted_keys = skipped_keys.into_iter().collect();
             } else {
@@ -3564,11 +3706,31 @@ pub fn scan_sources_incremental(
     selected_roots: &Value,
     salt: &str,
     audit: &mut Audit,
-    mut cache: Option<&mut ScanCache>,
+    cache: Option<&mut ScanCache>,
     prepared: Option<&[SurveyEntry]>,
     committed_store_sequence: Option<i64>,
 ) -> (Scan, ScanDeltaInfo) {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    scan_sources_incremental_for_agents(
+        selected_roots,
+        salt,
+        audit,
+        cache,
+        prepared,
+        committed_store_sequence,
+        None,
+    )
+}
+
+pub fn scan_sources_incremental_for_agents(
+    selected_roots: &Value,
+    salt: &str,
+    audit: &mut Audit,
+    mut cache: Option<&mut ScanCache>,
+    prepared: Option<&[SurveyEntry]>,
+    committed_store_sequence: Option<i64>,
+    dirty_agents: Option<&HashSet<String>>,
+) -> (Scan, ScanDeltaInfo) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let mut salt_reset = false;
     if let Some(cache) = cache.as_mut() {
         if cache.salt != salt {
@@ -3612,8 +3774,25 @@ pub fn scan_sources_incremental(
         }
     };
     let mut any_timeout = false;
+    let prune_to_dirty = delta_sync_ready
+        && dirty_agents.is_some_and(|set| !set.is_empty());
     for entry in walk {
         let agent = entry.agent.clone();
+        if prune_to_dirty && !dirty_agents.is_some_and(|set| set.contains(&agent)) {
+            if let Some(cache_ref) = cache.as_deref_mut() {
+                let prefix = format!("{agent}\0");
+                let existing_keys: Vec<String> = cache_ref
+                    .files
+                    .keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                for k in existing_keys {
+                    cache_ref.seen.insert(k);
+                }
+            }
+            continue;
+        }
         let started = now_ms();
         let detected = entry.detected;
         let mut errors: Vec<String> = entry.errors.clone();
@@ -3758,15 +3937,7 @@ pub fn scan_sources_incremental(
                 };
                 len_of(b).cmp(&len_of(a))
             });
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2)
-                .clamp(2, 12)
-                .min(misses.len());
-            let cursor = AtomicUsize::new(0);
-            let timed_out = AtomicBool::new(false);
-            let miss_slots: Vec<std::sync::Mutex<Option<(u64, Outcome, Option<TailCheckpoint>)>>> =
-                (0..misses.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            let timed_out = std::sync::Arc::new(AtomicBool::new(false));
             // Hydrate previous records ONLY for the few modified files that have a valid tail checkpoint.
             let mut hydrated_tails: HashMap<String, CachedFile> = HashMap::new();
             if let Some(cache_ro) = cache.as_deref() {
@@ -3784,46 +3955,51 @@ pub fn scan_sources_incremental(
                     }
                 }
             }
-            let cache_files_ro: Option<&HashMap<String, CachedFile>> =
-                cache.as_deref().map(|c| &c.files);
-            let hydrated_tails_ref = &hydrated_tails;
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    let cursor = &cursor;
-                    let timed_out = &timed_out;
-                    let miss_slots = &miss_slots;
-                    let misses = &misses;
-                    let eligible_files = &eligible_files;
-                    let agent = &agent;
-                    scope.spawn(move || loop {
-                        if timed_out.load(Ordering::Relaxed) || now_ms() - started > SOURCE_SCAN_TIMEOUT_MS {
-                            timed_out.store(true, Ordering::Relaxed);
-                            break;
+            let salt_owned = salt.to_owned();
+            let jobs: Vec<_> = misses
+                .iter()
+                .enumerate()
+                .map(|(pos, &file_idx)| {
+                    let (ref file, _) = eligible_files[file_idx];
+                    let key = format!("{agent}\0{file}");
+                    let (prev_tail, prev_records) = hydrated_tails
+                        .remove(&key)
+                        .map(|hit| (hit.tail, hit.outcome.records))
+                        .unwrap_or_else(|| {
+                            cache
+                                .as_deref()
+                                .and_then(|c| c.files.get(&key))
+                                .map(|hit| (hit.tail.clone(), hit.outcome.records.clone()))
+                                .unwrap_or((None, None))
+                        });
+                    let agent_owned = agent.clone();
+                    let file_owned = file.clone();
+                    let salt_c = salt_owned.clone();
+                    let timed_out_c = std::sync::Arc::clone(&timed_out);
+                    move || {
+                        if timed_out_c.load(Ordering::Relaxed)
+                            || now_ms() - started > SOURCE_SCAN_TIMEOUT_MS
+                        {
+                            timed_out_c.store(true, Ordering::Relaxed);
+                            return (pos, None);
                         }
-                        let pos = cursor.fetch_add(1, Ordering::Relaxed);
-                        if pos >= misses.len() {
-                            break;
-                        }
-                        let file_idx = misses[pos];
-                        let (ref file, _) = eligible_files[file_idx];
-                        let key = format!("{agent}\0{file}");
-                        let (prev_tail, prev_records) = hydrated_tails_ref
-                            .get(&key)
-                            .or_else(|| cache_files_ro.and_then(|files| files.get(&key)))
-                            .map(|hit| (hit.tail.as_ref(), hit.outcome.records.as_deref()))
-                            .unwrap_or((None, None));
                         let mut local_audit = Audit::new();
-                        let (outcome, next_tail) =
-                            parse_file_with_tail(agent, file, salt, &mut local_audit, prev_tail, prev_records);
-                        if let Ok(mut slot) = miss_slots[pos].lock() {
-                            *slot = Some((local_audit.reads, outcome, next_tail));
-                        }
-                    });
-                }
-            });
+                        let (outcome, next_tail) = parse_file_with_tail(
+                            &agent_owned,
+                            &file_owned,
+                            &salt_c,
+                            &mut local_audit,
+                            prev_tail.as_ref(),
+                            prev_records.as_deref(),
+                        );
+                        (pos, Some((local_audit.reads, outcome, next_tail)))
+                    }
+                })
+                .collect();
+            let results = run_on_scan_pool(jobs);
             agent_timed_out = timed_out.load(Ordering::Relaxed);
-            for (pos, slot_mutex) in miss_slots.into_iter().enumerate() {
-                if let Some((reads, outcome, next_tail)) = slot_mutex.into_inner().ok().flatten() {
+            for (pos, maybe_res) in results {
+                if let Some((reads, outcome, next_tail)) = maybe_res {
                     audit.reads += reads;
                     let file_idx = misses[pos];
                     let (ref file, ref stamp) = eligible_files[file_idx];
@@ -3883,6 +4059,8 @@ pub fn scan_sources_incremental(
         // complications exist for this agent, emit ONLY dirty files' records & sessions while
         // computing exact agent-wide status summary in O(F) from cached `FileSummary` structs
         // (zero cloning of tens of thousands of historical records!).
+        // Preload Codex state DB entries once (avoiding double decompression in eligibility + delta).
+        let mut loaded_codex_dbs: HashMap<String, CachedFile> = HashMap::new();
         let can_agent_delta = delta_sync_ready
             && !agent_timed_out
             && !mode_conflict
@@ -3920,10 +4098,6 @@ pub fn scan_sources_incremental(
                 if codex_state_dbs.is_empty() {
                     return true;
                 }
-                // Codex `state_*.sqlite` rows use `accountingKind = "session-aggregate"`.
-                // Allow delta mode when all state DBs are clean, have no cross-DB duplicate IDs,
-                // and no dirty `.jsonl` introduces a brand-new detailed session that would need
-                // to delete a previously ingested `session-aggregate` row from `Store`.
                 if !fresh_codex_db_outcomes.is_empty() {
                     return false;
                 }
@@ -3956,6 +4130,7 @@ pub fn scan_sources_incremental(
                             }
                         }
                     }
+                    loaded_codex_dbs.insert(key, hit);
                     true
                 })
             });
@@ -4025,7 +4200,7 @@ pub fn scan_sources_incremental(
                 physical.insert(db_file.clone());
                 file_count += 1;
                 let key = format!("{agent}\0{db_file}");
-                let Some(hit) = cache_ro.load_full_entry(&key) else {
+                let Some(hit) = loaded_codex_dbs.remove(&key).or_else(|| cache_ro.load_full_entry(&key)) else {
                     continue;
                 };
                 let outcome_ref = &hit.outcome;
@@ -4764,13 +4939,13 @@ mod scan_cache_tests {
         cache.commit_and_save(&cache_dir, 10);
         drop(cache);
 
-        // Corrupt file2's cached row (bad zstd) AND inject a bad-JSON row, then delete file2 on disk.
+        // Corrupt file2's cached row (both payload and light_payload bad zstd) AND inject a bad-JSON row, then delete file2 on disk.
         let db_path = cache_dir.join(crate::scan_cache_db::SCAN_CACHE_DB_FILE);
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             let key2 = format!("codex\0{}", file2.to_string_lossy());
             conn.execute(
-                "UPDATE file_cache SET payload = ?1 WHERE cache_key = ?2",
+                "UPDATE file_cache SET payload = ?1, light_payload = ?1 WHERE cache_key = ?2",
                 rusqlite::params![b"corrupt-zstd-bytes".as_slice(), key2],
             )
             .unwrap();

@@ -5,10 +5,11 @@ use crate::approval::evaluate_violations_with_approvals;
 use crate::cycle_scan::scan_circular_dependencies;
 use crate::doctor::{detect_repo_profile, DetectedRepoProfile};
 use crate::models::{
-    CheckRunResult, CoverageSummary, DiagnosticSeverity, FileApproval, GateStatus, GateTier,
-    GovernanceDiagnostic, GovernanceLayer, OverallStatus, ProtectedPathsPolicy, ProtectedViolation,
-    TaskContract, ToolchainDoctorReport, ViolationReason,
+    CheckRunResult, CoverageSummary, DiagnosticSeverity, FailureKind, FileApproval, GateStatus,
+    GateTier, GovernanceDiagnostic, GovernanceLayer, OverallStatus, ProtectedPathsPolicy,
+    ProtectedViolation, TaskContract, ToolchainDoctorReport, ViolationReason,
 };
+use crate::ui_audit::run_builtin_ui_visual_audit;
 use crate::policy::GitChangeSnapshot;
 use crate::runner::{find_executable, run_command, RunSpec};
 use regex::Regex;
@@ -61,27 +62,54 @@ fn doctor_says_missing(doctor: &ToolchainDoctorReport, tool_id: &str) -> bool {
         .any(|t| t.id == tool_id && t.applicable && !t.installed)
 }
 
-fn attach_safe_cargo_target_dir(spec: &mut RunSpec, worktree: &Path) {
-    if std::env::var_os("CARGO_PROFILE_TEST_DEBUG").is_none() {
-        spec.env
-            .insert("CARGO_PROFILE_TEST_DEBUG".to_owned(), "0".to_owned());
+/// Ephemeral `CARGO_TARGET_DIR` RAII guard for governance Rust checks (`cargo clippy` / `cargo test`).
+/// Always isolates compilation artifacts away from the user's repo `target/` (and avoids MinGW
+/// non-ASCII linker failures on Windows) AND deletes the temporary directory on drop so multi-GB
+/// build caches never accumulate silently on disk.
+struct TempCargoTargetGuard {
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Drop for TempCargoTargetGuard {
+    fn drop(&mut self) {
+        if let Some(ref dir) = self.dir {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
-    if !cfg!(windows) || std::env::var_os("CARGO_TARGET_DIR").is_some() {
-        return;
+}
+
+fn attach_safe_cargo_target_dir(spec: &mut RunSpec, worktree: &Path) -> TempCargoTargetGuard {
+    for (k, v) in [
+        ("CARGO_PROFILE_DEV_DEBUG", "0"),
+        ("CARGO_PROFILE_TEST_DEBUG", "0"),
+        ("CARGO_INCREMENTAL", "0"),
+    ] {
+        if std::env::var_os(k).is_none() {
+            spec.env.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+        return TempCargoTargetGuard { dir: None };
     }
     let path_str = worktree.to_string_lossy();
-    if path_str.is_ascii() {
-        return;
-    }
-    // MinGW `ld.exe` on Windows fails on non-ASCII `CARGO_TARGET_DIR` paths.
     let mut h = Sha256::new();
     h.update(path_str.as_bytes());
     let tag = &format!("{:x}", h.finalize())[..10];
-    let safe_dir = std::env::temp_dir().join(format!("helm-gov-cargo-{tag}"));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_millis());
+    let safe_dir = std::env::temp_dir().join(format!(
+        "helm-gov-cargo-{tag}-{}-{}",
+        std::process::id(),
+        stamp % 100_000
+    ));
     spec.env.insert(
         "CARGO_TARGET_DIR".to_owned(),
         safe_dir.to_string_lossy().into_owned(),
     );
+    TempCargoTargetGuard {
+        dir: Some(safe_dir),
+    }
 }
 
 static TSC_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -133,6 +161,7 @@ fn not_run_check(
         layer,
         tier,
         status: GateStatus::NotRun,
+        failure_kind: None,
         exit_code: None,
         duration_ms: 0,
         summary: format!("本机未安装，未执行（不计为通过；安装提示：{install_hint}）"),
@@ -258,6 +287,7 @@ pub(crate) fn run_protected_paths_check(
         layer: GovernanceLayer::L6,
         tier: GateTier::Quick,
         status,
+        failure_kind: None,
         exit_code: Some(if violations.is_empty() { 0 } else { 2 }),
         duration_ms: started.elapsed().as_millis() as u64,
         summary,
@@ -303,6 +333,7 @@ fn run_builtin_cycle_check(worktree: &Path) -> CheckRunResult {
         } else {
             GateStatus::Fail
         },
+        failure_kind: if total == 0 { None } else { Some(FailureKind::CodeDefect) },
         exit_code: Some(if total == 0 { 0 } else { 1 }),
         duration_ms: started.elapsed().as_millis() as u64,
         summary: if total == 0 {
@@ -386,6 +417,7 @@ fn run_gitleaks(
                 layer: GovernanceLayer::L5,
                 tier: GateTier::Quick,
                 status: GateStatus::Pass,
+                failure_kind: None,
                 exit_code: Some(0),
                 duration_ms: 0,
                 summary: "当前工作区无待检变更文件（全仓扫描请运行合并前全量 Tier 3）".to_owned(),
@@ -410,6 +442,7 @@ fn run_gitleaks(
                         layer: GovernanceLayer::L5,
                         tier: GateTier::Quick,
                         status: GateStatus::Blocked,
+                        failure_kind: Some(FailureKind::Canceled),
                         exit_code: None,
                         duration_ms: started.elapsed().as_millis() as u64,
                         summary: "已被新的体检请求取消".to_owned(),
@@ -449,6 +482,7 @@ fn run_gitleaks(
                             layer: GovernanceLayer::L5,
                             tier: GateTier::Quick,
                             status: GateStatus::Blocked,
+                            failure_kind: Some(FailureKind::EnvironmentBlocked),
                             exit_code: None,
                             duration_ms: started.elapsed().as_millis() as u64,
                             summary: format!("Gitleaks 启动失败：{code}"),
@@ -466,6 +500,7 @@ fn run_gitleaks(
                                 layer: GovernanceLayer::L5,
                                 tier: GateTier::Quick,
                                 status: GateStatus::Blocked,
+                                failure_kind: Some(if out.canceled { FailureKind::Canceled } else { FailureKind::Timeout }),
                                 exit_code: out.exit_code,
                                 duration_ms: started.elapsed().as_millis() as u64,
                                 summary: if out.canceled {
@@ -498,6 +533,7 @@ fn run_gitleaks(
                 layer: GovernanceLayer::L5,
                 tier: GateTier::Quick,
                 status: if ok { GateStatus::Pass } else { GateStatus::Fail },
+                failure_kind: if ok { None } else { Some(FailureKind::CodeDefect) },
                 exit_code: last_exit,
                 duration_ms: started.elapsed().as_millis() as u64,
                 summary: if ok {
@@ -538,6 +574,7 @@ fn run_gitleaks(
             layer: GovernanceLayer::L5,
             tier: GateTier::Quick,
             status: GateStatus::Blocked,
+            failure_kind: Some(FailureKind::EnvironmentBlocked),
             exit_code: None,
             duration_ms: 0,
             summary: format!("Gitleaks 启动失败：{code}"),
@@ -554,6 +591,7 @@ fn run_gitleaks(
                     layer: GovernanceLayer::L5,
                     tier: GateTier::Quick,
                     status: GateStatus::Blocked,
+                    failure_kind: Some(if out.canceled { FailureKind::Canceled } else { FailureKind::Timeout }),
                     exit_code: out.exit_code,
                     duration_ms: out.duration_ms,
                     summary: if out.canceled {
@@ -576,6 +614,7 @@ fn run_gitleaks(
                 layer: GovernanceLayer::L5,
                 tier: GateTier::Quick,
                 status: if ok { GateStatus::Pass } else { GateStatus::Fail },
+                failure_kind: if ok { None } else { Some(FailureKind::CodeDefect) },
                 exit_code: out.exit_code,
                 duration_ms: out.duration_ms,
                 summary: if ok {
@@ -622,6 +661,7 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
             layer: GovernanceLayer::L2,
             tier: GateTier::Quick,
             status: GateStatus::Blocked,
+            failure_kind: Some(FailureKind::EnvironmentBlocked),
             exit_code: None,
             duration_ms: 0,
             summary: format!("deslop-please 启动失败：{code}"),
@@ -638,6 +678,7 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
                     layer: GovernanceLayer::L2,
                     tier: GateTier::Quick,
                     status: GateStatus::Blocked,
+                    failure_kind: Some(if out.canceled { FailureKind::Canceled } else { FailureKind::Timeout }),
                     exit_code: out.exit_code,
                     duration_ms: out.duration_ms,
                     summary: if out.canceled {
@@ -697,6 +738,7 @@ fn run_deslop_please(worktree: &Path, is_canceled: &(dyn Fn() -> bool + Sync)) -
                 layer: GovernanceLayer::L2,
                 tier: GateTier::Quick,
                 status: if ok { GateStatus::Pass } else { GateStatus::Fail },
+                failure_kind: if ok { None } else { Some(FailureKind::CodeDefect) },
                 exit_code: out.exit_code,
                 duration_ms: out.duration_ms,
                 summary: if ok {
@@ -962,7 +1004,7 @@ fn run_clippy(
     let mut spec = RunSpec::new(exe, args, worktree.to_path_buf());
     spec.timeout = Duration::from_secs(120);
     spec.max_output_bytes = 1024 * 1024;
-    attach_safe_cargo_target_dir(&mut spec, worktree);
+    let _cargo_guard = attach_safe_cargo_target_dir(&mut spec, worktree);
     run_generic_linter(
         "clippy",
         "Cargo Clippy（Rust 静态门禁）",
@@ -1087,7 +1129,7 @@ fn run_rust_tests(
         let preview = format!("cargo-nextest {}", args.join(" "));
         let mut spec = RunSpec::new(nextest, args, worktree.to_path_buf());
         spec.timeout = Duration::from_secs(300);
-        attach_safe_cargo_target_dir(&mut spec, worktree);
+        let _cargo_guard = attach_safe_cargo_target_dir(&mut spec, worktree);
         return run_generic_linter(
             "project-tests-rust",
             "Cargo Nextest（Rust 单元测试）",
@@ -1117,7 +1159,7 @@ fn run_rust_tests(
     let preview = format!("cargo {}", args.join(" "));
     let mut spec = RunSpec::new(cargo, args, worktree.to_path_buf());
     spec.timeout = Duration::from_secs(300);
-    attach_safe_cargo_target_dir(&mut spec, worktree);
+    let _cargo_guard = attach_safe_cargo_target_dir(&mut spec, worktree);
     run_generic_linter(
         "project-tests-rust",
         "Cargo Test（Rust 单元测试）",
@@ -1415,6 +1457,7 @@ fn run_generic_linter(
             layer,
             tier,
             status: GateStatus::Blocked,
+            failure_kind: Some(FailureKind::EnvironmentBlocked),
             exit_code: None,
             duration_ms: 0,
             summary: format!("命令启动失败：{code}"),
@@ -1431,6 +1474,11 @@ fn run_generic_linter(
                     layer,
                     tier,
                     status: GateStatus::Blocked,
+                    failure_kind: Some(if out.canceled {
+                        FailureKind::Canceled
+                    } else {
+                        FailureKind::Timeout
+                    }),
                     exit_code: out.exit_code,
                     duration_ms: out.duration_ms,
                     summary: if out.canceled {
@@ -1450,12 +1498,23 @@ fn run_generic_linter(
             diags.truncate(MAX_DIAGNOSTICS_PER_CHECK);
 
             let ok = out.success();
+            let env_blocked = !ok && is_host_environment_policy_block(&out.stdout, &out.stderr);
+            let failure_kind = if ok {
+                None
+            } else if env_blocked {
+                Some(FailureKind::EnvironmentBlocked)
+            } else {
+                Some(FailureKind::CodeDefect)
+            };
             let summary = if ok {
                 if total == 0 {
                     "检查通过（退出码 0）".to_owned()
                 } else {
                     format!("检查通过（退出码 0，附 {total} 条提示）")
                 }
+            } else if env_blocked {
+                let tail = redact_secret_patterns(&extract_failure_headline(&out.stdout, &out.stderr));
+                format!("本机环境受限（非代码缺陷）：{tail}，完整回归以 GitHub Actions 为准")
             } else if total > 0 {
                 format!("检查未通过（退出码 {:?}，定位 {total} 项问题）", out.exit_code.unwrap_or(1))
             } else {
@@ -1468,6 +1527,7 @@ fn run_generic_linter(
                 layer,
                 tier,
                 status: if ok { GateStatus::Pass } else { GateStatus::Fail },
+                failure_kind,
                 exit_code: out.exit_code,
                 duration_ms: out.duration_ms,
                 summary,
@@ -1478,6 +1538,29 @@ fn run_generic_linter(
             }
         }
     }
+}
+
+fn is_host_environment_policy_block(stdout: &str, stderr: &str) -> bool {
+    let mut ps_policy = false;
+    let mut has_non_policy_failure = false;
+    for line in stdout.lines().chain(stderr.lines()) {
+        let trimmed = line.trim();
+        if trimmed.contains("about_Execution_Policies")
+            || trimmed.contains("PSSecurityException")
+            || trimmed.contains("running scripts is disabled")
+            || trimmed.contains("禁止运行脚本")
+            || (trimmed.contains("无法加载文件") && trimmed.contains("数字签名"))
+        {
+            ps_policy = true;
+        }
+        if trimmed.starts_with("AssertionError")
+            && !trimmed.contains("Execution_Policies")
+            && !trimmed.contains("UnauthorizedAccess")
+        {
+            has_non_policy_failure = true;
+        }
+    }
+    ps_policy && !has_non_policy_failure
 }
 
 fn extract_failure_headline(stdout: &str, stderr: &str) -> String {
@@ -2087,6 +2170,7 @@ fn untrusted_workspace_check(
         layer,
         tier,
         status: GateStatus::Blocked,
+        failure_kind: Some(FailureKind::UntrustedWorkspace),
         exit_code: None,
         duration_ms: 0,
         summary: "工作区尚未信任：为防恶意仓库脚本或本地依赖自动执行，请先点击「信任此工作区」后再运行此检查。".to_owned(),
@@ -2118,6 +2202,9 @@ pub fn execute_tier_checks_with_progress(
         ("protected-paths", "受保护路径与任务契约"),
         ("builtin-cycle-scan", "循环依赖扫描"),
     ];
+    if !is_ignored("builtin-ui-visual-audit") && profile.has_ts_js {
+        planned.push(("builtin-ui-visual-audit", "前端视觉与动效静态红线"));
+    }
     if !is_ignored("gitleaks") { planned.push(("gitleaks", "Gitleaks 密钥扫描")); }
     if !is_ignored("deslop-please") && (profile.has_rust || profile.has_ts_js || profile.has_python) { planned.push(("deslop-please", "宏观架构门禁")); }
     if !is_ignored("biome") && profile.has_biome_config { planned.push(("biome", "Biome 静态检查")); }
@@ -2157,6 +2244,10 @@ pub fn execute_tier_checks_with_progress(
     if !is_canceled() {
         on_progress("check_start", "builtin-cycle-scan", "循环依赖扫描", None, completed, total);
         push_done(run_builtin_cycle_check(worktree), &mut checks, &mut completed);
+    }
+    if !is_canceled() && !is_ignored("builtin-ui-visual-audit") && profile.has_ts_js {
+        on_progress("check_start", "builtin-ui-visual-audit", "前端视觉与动效静态红线", None, completed, total);
+        push_done(run_builtin_ui_visual_audit(worktree, changes), &mut checks, &mut completed);
     }
 
     // 3. Tier 1 external static gates (fast, non-compiling).
@@ -2339,7 +2430,7 @@ pub fn execute_tier_checks_with_progress(
 
 pub fn check_tier_for_id(check_id: &str) -> GateTier {
     match check_id {
-        "protected-paths" | "builtin-cycle-scan" | "gitleaks" | "deslop-please" | "biome" | "eslint" | "ruff" => GateTier::Quick,
+        "protected-paths" | "builtin-cycle-scan" | "builtin-ui-visual-audit" | "gitleaks" | "deslop-please" | "biome" | "eslint" | "ruff" => GateTier::Quick,
         "tsc" | "clippy" | "project-tests-vitest" | "project-tests-npm" | "project-tests-rust" | "project-tests-python" => GateTier::PreCommit,
         _ => GateTier::Full,
     }
@@ -2359,7 +2450,7 @@ pub fn execute_single_check(
     trusted: bool,
     is_canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(CheckRunResult, Option<Vec<ProtectedViolation>>), String> {
-    if !trusted && !matches!(check_id, "protected-paths" | "builtin-cycle-scan" | "gitleaks") {
+    if !trusted && !matches!(check_id, "protected-paths" | "builtin-cycle-scan" | "builtin-ui-visual-audit" | "gitleaks") {
         return Ok((
             untrusted_workspace_check(check_id, check_id, GovernanceLayer::L6, check_tier_for_id(check_id)),
             None,
@@ -2373,6 +2464,7 @@ pub fn execute_single_check(
             Ok((check, Some(violations)))
         }
         "builtin-cycle-scan" => Ok((run_builtin_cycle_check(worktree), None)),
+        "builtin-ui-visual-audit" => Ok((run_builtin_ui_visual_audit(worktree, changes), None)),
         "gitleaks" => Ok((run_gitleaks(worktree, tier, changes, doctor, is_canceled), None)),
         "deslop-please" => Ok((run_deslop_please(worktree, is_canceled), None)),
         "biome" => Ok((run_biome(worktree, &profile, doctor, is_canceled), None)),
@@ -2433,6 +2525,7 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
     let mut missing = 0usize;
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut env_blocked = 0usize;
     let mut blocked = 0usize;
 
     for c in checks {
@@ -2443,7 +2536,11 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
             }
             GateStatus::Fail => {
                 executed += 1;
-                failed += 1;
+                if c.failure_kind == Some(FailureKind::EnvironmentBlocked) {
+                    env_blocked += 1;
+                } else {
+                    failed += 1;
+                }
             }
             GateStatus::Blocked => {
                 executed += 1;
@@ -2464,7 +2561,7 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
         applicable,
         missing,
         passed,
-        failed,
+        failed: failed + env_blocked,
         blocked,
         coverage_pct,
     };
@@ -2473,6 +2570,11 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
         (OverallStatus::Blocked, format!("受阻（{blocked} 项阻断 · 覆盖 {executed}/{applicable}）"))
     } else if failed > 0 {
         (OverallStatus::Fail, format!("未通过（{failed} 项失败 · 覆盖 {executed}/{applicable}）"))
+    } else if env_blocked > 0 {
+        (
+            OverallStatus::Partial,
+            format!("本机环境受限（{passed}/{applicable} 通过 · {env_blocked} 项因环境限制未完整运行）"),
+        )
     } else if executed == 0 {
         (OverallStatus::NotRun, "未运行（缺少可用门禁工具）".to_owned())
     } else if missing > 0 {
@@ -2950,6 +3052,7 @@ mod tests {
                 layer: GovernanceLayer::L3,
                 tier: GateTier::Quick,
                 status: GateStatus::Fail,
+                failure_kind: Some(FailureKind::CodeDefect),
                 exit_code: Some(1),
                 duration_ms: 420,
                 summary: "1 error".to_owned(),
@@ -2973,6 +3076,7 @@ mod tests {
                 layer: GovernanceLayer::L5,
                 tier: GateTier::Quick,
                 status: GateStatus::NotRun,
+                failure_kind: None,
                 exit_code: None,
                 duration_ms: 0,
                 summary: "not installed".to_owned(),

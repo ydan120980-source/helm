@@ -377,6 +377,7 @@ impl GovernanceScheduler {
                     layer: GovernanceLayer::L6,
                     tier,
                     status: GateStatus::Blocked,
+                    failure_kind: Some(crate::models::FailureKind::ResourceGuard),
                     exit_code: None,
                     duration_ms: 0,
                     summary: reason.clone(),
@@ -413,6 +414,7 @@ impl GovernanceScheduler {
                     started_at,
                     finished_at: now_iso(),
                     duration_ms: timer.elapsed().as_millis() as u64,
+                    single_check_only: false,
                 };
                 if let Ok(_guard) = self.ledger_lock.lock() {
                     let _ = append_ledger(data_root, project_id, entry.clone());
@@ -488,6 +490,7 @@ impl GovernanceScheduler {
             started_at,
             finished_at: now_iso(),
             duration_ms: timer.elapsed().as_millis() as u64,
+            single_check_only: false,
         };
         if let Ok(_guard) = self.ledger_lock.lock() {
             let _ = append_ledger(data_root, project_id, entry.clone());
@@ -646,6 +649,7 @@ impl GovernanceScheduler {
             started_at,
             finished_at: now_iso(),
             duration_ms: timer.elapsed().as_millis() as u64,
+            single_check_only: true,
         };
         if let Ok(_guard) = self.ledger_lock.lock() {
             let _ = append_ledger(data_root, project_id, entry.clone());
@@ -685,6 +689,7 @@ mod tests {
             layer: GovernanceLayer::L5,
             tier: GateTier::Quick,
             status,
+            failure_kind: None,
             exit_code: if status == GateStatus::Pass { Some(0) } else { None },
             duration_ms: 1,
             summary: "ok".to_owned(),
@@ -743,6 +748,7 @@ mod tests {
             started_at: now_iso(),
             finished_at: now_iso(),
             duration_ms: 10,
+            single_check_only: false,
         };
         append_ledger(&data_root, "proj-1", entry).unwrap();
 

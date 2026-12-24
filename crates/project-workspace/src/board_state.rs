@@ -115,9 +115,10 @@ pub fn count_pr_checks(checks: &[PrCheckRecord]) -> (usize, usize, usize) {
             || (st != "COMPLETED" && conc.is_empty())
         {
             pending += 1;
-        } else if matches!(conc.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED") {
+        } else if matches!(conc.as_str(), "SUCCESS") {
             passed += 1;
         }
+        // Honest check semantics: NEUTRAL / SKIPPED checks are never counted as passed.
     }
     (failed, pending, passed)
 }

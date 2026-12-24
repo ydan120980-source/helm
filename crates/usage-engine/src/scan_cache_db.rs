@@ -24,6 +24,7 @@ pub struct ScanCacheLoadOutcome {
 
 pub struct ScanCacheDb {
     conn: Connection,
+    dctx: std::sync::Mutex<zstd::zstd_safe::DCtx<'static>>,
 }
 
 impl ScanCacheDb {
@@ -118,7 +119,10 @@ impl ScanCacheDb {
             [SCAN_CACHE_SCHEMA_VERSION.to_string()],
         )
         .map_err(|_| "SCAN_CACHE_SCHEMA_FAILED".to_owned())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            dctx: std::sync::Mutex::new(zstd::zstd_safe::DCtx::create()),
+        })
     }
 
     fn meta_get(&self, key: &str) -> Option<String> {
@@ -304,12 +308,15 @@ impl ScanCacheDb {
         let Some((stamp, blob)) = row else {
             return Ok(None);
         };
-        let mut dctx = zstd::zstd_safe::DCtx::create();
         let mut out = Vec::with_capacity(SCRATCH_INITIAL_CAP);
+        let mut dctx_guard = self
+            .dctx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::zstd_frame::decompress_bounded_with_dctx(
             &blob,
             MAX_DECOMPRESSED_ROW,
-            &mut dctx,
+            &mut dctx_guard,
             &mut out,
         )
         .map_err(|_| "SCAN_CACHE_READ_FAILED".to_owned())?;
@@ -543,13 +550,13 @@ impl ScanCacheDb {
                 .map_err(|_| "SCAN_CACHE_WRITE_FAILED".to_owned())?;
 
             // Batch-encode and compress in parallel across cores when flushing >= 16 keys,
-            // bounded by both row count (128) and raw byte budget (24 MiB) to cap peak RAM.
-            const CHUNK: usize = 128;
-            const MAX_BATCH_RAW_BYTES: usize = 24 * 1024 * 1024;
+            // bounded by both row count (64) and raw byte budget (12 MiB) to cap peak RAM & allocator arenas.
+            const CHUNK: usize = 64;
+            const MAX_BATCH_RAW_BYTES: usize = 12 * 1024 * 1024;
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(2)
-                .clamp(2, 8);
+                .clamp(2, 4);
             if keys.len() >= 16 {
                 let mut raw_batch: Vec<(String, String, Vec<u8>, Vec<u8>)> = Vec::with_capacity(CHUNK);
                 let mut batch_bytes: usize = 0;

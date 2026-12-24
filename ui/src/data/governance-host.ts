@@ -177,12 +177,21 @@ export interface TaskContractInput {
   acceptance?: AcceptanceCriterion[];
 }
 
+export type FailureKind =
+  | "code_defect"
+  | "environment_blocked"
+  | "timeout"
+  | "resource_guard"
+  | "untrusted_workspace"
+  | "canceled";
+
 export interface CheckRunResult {
   id: string;
   name: string;
   layer: GovernanceLayer;
   tier: GateTier;
   status: GateStatus;
+  failureKind?: FailureKind | null;
   exitCode?: number | null;
   durationMs: number;
   summary: string;
@@ -222,6 +231,7 @@ export interface EvidenceLedgerEntry {
   startedAt: string;
   finishedAt: string;
   durationMs: number;
+  singleCheckOnly?: boolean;
 }
 
 export interface HookSyncStatus {
@@ -251,6 +261,7 @@ export interface GovernanceBudgetPolicy {
   maxConsecutiveFailures: number;
   maxSessionCostUsd: number;
   maxDailyCostUsd: number;
+  breakerResetAt?: string | null;
 }
 
 export interface CircuitBreakerState {
@@ -259,6 +270,8 @@ export interface CircuitBreakerState {
   threshold: number;
   repeatedErrorFingerprints: string[];
   message: string;
+  sameDefectFused?: string | null;
+  activeTier?: GateTier | null;
 }
 
 export interface ProjectGovernanceState {

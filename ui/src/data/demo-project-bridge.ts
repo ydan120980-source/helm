@@ -23,6 +23,7 @@ import type {
   TaskContract,
   TaskContractInput,
 } from "./governance-host";
+import type { ReviewSession } from "./mesh-host";
 import { isInteractiveDemoMode } from "./demo-mode";
 
 let cachedDemoProjectBridge: ProjectBridge | null = null;
@@ -558,6 +559,125 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       ignoredToolsMap[projectId] = [...prev];
       return { ok: true, ignoredTools: ignoredToolsMap[projectId], state: makeGovernance(projectId) };
     },
+    async governanceResetBreaker(projectId: string) {
+      const cur = budgetMap[projectId] ?? { enabled: true, maxConsecutiveFailures: 3, maxSessionCostUsd: 15, maxDailyCostUsd: 50 };
+      budgetMap[projectId] = { ...cur, breakerResetAt: new Date().toISOString() };
+      return { ok: true, budget: budgetMap[projectId], state: makeGovernance(projectId) };
+    },
+    async meshSnapshot() {
+      return {
+        ok: true,
+        mcpBinary: "C:/Program Files/Helm/helm.exe",
+        agents: [
+          { agent: "antigravity", label: "Antigravity", scope: "user", installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/antigravity/mcp_config.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "已通过原生 Stdio MCP 接入" },
+          { agent: "claude", label: "Claude Code", scope: "project", installed: true, mcpConnected: true, hookSupported: true, hookConnected: true, canAutoConnect: true, configPath: ".mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "项目级接入 + PreToolUse 实时越界护栏" },
+          { agent: "codex", label: "Codex", scope: "user", installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.codex/config.toml", manualSnippet: '[mcp_servers.helm]\ncommand = "helm.exe"\nargs = ["--mcp-server"]', note: "已写入独立标记区块" },
+          { agent: "cursor", label: "Cursor", scope: "user", installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.cursor/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "点击开关一键接入" },
+          { agent: "opencode", label: "OpenCode", scope: "user", installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.json", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "点击开关一键接入" },
+          { agent: "gemini", label: "Gemini CLI", scope: "user", installed: false, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "安装后可一键接入" },
+        ],
+        sessions: [
+          {
+            sessionId: "rev-demo-fe01",
+            projectId: "demo-helm",
+            projectName: "helm",
+            worktreeId: "wt-main",
+            worktreePath: "E:/work/helm",
+            branch: "main",
+            profile: "frontend",
+            playbookId: "review-frontend-visual",
+            title: "前端 UI · Motion · 字体独立精审",
+            goal: "验证费用走势悬停零跳行与代码检查列表重构",
+            status: "awaiting_reverify",
+            currentRound: 2,
+            maxRounds: 4,
+            subjectSha: "52f8ab6",
+            dirtyFingerprint: "demo-fp",
+            stale: false,
+            counts: { p0: 0, p1: 0, p2: 1, p3: 0, openBlocking: 0, reopened: 0, regression: 0, verifiedClosed: 2 },
+            rounds: [{
+              round: 2,
+              openedAt: now,
+              submittedAt: now,
+              reviewerAgent: "claude",
+              subjectSha: "52f8ab6",
+              dirtyFingerprint: "demo-fp",
+              findings: [
+                { id: "F1-01", severity: "P1", dimension: "hover-clip", file: "ui/src/kit/charts/common.tsx", line: 252, viewport: "1440x900", theme: "light", title: "费用走势右侧悬浮标签贴边折行并裁切首行", observed: "折成 2 行且首行被 overflow-hidden 裁切", expected: "单行 whitespace-nowrap 同步测量不折行", status: "verified_closed", rootCauseFix: "为 CursorReadout 补充 whitespace-nowrap w-max 与 useLayoutEffect 同步测量" },
+                { id: "F1-02", severity: "P1", dimension: "ui-surface", file: "ui/src/pages/projects/governance-tab-views.tsx", line: 700, viewport: "1440x900", theme: "light", title: "代码检查需要处理区脏粉底大框突兀", observed: "双层红底卡片与下方已通过列表割裂", expected: "统一为透明底极细 hairline 分隔行", status: "verified_closed", rootCauseFix: "移除粉底大框并分离环境受限项" },
+                { id: "F2-01", severity: "P2", dimension: "typography", file: "ui/src/pages/projects/agent-board.tsx", line: 210, viewport: "1280x800", theme: "dark", title: "窄桌面模式次要标签间距可再收紧 2px", observed: "略有留白富余", expected: "与卡片标题对齐更紧凑", status: "open" },
+              ],
+              verifiedScope: ["1440×900 浅色/深色实渲染", "1280×800 窄桌面悬停与抽屉验收", "dom-audit.js 8 项零异常"],
+              unverifiedScope: [],
+              domAudits: [{ docOverflowX: 0, offscreenCount: 0, clippedCount: 0, layoutTransitionCount: 0, tinyTextCount: 0, smallTargetCount: 0, brokenImageCount: 0, overlapCount: 0, nonTabularNumCount: 0, viewport: "1440x900", theme: "light" }],
+              screenshots: [],
+              receipts: [],
+              summary: "两项 P1 已实测复验闭环，准备签核 GO",
+            }],
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        activities: [
+          { id: "act-1", timestamp: now, source: "mcp", agent: "claude", action: "review_submit_ledger", summary: "提交「前端 UI · Motion · 字体独立精审」第 2 轮复验：P0 0 · P1 0 · P2 1", projectId: "demo-helm", sessionId: "rev-demo-fe01", tone: "ok" },
+          { id: "act-2", timestamp: now, source: "hook", agent: "claude", action: "agent_stop", summary: "外部 Agent 结束一轮编辑，已同步刷新看板状态", projectId: "demo-helm", tone: "neutral" },
+        ],
+        playbooks: [
+          { id: "review-frontend-visual", title: "前端 UI · Motion · 字体独立精审", category: "visual", description: "6 维独立只读前端审查闭环（实渲染 + DOM 量化探针 + Apple 红线）", builtin: true, mcpUri: "helm://playbooks/review-frontend-visual", tags: ["frontend", "motion", "apple"], content: "# 前端 UI · Motion · 字体独立精审\n实渲染多视口 + dom-audit.js 8 项零异常。" },
+          { id: "review-release", title: "发版与里程碑全量独立终审", category: "review", description: "7 道发版门禁与 GO / CONDITIONAL GO / NO-GO 签核", builtin: true, mcpUri: "helm://playbooks/review-release", tags: ["release", "signoff"], content: "# 发版与里程碑全量独立终审\nTest What Ships。" },
+          { id: "vibe-hygiene-cleanup", title: "Vibe Coding 一键体检与过期产物瘦身", category: "cleanup", description: "自动盘点代码质量红线与多 GB 过期编译产物，两步安全清理", builtin: true, mcpUri: "helm://playbooks/vibe-hygiene-cleanup", tags: ["vibe-coding", "cleanup"], content: "# Vibe Coding 一键体检与过期产物瘦身" },
+          { id: "ui-motion-reference", title: "Apple 级 UI / Motion / 字体 / 悬停实战速查", category: "visual", description: "沉淀表面平滑度、弹簧物理参数与零跳动悬停设计参考", builtin: true, mcpUri: "helm://visual/apple-motion-rubric", tags: ["apple-design", "spring"], content: "# Apple 视觉与动效红线" },
+        ],
+        playbooksDir: "%APPDATA%/dev.quotadock.reader/usage/playbooks",
+        orphanCargo: { count: 0, bytes: 0 },
+        visualRubric: { markdown: "# Apple UI / Motion Rubric", domProbeJs: "(() => ({ docOverflowX: 0 }))();" },
+      };
+    },
+    async meshConnectMcp(_agent: string, _connect: boolean) {
+      return { ok: true, configPath: ".mcp.json", agents: [] };
+    },
+    async meshConnectHooks(_agent: string, _projectId: string, connect: boolean) {
+      return { ok: true, connected: connect, agents: [] };
+    },
+    async meshOpenReview(projectId: string, opts) {
+      const s: ReviewSession = {
+        sessionId: "rev-demo-" + Date.now(),
+        projectId,
+        projectName: "helm",
+        worktreeId: opts?.worktreeId ?? "wt-main",
+        worktreePath: "E:/work/helm",
+        branch: "main",
+        profile: opts?.profile ?? "frontend",
+        playbookId: opts?.playbookId ?? "review-frontend-visual",
+        title: opts?.title ?? "前端 UI · Motion · 字体独立精审",
+        goal: opts?.goal ?? "独立只读审查",
+        status: "open",
+        currentRound: 1,
+        maxRounds: 4,
+        subjectSha: "52f8ab6",
+        dirtyFingerprint: "demo-fp",
+        stale: false,
+        counts: { p0: 0, p1: 0, p2: 0, p3: 0, openBlocking: 0, reopened: 0, regression: 0, verifiedClosed: 0 },
+        rounds: [{ round: 1, openedAt: now, dirtyFingerprint: "demo-fp", findings: [], verifiedScope: [], unverifiedScope: [], domAudits: [], screenshots: [], receipts: [] }],
+        createdAt: now,
+        updatedAt: now,
+      };
+      return {
+        ok: true,
+        session: s,
+        directive: { title: "MCP 协同指令", shortPrompt: `请通过 Helm MCP 执行会话 ${s.sessionId}`, sessionId: s.sessionId, playbookUri: `helm://playbooks/${s.playbookId}` },
+      };
+    },
+    async meshDeleteReview() { return { ok: true, removed: true }; },
+    async meshCleanupDirective(projectId: string) {
+      return { ok: true, directive: { title: "MCP 清理指令", shortPrompt: `请调用 helm_scan_stale_artifacts(project_id="${projectId}")`, playbookUri: "helm://playbooks/vibe-hygiene-cleanup" } };
+    },
+    async meshCleanOrphanCargo() { return { ok: true, deleted: 0, freedBytes: 0 }; },
+    async meshOpenPlaybooksDir() { return { ok: true, path: "%APPDATA%/dev.quotadock.reader/usage/playbooks" }; },
+    async meshScorecardEvaluate() {
+      return { ok: true, evaluation: { mode: "standard", allowCodeEdits: true, requiresIndependentReviewer: true, requiresRollbackPlan: false, recommendedProfile: "frontend", blockers: [], recommendations: ["推荐 Standard 档并执行前端精审"] } };
+    },
+    async meshLaunchAgentTerminal() { return { ok: true, message: "示例模式不拉起终端" }; },
     async openFolder() {
       window.usageData?.toast("示例模式不唤起系统资源管理器。");
       return { ok: true };

@@ -2,9 +2,9 @@ use super::{main_window_app, project_host, Reader, MAIN};
 use helm_governance::{
     approve_violation, build_contract, clear_contract, collect_worktree_changes,
     compute_file_fingerprint, detect_repo_profile, init_review_md, is_workspace_trusted,
-    load_contract, revert_tracked_file, revoke_approval, save_budget_policy, save_contract,
-    save_policy_effective, set_tool_ignored, set_workspace_trusted, sync_hooks, BreakerLevel,
-    GateTier, GovernanceBudgetPolicy, GovernanceProgressEvent, ProtectedPathsPolicy,
+    load_contract, reset_circuit_breaker, revert_tracked_file, revoke_approval, save_budget_policy,
+    save_contract, save_policy_effective, set_tool_ignored, set_workspace_trusted, sync_hooks,
+    BreakerLevel, GateTier, GovernanceBudgetPolicy, GovernanceProgressEvent, ProtectedPathsPolicy,
     TaskContractInput, ViolationReason,
 };
 use serde_json::{json, Value};
@@ -286,6 +286,24 @@ pub(super) async fn governance_sync_hooks(
             .governance
             .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
         Ok(json!({ "ok": true, "result": result, "state": state }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn governance_reset_breaker(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let (pid, wt_id, wt_path) =
+            project_host::resolve_project_worktree_dir(reader, &project_id, worktree_id.as_deref())?;
+        let budget = reset_circuit_breaker(&reader.usage_dir, &pid)?;
+        let state = reader
+            .governance
+            .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
+        Ok(json!({ "ok": true, "budget": budget, "state": state }))
     })
     .await
 }

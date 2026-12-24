@@ -3,13 +3,12 @@ name: release
 # A release is cut by pushing a version tag (owner decision 2026-11-08, docs/m2/AUTO-UPDATE-20261108.md). The job builds the
 # NSIS installer, checks the packaged tree, and uploads a DRAFT release; nothing reaches a client until the owner publishes it.
 # The tag must be v<package.json version>: electron-updater asks GitHub for that tag and then reads latest.yml beside it.
+# Legacy Electron release workflow (kept for manual fallback only; `v*` tag releases are now owned by release-tauri.yml).
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build, e.g. v0.1.1 (a draft release is created or updated)'
+        description: 'Existing tag to build, e.g. v0.1.8 (a draft release is created or updated)'
         required: true
 
 # `contents: write` is only for creating the draft release with the workflow's own GITHUB_TOKEN, so no personal token is

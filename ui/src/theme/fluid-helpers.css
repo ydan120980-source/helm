@@ -941,15 +941,24 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   line-height: 18px;
 }
 @container task-card (min-width: 640px) {
-  .ff-agent-step-text {
+  .ff-agent-step-text[data-has-detail="true"] {
     display: grid;
-    grid-template-columns: minmax(112px, 148px) minmax(0, 1fr);
+    grid-template-columns: minmax(112px, 168px) minmax(0, 1fr);
     align-items: center;
     column-gap: 18px;
   }
-  .ff-agent-step-sep {
+  .ff-agent-step-text[data-has-detail="true"] .ff-agent-step-sep {
     display: none;
   }
+}
+
+/* Stable fixed-slot chart legend grid (prevents 2/3-row height jumps on hover readouts) */
+.kit-legend-stable-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
 }
 .ff-agent-retry-badge {
   display: inline-flex;
@@ -976,6 +985,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 }
 .ff-agent-shimmer {
   display: inline-block;
+  vertical-align: middle;
   contain: style paint;
   line-height: inherit;
   background-image: linear-gradient(

@@ -12,12 +12,15 @@ mod desktop_shell;
 mod dock_bar;
 #[cfg(windows)]
 mod github_host;
+mod mcp_installer;
+mod mcp_server;
 mod mini_cache;
 #[cfg(windows)]
 mod quota_host;
 #[cfg(windows)]
 mod quiet_refresh;
 mod reader;
+mod runtime_hook;
 #[cfg(windows)]
 mod single_instance;
 #[cfg(windows)]
@@ -34,6 +37,12 @@ mod window_shell;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> std::process::ExitCode {
+    if let Some(result) = mcp_server::maybe_run_from_args() {
+        return result;
+    }
+    if let Some(result) = runtime_hook::maybe_run_from_args() {
+        return result;
+    }
     #[cfg(windows)]
     if let Some(result) = statusline() {
         return result;

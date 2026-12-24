@@ -14,6 +14,7 @@ mod models;
 mod policy;
 mod runner;
 mod scheduler;
+mod ui_audit;
 
 pub use approval::{
     approve_violation, compute_file_fingerprint, evaluate_violations_with_approvals,
@@ -21,7 +22,8 @@ pub use approval::{
     sync_git_approval_mirror, FileFingerprint, ViolationEvaluation, GIT_APPROVAL_MIRROR_FILE,
 };
 pub use budget::{
-    default_budget_policy, evaluate_circuit_breaker, load_budget_policy, save_budget_policy,
+    default_budget_policy, evaluate_circuit_breaker, load_budget_policy, reset_circuit_breaker,
+    save_budget_policy,
 };
 pub use contract::{
     build_contract, clear_contract, compute_contract_digest, init_review_md,
@@ -33,7 +35,7 @@ pub use hooks::{inspect_hooks_status, render_lefthook_yaml, sync_hooks};
 pub use models::{
     AcceptanceCriterion, ApprovedViolation, BreakerLevel, CheckRunResult, CircuitBreakerState,
     ContractStage, CoverageSummary, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry,
-    FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
+    FailureKind, FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
     GovernanceDiagnostic, GovernanceLayer, GovernanceProgressEvent, HookSyncResult, HookSyncState,
     HookSyncStatus, InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
     ProtectedViolation, ScopeOverlapWarning, StaleApprovalNotice, TaskContract, TaskContractInput,
@@ -46,6 +48,7 @@ pub use policy::{
 };
 pub use runner::{find_executable, probe_system_resources, SystemResources};
 pub use scheduler::GovernanceScheduler;
+pub use ui_audit::{run_builtin_ui_visual_audit, scan_changed_frontend_redlines};
 
 #[cfg(test)]
 mod tests {
@@ -138,10 +141,20 @@ mod tests {
         assert_eq!(state.circuit_breaker.consecutive_failures, 1);
         assert_eq!(state.circuit_breaker.level, BreakerLevel::Normal);
 
-        // Two more blocked runs trip the default threshold=3 circuit breaker on wt1!
+        // Re-running on unchanged code must NOT double-count toward the breaker.
+        let r_dup = scheduler
+            .run_gates(&app_data, "proj1", "wt1", &repo, GateTier::Quick)
+            .unwrap();
+        assert_ne!(run.run_id, r_dup.run_id);
+        let state_dup = scheduler.inspect_state(&app_data, "proj1", "wt1", &repo);
+        assert_eq!(state_dup.circuit_breaker.consecutive_failures, 1);
+
+        // Two more blocked runs on distinct agent edits trip the default threshold=3 circuit breaker on wt1!
+        fs::write(repo.join("AGENTS.md"), "# weakened rules v2\n").unwrap();
         let r2 = scheduler
             .run_gates(&app_data, "proj1", "wt1", &repo, GateTier::Quick)
             .unwrap();
+        fs::write(repo.join("AGENTS.md"), "# weakened rules v3\n").unwrap();
         let r3 = scheduler
             .run_gates(&app_data, "proj1", "wt1", &repo, GateTier::Quick)
             .unwrap();
@@ -198,6 +211,7 @@ mod tests {
                 layer: GovernanceLayer::L6,
                 tier: GateTier::Quick,
                 status: GateStatus::Pass,
+                failure_kind: None,
                 exit_code: Some(0),
                 duration_ms: 5,
                 summary: "ok".to_owned(),
@@ -212,6 +226,7 @@ mod tests {
                 layer: GovernanceLayer::L5,
                 tier: GateTier::Quick,
                 status: GateStatus::NotRun,
+                failure_kind: None,
                 exit_code: None,
                 duration_ms: 0,
                 summary: "not installed".to_owned(),

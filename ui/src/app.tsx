@@ -118,12 +118,12 @@ const CollectionStatusButton = memo(function CollectionStatusButton({
       {status?.[0] === "busy" ? (
         <>
           <AgentConcentricSpinner size={13} tone="accent" />
-          <AgentShimmerText text={status[1]} active />
+          <AgentShimmerText text={status[1]} active className="titlebar-status-text" />
         </>
       ) : (
         <>
           <i aria-hidden="true" />
-          <span>{status?.[1] ?? ""}</span>
+          <span className="titlebar-status-text">{status?.[1] ?? ""}</span>
         </>
       )}
     </button>

@@ -12,6 +12,20 @@ pub enum GateStatus {
     NotRun,
 }
 
+/// Distinguishes real code/test failures from host environment constraints, timeouts,
+/// resource backpressure, or workspace trust guards so environment blockers never
+/// poison retry circuit-breakers as false code defects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    CodeDefect,
+    EnvironmentBlocked,
+    Timeout,
+    ResourceGuard,
+    UntrustedWorkspace,
+    Canceled,
+}
+
 /// Overall verdict for a governance run.
 /// `Pass` is emitted ONLY when every applicable gate executed and passed (zero `NotRun`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +346,8 @@ pub struct CheckRunResult {
     pub layer: GovernanceLayer,
     pub tier: GateTier,
     pub status: GateStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<FailureKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
@@ -382,6 +398,8 @@ pub struct EvidenceLedgerEntry {
     pub started_at: String,
     pub finished_at: String,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub single_check_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +448,8 @@ pub struct GovernanceBudgetPolicy {
     pub max_consecutive_failures: u32,
     pub max_session_cost_usd: f64,
     pub max_daily_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaker_reset_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,6 +468,10 @@ pub struct CircuitBreakerState {
     pub threshold: u32,
     pub repeated_error_fingerprints: Vec<String>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_defect_fused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tier: Option<GateTier>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

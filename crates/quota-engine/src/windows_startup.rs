@@ -98,6 +98,57 @@ impl StartupRegistration {
         Ok(bytes as usize == self.command.len() * 2 && value == self.command)
     }
 
+    /// Smoothly upgrades an existing HKCU Run entry that still points to legacy
+    /// `quotadock-desktop.exe` in the same install directory to `helm.exe`.
+    pub fn migrate_legacy_sibling(&self) {
+        let mut buf = vec![0u16; 320];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: Static null-terminated key/value names and writable stack-bounded Vec buffer.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                RUN,
+                NAME,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if status != ERROR_SUCCESS || bytes < 2 {
+            return;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let existing = String::from_utf16_lossy(&buf[..len])
+            .trim_end_matches('\0')
+            .to_owned();
+        let current = String::from_utf16_lossy(&self.command)
+            .trim_end_matches('\0')
+            .to_owned();
+        if existing.eq_ignore_ascii_case(&current) {
+            return;
+        }
+        fn extract_exe_path(cmd: &str) -> &str {
+            let trimmed = cmd.trim();
+            if let Some(rest) = trimmed.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else {
+                trimmed.split_whitespace().next().unwrap_or("")
+            }
+        }
+        fn norm_parent(exe: &str) -> Option<String> {
+            let stripped = exe.strip_prefix(r"\\?\").unwrap_or(exe);
+            let parent = std::path::Path::new(stripped).parent()?;
+            Some(parent.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase())
+        }
+        let old_exe = extract_exe_path(&existing);
+        let new_exe = extract_exe_path(&current);
+        let same_dir = norm_parent(old_exe).is_some() && norm_parent(old_exe) == norm_parent(new_exe);
+        if same_dir && old_exe.to_ascii_lowercase().ends_with("quotadock-desktop.exe") {
+            let _ = self.set(true);
+        }
+    }
+
     pub fn set(&self, enabled: bool) -> io::Result<()> {
         let mut key = HKEY::default();
         // SAFETY: Windows owns the root key. The returned writable key is

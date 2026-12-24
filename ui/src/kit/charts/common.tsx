@@ -243,19 +243,38 @@ export function useSharedChartTooltip(enabled = true) {
 
 export function CursorReadout({ children, x, width, top, detail = false, id }: { children: ReactNode; x: number; width: number; top: number; detail?: boolean; id: string }) {
   const ref = useRef<HTMLDivElement>(null), [size, setSize] = useState({ width: 0, height: 0 });
+  const measureNow = () => {
+    const element = ref.current; if (!element) return;
+    const w = Math.ceil(element.getBoundingClientRect().width || element.offsetWidth);
+    const h = Math.ceil(element.getBoundingClientRect().height || element.offsetHeight);
+    setSize(previous => previous.width === w && previous.height === h ? previous : { width: w, height: h });
+  };
   useLayoutEffect(() => {
     const element = ref.current; if (!element) return;
     let frame = 0;
-    const measure = () => { frame = 0; setSize(previous => previous.width === element.offsetWidth && previous.height === element.offsetHeight ? previous : { width: element.offsetWidth, height: element.offsetHeight }); };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
-    measure();
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measureNow(); });
+    };
+    measureNow();
     const observer = new ResizeObserver(schedule);
     observer.observe(element);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, []);
+  useLayoutEffect(() => {
+    measureNow();
+  }, [children, width, detail]);
+  const pad = 4;
+  const maxBoxWidth = Math.max(0, width - pad * 2);
+  const measuredW = Math.min(size.width, maxBoxWidth);
+  const left = Math.max(pad, Math.min(Math.max(pad, width - measuredW - pad), x - measuredW / 2));
+  const clampedTop = Math.max(2, top - (size.height || 24) - 6);
   return <div ref={ref} id={id} role="tooltip" data-chart-tooltip
-    className={detail ? "pointer-events-none absolute right-0 top-0 text-caption font-semibold text-foreground" :
-      "pointer-events-none absolute flex h-6 items-center gap-2 rounded-full bg-surface-3 px-3 text-caption text-foreground shadow-surface-3"}
-    style={detail ? { maxWidth: width } : { left: Math.max(0, Math.min(width - size.width, x - size.width / 2)),
-      top: Math.max(0, top - size.height - 6), maxWidth: width }}>{children}</div>;
+    className={detail ? "pointer-events-none absolute right-0 top-0 whitespace-nowrap text-caption font-semibold text-foreground tabular-nums" :
+      "pointer-events-none absolute flex min-h-6 w-max items-center gap-2 overflow-hidden whitespace-nowrap rounded-full bg-surface-3 px-3 py-0.5 text-caption text-foreground shadow-surface-3 tabular-nums"}
+    style={detail ? { maxWidth: width } : {
+      left,
+      top: clampedTop,
+      maxWidth: maxBoxWidth,
+      visibility: size.width > 0 ? "visible" : "hidden",
+    }}>{children}</div>;
 }

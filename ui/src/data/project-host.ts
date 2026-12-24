@@ -1,5 +1,15 @@
 import { useSyncExternalStore } from "react";
 import type {
+  AgentMcpStatus,
+  McpDirective,
+  MeshSnapshot,
+  PlaybookEntry,
+  ReviewProfile,
+  ReviewSession,
+  ScorecardEvaluation,
+  ScorecardInput,
+} from "./mesh-host";
+import type {
   EvidenceLedgerEntry,
   FileApproval,
   FileRevertResult,
@@ -700,9 +710,21 @@ export interface ProjectBridge {
   governanceApproveViolation?(projectId: string, path: string, reason: ViolationReason, options?: { worktreeId?: string | null; note?: string | null }): Promise<{ ok: true; approval: FileApproval; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRevokeApproval?(projectId: string, approvalId: string, worktreeId?: string | null): Promise<{ ok: true; removed: boolean; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRevertFile?(projectId: string, path: string, worktreeId?: string | null): Promise<{ ok: true; result: FileRevertResult; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceResetBreaker?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; budget: GovernanceBudgetPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRunCheck?(projectId: string, checkId: string, worktreeId?: string | null): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSetToolIgnored?(projectId: string, toolId: string, ignored: boolean, worktreeId?: string | null): Promise<{ ok: true; ignoredTools: string[]; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceTraceFiles?(projectId: string, paths: string[], worktreeId?: string | null): Promise<GovernanceTraceFilesReply | { ok: false; error: string }>;
+  meshSnapshot?(projectId?: string | null, focusProjectId?: string | null): Promise<MeshSnapshot | { ok: false; error: string }>;
+  meshConnectMcp?(agent: string, connect: boolean, projectId?: string | null): Promise<{ ok: true; configPath: string; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
+  meshConnectHooks?(agent: string, projectId: string, connect: boolean): Promise<{ ok: true; connected: boolean; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
+  meshOpenReview?(projectId: string, options?: { worktreeId?: string | null; profile?: ReviewProfile; playbookId?: string | null; title?: string | null; goal?: string | null; sessionId?: string | null }): Promise<{ ok: true; session: ReviewSession; directive: McpDirective } | { ok: false; error: string }>;
+  meshDeleteReview?(projectId: string, sessionId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshCleanupDirective?(projectId: string): Promise<{ ok: true; directive: McpDirective } | { ok: false; error: string }>;
+  meshCleanOrphanCargo?(): Promise<{ ok: true; deleted: number; freedBytes: number } | { ok: false; error: string }>;
+  meshImportPlaybook?(sourcePath: string): Promise<{ ok: true; playbook: PlaybookEntry; playbooks: PlaybookEntry[] } | { ok: false; error: string }>;
+  meshOpenPlaybooksDir?(): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
+  meshScorecardEvaluate?(input: ScorecardInput): Promise<{ ok: true; evaluation: ScorecardEvaluation } | { ok: false; error: string }>;
+  meshLaunchAgentTerminal?(projectId: string, agent: string, options?: { worktreeId?: string | null; resumeSessionId?: string | null }): Promise<{ ok: true; message: string } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }
@@ -710,6 +732,7 @@ export interface ProjectBridge {
 declare global {
   interface Window {
     projectBridge?: ProjectBridge;
+    __helmPendingOpenBoard?: boolean;
   }
 }
 

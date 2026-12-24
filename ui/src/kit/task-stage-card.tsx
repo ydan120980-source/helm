@@ -958,17 +958,21 @@ export function AgentStageTimeline({
           const swapKey = `${stage.id}:${stage.status}:${inlineDetail ?? stage.label}`;
 
           const renderRowContent = (shimmerActive: boolean) => (
-            <span className="ff-agent-step-text" title={inlineDetail ? `${stage.label} · ${inlineDetail}` : stage.label}>
+            <span
+              className="ff-agent-step-text"
+              data-has-detail={inlineDetail ? "true" : undefined}
+              title={inlineDetail ? `${stage.label} · ${inlineDetail}` : stage.label}
+            >
               {isActive ? (
                 <AgentShimmerText
                   text={stage.label}
                   active={shimmerActive}
-                  className={"shrink-0 text-caption font-medium" + (shimmerActive ? "" : " text-foreground")}
+                  className={"min-w-0 truncate text-caption font-medium" + (shimmerActive ? "" : " text-foreground")}
                 />
               ) : (
                 <span
                   className={
-                    "shrink-0 text-caption " +
+                    "min-w-0 truncate text-caption " +
                     (isFail
                       ? "font-medium text-destructive"
                       : isDone

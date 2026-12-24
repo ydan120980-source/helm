@@ -567,6 +567,10 @@ function installTauriReader(api: TauriApi) {
       worktreeId: worktreeId ?? null,
       path,
     }),
+    governanceResetBreaker: (projectId, worktreeId) => invoke("governance_reset_breaker", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+    }),
     governanceRunCheck: (projectId, checkId, worktreeId) => invoke("governance_run_check", {
       projectId,
       worktreeId: worktreeId ?? null,
@@ -582,6 +586,50 @@ function installTauriReader(api: TauriApi) {
       projectId,
       worktreeId: worktreeId ?? null,
       paths,
+    }),
+    meshSnapshot: (projectId, focusProjectId) => invoke("mesh_snapshot", {
+      projectId: projectId ?? null,
+      focusProjectId: focusProjectId ?? null,
+    }),
+    meshConnectMcp: (agent, connect, projectId) => invoke("mesh_connect_mcp", {
+      agent,
+      connect,
+      projectId: projectId ?? null,
+    }),
+    meshConnectHooks: (agent, projectId, connect) => invoke("mesh_connect_hooks", {
+      agent,
+      projectId,
+      connect,
+    }),
+    meshOpenReview: (projectId, options) => invoke("mesh_open_review", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      profile: options?.profile ?? null,
+      playbookId: options?.playbookId ?? null,
+      title: options?.title ?? null,
+      goal: options?.goal ?? null,
+      sessionId: options?.sessionId ?? null,
+    }),
+    meshDeleteReview: (projectId, sessionId) => invoke("mesh_delete_review", {
+      projectId,
+      sessionId,
+    }),
+    meshCleanupDirective: (projectId) => invoke("mesh_cleanup_directive", {
+      projectId,
+    }),
+    meshCleanOrphanCargo: () => invoke("mesh_clean_orphan_cargo", {}),
+    meshImportPlaybook: (sourcePath) => invoke("mesh_import_playbook", {
+      sourcePath,
+    }),
+    meshOpenPlaybooksDir: () => invoke("mesh_open_playbooks_dir", {}),
+    meshScorecardEvaluate: (input) => invoke("mesh_scorecard_evaluate", {
+      input,
+    }),
+    meshLaunchAgentTerminal: (projectId, agent, options) => invoke("mesh_launch_agent_terminal", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      agent,
+      resumeSessionId: options?.resumeSessionId ?? null,
     }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),

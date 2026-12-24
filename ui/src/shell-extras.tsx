@@ -10,6 +10,7 @@ import {
   IconHistory,
   IconPlus,
   IconRefresh,
+  IconRobot,
   IconUpload,
 } from "@tabler/icons-react";
 import { AgentMark, Button, IconButton, Segmented } from "@ui/kit";
@@ -192,7 +193,22 @@ export const SidebarWorkspace = memo(function SidebarWorkspace({
               transition={groupTransition}
             >
               {activeProjects.length > 0 ? (
-                activeProjects.map(item => {
+                <>
+                  <button
+                    type="button"
+                    className="sidebar-list-item"
+                    data-sidebar-agent-board
+                    title="打开 Agent 协同与质量看板（原生 MCP / 独立审查 / 清理瘦身）"
+                    onClick={() => {
+                      window.__helmPendingOpenBoard = true;
+                      onNavigate("projects");
+                      window.dispatchEvent(new Event("projects-open-board"));
+                    }}
+                  >
+                    <IconRobot size={14} stroke={1.7} className="sidebar-list-icon" aria-hidden="true" />
+                    <span className="sidebar-list-label">{"Agent 协同看板"}</span>
+                  </button>
+                  {activeProjects.map(item => {
                   const active = currentView === "projects" && item.projectId !== null && projectSel.selectedId === item.projectId;
                   const metaText = item.conflictCount > 0
                     ? item.conflictCount + " 冲突"
@@ -222,7 +238,8 @@ export const SidebarWorkspace = memo(function SidebarWorkspace({
                       ) : null}
                     </button>
                   );
-                })
+                })}
+                </>
               ) : (
                 <button
                   type="button"
