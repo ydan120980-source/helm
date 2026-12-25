@@ -24,6 +24,7 @@ import type {
   TaskContractInput,
 } from "./governance-host";
 import type {
+  AgentMcpStatus,
   ReviewSession,
   StyleConfigState,
   StyleProfile,
@@ -194,6 +195,34 @@ export function getDemoProjectBridge(): ProjectBridge | null {
         observed: "极窄工具栏下右侧按钮接近换行",
         expected: "单行稳定排布",
         suggestedFix: "精简次要按钮文案为 2-4 字",
+      },
+      blocks: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "fnd-demo-git-01",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.git",
+      slot: "main",
+      kind: "finding",
+      title: "合并并行分支前建议先核对变更边界",
+      summary: "feat/onboarding-v4 与主工作树改动了相邻会话桥接模块，建议合并前查看 diff。",
+      status: "active",
+      priority: "p2",
+      sourceAgent: "codex",
+      tags: ["工作树"],
+      pinned: false,
+      order: 0,
+      finding: {
+        category: "并行变更",
+        file: "design/desktop-reference/sessions-host.js",
+        line: 1,
+        observed: "并行分支有 1 处已暂存改动尚未合并",
+        expected: "合并前通过代码检查确认无冲突",
+        suggestedFix: "点击工作树行「看变更」复核差异",
       },
       blocks: [],
       createdAt: now,
@@ -473,13 +502,17 @@ export function getDemoProjectBridge(): ProjectBridge | null {
     };
   }
 
-  let demoAgents = [
-    { agent: "antigravity", label: "Antigravity", scope: "user" as const, installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/antigravity/mcp_config.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "已通过原生 Stdio MCP 接入" },
-    { agent: "claude", label: "Claude Code", scope: "project" as const, installed: true, mcpConnected: true, hookSupported: true, hookConnected: true, canAutoConnect: true, configPath: ".mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "项目级接入 + PreToolUse 实时越界护栏" },
-    { agent: "codex", label: "Codex", scope: "user" as const, installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.codex/config.toml", manualSnippet: '[mcp_servers.helm]\ncommand = "helm.exe"\nargs = ["--mcp-server"]', note: "已写入独立标记区块" },
-    { agent: "cursor", label: "Cursor", scope: "user" as const, installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.cursor/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "点击开关一键接入" },
-    { agent: "opencode", label: "OpenCode", scope: "user" as const, installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.json", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "点击开关一键接入" },
-    { agent: "gemini", label: "Gemini CLI", scope: "user" as const, installed: false, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "安装后可一键接入" },
+  let demoAgents: AgentMcpStatus[] = [
+    { agent: "antigravity", label: "Antigravity", scope: "user", installed: true, mcpConnected: true, health: "connected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/config/mcp_config.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.gemini/config/mcp_config.json" },
+    { agent: "claude", label: "Claude Code", scope: "project", installed: true, mcpConnected: true, health: "connected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: true, hookConnected: true, hookLabel: "写受保护文件前拦截，回合结束同步进度", hookConfigPath: ".claude/settings.local.json", canAutoConnect: true, configPath: ".mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: ".mcp.json" },
+    { agent: "codex", label: "Codex", scope: "user", installed: true, mcpConnected: true, health: "connected", format: "toml_codex", customPath: false, customAgent: false, hookSupported: true, hookConnected: false, hookLabel: "写受保护文件前拦截，回合结束同步进度", hookConfigPath: ".codex/hooks.json", canAutoConnect: true, configPath: "~/.codex/config.toml", manualSnippet: '[mcp_servers.helm]\ncommand = "helm.exe"\nargs = ["--mcp-server"]', note: "~/.codex/config.toml" },
+    { agent: "cursor", label: "Cursor", scope: "user", installed: true, mcpConnected: false, health: "disconnected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: true, hookConnected: false, hookLabel: "改文件后核查边界，回合结束同步进度", hookConfigPath: ".cursor/hooks.json", canAutoConnect: true, configPath: "~/.cursor/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.cursor/mcp.json" },
+    { agent: "opencode", label: "OpenCode", scope: "user", installed: true, mcpConnected: false, health: "disconnected", format: "json_mcp_local", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.jsonc", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "~/.config/opencode/opencode.jsonc" },
+    { agent: "gemini", label: "Gemini CLI", scope: "user", installed: true, mcpConnected: false, health: "disconnected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: true, hookConnected: false, hookLabel: "写受保护文件前拦截，回合结束同步进度", hookConfigPath: ".gemini/settings.json", canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.gemini/settings.json" },
+    { agent: "qoder", label: "Qoder", scope: "user", installed: true, mcpConnected: false, health: "disconnected", format: "json_mcp_servers_stdio", customPath: false, customAgent: false, hookSupported: true, hookConnected: false, hookLabel: "写受保护文件前拦截，回合结束同步进度", hookConfigPath: ".qoder/settings.local.json", canAutoConnect: true, configPath: "~/.qoder-cn/settings.json", manualSnippet: '{"mcpServers":{"helm":{"type":"stdio","command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.qoder-cn/settings.json" },
+    { agent: "copilot", label: "GitHub Copilot", scope: "user", installed: true, mcpConnected: false, health: "disconnected", format: "json_copilot_local", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.copilot/mcp-config.json", manualSnippet: '{"mcpServers":{"helm":{"type":"local","command":"helm.exe","args":["--mcp-server"],"tools":["*"]}}}', note: "~/.copilot/mcp-config.json" },
+    { agent: "qwen", label: "Qwen Code", scope: "user", installed: false, mcpConnected: false, health: "disconnected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.qwen/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.qwen/settings.json" },
+    { agent: "kimi", label: "Kimi", scope: "user", installed: false, mcpConnected: false, health: "disconnected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.kimi-code/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.kimi-code/mcp.json" },
   ];
 
   cachedDemoProjectBridge = {
@@ -540,22 +573,25 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       const text = docsContentByProject[projectId]?.[relPath] ?? `// ${proj?.name ?? "demo"} / ${relPath}（示例源码预览）\nexport const demo = true;\n`;
       return { ok: true, file: { path: relPath, name: relPath.split("/").pop() ?? relPath, content: text, truncated: false, sizeBytes: text.length } };
     },
-    async gitState(projectId: string): Promise<{ ok: true; git: GitState }> {
+    async gitState(projectId: string, opts?: { worktreeId?: string | null }): Promise<{ ok: true; git: GitState }> {
       const proj = projects.find(p => p.id === projectId) ?? projects[0];
       const wtId = "wt-main-" + proj.id;
+      const worktrees: GitState["worktrees"] = [
+        { id: wtId, path: proj.root, name: proj.name, branch: "main", head: "acfcba74", detached: false, isMain: true, locked: false, prunable: false, dirtyFiles: proj.name === "helm" ? ["ui/src/pages/quota/guide.tsx", "ui/src/pages/quota/connections.tsx"] : [], stagedCount: 0, unstagedCount: proj.name === "helm" ? 2 : 0, untrackedCount: 0, unmergedFiles: [], ahead: proj.ahead, behind: 0, baseChangedFiles: [] },
+        ...(proj.name === "helm" ? [{ id: "wt-feat-onboarding", path: "C:\\Users\\demo\\work\\helm-onboarding", name: "helm-onboarding", branch: "feat/onboarding-v4", head: "92f1e04b", detached: false, isMain: false, locked: false, prunable: false, dirtyFiles: ["design/desktop-reference/sessions-host.js"], stagedCount: 1, unstagedCount: 0, untrackedCount: 0, unmergedFiles: [], ahead: 1, behind: 0, baseChangedFiles: ["design/desktop-reference/sessions-host.js"] }] : []),
+      ];
+      const activeWorktreeId =
+        opts?.worktreeId && worktrees.some(w => w.id === opts.worktreeId) ? opts.worktreeId : wtId;
       return {
         ok: true,
         git: {
           isGit: true,
           projectId: proj.id,
-          activeWorktreeId: wtId,
+          activeWorktreeId,
           baseBranch: "main",
           remoteUrl: proj.remoteRepo ? `https://github.com/${proj.remoteRepo}.git` : null,
           remoteRepo: proj.remoteRepo,
-          worktrees: [
-            { id: wtId, path: proj.root, name: proj.name, branch: "main", head: "acfcba74", detached: false, isMain: true, locked: false, prunable: false, dirtyFiles: proj.name === "helm" ? ["ui/src/pages/quota/guide.tsx", "ui/src/pages/quota/connections.tsx"] : [], stagedCount: 0, unstagedCount: proj.name === "helm" ? 2 : 0, untrackedCount: 0, unmergedFiles: [], ahead: proj.ahead, behind: 0, baseChangedFiles: [] },
-            ...(proj.name === "helm" ? [{ id: "wt-feat-onboarding", path: "C:\\Users\\demo\\work\\helm-onboarding", name: "helm-onboarding", branch: "feat/onboarding-v4", head: "92f1e04b", detached: false, isMain: false, locked: false, prunable: false, dirtyFiles: ["design/desktop-reference/sessions-host.js"], stagedCount: 1, unstagedCount: 0, untrackedCount: 0, unmergedFiles: [], ahead: 1, behind: 0, baseChangedFiles: ["design/desktop-reference/sessions-host.js"] }] : []),
-          ],
+          worktrees,
           conflicts: [],
           branches: [
             { name: "main", shortName: "main", remote: false, current: true, head: "acfcba74", upstream: "origin/main", ahead: proj.ahead, behind: 0, worktreeId: wtId, lastCommitAt: now },
@@ -834,7 +870,17 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       };
     },
     async meshConnectMcp(agent: string, connect: boolean) {
-      demoAgents = demoAgents.map(a => (a.agent === agent ? { ...a, mcpConnected: connect } : a));
+      demoAgents = demoAgents.map(a =>
+        a.agent === agent
+          ? {
+              ...a,
+              mcpConnected: connect,
+              health: connect ? "connected" : "disconnected",
+              healthDetail: null,
+              shadowConfigPath: null,
+            }
+          : a,
+      );
       demoMeshRev++;
       const hit = demoAgents.find(a => a.agent === agent);
       return { ok: true, configPath: hit?.configPath ?? ".mcp.json", agents: demoAgents.map(a => ({ ...a })) };
@@ -843,6 +889,50 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       demoAgents = demoAgents.map(a => (a.agent === agent ? { ...a, hookConnected: connect } : a));
       demoMeshRev++;
       return { ok: true, connected: connect, agents: demoAgents.map(a => ({ ...a })) };
+    },
+    async meshPickMcpConfig(agent: string) {
+      const nextPath = `C:\\Users\\demo\\custom\\${agent}-mcp.json`;
+      demoAgents = demoAgents.map(a =>
+        a.agent === agent ? { ...a, configPath: nextPath, customPath: true, canAutoConnect: true } : a,
+      );
+      demoMeshRev++;
+      return { ok: true, configPath: nextPath, agents: demoAgents.map(a => ({ ...a })) };
+    },
+    async meshResetMcpConfigOverride(agent: string) {
+      demoAgents = demoAgents.map(a => (a.agent === agent ? { ...a, customPath: false } : a));
+      demoMeshRev++;
+      return { ok: true, agents: demoAgents.map(a => ({ ...a })) };
+    },
+    async meshPickCustomAgentFile() {
+      return { ok: true, path: "C:\\Users\\demo\\.codeium\\windsurf\\mcp_config.json" };
+    },
+    async meshUpsertCustomAgent(label: string, configPath: string, format) {
+      const id = `custom-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+      const next: AgentMcpStatus = {
+        agent: id,
+        label,
+        scope: "user",
+        installed: true,
+        mcpConnected: false,
+        health: "disconnected",
+        format,
+        customPath: true,
+        customAgent: true,
+        hookSupported: false,
+        hookConnected: false,
+        canAutoConnect: true,
+        configPath,
+        manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}',
+        note: configPath,
+      };
+      demoAgents = [...demoAgents.filter(a => a.agent !== id), next];
+      demoMeshRev++;
+      return { ok: true, agents: demoAgents.map(a => ({ ...a })) };
+    },
+    async meshRemoveCustomAgent(agent: string) {
+      demoAgents = demoAgents.filter(a => a.agent !== agent);
+      demoMeshRev++;
+      return { ok: true, agents: demoAgents.map(a => ({ ...a })) };
     },
     async meshOpenReview(projectId: string, opts) {
       const s: ReviewSession = {

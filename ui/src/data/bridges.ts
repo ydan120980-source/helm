@@ -601,6 +601,25 @@ function installTauriReader(api: TauriApi) {
       projectId,
       connect,
     }),
+    meshPickMcpConfig: (agent, projectId) => invoke("mesh_pick_mcp_config", {
+      agent,
+      projectId: projectId ?? null,
+    }),
+    meshResetMcpConfigOverride: (agent, projectId) => invoke("mesh_reset_mcp_config_override", {
+      agent,
+      projectId: projectId ?? null,
+    }),
+    meshPickCustomAgentFile: () => invoke("mesh_pick_custom_agent_file", {}),
+    meshUpsertCustomAgent: (label, configPath, format, projectId) => invoke("mesh_upsert_custom_agent", {
+      label,
+      configPath,
+      format,
+      projectId: projectId ?? null,
+    }),
+    meshRemoveCustomAgent: (agent, projectId) => invoke("mesh_remove_custom_agent", {
+      agent,
+      projectId: projectId ?? null,
+    }),
     meshOpenReview: (projectId, options) => invoke("mesh_open_review", {
       projectId,
       worktreeId: options?.worktreeId ?? null,

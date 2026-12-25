@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   AgentMcpStatus,
+  McpConfigFormat,
   McpDirective,
   MeshSnapshot,
   PlaybookEntry,
@@ -723,6 +724,11 @@ export interface ProjectBridge {
   meshSnapshot?(projectId?: string | null, focusProjectId?: string | null): Promise<MeshSnapshot | { ok: false; error: string }>;
   meshConnectMcp?(agent: string, connect: boolean, projectId?: string | null): Promise<{ ok: true; configPath: string; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
   meshConnectHooks?(agent: string, projectId: string, connect: boolean): Promise<{ ok: true; connected: boolean; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
+  meshPickMcpConfig?(agent: string, projectId?: string | null): Promise<{ ok: true; configPath: string; agents: AgentMcpStatus[] } | { ok: false; error?: string; canceled?: boolean }>;
+  meshResetMcpConfigOverride?(agent: string, projectId?: string | null): Promise<{ ok: true; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
+  meshPickCustomAgentFile?(): Promise<{ ok: true; path: string } | { ok: false; error?: string; canceled?: boolean }>;
+  meshUpsertCustomAgent?(label: string, configPath: string, format: McpConfigFormat, projectId?: string | null): Promise<{ ok: true; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
+  meshRemoveCustomAgent?(agent: string, projectId?: string | null): Promise<{ ok: true; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
   meshOpenReview?(projectId: string, options?: { worktreeId?: string | null; profile?: ReviewProfile; playbookId?: string | null; title?: string | null; goal?: string | null; sessionId?: string | null }): Promise<{ ok: true; session: ReviewSession; directive: McpDirective } | { ok: false; error: string }>;
   meshCancelReview?(projectId: string, sessionId: string, reason?: string | null): Promise<{ ok: true; session: ReviewSession } | { ok: false; error: string }>;
   meshDeleteReview?(projectId: string, sessionId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;

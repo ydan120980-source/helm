@@ -27,3 +27,5 @@ target/
 
 # Playwright default output directory
 test-results/
+.mcp.json
+

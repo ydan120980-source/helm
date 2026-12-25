@@ -168,7 +168,7 @@ pub fn builtin_playbooks() -> Vec<PlaybookEntry> {
    - 检查表面平滑度（同心圆角、极细边线、无违和色块叠加）；
    - 检查动效弹簧参数、可打断性与 `prefers-reduced-motion`；
    - 检查字体统一、`tabular-nums` 与对比度。
-4. 调用 `helm_review_submit_ledger` 把 `P0–P3` 发现、DOM 探针指标与截图路径回传 Helm 看板。
+4. 调用 `helm_review_submit_ledger` 把 `P0–P3` 发现、DOM 探针指标与截图路径回传 Helm 代码检查。
 5. 修复后调用 `helm_review_submit_receipt` 提交根因与同类项清扫回执，复验清零后调用 `helm_review_signoff`。
 "#.to_owned(),
         },

@@ -64,7 +64,8 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 
 - **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, code governance checks (with environment-blocked separation and circuit-breaker controls), and stale build-artifact cleanup.
 - **Built-in Stdio MCP Server (`helm.exe --mcp-server`) & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no HTTP/TCP ports; exposes **20 Tools, 12+ deduplicated Resources + 3 Resource Templates, and 6 Prompts** for multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), an extensible program-level Agent Workspace Bus (`finding`, `plan`, `decision`, `consensus`, `todo`, and 8 safe declarative Kit blocks with bidirectional human approvals), controlled UI Style Profiles, Apple UI/Motion/Typography redlines + `dom-audit.js`, 7-dimension sprint scorecards, and safe two-step stale artifact cleanup.
-- **De-duplicated Project Workbench & Agent Collaboration Board**: Code Checks natively hosts Agent reviews (with zero-agent connection guard and instant cancel/delete), Storage hosts artifact and orphan temp-cargo cleanup, and the Collaboration Board aggregates cross-project human decisions, plans, unfinished todos, findings, style consensus, and parallel worktrees — with one-click backup-safe MCP connect/disconnect for Antigravity, Claude Code (strictly project-level `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, OpenCode, and Gemini CLI, plus a wide two-pane Playbook & Style Inspector.
+- **Full-Bleed Agent Intervention Hub & 12-Page Custom Agent Surfaces**: redesigned the Collaboration Board into a full-bleed two-pane Agent Intervention Hub (attention queue + active worktree fleet on the left, direct terminal launch / stage tracker / diffs / checks / timeline / collaboration stream on the right), streamlined Git Worktrees & Conflicts into hairline rows with an inline conflict bar, and rolled out zero-footprint declarative Agent extension slots across all 12 pages with a restrained titlebar update prompt.
+- **Dynamic 18-Agent MCP Adapters, JSONC Editing & 5 Hook Protocols**: declarative auto-discovery across all 18 built-in agents with comment-preserving JSONC patching, shadow legacy config repair, per-agent custom path overrides, and arbitrary third-party tool registration — plus project-level runtime hooks for Claude Code (strictly `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, Gemini CLI, and Qoder.
 - Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
 - **Source management**: per-source status, add local directories, disable or exclude locations. Disabling a source stops collection; history is kept.
 
@@ -76,10 +77,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.11_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.12_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.11** (with signed Tauri updater manifest `latest-tauri.json`).
+- Current release: **v0.1.12** (with signed Tauri updater manifest `latest-tauri.json`).
 
 ## Privacy & Security / 隐私与安全
 

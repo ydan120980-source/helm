@@ -3,6 +3,8 @@
 //! and secondary lightweight terminal/MCP directive helpers.
 
 pub mod dispatcher;
+pub mod jsonc_edit;
+pub mod mcp_adapters;
 pub mod models;
 pub mod playbooks;
 pub mod review_loop;
@@ -13,6 +15,12 @@ pub mod workspace_bus;
 
 pub use dispatcher::{
     build_cleanup_mcp_directive, build_review_mcp_directive, open_agent_terminal, McpDirective,
+};
+pub use mcp_adapters::{
+    clear_agent_config_override, inspect_agent_mcp_statuses_with_env, remove_custom_agent_adapter,
+    set_agent_config_override, set_agent_hooks_with_env, set_agent_mcp_connection_with_env,
+    upsert_custom_agent_adapter, AdapterPathOverride, AgentMcpStatus, ConfigFormat,
+    CustomAgentAdapter, CustomMcpAdaptersFile, McpHealth, ResolveEnv,
 };
 pub use models::{
     now_iso, DomAuditMetrics, FindingStatus, FixReceiptItem, MeshActivityEvent, PlaybookEntry,

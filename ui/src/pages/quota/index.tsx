@@ -9,6 +9,7 @@ import { AttentionList, IdleList, QuotaFootnote } from "./summary";
 import { QuotaDetails } from "./details";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { CodexConnection, ProviderConnection } from "./connections";
+import { PageAgentSurface } from "../projects/page-agent-surface";
 
 const FLASH_MS = 1800;
 const smooth = () => document.body.dataset.motion === "full" ? "smooth" as const : "auto" as const;
@@ -137,6 +138,7 @@ export function QuotaAfter() {
   return <ViewContent active={active}><div className="mt-8 flex w-full flex-col gap-8" data-quota-after>
     {idle ? null : <AttentionList host={host} grid={grid} inline />}
     <IdleList host={host} grid={grid} inline />
+    <PageAgentSurface page="overview" />
     {!host.available ? <span data-quota-example><Button variant="ghost" size="compact" onClick={host.toggleExample}>{host.get().example ? "返回未连接状态" : "查看示例卡片"}</Button></span> : null}
     <QuotaFootnote />
   </div></ViewContent>;

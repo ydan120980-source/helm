@@ -119,6 +119,7 @@ export const sidebarPopover = {
   type: "spring" as const,
   duration: 0.22,
   bounce: 0,
+  exit: { duration: 0.12 },
 } as const;
 
 // Right-rail lens indicator & sidebar group disclosure: critically damped (bounce: 0)

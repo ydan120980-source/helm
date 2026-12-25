@@ -31,10 +31,19 @@ import {
 } from "@ui/data";
 import { copyPlainText, formatRunWhen } from "./governance-panels";
 
-const MOUNTED_PAGES_V1 = new Set<SurfacePageId>([
+const MOUNTED_PAGES = new Set<SurfacePageId>([
+  "overview",
+  "stats",
+  "sessions",
+  "sources",
+  "settings",
   "projects.board",
+  "projects.overview",
+  "projects.git",
   "projects.governance",
   "projects.storage",
+  "projects.github",
+  "projects.budget",
 ]);
 
 const KIND_LABEL: Record<WorkspaceItemKind, string> = {
@@ -86,7 +95,7 @@ export function filterWorkspaceItems(
     if (projectId && it.projectId !== projectId) return false;
     const matchesPage =
       it.targetPage === page ||
-      (includeFallbackUnmounted && !MOUNTED_PAGES_V1.has(it.targetPage));
+      (includeFallbackUnmounted && !MOUNTED_PAGES.has(it.targetPage));
     if (!matchesPage) return false;
     if (!showClosed && isClosedStatus(it.status)) return false;
     if (filterKind === "decision") return it.kind === "decision";

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconArrowRight, IconDatabase, IconFolder, IconGitBranch, IconTrash } from "@tabler/icons-react";
 import {
+  AgentAvatarStack,
   AgentMark,
   Banner,
   Button,
@@ -43,6 +44,7 @@ import {
   type SessionRow,
 } from "@ui/data";
 import { formatWorktreeGatePill } from "./governance-copy";
+import { PageAgentSurface } from "./page-agent-surface";
 import {
   buildGitCommitHandoff,
   buildGitConflictsHandoff,
@@ -88,6 +90,7 @@ export function GitTab({
   collaboration = null,
   onOpenGovernance,
   onOpenTimeline,
+  onOpenBoard,
   loading,
   error,
   subView,
@@ -115,6 +118,7 @@ export function GitTab({
   collaboration?: ProjectCollaborationState | null;
   onOpenGovernance?: () => void;
   onOpenTimeline?: (target: TimelineSheetTarget) => void;
+  onOpenBoard?: () => void;
   loading: boolean;
   error: string;
   subView: GitSubView;
@@ -606,7 +610,7 @@ export function GitTab({
             { value: "changes", label: "工作区改动", count: totalDirty },
             {
               value: "worktrees",
-              label: "并行任务与冲突",
+              label: "工作树与冲突",
               count: totalOverlapAlerts > 0 ? `${totalOverlapAlerts} 冲突` : git.worktrees.length,
               countTone: totalOverlapAlerts > 0 ? "danger" : undefined,
             },
@@ -1075,12 +1079,12 @@ export function GitTab({
                     { value: "conflict", label: "有冲突" },
                   ]}
                 />
-                <div className="flex min-w-44 flex-1 items-center justify-end gap-1.5">
+                <div className="flex min-w-56 flex-1 items-center justify-end gap-1.5">
                   <div className="min-w-0 flex-1">
                     <SearchField
                       value={wtQuery}
                       onChange={setWtQuery}
-                      placeholder="搜分支 / 路径…"
+                      placeholder="筛选分支…"
                       variant="filled"
                       aria-label="搜索工作树"
                     />
@@ -1132,13 +1136,15 @@ export function GitTab({
                   </div>
                 ) : null}
                 {filteredWorktrees.length ? (
-                  <div className="flex flex-col gap-2">
+                  <div className="pj-wt-list">
                     {filteredWorktrees.map(wt => {
                       const wtSessions = matchWorktreeSessions(wt.path, allSessions).slice(0, 3);
                       const dirtyTotal = wt.dirtyFiles.length;
                       const seat = seatByWorktreeId.get(wt.id) ?? null;
                       const contract = contractByWorktreeId.get(wt.id) ?? null;
-                      const hasConflict = wt.unmergedFiles.length > 0 || git.conflicts.some(c => c.worktreeIds.includes(wt.id) && c.severity === "error");
+                      const hasConflict =
+                        wt.unmergedFiles.length > 0 ||
+                        git.conflicts.some(c => c.worktreeIds.includes(wt.id) && c.severity === "error");
                       const seatTone = seat
                         ? seat.status === "needs_you"
                           ? "err"
@@ -1152,31 +1158,40 @@ export function GitTab({
                           : dirtyTotal > 0
                             ? "warn"
                             : "ok";
+                      const shortPath = wt.path.replace(/\\/g, "/");
+                      const uniqueSessionAgents = [...new Set(wtSessions.map(s => s.agent))];
 
                       return (
                         <div
                           key={wt.id}
-                          className="pj-wt-card"
+                          className="pj-wt-row"
                           data-active={activeWorktree?.id === wt.id || undefined}
                           data-worktree-card={wt.id}
+                          onClick={event => {
+                            if ((event.target as Element).closest("button, a, [role='menuitem']")) return;
+                            if (activeWorktree?.id !== wt.id) {
+                              onWorktreeChange(wt.id);
+                              void onReloadGit({ wtId: wt.id });
+                            }
+                          }}
                         >
+                          {/* Row 1: Status + Title + concise state badges + cost */}
                           <div className="flex min-w-0 items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
                               <span className="pj-seat-dot" data-tone={seatTone} aria-hidden="true" />
-                              <Marquee text={seat?.taskTitle || contract?.title || wt.name} className="min-w-0 flex-1 text-caption font-semibold text-foreground" />
+                              <Marquee
+                                text={seat?.taskTitle || contract?.title || wt.branch || wt.name}
+                                className="min-w-0 flex-1 text-caption font-semibold text-foreground"
+                              />
                               {wt.isMain ? (
-                                <span className="pj-pill pj-pill-head shrink-0">{"主工作树"}</span>
+                                <span className="pj-pill pj-pill-neutral shrink-0">{"主"}</span>
                               ) : null}
                               {seat?.prNumber ? (
                                 <span className="pj-pill pj-pill-neutral shrink-0 tabular-nums">{`#${seat.prNumber}`}</span>
                               ) : null}
                             </div>
+
                             <div className="flex shrink-0 items-center gap-1.5">
-                              {seat && seat.estimatedCostUsd > 0 ? (
-                                <span className="text-micro text-muted-foreground tabular-nums">
-                                  {`$${seat.estimatedCostUsd.toFixed(2)}`}
-                                </span>
-                              ) : null}
                               {governance && wt.id === governance.worktreeId ? (
                                 governance.liveViolations.length > 0 ? (
                                   <button
@@ -1187,7 +1202,7 @@ export function GitTab({
                                   >
                                     {`越界 ${governance.liveViolations.length}`}
                                   </button>
-                                ) : governance.latestRun ? (
+                                ) : governance.latestRun && governance.latestRun.overallStatus !== "pass" ? (
                                   <button
                                     type="button"
                                     className={`pj-pill ${statusPillClass(governance.latestRun.overallStatus)} shrink-0 cursor-pointer`}
@@ -1198,43 +1213,38 @@ export function GitTab({
                                   </button>
                                 ) : null
                               ) : null}
+
                               {wt.unmergedFiles.length ? (
-                                <span className="pj-pill pj-pill-error shrink-0 tabular-nums">{wt.unmergedFiles.length + " 冲突"}</span>
+                                <span className="pj-pill pj-pill-error shrink-0 tabular-nums">{`${wt.unmergedFiles.length} 冲突`}</span>
                               ) : dirtyTotal ? (
-                                <span className="pj-pill pj-pill-warn shrink-0 tabular-nums">{dirtyTotal + " 处改动"}</span>
+                                <span className="pj-pill pj-pill-warn shrink-0 tabular-nums">{`${dirtyTotal} 改`}</span>
                               ) : seat?.cleanupReady ? (
-                                <span className="pj-pill pj-pill-ok shrink-0">{"PR 已合并 · 可清理"}</span>
-                              ) : seat?.statusLabel ? (
-                                <span className="shrink-0 px-1 text-micro text-muted-foreground">{seat.statusLabel}</span>
+                                <span className="pj-pill pj-pill-ok shrink-0">{"可清理"}</span>
                               ) : (
-                                <span className="shrink-0 px-1 text-micro text-muted-foreground">{"已同步"}</span>
+                                <span className="shrink-0 text-micro text-muted-foreground">{"干净"}</span>
                               )}
+
+                              {seat && seat.estimatedCostUsd > 0 ? (
+                                <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                                  {`$${seat.estimatedCostUsd.toFixed(2)}`}
+                                </span>
+                              ) : null}
                             </div>
                           </div>
 
-                          {contract?.allowedPaths.length ? (
-                            <div className="flex flex-wrap items-center gap-1" data-worktree-scope-chips={wt.id}>
-                              {contract.allowedPaths.slice(0, 3).map(pattern => (
-                                <span key={pattern} className="pj-pill pj-pill-neutral font-mono">
-                                  {pattern}
-                                </span>
-                              ))}
-                              {contract.allowedPaths.length > 3 ? (
-                                <span className="text-micro text-muted-foreground">{`+${contract.allowedPaths.length - 3}`}</span>
-                              ) : null}
-                            </div>
-                          ) : null}
-
-                          <div className="flex min-w-0 items-center gap-2 text-micro text-muted-foreground">
-                            <span className="inline-flex max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-lg bg-card px-2 py-0.5 font-mono text-foreground">
+                          {/* Row 2: Branch / SHA / Path / Scope */}
+                          <div className="flex min-w-0 items-center gap-2 pl-4 text-micro text-muted-foreground">
+                            <span className="inline-flex max-w-36 min-w-0 shrink-0 items-center gap-1 font-mono text-foreground">
                               <IconGitBranch size={11} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                              <Marquee text={wt.detached ? "detached HEAD" : wt.branch || "unknown"} />
+                              <span className="truncate">{wt.detached ? "detached" : wt.branch || "unknown"}</span>
                             </span>
-                            <code className="shrink-0 font-mono text-muted-foreground">{wt.head ? wt.head.slice(0, 7) : "HEAD"}</code>
+                            <code className="shrink-0 font-mono tabular-nums">{wt.head ? wt.head.slice(0, 7) : "HEAD"}</code>
                             {wt.ahead || wt.behind ? (
-                              <span className="shrink-0 font-mono tabular-nums">{"↑" + wt.ahead + " ↓" + wt.behind}</span>
+                              <span className="shrink-0 font-mono tabular-nums">{`↑${wt.ahead} ↓${wt.behind}`}</span>
                             ) : null}
-                            <Marquee text={wt.path} className="min-w-0 flex-1 font-mono text-muted-foreground" />
+                            <span className="min-w-0 flex-1 truncate font-mono" title={wt.path}>
+                              {shortPath}
+                            </span>
                             {storageByWorktreeId && typeof storageByWorktreeId[wt.id] === "number" ? (
                               <button
                                 type="button"
@@ -1249,11 +1259,25 @@ export function GitTab({
                             ) : null}
                           </div>
 
-                          <div className="pj-wt-actions">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <Button
-                                variant="secondary"
-                                size="compact"
+                          {contract?.allowedPaths.length ? (
+                            <div className="flex flex-wrap items-center gap-1 pl-4" data-worktree-scope-chips={wt.id}>
+                              {contract.allowedPaths.slice(0, 3).map(pattern => (
+                                <span key={pattern} className="pj-pill pj-pill-neutral font-mono">
+                                  {pattern}
+                                </span>
+                              ))}
+                              {contract.allowedPaths.length > 3 ? (
+                                <span className="text-micro text-muted-foreground tabular-nums">{`+${contract.allowedPaths.length - 3}`}</span>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {/* Row 3: Quiet inline actions + compact session stack (zero clutter) */}
+                          <div className="flex min-w-0 items-center justify-between gap-2 pl-4 pt-0.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <button
+                                type="button"
+                                className="pj-inline-link"
                                 onClick={() => {
                                   onWorktreeChange(wt.id);
                                   onSubViewChange("changes");
@@ -1261,10 +1285,10 @@ export function GitTab({
                                 }}
                               >
                                 {"看变更"}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="compact"
+                              </button>
+                              <button
+                                type="button"
+                                className="pj-inline-link pj-inline-link-muted"
                                 onClick={() => {
                                   onWorktreeChange(wt.id);
                                   onBranchFilterChange(wt.branch);
@@ -1273,7 +1297,7 @@ export function GitTab({
                                 }}
                               >
                                 {"提交树"}
-                              </Button>
+                              </button>
                               {onOpenTimeline ? (
                                 <button
                                   type="button"
@@ -1291,8 +1315,7 @@ export function GitTab({
                                     })
                                   }
                                 >
-                                  <span>{"时间线"}</span>
-                                  <IconArrowRight size={12} aria-hidden="true" />
+                                  {"时间线"}
                                 </button>
                               ) : null}
                               {seat?.cleanupReady && !wt.isMain ? (
@@ -1302,12 +1325,27 @@ export function GitTab({
                                   data-worktree-cleanup-trigger={wt.id}
                                   onClick={() => setConfirmRemoveWt(wt)}
                                 >
-                                  <span>{"清理工作树"}</span>
-                                  <IconArrowRight size={12} aria-hidden="true" />
+                                  {"清理"}
                                 </button>
                               ) : null}
                             </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {wtSessions.length ? (
+                                <button
+                                  type="button"
+                                  className="pj-wt-session-btn"
+                                  onClick={() => openSessionInReader(wtSessions[0])}
+                                  title={`打开最近会话：${wtSessions[0].title || wtSessions[0].id || ""}`}
+                                >
+                                  <AgentAvatarStack
+                                    items={uniqueSessionAgents.map(ag => ({ id: ag, agent: ag, label: ag }))}
+                                    size={16}
+                                    max={3}
+                                  />
+                                  <span className="tabular-nums">{`${wtSessions.length} 会话`}</span>
+                                </button>
+                              ) : null}
                               <OpenWithMenu
                                 iconOnly
                                 targetKind="dir"
@@ -1330,24 +1368,6 @@ export function GitTab({
                               ) : null}
                             </div>
                           </div>
-
-                          {wtSessions.length ? (
-                            <div className="pj-wt-agents">
-                              <span className="text-micro text-muted-foreground">{"活跃会话"}</span>
-                              {wtSessions.map(s => (
-                                <button
-                                  key={s.key}
-                                  type="button"
-                                  className="pj-wt-agent-chip"
-                                  onClick={() => openSessionInReader(s)}
-                                  title={s.title || s.id || s.end}
-                                >
-                                  <AgentMark agent={s.agent} variant="icon" size={16} />
-                                  <Marquee text={s.title || s.id || s.end.slice(0, 16)} className="min-w-0 flex-1" />
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
                         </div>
                       );
                     })}
@@ -1391,23 +1411,16 @@ export function GitTab({
                 </div>
               </div>
 
-              <div className="pj-matrix-summary" aria-label="冲突检测汇总指标">
-                <div className="pj-matrix-kpi">
-                  <span className="text-micro text-muted-foreground">{"同时改动的文件"}</span>
-                  <span className="pj-matrix-kpi-value">{conflictMatrix.fileRows.length}</span>
-                </div>
-                <div className="pj-matrix-kpi">
-                  <span className="text-micro text-muted-foreground">{"工作区同时改动"}</span>
-                  <span className="pj-matrix-kpi-value" data-tone={conflictMatrix.directCount ? "error" : undefined}>
-                    {conflictMatrix.directCount}
-                  </span>
-                </div>
-                <div className="pj-matrix-kpi">
-                  <span className="text-micro text-muted-foreground">{"分支改动交叉"}</span>
-                  <span className="pj-matrix-kpi-value" data-tone={conflictMatrix.branchCount ? "warn" : undefined}>
-                    {conflictMatrix.branchCount}
-                  </span>
-                </div>
+              <div className="pj-matrix-inline-bar" aria-label="冲突检测汇总指标">
+                <span className="tabular-nums">{`同时改动 ${conflictMatrix.fileRows.length}`}</span>
+                <span aria-hidden="true">·</span>
+                <span className={"tabular-nums " + (conflictMatrix.directCount > 0 ? "font-medium text-destructive" : "")}>
+                  {`工作区重叠 ${conflictMatrix.directCount}`}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={"tabular-nums " + (conflictMatrix.branchCount > 0 ? "font-medium pj-tone-warn" : "")}>
+                  {`分支交叉 ${conflictMatrix.branchCount}`}
+                </span>
               </div>
 
               {conflictMatrix.pairs.length > 1 ? (
@@ -1574,8 +1587,17 @@ export function GitTab({
                     ))}
                   </div>
                 ) : scopeOverlaps.length === 0 ? (
-                  <div className="p-6">
-                    <EmptyState message="各并行工作树互不重叠，暂无冲突。" />
+                  <div className="flex flex-col items-start gap-2.5 p-5">
+                    <EmptyState
+                      message="各并行工作树文件互不重叠，暂无冲突。"
+                      action={
+                        onOpenBoard ? (
+                          <Button variant="ghost" size="compact" trailingIcon={IconArrowRight} onClick={onOpenBoard}>
+                            {"去协同看板编排多 Agent"}
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   </div>
                 ) : null}
               </div>
@@ -1641,6 +1663,11 @@ export function GitTab({
           </div>
         ) : null}
       </Sheet>
+      <PageAgentSurface
+        page="projects.git"
+        projectId={project.id}
+        className="pj-page-surface-dock mx-3 mb-3 rounded-xl border border-border/50 bg-card px-4 py-3"
+      />
     </div>
   );
 }

@@ -114,7 +114,7 @@ export function UnconnectedAgentPrompt({
       }
     >
       <p className="text-caption text-muted-foreground">
-        {"未连接时不会在后台启动任何审查，也不会消耗额度。支持一键接入 Antigravity、Claude Code、Codex、Cursor、OpenCode 与 Gemini CLI。"}
+        {"未连接时不会在后台启动任何审查，也不会消耗额度。支持自动识别并一键接入本机已安装的 AI 编程工具。"}
       </p>
     </Sheet>
   );
@@ -141,7 +141,9 @@ export function GovernanceAgentReviews({
 
   const visible = sessions.filter(s => showCancelled || s.status !== "cancelled");
   const cancelledCount = sessions.filter(s => s.status === "cancelled").length;
-  const connectedCount = agents.filter(a => a.mcpConnected).length;
+  const connectedCount = agents.filter(
+    a => a.mcpConnected && a.health !== "stale_path" && a.health !== "shadow_config",
+  ).length;
 
   if (sessions.length === 0) return null;
 

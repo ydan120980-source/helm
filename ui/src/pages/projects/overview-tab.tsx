@@ -9,6 +9,7 @@ import {
   type ProjectHandoffContext,
 } from "./agent-handoff";
 import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
+import { PageAgentSurface } from "./page-agent-surface";
 
 const DOC_CACHE_TTL_MS = 15_000;
 
@@ -975,6 +976,7 @@ export function OverviewTab({
           />
         ) : null}
       </TabPanel>
+      <PageAgentSurface page="projects.overview" projectId={project?.id ?? null} className="pj-page-surface-dock mx-3 mb-3 rounded-xl border border-border/50 bg-card px-4 py-3" />
       <Sheet
         open={Boolean(previewPath)}
         onOpenChange={open => { if (!open) setPreviewPath(null); }}

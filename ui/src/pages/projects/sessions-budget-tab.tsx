@@ -7,6 +7,7 @@ import { Projects } from "../cost/projects";
 import { GovernanceBudgetGuardBar } from "./governance-panels";
 import { buildSessionCleanHandoff, type ProjectHandoffContext } from "./agent-handoff";
 import { AgentHandoffIconButton } from "./agent-handoff-ui";
+import { PageAgentSurface } from "./page-agent-surface";
 
 const OPAQUE_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}|ses_[A-Za-z0-9_-]{12,})$/i;
 function compactTokens(value: number) {
@@ -350,6 +351,7 @@ export function SessionsBudgetTab({
         }
         second={budgetPane}
       />
+      <PageAgentSurface page="projects.budget" projectId={project?.id ?? null} className="pj-page-surface-dock mx-3 mb-3 rounded-xl border border-border/50 bg-card px-4 py-3" />
     </div>
   );
 }

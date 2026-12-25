@@ -17,6 +17,7 @@ import { PageSummary } from "./pages/summary";
 import { githubActions, useGithub } from "./data/github-host";
 import { getProjectBridge, projectNavigation, useProjectSelector } from "./data/project-host";
 import { updateActions, useUpdate } from "./data/update-host";
+import { TitlebarUpdatePill } from "./shell-update-pill";
 import {
   RightUtilityRail,
   SidebarWorkspace,
@@ -814,6 +815,7 @@ export function App() {
         <span className="titlebar-readout" data-ui-root="" data-page-root="title-readout">{state.ready ? <Readout /> : null}</span>
         {shell.integrated ? badge : null}
         <CollectionStatusButton ready={state.ready} noticeHidden={state.notice.hidden} onOpenSources={openSources} />
+        <TitlebarUpdatePill ready={state.ready} />
         {shell.integrated ? theme : null}
         <button id="windowQuick" className="window-icon" aria-label="快速切换" title="快速切换 (Ctrl+K)" onClick={() => window.dispatchEvent(new Event("quick-switch"))}><Image name="search" /></button>
         <button id="windowMenu" className="window-icon" aria-label="更多操作" title="更多操作" onClick={() => { void window.windowBridge?.menu("app").catch(() => {}); }}><Image name="dots" /></button>

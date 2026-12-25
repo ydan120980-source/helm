@@ -67,15 +67,26 @@ export function FirstRunGuide({ host: providedHost, away = false }: { host?: Quo
     if (!bridge?.meshConnectMcp) return;
     setMcpBusyAgent(agent.agent);
     try {
-      const next = !agent.mcpConnected;
+      const repair = agent.health === "shadow_config" || agent.health === "stale_path";
+      const next = repair ? true : !agent.mcpConnected;
       const res = await bridge.meshConnectMcp(agent.agent, next);
       if (res.ok) {
         setMcpAgents(prev =>
           res.agents && res.agents.length > 0
             ? res.agents
-            : prev.map(a => (a.agent === agent.agent ? { ...a, mcpConnected: next } : a)),
+            : prev.map(a =>
+                a.agent === agent.agent
+                  ? { ...a, mcpConnected: next, health: next ? "connected" : "disconnected", healthDetail: null }
+                  : a,
+              ),
         );
-        toast.show(next ? `已为 ${agent.label} 接入 Helm MCP` : `已断开 ${agent.label} MCP`);
+        toast.show(
+          repair
+            ? `已修复 ${agent.label} MCP 配置`
+            : next
+              ? `已为 ${agent.label} 接入 Helm MCP`
+              : `已断开 ${agent.label} MCP`,
+        );
       } else {
         toast.show("配置未能写入，可稍后在协同看板重试", { tone: "warn" });
       }
@@ -421,34 +432,47 @@ export function FirstRunGuide({ host: providedHost, away = false }: { host?: Quo
                       <div className="flex flex-col">
                         {mcpAgents
                           .filter(a => a.installed && a.canAutoConnect && a.scope === "user")
-                          .map(agent => (
-                            <div
-                              key={agent.agent}
-                              className="flex items-center justify-between gap-3 border-t border-border/60 py-2 first:border-t-0"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <AgentMark agent={agent.agent} variant="icon" size={16} />
-                                <span className="truncate text-caption font-medium text-foreground">{agent.label}</span>
+                          .slice(0, 8)
+                          .map(agent => {
+                            const needsRepair = agent.health === "shadow_config" || agent.health === "stale_path";
+                            return (
+                              <div
+                                key={agent.agent}
+                                className="flex items-center justify-between gap-3 border-t border-border/60 py-2 first:border-t-0"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <AgentMark agent={agent.agent} variant="icon" size={16} />
+                                  <span className="truncate text-caption font-medium text-foreground">{agent.label}</span>
+                                </div>
+                                {needsRepair ? (
+                                  <Button
+                                    variant="secondary"
+                                    size="compact"
+                                    loading={mcpBusyAgent === agent.agent}
+                                    onClick={() => void handleToggleMcp(agent)}
+                                  >
+                                    {"修复接入"}
+                                  </Button>
+                                ) : agent.mcpConnected ? (
+                                  <Badge tone="neutral">
+                                    <span className="inline-flex items-center gap-1">
+                                      <IconCheck size={12} aria-hidden="true" />
+                                      {"已接入"}
+                                    </span>
+                                  </Badge>
+                                ) : (
+                                  <Button
+                                    variant="secondary"
+                                    size="compact"
+                                    loading={mcpBusyAgent === agent.agent}
+                                    onClick={() => void handleToggleMcp(agent)}
+                                  >
+                                    {"接入 MCP"}
+                                  </Button>
+                                )}
                               </div>
-                              {agent.mcpConnected ? (
-                                <Badge tone="neutral">
-                                  <span className="inline-flex items-center gap-1">
-                                    <IconCheck size={12} aria-hidden="true" />
-                                    {"已接入"}
-                                  </span>
-                                </Badge>
-                              ) : (
-                                <Button
-                                  variant="secondary"
-                                  size="compact"
-                                  loading={mcpBusyAgent === agent.agent}
-                                  onClick={() => void handleToggleMcp(agent)}
-                                >
-                                  {"接入 MCP"}
-                                </Button>
-                              )}
-                            </div>
-                          ))}
+                            );
+                          })}
                       </div>
                     </div>
                   ) : null}

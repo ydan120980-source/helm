@@ -38,6 +38,7 @@ import {
 } from "./agent-handoff";
 import { AgentHandoffButton } from "./agent-handoff-ui";
 import type { TimelineSheetTarget } from "./timeline-sheet";
+import { PageAgentSurface } from "./page-agent-surface";
 
 type GithubSubTab = "prs" | "issues" | "commits" | "repos" | "explore";
 
@@ -1337,6 +1338,7 @@ export function GithubTab({
           </div>
         </Form>
       </Sheet>
+      <PageAgentSurface page="projects.github" projectId={project?.id ?? null} className="pj-page-surface-dock mx-3 mb-3 rounded-xl border border-border/50 bg-card px-4 py-3" />
     </div>
   );
 }

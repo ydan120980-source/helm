@@ -245,14 +245,39 @@ export interface StyleConfigState {
   proposals: StyleProposal[];
 }
 
+export type McpConfigFormat =
+  | "json_mcp_servers"
+  | "json_mcp_servers_stdio"
+  | "json_copilot_local"
+  | "json_mcp_local"
+  | "json_nested_mcp_servers"
+  | "toml_codex"
+  | "yaml_continue_dropin"
+  | "manual_only";
+
+export type McpHealth =
+  | "connected"
+  | "stale_path"
+  | "shadow_config"
+  | "disconnected"
+  | "manual";
+
 export interface AgentMcpStatus {
   agent: string;
   label: string;
   scope: "user" | "project";
   installed: boolean;
   mcpConnected: boolean;
+  health?: McpHealth;
+  healthDetail?: string | null;
+  shadowConfigPath?: string | null;
+  format?: McpConfigFormat;
+  customPath?: boolean;
+  customAgent?: boolean;
   hookSupported: boolean;
   hookConnected: boolean;
+  hookLabel?: string | null;
+  hookConfigPath?: string | null;
   canAutoConnect: boolean;
   configPath?: string | null;
   manualSnippet: string;

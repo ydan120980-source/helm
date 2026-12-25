@@ -337,6 +337,16 @@ body.dark [data-tab-count-tone="warn"] {
   min-height: 0;
   overflow: hidden;
 }
+.pj-subpage > .pj-split-pane {
+  flex: 1 1 0%;
+  height: auto;
+}
+.pj-page-surface-dock {
+  flex-shrink: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .pj-split-pane-h {
   flex-direction: row;
 }
@@ -1116,7 +1126,187 @@ button.pj-pill:active {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive) 16%, transparent);
 }
 
-/* Worktree Topology Cards (Left Pane of Worktrees & Conflicts) */
+/* Hairline Worktree List (Left Pane of Worktrees & Conflicts) */
+.pj-wt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pj-wt-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 10px;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-wt-row + .pj-wt-row::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 10px;
+  right: 10px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 42%, transparent);
+  pointer-events: none;
+}
+.pj-wt-row:hover + .pj-wt-row::before,
+.pj-wt-row[data-active="true"] + .pj-wt-row::before,
+.pj-wt-row:hover::before,
+.pj-wt-row[data-active="true"]::before {
+  opacity: 0;
+}
+.pj-wt-row:hover {
+  background: var(--pj-inset);
+}
+.pj-wt-row[data-active="true"] {
+  background: color-mix(in srgb, var(--ff-side-selected) 46%, transparent);
+}
+.pj-wt-session-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.pj-wt-session-btn:hover {
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+body.dark .pj-wt-session-btn:hover {
+  background: var(--surface-5);
+}
+.pj-wt-session-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--accent-text);
+}
+.pj-hub-activity-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color var(--motion-feedback) var(--ease-out);
+}
+.pj-hub-activity-toggle:hover {
+  color: var(--foreground);
+}
+.pj-hub-activity-toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent-text);
+}
+[data-mcp-connect-sheet] {
+  overflow-anchor: none;
+}
+.pj-mcp-row {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-mcp-row:hover {
+  background: var(--surface-2);
+}
+body.dark .pj-mcp-row:hover {
+  background: var(--surface-5);
+}
+.pj-mcp-hook-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px 32px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+body.dark .pj-mcp-hook-bar {
+  background: var(--surface-5);
+}
+.pj-mcp-reset-link {
+  flex-shrink: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.pj-mcp-reset-link:hover {
+  text-decoration: underline;
+}
+.pj-mcp-reset-link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--accent-text);
+}
+.pj-mcp-disclosure-btn {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.pj-mcp-disclosure-btn:hover {
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+body.dark .pj-mcp-disclosure-btn:hover {
+  background: var(--surface-5);
+}
+.pj-mcp-disclosure-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent-text);
+}
+.pj-mcp-disclosure-chevron {
+  flex-shrink: 0;
+  transition: transform var(--motion-feedback) var(--ease-out);
+}
+.pj-mcp-disclosure-chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+.pj-matrix-inline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--pj-hairline);
+  font-size: var(--fs-micro);
+  color: var(--muted-foreground);
+  background: var(--card);
+}
+
+/* Worktree Topology Cards (legacy alias kept minimal) */
 .pj-wt-card {
   display: flex;
   flex-direction: column;
@@ -1741,6 +1931,278 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
 .pj-gov-row-icon[data-tone="warn"] {
   background: color-mix(in srgb, var(--warn-text) 12%, transparent);
   color: var(--warn-text);
+}
+
+/* Orca-Grade Full-Bleed Agent Intervention Hub */
+.pj-hub-shell {
+  container-type: inline-size;
+  container-name: agent-hub;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+}
+.pj-hub-rail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--card);
+}
+.pj-hub-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--pj-hairline);
+}
+.pj-hub-rail-filter {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--pj-hairline);
+}
+.pj-hub-rail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 6px 8px 16px;
+}
+.pj-hub-overview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-hub-overview-row:hover {
+  background: var(--pj-inset);
+}
+.pj-hub-overview-row[data-active="true"] {
+  background: color-mix(in srgb, var(--ff-side-selected) 68%, transparent);
+}
+.pj-hub-group {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+}
+.pj-hub-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 5px;
+}
+.pj-hub-group-title {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.pj-hub-seat-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-hub-seat-row + .pj-hub-seat-row {
+  margin-top: 2px;
+}
+.pj-hub-seat-row:hover {
+  background: var(--pj-inset);
+}
+.pj-hub-seat-row[data-active="true"] {
+  background: color-mix(in srgb, var(--ff-side-selected) 68%, transparent);
+}
+.pj-hub-idle-section {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--pj-hairline);
+}
+.pj-hub-idle-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
+}
+.pj-hub-idle-toggle:hover {
+  background: var(--pj-inset);
+  color: var(--foreground);
+}
+.pj-hub-main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--card);
+}
+.pj-hub-inspector-inner {
+  container-type: inline-size;
+  container-name: hub-inspector;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.pj-hub-overview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--pj-hairline);
+}
+.pj-hub-stat {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) var(--ease-out);
+}
+.pj-hub-stat:hover {
+  background: var(--pj-inset);
+}
+.pj-hub-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--pj-hairline);
+}
+.pj-hub-seat-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--pj-hairline);
+}
+.pj-hub-inspector-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 14px 18px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pj-hub-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--destructive) 8%, var(--pj-inset));
+  color: var(--destructive);
+}
+.pj-hub-stage-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.pj-hub-stage-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--pj-inset);
+}
+.pj-hub-stage-step[data-state="error"] {
+  background: color-mix(in srgb, var(--destructive) 9%, var(--pj-inset));
+}
+.pj-hub-stage-step[data-state="active"] {
+  background: color-mix(in srgb, var(--accent-text) 9%, var(--pj-inset));
+}
+.pj-hub-overview-row:focus-visible,
+.pj-hub-seat-row:focus-visible,
+.pj-hub-idle-toggle:focus-visible,
+.pj-hub-stat:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent-text);
+}
+.pj-hub-stage-num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.pj-hub-stage-step[data-state="done"] .pj-hub-stage-num {
+  color: var(--good-text);
+}
+.pj-hub-stage-step[data-state="error"] .pj-hub-stage-num {
+  color: var(--destructive);
+}
+.pj-hub-stage-step[data-state="active"] .pj-hub-stage-num {
+  color: var(--accent-text);
+}
+.pj-hub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+.pj-hub-section + .pj-hub-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--pj-hairline);
+}
+.pj-hub-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pj-hub-facts-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-micro);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+@container hub-inspector (max-width: 560px) {
+  .pj-hub-stage-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* Redesigned Agent Mesh Board (minimalist frameless Apple-grade surfaces, named container queries) */
@@ -3178,9 +3640,9 @@ body[data-motion='reduced'] .pj-mode-seg-thumb {
   transition: none;
   animation: none;
 }
-body[data-motion='off'] :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, button.pj-pill),
+body[data-motion='off'] :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-row, .pj-wt-session-btn, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, .pj-hub-overview-row, .pj-hub-seat-row, .pj-hub-idle-toggle, .pj-hub-stat, .pj-hub-activity-toggle, .pj-mcp-row, .pj-mcp-disclosure-btn, .pj-mcp-disclosure-chevron, button.pj-pill),
 body[data-motion='off'] :is(.pj-gov-tier-card:active:not(:disabled), .pj-gov-top-pill:active, .pj-gov-metric-btn:active, .pj-gov-row:active, .pj-gov-prov-chip:active, .pj-wt-icon-primary:active, .pj-handoff-icon-secondary:active, .pj-chip-btn:active, button.pj-pill:active),
-body[data-motion='reduced'] :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, button.pj-pill),
+body[data-motion='reduced'] :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-row, .pj-wt-session-btn, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, .pj-hub-overview-row, .pj-hub-seat-row, .pj-hub-idle-toggle, .pj-hub-stat, .pj-hub-activity-toggle, .pj-mcp-row, .pj-mcp-disclosure-btn, .pj-mcp-disclosure-chevron, button.pj-pill),
 body[data-motion='reduced'] :is(.pj-gov-tier-card:active:not(:disabled), .pj-gov-top-pill:active, .pj-gov-metric-btn:active, .pj-gov-row:active, .pj-gov-prov-chip:active, .pj-wt-icon-primary:active, .pj-handoff-icon-secondary:active, .pj-chip-btn:active, button.pj-pill:active) {
   transition: none;
   animation: none;
@@ -3191,7 +3653,7 @@ body[data-motion='reduced'] :is(.pj-gov-tier-card:active:not(:disabled), .pj-gov
     transition: none;
     animation: none;
   }
-  :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, button.pj-pill),
+  :is(.pj-mode-seg-btn, .pj-wt-select, .pj-board-card, .pj-board-card-st, .pj-board-card-quick, .pj-board-card-foot .ff-agent-avatar-stack, .pj-commit-sessions-more, .pj-inline-link, .pj-switcher-trigger, .pj-switcher-panel, .pj-split-handle::after, .pj-nav-item, .pj-file-row, .pj-graph-row, .pj-gh-row, .pj-wt-card, .pj-wt-row, .pj-wt-session-btn, .pj-wt-agent-chip, .pj-matrix-pair-btn, .pj-matrix-wt-cell, .pj-chip-btn, .pj-storage-legend-item, .pj-storage-row, .pj-storage-skeleton-bar, .pj-storage-skeleton-block, .pj-skeleton-bar, .pj-skeleton-block, .pj-gov-top-pill, .pj-gov-tier-card, .pj-gov-metric-btn, .pj-gov-row, .pj-gov-hero-dot, .pj-gov-prov-chip, .pj-gov-file-link, .pj-gov-approved-head, .pj-gov-note-input, .pj-wt-icon-primary, .pj-handoff-icon-secondary, .pj-mesh-spring-row, .pj-hub-overview-row, .pj-hub-seat-row, .pj-hub-idle-toggle, .pj-hub-stat, .pj-hub-activity-toggle, .pj-mcp-row, .pj-mcp-disclosure-btn, .pj-mcp-disclosure-chevron, button.pj-pill),
   :is(.pj-gov-tier-card:active:not(:disabled), .pj-gov-top-pill:active, .pj-gov-metric-btn:active, .pj-gov-row:active, .pj-gov-prov-chip:active, .pj-wt-icon-primary:active, .pj-handoff-icon-secondary:active, .pj-chip-btn:active, button.pj-pill:active) {
     transition: none;
     animation: none;

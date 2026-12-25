@@ -5,6 +5,7 @@ import { createSessionsModel, getGlobals, useSessionsHost, useViewActive, type S
 import { useInsightsHost } from "@ui/data/insights-host";
 import { columns, Estimate, projectGroup, type SubagentDisplayMode } from "./rows";
 import { SessionDetail } from "./detail";
+import { PageAgentSurface } from "../projects/page-agent-surface";
 import { SessionReader } from "./reader";
 import { ContentSearch } from "./search";
 
@@ -266,5 +267,6 @@ export function SessionsPage() {
       <Button variant="primary" disabled={!groupName.trim()} onClick={() => { void saveName(); }}>{"保存"}</Button>
     </div>}><TextField label="分组名称" value={groupName} onChange={setGroupName} onCommit={() => { if (groupName.trim()) void saveName(); }} maxLength={40} /></Sheet>
     <SessionDetail selected={selected} model={model} onClose={() => setSelected(null)} />
+    <PageAgentSurface page="sessions" />
   </div></SlideIn></ViewContent>;
 }

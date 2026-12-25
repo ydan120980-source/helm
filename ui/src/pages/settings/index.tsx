@@ -12,6 +12,7 @@ import { Privacy } from "./privacy";
 import { About } from "./about";
 import { ProfileSheet } from "./profile-sheet";
 import { ExportSheet } from "./export-sheet";
+import { PageAgentSurface } from "../projects/page-agent-surface";
 
 const sections: { value: SettingsSection; label: string }[] = [
   { value: "pricing", label: "定价" }, { value: "general", label: "常规" }, { value: "account", label: "账号与同步" }, { value: "quota", label: "额度" }, { value: "collection", label: "采集" }, { value: "privacy", label: "数据与安全" }, { value: "about", label: "关于" },
@@ -85,6 +86,7 @@ export function SettingsPage() {
         {nothing ? <EmptyState message="未找到匹配的设置项。按 ESC 清空搜索。" /> : null}
       </div>
     </SearchProvider>
+    <PageAgentSurface page="settings" />
     <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} returnFocusTo={resolveProfileReturnFocus} />
     <ExportSheet open={exportOpen} onOpenChange={setExportOpen} returnFocusTo={resolveExportReturnFocus} />
   </div>;

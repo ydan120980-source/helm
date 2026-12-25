@@ -31,7 +31,7 @@ export function getDemoAgentBridge(): UsageBridge | null {
       name: "agy-fast",
       scope: "user",
       project: null,
-      file: "~/.gemini/antigravity/mcp_config.json",
+      file: "~/.gemini/config/mcp_config.json",
       openable: true,
       enabled: true,
       health: "ok",

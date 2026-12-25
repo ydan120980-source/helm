@@ -3,8 +3,9 @@
 
 use super::{main_window_app, project_host, Reader};
 use crate::mcp_installer::{
-    helm_executable_str, inspect_agent_mcp_statuses, set_agent_mcp_connection,
-    update_claude_project_hooks,
+    delete_custom_agent, helm_executable_str, inspect_agent_mcp_statuses,
+    reset_agent_path_override, save_agent_path_override, save_custom_agent,
+    set_agent_mcp_connection, update_agent_project_hooks,
 };
 use helm_agent_mesh::{
     build_cleanup_mcp_directive, build_review_mcp_directive, cancel_session, delete_session,
@@ -13,11 +14,11 @@ use helm_agent_mesh::{
     load_workspace_items, mesh_data_revision_stamp, open_agent_terminal, open_or_advance_round,
     query_workspace_items, record_activity, refresh_sessions_staleness, reset_style_profile,
     resolve_style_proposal, respond_workspace_decision, set_style_profile, toggle_workspace_step,
-    update_workspace_item_status, upsert_workspace_item, user_playbooks_dir, ConsensusPayload,
-    DecisionPayload, FindingPayload, OpenReviewInput, PlanPayload, ReviewProfile, ScorecardInput,
-    StyleProfile, SurfaceBlock, SurfacePageId, SurfaceSlot, TodoPayload, UpsertWorkspaceInput,
-    WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority, WorkspaceQueryFilter,
-    APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
+    update_workspace_item_status, upsert_workspace_item, user_playbooks_dir, ConfigFormat,
+    ConsensusPayload, DecisionPayload, FindingPayload, OpenReviewInput, PlanPayload, ReviewProfile,
+    ScorecardInput, StyleProfile, SurfaceBlock, SurfacePageId, SurfaceSlot, TodoPayload,
+    UpsertWorkspaceInput, WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
+    WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
 };
 use helm_governance::collect_worktree_changes;
 use project_workspace::display_path;
@@ -166,7 +167,7 @@ pub(super) async fn mesh_snapshot(
         }
         refresh_sessions_staleness(&mut sessions, &fps);
 
-        let agents = inspect_agent_mcp_statuses(project_root.as_deref());
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
         let playbooks = list_playbooks(&reader.usage_dir, project_root.as_deref());
         let activities = load_recent_activities(&reader.usage_dir);
         let (orphan_count, orphan_bytes) = quick_orphan_cargo_summary();
@@ -235,7 +236,7 @@ pub(super) async fn mesh_connect_mcp(
             None,
             Some(if connect { "ok" } else { "neutral" }),
         );
-        let agents = inspect_agent_mcp_statuses(project_root.as_deref());
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
         Ok(json!({ "ok": true, "configPath": path, "agents": agents }))
     })
     .await
@@ -249,27 +250,144 @@ pub(super) async fn mesh_connect_hooks(
     connect: bool,
 ) -> Value {
     run_task(&window, move |reader| {
-        if agent != "claude" {
-            return Err("HOOK_AGENT_UNSUPPORTED".to_owned());
-        }
         let (_pid, _wt, project_root) =
             project_host::resolve_project_worktree_dir(reader, &project_id, None)?;
-        let active = update_claude_project_hooks(&reader.usage_dir, &project_root, connect)?;
+        let active =
+            update_agent_project_hooks(&reader.usage_dir, &agent, &project_root, connect)?;
         record_activity(
             &reader.usage_dir,
             "desktop",
             &agent,
             if active { "hook_connect" } else { "hook_disconnect" },
             &format!(
-                "{}项目级实时越界护栏 Hook（PreToolUse / Stop）",
-                if active { "已开启" } else { "已关闭" }
+                "{} {} 项目级越界护栏 Hook",
+                if active { "已开启" } else { "已关闭" },
+                agent
             ),
             Some(&project_id),
             None,
             Some(if active { "ok" } else { "neutral" }),
         );
-        let agents = inspect_agent_mcp_statuses(Some(&project_root));
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, Some(&project_root));
         Ok(json!({ "ok": true, "connected": active, "agents": agents }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_pick_mcp_config(
+    window: WebviewWindow,
+    agent: String,
+    project_id: Option<String>,
+) -> Value {
+    use tauri_plugin_dialog::DialogExt;
+    let win = window.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        win.dialog()
+            .file()
+            .set_parent(&win)
+            .set_title("指定该工具的 MCP 配置文件")
+            .add_filter("配置文件", &["json", "jsonc", "toml", "yaml", "yml"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(picked) = picked else {
+        return json!({ "ok": false, "canceled": true });
+    };
+    let Ok(path) = picked.into_path() else {
+        return json!({ "ok": false, "error": "MCP_CUSTOM_PATH_INVALID" });
+    };
+    let path_str = display_path(&path);
+    run_task(&window, move |reader| {
+        let project_root: Option<PathBuf> = project_id
+            .as_deref()
+            .and_then(|pid| project_host::resolve_project_worktree_dir(reader, pid, None).ok())
+            .map(|(_, _, p)| p);
+        save_agent_path_override(&reader.usage_dir, &agent, &path_str, None)?;
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
+        Ok(json!({ "ok": true, "configPath": path_str, "agents": agents }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_reset_mcp_config_override(
+    window: WebviewWindow,
+    agent: String,
+    project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let project_root: Option<PathBuf> = project_id
+            .as_deref()
+            .and_then(|pid| project_host::resolve_project_worktree_dir(reader, pid, None).ok())
+            .map(|(_, _, p)| p);
+        reset_agent_path_override(&reader.usage_dir, &agent)?;
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
+        Ok(json!({ "ok": true, "agents": agents }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_pick_custom_agent_file(window: WebviewWindow) -> Value {
+    use tauri_plugin_dialog::DialogExt;
+    let win = window.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        win.dialog()
+            .file()
+            .set_parent(&win)
+            .set_title("选择目标工具的 MCP 配置文件")
+            .add_filter("配置文件", &["json", "jsonc", "toml", "yaml", "yml"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(picked) = picked else {
+        return json!({ "ok": false, "canceled": true });
+    };
+    let Ok(path) = picked.into_path() else {
+        return json!({ "ok": false, "error": "MCP_CUSTOM_PATH_INVALID" });
+    };
+    json!({ "ok": true, "path": display_path(&path) })
+}
+
+#[tauri::command]
+pub(super) async fn mesh_upsert_custom_agent(
+    window: WebviewWindow,
+    label: String,
+    config_path: String,
+    format: ConfigFormat,
+    project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let project_root: Option<PathBuf> = project_id
+            .as_deref()
+            .and_then(|pid| project_host::resolve_project_worktree_dir(reader, pid, None).ok())
+            .map(|(_, _, p)| p);
+        save_custom_agent(&reader.usage_dir, &label, &config_path, format)?;
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
+        Ok(json!({ "ok": true, "agents": agents }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_remove_custom_agent(
+    window: WebviewWindow,
+    agent: String,
+    project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let project_root: Option<PathBuf> = project_id
+            .as_deref()
+            .and_then(|pid| project_host::resolve_project_worktree_dir(reader, pid, None).ok())
+            .map(|(_, _, p)| p);
+        delete_custom_agent(&reader.usage_dir, &agent)?;
+        let agents = inspect_agent_mcp_statuses(&reader.usage_dir, project_root.as_deref());
+        Ok(json!({ "ok": true, "agents": agents }))
     })
     .await
 }
@@ -431,13 +549,18 @@ pub(super) async fn mesh_clean_orphan_cargo(window: WebviewWindow) -> Value {
 #[tauri::command]
 pub(super) async fn mesh_import_playbook(window: WebviewWindow) -> Value {
     use tauri_plugin_dialog::DialogExt;
-    let picked = window
-        .dialog()
-        .file()
-        .set_parent(&window)
-        .set_title("导入自定义审查规范（Markdown）")
-        .add_filter("Markdown 规范", &["md"])
-        .blocking_pick_file();
+    let win = window.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        win.dialog()
+            .file()
+            .set_parent(&win)
+            .set_title("导入自定义审查规范（Markdown）")
+            .add_filter("Markdown 规范", &["md"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten();
     let Some(picked) = picked else {
         return json!({ "ok": false, "canceled": true });
     };

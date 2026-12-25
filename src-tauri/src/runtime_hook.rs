@@ -1,14 +1,16 @@
-//! Fast (<20ms) headless runtime hook handler (`helm.exe --hook pre-tool-use | stop`).
+//! Fast (<20ms) headless runtime hook handler (`helm.exe --hook <event>`).
 //!
-//! Integrates with Claude Code / Codex / Gemini runtime hooks so protected-path & task-contract
-//! violations are blocked immediately during edits instead of waiting for `git commit`.
+//! Supports all verified multi-agent hook protocols:
+//! - Claude Code / Codex / Qoder: `pre-tool-use` (exit 2 + stderr hard block) & `stop`
+//! - Gemini CLI: `before-tool` (stdout JSON `{"decision":"deny"|"allow"}` + exit 2 on block) & `after-agent`
+//! - Cursor: `after-file-edit` (post-edit protected-path audit & activity alert) & `stop`
 
 use helm_agent_mesh::record_activity;
 use helm_governance::{
     evaluate_violations_with_approvals, load_approvals, load_contract, load_policy_effective,
 };
 use project_workspace::{git_common_dir_fast, normalize_path, project_id_for_key, worktree_id_for_path};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -29,7 +31,29 @@ fn default_usage_dir() -> Option<PathBuf> {
     Some(base.join("dev.quotadock.reader").join("usage"))
 }
 
-fn extract_target_path(payload: &Value) -> Option<String> {
+fn extract_patch_targets(patch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "*** Update File:",
+            "*** Add File:",
+            "*** Delete File:",
+            "*** Move to:",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let p = rest.trim();
+                if !p.is_empty() {
+                    out.push(p.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_target_paths(payload: &Value) -> Vec<String> {
+    let mut out = Vec::new();
     for ptr in [
         "/tool_input/file_path",
         "/tool_input/path",
@@ -39,12 +63,27 @@ fn extract_target_path(payload: &Value) -> Option<String> {
         "/path",
     ] {
         if let Some(s) = payload.pointer(ptr).and_then(Value::as_str).map(str::trim) {
-            if !s.is_empty() {
-                return Some(s.to_owned());
+            if !s.is_empty() && !out.iter().any(|existing| existing == s) {
+                out.push(s.to_owned());
             }
         }
     }
-    None
+    // Codex `apply_patch` payloads pass the patch body under tool_input.input / patch / command.
+    for ptr in [
+        "/tool_input/input",
+        "/tool_input/patch",
+        "/tool_input/diff",
+        "/input",
+    ] {
+        if let Some(patch) = payload.pointer(ptr).and_then(Value::as_str) {
+            for p in extract_patch_targets(patch) {
+                if !out.iter().any(|existing| existing == &p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn relative_to_worktree(worktree: &Path, candidate: &str) -> String {
@@ -68,14 +107,23 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
     let is_write_tool = tool_name.is_empty()
         || matches!(
             tool_name.to_ascii_lowercase().as_str(),
-            "edit" | "write" | "multiedit" | "edit_file" | "write_file" | "notebookedit" | "apply_patch"
+            "edit"
+                | "write"
+                | "multiedit"
+                | "edit_file"
+                | "write_file"
+                | "replace"
+                | "filewrite"
+                | "notebookedit"
+                | "apply_patch"
         );
     if !is_write_tool {
         return Ok(());
     }
-    let Some(raw_path) = extract_target_path(payload) else {
+    let targets = extract_target_paths(payload);
+    if targets.is_empty() {
         return Ok(());
-    };
+    }
     let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
@@ -85,7 +133,6 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
     if !cwd.is_dir() {
         return Ok(());
     }
-    let rel = relative_to_worktree(&cwd, &raw_path);
     let (_, common) = git_common_dir_fast(&cwd);
     let key = common
         .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
@@ -96,17 +143,22 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
     let policy = load_policy_effective(usage_dir, &project_id, &cwd);
     let contract = load_contract(usage_dir, &project_id, &worktree_id);
     let approvals = load_approvals(usage_dir, &project_id);
+
+    let planned: Vec<(String, String)> = targets
+        .iter()
+        .map(|raw| (relative_to_worktree(&cwd, raw), "planned".to_owned()))
+        .collect();
     let eval = evaluate_violations_with_approvals(
         &cwd,
         &worktree_id,
-        &[(rel.clone(), "planned".to_owned())],
+        &planned,
         &policy,
         contract.as_ref(),
         &approvals,
     );
     if let Some(v) = eval.active.first() {
         let msg = format!(
-            "Helm 运行时护栏已拦截写入 `{}`（命中受保护文件或任务边界规则 {:?}）。请先在 Helm 看板/代码检查确认边界或申请人工放行。",
+            "Helm 运行时护栏已拦截写入 `{}`（命中受保护文件或任务边界规则 {:?}）。请先在 Helm 代码检查确认边界或申请人工放行。",
             v.path, v.reason
         );
         record_activity(
@@ -142,11 +194,36 @@ pub fn maybe_run_from_args() -> Option<ExitCode> {
             Ok(()) => Some(ExitCode::SUCCESS),
             Err(msg) => {
                 eprintln!("{msg}");
-                // Exit code 2 signals hard block with stderr feedback to Claude Code / hook hosts.
+                // Exit code 2 signals hard block with stderr feedback to Claude Code / Codex / Qoder.
                 Some(ExitCode::from(2))
             }
         },
-        "stop" => {
+        "before-tool" | "before_tool" => match evaluate_pre_tool_use(&usage_dir, &payload) {
+            Ok(()) => {
+                println!("{}", json!({ "decision": "allow" }));
+                Some(ExitCode::SUCCESS)
+            }
+            Err(msg) => {
+                println!(
+                    "{}",
+                    json!({
+                        "decision": "deny",
+                        "reason": msg,
+                        "systemMessage": msg
+                    })
+                );
+                eprintln!("{msg}");
+                Some(ExitCode::from(2))
+            }
+        },
+        "after-file-edit" | "after_file_edit" => {
+            if let Err(msg) = evaluate_pre_tool_use(&usage_dir, &payload) {
+                eprintln!("{msg}");
+            }
+            println!("{{}}");
+            Some(ExitCode::SUCCESS)
+        }
+        "stop" | "after-agent" | "after_agent" => {
             let agent = payload.get("agent").and_then(Value::as_str).unwrap_or("agent");
             record_activity(
                 &usage_dir,
@@ -197,5 +274,36 @@ mod tests {
             }),
         );
         assert!(allowed.is_ok());
+    }
+
+    #[test]
+    fn codex_apply_patch_and_gemini_replace_block_protected_files() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("usage");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let codex_blocked = evaluate_pre_tool_use(
+            &data,
+            &json!({
+                "tool_name": "apply_patch",
+                "cwd": repo.to_string_lossy(),
+                "tool_input": {
+                    "input": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-old\n+new\n*** End Patch"
+                }
+            }),
+        );
+        assert!(codex_blocked.is_err());
+
+        let gemini_blocked = evaluate_pre_tool_use(
+            &data,
+            &json!({
+                "tool_name": "replace",
+                "cwd": repo.to_string_lossy(),
+                "tool_input": { "path": "AGENTS.md" }
+            }),
+        );
+        assert!(gemini_blocked.is_err());
     }
 }

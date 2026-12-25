@@ -5,6 +5,7 @@ import { showView, sourcesModel, useSourcesHost, useViewActive, type SourceReadS
 import { useInsightsHost, type AttentionItem } from "@ui/data/insights-host";
 import { useUsage } from "@ui/data/widget-data";
 import { SourceSheets } from "./sheets";
+import { PageAgentSurface } from "../projects/page-agent-surface";
 import { ADMIN_SECTIONS, AgentsTab, useAgentAdmin, type AdminSection } from "./agents-tab";
 import { SourceCard } from "./source-card";
 
@@ -280,6 +281,7 @@ export function SourcesPage() {
       </Card>
     </section>
     </>}
+    <PageAgentSurface page="sources" />
     <SourceSheets active={active} setupActive={setupActive} onSetupClosed={() => setSetupActive(false)} sheet={sheet} setSheet={setSheet} demoAgent={demoAgent} />
   </div>;
 }

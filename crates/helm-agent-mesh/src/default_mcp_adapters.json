@@ -1,0 +1,339 @@
+[
+  {
+    "id": "antigravity",
+    "label": "Antigravity",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["agy.exe", "agy.cmd", "agy", "antigravity.exe", "antigravity"],
+    "detectDirs": ["$HOME/.gemini/config", "$HOME/.gemini/antigravity"],
+    "detectFiles": ["$HOME/.gemini/config/mcp_config.json", "$HOME/.gemini/antigravity/mcp_config.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "ANTIGRAVITY_CONFIG_DIR", "path": "mcp_config.json" },
+      { "mode": "existing_file", "path": "$HOME/.gemini/config/mcp_config.json" },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.gemini/config", "path": "$HOME/.gemini/config/mcp_config.json" },
+      { "mode": "existing_file", "path": "$HOME/.gemini/antigravity/mcp_config.json", "legacy": true },
+      { "mode": "create_default", "path": "$HOME/.gemini/config/mcp_config.json" }
+    ]
+  },
+  {
+    "id": "claude",
+    "label": "Claude Code",
+    "scope": "project",
+    "format": "json_mcp_servers",
+    "claudeMcpjsonApprove": true,
+    "detectBins": ["claude.cmd", "claude.exe", "claude.ps1", "claude"],
+    "detectDirs": ["$HOME/.claude"],
+    "pathRules": [
+      { "mode": "create_default", "path": "$PROJECT/.mcp.json" }
+    ],
+    "hook": {
+      "scope": "project",
+      "protocol": "claude_settings",
+      "path": "$PROJECT/.claude/settings.local.json",
+      "label": "写受保护文件前拦截，回合结束同步进度",
+      "preEvent": "PreToolUse",
+      "preMatcher": "Edit|Write|MultiEdit",
+      "preArg": "pre-tool-use",
+      "stopEvent": "Stop",
+      "stopArg": "stop"
+    }
+  },
+  {
+    "id": "codex",
+    "label": "Codex",
+    "scope": "user",
+    "format": "toml_codex",
+    "detectBins": ["codex.cmd", "codex.exe", "codex.ps1", "codex"],
+    "detectDirs": ["$HOME/.codex"],
+    "detectFiles": ["$HOME/.codex/config.toml"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "CODEX_HOME", "path": "config.toml" },
+      { "mode": "existing_file", "path": "$HOME/.codex/config.toml" },
+      { "mode": "create_default", "path": "$HOME/.codex/config.toml" }
+    ],
+    "hook": {
+      "scope": "project",
+      "protocol": "codex_hooks",
+      "path": "$PROJECT/.codex/hooks.json",
+      "label": "写受保护文件前拦截，回合结束同步进度",
+      "preEvent": "PreToolUse",
+      "preMatcher": "apply_patch|Edit|Write|Bash",
+      "preArg": "pre-tool-use",
+      "stopEvent": "Stop",
+      "stopArg": "stop"
+    }
+  },
+  {
+    "id": "cursor",
+    "label": "Cursor",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["cursor.cmd", "cursor.exe", "cursor"],
+    "detectDirs": ["$HOME/.cursor"],
+    "detectFiles": ["$HOME/.cursor/mcp.json"],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.cursor/mcp.json" },
+      { "mode": "create_default", "path": "$HOME/.cursor/mcp.json" }
+    ],
+    "hook": {
+      "scope": "project",
+      "protocol": "cursor_hooks",
+      "path": "$PROJECT/.cursor/hooks.json",
+      "label": "改文件后核查边界，回合结束同步进度",
+      "preEvent": "afterFileEdit",
+      "preArg": "after-file-edit",
+      "stopEvent": "stop",
+      "stopArg": "stop"
+    }
+  },
+  {
+    "id": "opencode",
+    "label": "OpenCode",
+    "scope": "user",
+    "format": "json_mcp_local",
+    "detectBins": ["opencode.cmd", "opencode.exe", "opencode.ps1", "opencode"],
+    "detectDirs": ["$HOME/.config/opencode"],
+    "detectFiles": ["$HOME/.config/opencode/opencode.jsonc", "$HOME/.config/opencode/opencode.json"],
+    "pathRules": [
+      { "mode": "env_file", "envVar": "OPENCODE_CONFIG", "path": "" },
+      { "mode": "env_dir_existing_file", "envVar": "OPENCODE_CONFIG_DIR", "path": "opencode.jsonc" },
+      { "mode": "env_dir_existing_file", "envVar": "OPENCODE_CONFIG_DIR", "path": "opencode.json" },
+      { "mode": "env_dir_file", "envVar": "OPENCODE_CONFIG_DIR", "path": "opencode.json" },
+      { "mode": "existing_file", "path": "$HOME/.config/opencode/opencode.jsonc" },
+      { "mode": "existing_file", "path": "$HOME/.config/opencode/opencode.json", "legacy": true },
+      { "mode": "create_default", "path": "$HOME/.config/opencode/opencode.json" }
+    ]
+  },
+  {
+    "id": "gemini",
+    "label": "Gemini CLI",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["gemini.cmd", "gemini.exe", "gemini.ps1", "gemini"],
+    "detectFiles": ["$HOME/.gemini/settings.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "GEMINI_CLI_HOME", "path": ".gemini/settings.json" },
+      { "mode": "existing_file", "path": "$HOME/.gemini/settings.json" },
+      { "mode": "create_default", "path": "$HOME/.gemini/settings.json" }
+    ],
+    "hook": {
+      "scope": "project",
+      "protocol": "gemini_settings",
+      "path": "$PROJECT/.gemini/settings.json",
+      "label": "写受保护文件前拦截，回合结束同步进度",
+      "preEvent": "BeforeTool",
+      "preMatcher": "write_file|replace",
+      "preArg": "before-tool",
+      "stopEvent": "AfterAgent",
+      "stopArg": "after-agent"
+    }
+  },
+  {
+    "id": "qoder",
+    "label": "Qoder",
+    "scope": "user",
+    "format": "json_mcp_servers_stdio",
+    "detectBins": ["qoder.exe", "qoder.cmd", "qodercli.exe", "qodercli", "qoder"],
+    "detectDirs": ["$HOME/.qoder-cn", "$HOME/.qoder", "$APPDATA/Qoder"],
+    "detectFiles": ["$HOME/.qoder-cn/settings.json", "$HOME/.qoder/settings.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "QODER_CONFIG_DIR", "path": "settings.json" },
+      { "mode": "existing_file", "path": "$HOME/.qoder-cn/settings.json" },
+      { "mode": "existing_file", "path": "$HOME/.qoder/settings.json" },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.qoder-cn", "path": "$HOME/.qoder-cn/settings.json" },
+      { "mode": "create_default", "path": "$HOME/.qoder/settings.json" }
+    ],
+    "hook": {
+      "scope": "project",
+      "protocol": "qoder_settings",
+      "path": "$PROJECT/.qoder/settings.local.json",
+      "label": "写受保护文件前拦截，回合结束同步进度",
+      "preEvent": "PreToolUse",
+      "preMatcher": "Edit|Write|FileWrite",
+      "preArg": "pre-tool-use",
+      "stopEvent": "Stop",
+      "stopArg": "stop"
+    }
+  },
+  {
+    "id": "copilot",
+    "label": "GitHub Copilot",
+    "scope": "user",
+    "format": "json_copilot_local",
+    "detectBins": ["copilot.exe", "copilot.cmd", "copilot"],
+    "detectDirs": ["$HOME/.copilot"],
+    "detectFiles": ["$HOME/.copilot/mcp-config.json", "$HOME/.copilot/config.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "COPILOT_HOME", "path": "mcp-config.json" },
+      { "mode": "existing_file", "path": "$HOME/.copilot/mcp-config.json" },
+      { "mode": "create_default", "path": "$HOME/.copilot/mcp-config.json" }
+    ]
+  },
+  {
+    "id": "qwen",
+    "label": "Qwen Code",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["qwen.cmd", "qwen.exe", "qwen.ps1", "qwen"],
+    "detectDirs": ["$HOME/.qwen"],
+    "detectFiles": ["$HOME/.qwen/settings.json"],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.qwen/settings.json" },
+      { "mode": "create_default", "path": "$HOME/.qwen/settings.json" }
+    ]
+  },
+  {
+    "id": "mimo",
+    "label": "MiMo Code",
+    "scope": "user",
+    "format": "json_mcp_local",
+    "detectBins": ["mimocode.cmd", "mimocode.exe", "mimo.cmd", "mimo"],
+    "detectDirs": ["$HOME/.config/mimocode", "$HOME/.mimocode"],
+    "detectFiles": [
+      "$HOME/.config/mimocode/mimocode.jsonc",
+      "$HOME/.config/mimocode/mimocode.json",
+      "$HOME/.mimocode/config.json"
+    ],
+    "pathRules": [
+      { "mode": "env_dir_existing_file", "envVar": "MIMOCODE_HOME", "path": "mimocode.jsonc" },
+      { "mode": "env_dir_existing_file", "envVar": "MIMOCODE_HOME", "path": "mimocode.json" },
+      { "mode": "env_dir_existing_file", "envVar": "MIMOCODE_HOME", "path": "config.json" },
+      { "mode": "env_dir_file", "envVar": "MIMOCODE_HOME", "path": "mimocode.json" },
+      { "mode": "existing_file", "path": "$HOME/.config/mimocode/mimocode.jsonc" },
+      { "mode": "existing_file", "path": "$HOME/.config/mimocode/mimocode.json", "legacy": true },
+      { "mode": "existing_file", "path": "$HOME/.mimocode/mimocode.json", "legacy": true },
+      { "mode": "existing_file", "path": "$HOME/.mimocode/config.json", "legacy": true },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.config/mimocode", "path": "$HOME/.config/mimocode/mimocode.json" },
+      { "mode": "create_default", "path": "$HOME/.config/mimocode/mimocode.json" }
+    ]
+  },
+  {
+    "id": "zcode",
+    "label": "ZCode",
+    "scope": "user",
+    "format": "json_nested_mcp_servers",
+    "detectBins": ["zcode.exe", "zcode.cmd", "zcode"],
+    "detectDirs": ["$HOME/.zcode"],
+    "detectFiles": ["$HOME/.zcode/cli/config.json", "$HOME/.zcode/v2/config.json"],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.zcode/cli/config.json", "format": "json_nested_mcp_servers" },
+      { "mode": "existing_file", "path": "$HOME/.zcode/v2/config.json", "format": "json_mcp_servers" },
+      { "mode": "existing_file", "path": "$HOME/.zcode/config.json", "format": "json_mcp_servers" },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.zcode/cli", "path": "$HOME/.zcode/cli/config.json", "format": "json_nested_mcp_servers" },
+      { "mode": "create_default", "path": "$HOME/.zcode/cli/config.json", "format": "json_nested_mcp_servers" }
+    ]
+  },
+  {
+    "id": "continue",
+    "label": "Continue",
+    "scope": "user",
+    "format": "yaml_continue_dropin",
+    "detectBins": ["cn.cmd", "cn.exe", "continue"],
+    "detectDirs": ["$HOME/.continue"],
+    "pathRules": [
+      { "mode": "create_default", "path": "$HOME/.continue/mcpServers/helm.yaml" }
+    ]
+  },
+  {
+    "id": "workbuddy",
+    "label": "WorkBuddy",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["workbuddy.exe", "workbuddy.cmd", "workbuddy"],
+    "detectDirs": ["$HOME/.workbuddy", "$APPDATA/WorkBuddy"],
+    "detectFiles": ["$HOME/.workbuddy/.mcp.json", "$HOME/.workbuddy/settings.json"],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.workbuddy/.mcp.json" },
+      { "mode": "create_default", "path": "$HOME/.workbuddy/.mcp.json" }
+    ]
+  },
+  {
+    "id": "kimi",
+    "label": "Kimi",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["kimi.exe", "kimi.cmd", "kimi"],
+    "detectDirs": ["$HOME/.kimi-code", "$HOME/.kimi"],
+    "detectFiles": ["$HOME/.kimi-code/mcp.json", "$HOME/.kimi/mcp.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "KIMI_CODE_HOME", "path": "mcp.json" },
+      { "mode": "existing_file", "path": "$HOME/.kimi-code/mcp.json" },
+      { "mode": "existing_file", "path": "$HOME/.kimi/mcp.json", "legacy": true },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.kimi-code", "path": "$HOME/.kimi-code/mcp.json" },
+      { "mode": "create_default", "path": "$HOME/.kimi-code/mcp.json" }
+    ]
+  },
+  {
+    "id": "cline",
+    "label": "Cline",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["cline.exe", "cline.cmd", "cline"],
+    "detectDirs": [
+      "$HOME/.cline",
+      "$APPDATA/Code/User/globalStorage/saoudrizwan.claude-dev",
+      "$APPDATA/Cursor/User/globalStorage/saoudrizwan.claude-dev"
+    ],
+    "detectFiles": [
+      "$HOME/.cline/data/settings/cline_mcp_settings.json",
+      "$APPDATA/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
+    ],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.cline/data/settings/cline_mcp_settings.json" },
+      { "mode": "existing_file", "path": "$APPDATA/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json" },
+      { "mode": "existing_file", "path": "$APPDATA/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json" },
+      { "mode": "existing_file", "path": "$APPDATA/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json" },
+      { "mode": "in_existing_dir", "requiredDir": "$APPDATA/Code/User/globalStorage/saoudrizwan.claude-dev", "path": "$APPDATA/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json" },
+      { "mode": "create_default", "path": "$HOME/.cline/data/settings/cline_mcp_settings.json" }
+    ]
+  },
+  {
+    "id": "kilo",
+    "label": "Kilo Code",
+    "scope": "user",
+    "format": "json_mcp_local",
+    "detectBins": ["kilocode.exe", "kilocode.cmd", "kilo.exe", "kilo.cmd", "kilo"],
+    "detectDirs": [
+      "$HOME/.config/kilo",
+      "$HOME/.kilocode",
+      "$APPDATA/Code/User/globalStorage/kilocode.kilo-code"
+    ],
+    "detectFiles": [
+      "$HOME/.config/kilo/kilo.jsonc",
+      "$HOME/.config/kilo/kilo.json",
+      "$APPDATA/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"
+    ],
+    "pathRules": [
+      { "mode": "existing_file", "path": "$HOME/.config/kilo/kilo.jsonc", "format": "json_mcp_local" },
+      { "mode": "existing_file", "path": "$HOME/.config/kilo/kilo.json", "format": "json_mcp_local" },
+      { "mode": "existing_file", "path": "$APPDATA/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "format": "json_mcp_servers", "legacy": true },
+      { "mode": "in_existing_dir", "requiredDir": "$HOME/.config/kilo", "path": "$HOME/.config/kilo/kilo.json", "format": "json_mcp_local" },
+      { "mode": "in_existing_dir", "requiredDir": "$APPDATA/Code/User/globalStorage/kilocode.kilo-code", "path": "$APPDATA/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "format": "json_mcp_servers" },
+      { "mode": "create_default", "path": "$HOME/.config/kilo/kilo.json", "format": "json_mcp_local" }
+    ]
+  },
+  {
+    "id": "pi",
+    "label": "Pi",
+    "scope": "user",
+    "format": "json_mcp_servers",
+    "detectBins": ["pi.exe", "pi.cmd", "pi"],
+    "detectDirs": ["$HOME/.pi"],
+    "detectFiles": ["$HOME/.pi/agent/mcp.json"],
+    "pathRules": [
+      { "mode": "env_dir_file", "envVar": "PI_CODING_AGENT_DIR", "path": "mcp.json" },
+      { "mode": "existing_file", "path": "$HOME/.pi/agent/mcp.json" },
+      { "mode": "create_default", "path": "$HOME/.pi/agent/mcp.json" }
+    ]
+  },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek Harness",
+    "scope": "user",
+    "format": "manual_only",
+    "detectBins": ["dsh.exe", "dsh.cmd", "dsh"],
+    "detectDirs": ["$HOME/.dsh", "$HOME/.deepseek"],
+    "pathRules": [],
+    "manualHint": "按 Profile 的 cordis.patch.yml 管理，可点击右侧图标指定配置或复制片段"
+  }
+]
