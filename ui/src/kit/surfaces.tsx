@@ -14,9 +14,8 @@ import { Disclosure, EmptyState } from "./core-surfaces";
 
 export { Disclosure, EmptyState };
 
-const FOCUSABLE = "input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex=\"-1\"])";
 interface SheetProps {
-  open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; size?: "sm" | "lg" | "xl"; footer?: ReactNode; scrollable?: boolean; placement?: "center" | "left" | "right"; dismissDrag?: boolean; children: ReactNode;
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; size?: "sm" | "lg" | "xl" | "reader"; autoHeight?: boolean; footer?: ReactNode; scrollable?: boolean; placement?: "center" | "left" | "right"; dismissDrag?: boolean; children: ReactNode;
   /** A side sheet that floats as a whole card, inset from the window edges (owner 2026-10-28). */
   floating?: boolean;
   /** Shown before the title in a tile, and a line under it (a floating detail card). */
@@ -30,7 +29,7 @@ interface SheetProps {
 const widgetsOpen = () => !document.body.classList.contains("session-reading") && (document.body.classList.contains("summary-docked") || document.body.classList.contains("summary-floating"));
 // Every sheet stays inside the window and scrolls its body (owner 2026-11-01: the price editor's 43 candidates
 // pushed its tabs and save button off-screen); scrollable={false} is the opt-out for a sheet known to be short.
-export function Sheet({ open, onOpenChange, title, description, size = "sm", footer, scrollable = true,
+export function Sheet({ open, onOpenChange, title, description, size = "sm", autoHeight = false, footer, scrollable = true,
   placement = "center", dismissDrag = false, floating = false, icon, subtitle, returnFocusTo, onEscapeKeyDown, children }: SheetProps) {
   const lastOpen = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const presentation = useRef({ placement, size });
@@ -45,7 +44,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
   const shownPlacement = presentation.current.placement, shownSize = presentation.current.size;
   const shown = open ? { title, description, icon, subtitle, footer, children } : retained.current;
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);
-  const side = shownPlacement !== "center", bounded = scrollable || side, integratedBar = typeof document !== "undefined" && document.body.classList.contains("integrated-titlebar"), width = Math.min(viewport - (floating && side ? 32 : 0), floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" ? Math.min(680, Math.max(460, viewport - 48)) : 460) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : 880), direction = shownPlacement === "left" ? -1 : 1;
+  const side = shownPlacement !== "center", isReader = shownSize === "reader", bounded = scrollable || side || isReader, integratedBar = typeof document !== "undefined" && document.body.classList.contains("integrated-titlebar"), width = Math.min(viewport - (floating && side ? 32 : 0), floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" || isReader ? Math.min(680, Math.max(460, viewport - 48)) : 460) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : isReader ? Math.min(980, viewport - 32) : 880), direction = shownPlacement === "left" ? -1 : 1;
   useEffect(() => { const resize = () => setViewport(innerWidth); window.addEventListener("resize", resize); return () => window.removeEventListener("resize", resize); }, []);
   useLayoutEffect(() => {
     if (open) { snap.current?.stop(); shift.set(0); }
@@ -85,17 +84,24 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
         }
     : undefined;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent ref={panel} size={shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} className={bounded ? (side ? floating ? "flex flex-col rounded-2xl overflow-hidden" : shownPlacement === "left" ? "flex flex-col rounded-none rounded-r-2xl overflow-hidden" : "flex flex-col rounded-none rounded-l-2xl overflow-hidden" : "ff-sheet-scrollable flex flex-col") : undefined} style={sideStyle} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
+    <DialogContent ref={panel} size={isReader ? "xl" : shownSize} slideFrom={side ? shownPlacement as "left" | "right" : undefined} edgeAttached={side && !floating} data-sheet-placement={shownPlacement} data-sheet-reader={isReader ? "true" : undefined} data-sheet-auto-height={isReader && autoHeight ? "true" : undefined} className={isReader ? "ff-sheet-reader flex flex-col overflow-hidden" : bounded ? (side ? floating ? "flex flex-col rounded-2xl overflow-hidden" : shownPlacement === "left" ? "flex flex-col rounded-none rounded-r-2xl overflow-hidden" : "flex flex-col rounded-none rounded-l-2xl overflow-hidden" : "ff-sheet-scrollable flex flex-col") : undefined} style={sideStyle} closeLabel="关闭" {...(shown.description ? {} : { "aria-describedby": undefined })}
       onPointerDown={event => { if (!side || !dismissDrag || event.button !== 0 || !(event.target as Element).closest("[data-sheet-drag]")) return; snap.current?.stop(); dragging.current = { id: event.pointerId, start: event.clientX, previous: event.clientX, time: performance.now(), velocity: 0 }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const held = dragging.current; if (!held || held.id !== event.pointerId) return; const now = performance.now(); held.velocity = (event.clientX - held.previous) / Math.max(1, now - held.time) * 1000; held.previous = event.clientX; held.time = now; shift.set(direction * Math.max(0, (event.clientX - held.start) * direction)); }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { if (dragging.current) { dragging.current = null; if (full) snap.current = animate(shift, 0, spring.slow); else shift.set(0); } }}
       // Escape that confirms or cancels an input-method candidate is not a request to close.
       onEscapeKeyDown={(event: KeyboardEvent) => { if (isComposing(event)) { event.preventDefault(); return; } onEscapeKeyDown?.(event); }}
-      // Focus moves to the first text input or the dialog itself without scrolling or showing a jarring button focus outline on click.
+      // Focus moves to the first text input when present, otherwise to the dialog panel itself so
+      // opening a dialog does not paint a jarring focus ring on a secondary footer button.
       onOpenAutoFocus={(event: Event) => {
         const container = event.currentTarget as HTMLElement | null;
         if (!container) return;
         const textInput = container.querySelector<HTMLElement>('input:not([disabled]):not([type="hidden"]), textarea:not([disabled])');
-        const first = textInput ?? container.querySelector<HTMLElement>(FOCUSABLE);
-        if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
+        if (textInput) {
+          event.preventDefault();
+          textInput.focus({ preventScroll: true });
+        } else {
+          event.preventDefault();
+          if (!container.hasAttribute("tabindex")) container.setAttribute("tabindex", "-1");
+          container.focus({ preventScroll: true });
+        }
       }}
       onCloseAutoFocus={event => {
         const fallback = typeof returnFocusTo === "function" ? returnFocusTo() : returnFocusTo;
@@ -109,7 +115,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", foo
         {shown.icon ? <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">{shown.icon}</span> : null}
         <div className="flex min-w-0 flex-col gap-0.5"><DialogTitle title={shown.title} className="truncate">{shown.title}</DialogTitle>{shown.subtitle ? <span className="truncate text-caption text-muted-foreground">{shown.subtitle}</span> : null}</div>
       </div> : <DialogTitle title={shown.title} className="truncate pr-8">{shown.title}</DialogTitle>}{shown.description ? <DialogDescription>{shown.description}</DialogDescription> : null}</DialogHeader>
-      <div data-sheet-body className={"flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-6 ff-scrollbar-hidden" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
+      <div data-sheet-body className={isReader ? "flex min-h-0 flex-1 flex-col overflow-hidden text-body text-foreground" : "flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-6 ff-scrollbar-hidden" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
       {shown.footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{shown.footer}</DialogFooter> : null}
     </DialogContent>
   </Dialog>;

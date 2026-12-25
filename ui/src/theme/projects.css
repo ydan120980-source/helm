@@ -1771,53 +1771,6 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
   background: var(--card);
   box-shadow: var(--card-edge);
 }
-.pj-mesh-launch-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-@container mesh-board (max-width: 960px) {
-  .pj-mesh-launch-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container mesh-board (max-width: 520px) {
-  .pj-mesh-launch-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.pj-mesh-launch-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 13px 14px;
-  border: 0;
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--card-edge);
-  text-align: left;
-  transition: transform 140ms var(--ease-out), background-color var(--motion-feedback) var(--ease-out);
-}
-button.pj-mesh-launch-card {
-  cursor: pointer;
-}
-button.pj-mesh-launch-card:hover {
-  background: var(--surface-1);
-  transform: translateY(-1px);
-}
-button.pj-mesh-launch-card:active {
-  transform: scale(0.988);
-}
-.pj-mesh-launch-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: auto;
-  padding-top: 10px;
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  color: var(--accent-text);
-}
 .pj-mesh-notice {
   display: flex;
   align-items: flex-start;
@@ -1861,36 +1814,6 @@ button.pj-mesh-launch-card:active {
 .pj-mesh-scope-box {
   padding: 11px 13px;
   border-radius: 10px;
-  background: var(--surface-1);
-}
-.pj-mesh-pb-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.pj-mesh-pb-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 11px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--surface-1);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--motion-feedback) var(--ease-out);
-}
-.pj-mesh-pb-card:hover {
-  background: var(--hover);
-}
-.pj-mesh-pb-card[data-active="true"] {
-  background: var(--selected);
-}
-.pj-mesh-pb-preview {
-  display: flex;
-  flex-direction: column;
-  padding: 12px;
-  border-radius: 12px;
   background: var(--surface-1);
 }
 .pj-mesh-spring-row {

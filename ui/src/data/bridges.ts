@@ -610,6 +610,11 @@ function installTauriReader(api: TauriApi) {
       goal: options?.goal ?? null,
       sessionId: options?.sessionId ?? null,
     }),
+    meshCancelReview: (projectId, sessionId, reason) => invoke("mesh_cancel_review", {
+      projectId,
+      sessionId,
+      reason: reason ?? null,
+    }),
     meshDeleteReview: (projectId, sessionId) => invoke("mesh_delete_review", {
       projectId,
       sessionId,
@@ -630,6 +635,44 @@ function installTauriReader(api: TauriApi) {
       worktreeId: options?.worktreeId ?? null,
       agent,
       resumeSessionId: options?.resumeSessionId ?? null,
+    }),
+    meshRevision: () => invoke("mesh_revision", {}),
+    meshWorkspaceList: (options) => invoke("mesh_workspace_list", {
+      projectId: options?.projectId ?? null,
+      targetPage: options?.targetPage ?? null,
+      kind: options?.kind ?? null,
+      includeClosed: options?.includeClosed ?? true,
+    }),
+    meshWorkspaceUpsert: (projectId, payload) => invoke("mesh_workspace_upsert", {
+      projectId,
+      payload,
+    }),
+    meshWorkspaceRespond: (projectId, itemId, options) => invoke("mesh_workspace_respond", {
+      projectId,
+      itemId,
+      action: options.action,
+      status: options.status ?? null,
+      chosenOptionId: options.chosenOptionId ?? null,
+      userNote: options.userNote ?? null,
+      stepId: options.stepId ?? null,
+      done: options.done ?? null,
+    }),
+    meshWorkspaceDelete: (projectId, itemId) => invoke("mesh_workspace_delete", {
+      projectId,
+      itemId,
+    }),
+    meshStyleGet: () => invoke("mesh_style_get", {}),
+    meshStyleSet: (profile, projectId) => invoke("mesh_style_set", {
+      projectId: projectId ?? null,
+      profile,
+    }),
+    meshStyleReset: (projectId) => invoke("mesh_style_reset", {
+      projectId: projectId ?? null,
+    }),
+    meshStyleApplyProposal: (proposalId, apply, projectId) => invoke("mesh_style_apply_proposal", {
+      proposalId,
+      apply,
+      projectId: projectId ?? null,
     }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),

@@ -5,6 +5,7 @@ import {
   IconGitBranch,
   IconLock,
   IconRefresh,
+  IconRobot,
   IconTrash,
 } from "@tabler/icons-react";
 import {
@@ -14,6 +15,7 @@ import {
   CodeBlock,
   CopyButton,
   EmptyState,
+  HairlineRow,
   IconButton,
   Marquee,
   SearchField,
@@ -31,6 +33,7 @@ import {
   type ArtifactCategory,
   type ArtifactEntry,
   type GitState,
+  type MeshSnapshot,
   type ProjectCollaborationState,
   type ProjectEntry,
   type ProjectGovernanceState,
@@ -40,6 +43,7 @@ import {
 } from "@ui/data";
 import { buildStorageIssueHandoff, type ProjectHandoffContext } from "./agent-handoff";
 import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
+import { AgentSurfaceSlot, filterWorkspaceItems } from "./agent-surface-slot";
 
 type CategoryFilter = "all" | ArtifactCategory;
 type ScopeMode = "project" | "all";
@@ -112,6 +116,13 @@ export function StorageTab({
   onCleaned,
   onOpenFolder,
   onOpenWorktreeCleanup,
+  meshSnapshot = null,
+  onRefreshMesh,
+  onRequestAgentCleanup,
+  onOpenStylePanel,
+  onNavigatePage,
+  onRunGovernanceTier,
+  onOpenFile,
 }: {
   project: ProjectEntry | null;
   git?: GitState | null;
@@ -129,6 +140,13 @@ export function StorageTab({
   onCleaned: (result: StorageCleanResult) => void;
   onOpenFolder: (projectId: string, worktreeId: string) => void;
   onOpenWorktreeCleanup?: (worktreeId: string) => void;
+  meshSnapshot?: MeshSnapshot | null;
+  onRefreshMesh?: () => Promise<void> | void;
+  onRequestAgentCleanup?: () => void;
+  onOpenStylePanel?: () => void;
+  onNavigatePage?: (page: string) => void;
+  onRunGovernanceTier?: (tier: "quick" | "pre_commit" | "full") => void;
+  onOpenFile?: (projectId: string, worktreeId: string | null, relPath: string, line?: number | null) => void;
 }) {
   const bridge = getProjectBridge();
   const storageSupported = Boolean(bridge?.storageInspect && bridge?.storageClean);
@@ -150,7 +168,29 @@ export function StorageTab({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [cacheGuideOpen, setCacheGuideOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [cleaningOrphan, setCleaningOrphan] = useState(false);
   const [lastClean, setLastClean] = useState<StorageCleanResult | null>(null);
+
+  const orphanCount = meshSnapshot?.orphanCargo?.count ?? 0;
+  const orphanBytes = meshSnapshot?.orphanCargo?.bytes ?? 0;
+
+  const handleCleanOrphanCargo = async () => {
+    if (!bridge?.meshCleanOrphanCargo || cleaningOrphan) return;
+    setCleaningOrphan(true);
+    try {
+      const res = await bridge.meshCleanOrphanCargo();
+      if (res.ok) {
+        toast.show(
+          res.deleted > 0
+            ? `已清理 ${res.deleted} 份临时编译缓存，释放 ${formatBytes(res.freedBytes)}`
+            : "当前无历史临时编译缓存",
+        );
+        await onRefreshMesh?.();
+      }
+    } finally {
+      setCleaningOrphan(false);
+    }
+  };
 
   const handoffCtx: ProjectHandoffContext | null = useMemo(
     () => (project ? { project, git, governance } : null),
@@ -425,6 +465,17 @@ export function StorageTab({
           <header className="pj-storage-header">
             <h2 className="min-w-0 text-title font-semibold text-foreground">{"空间与产物"}</h2>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {onRequestAgentCleanup ? (
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  leadingIcon={IconRobot}
+                  disabled={!project}
+                  onClick={onRequestAgentCleanup}
+                >
+                  {"Agent 体检"}
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="compact"
@@ -1057,6 +1108,51 @@ export function StorageTab({
                   </div>
                 </section>
               ) : null}
+
+              {orphanCount > 0 ? (
+                <section className="pj-storage-panel px-5 py-3" aria-label="临时编译缓存">
+                  <HairlineRow
+                    leading={<IconTrash size={14} aria-hidden="true" />}
+                    title={`发现 ${orphanCount} 份历史临时编译缓存`}
+                    subtitle={`共占用 ${formatBytes(orphanBytes)}，已自动避让运行中的进程`}
+                    trailing={
+                      <Button
+                        variant="secondary"
+                        size="compact"
+                        loading={cleaningOrphan}
+                        onClick={() => void handleCleanOrphanCargo()}
+                      >
+                        {"一键清理"}
+                      </Button>
+                    }
+                  />
+                </section>
+              ) : null}
+
+              {(() => {
+                const scopedPid = scope === "project" ? (project?.id ?? null) : null;
+                const storageItems = filterWorkspaceItems(meshSnapshot?.workspaceItems ?? [], {
+                  page: "projects.storage",
+                  projectId: scopedPid,
+                  showClosed: false,
+                });
+                if (storageItems.length === 0 || !onRefreshMesh) return null;
+                return (
+                  <section className="pj-storage-panel p-5" aria-label="Agent 空间建议与自定义模块">
+                    <AgentSurfaceSlot
+                      page="projects.storage"
+                      items={meshSnapshot?.workspaceItems ?? []}
+                      projectId={scopedPid}
+                      sectionTitle="Agent 空间洞察与建议"
+                      onChanged={onRefreshMesh}
+                      onOpenFile={onOpenFile}
+                      onNavigatePage={onNavigatePage}
+                      onRunGovernanceTier={onRunGovernanceTier}
+                      onOpenStylePanel={onOpenStylePanel}
+                    />
+                  </section>
+                );
+              })()}
             </>
           ) : null}
         </div>

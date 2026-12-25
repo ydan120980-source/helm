@@ -23,7 +23,12 @@ import type {
   TaskContract,
   TaskContractInput,
 } from "./governance-host";
-import type { ReviewSession } from "./mesh-host";
+import type {
+  ReviewSession,
+  StyleConfigState,
+  StyleProfile,
+  WorkspaceItem,
+} from "./mesh-host";
 import { isInteractiveDemoMode } from "./demo-mode";
 
 let cachedDemoProjectBridge: ProjectBridge | null = null;
@@ -33,6 +38,237 @@ export function getDemoProjectBridge(): ProjectBridge | null {
   if (cachedDemoProjectBridge) return cachedDemoProjectBridge;
 
   const now = new Date().toISOString();
+  let demoMeshRev = 1;
+  let demoSessions: ReviewSession[] = [
+    {
+      sessionId: "rev-demo-fe01",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      worktreePath: "C:\\Users\\demo\\work\\helm",
+      branch: "main",
+      profile: "frontend",
+      playbookId: "review-frontend-visual",
+      title: "前端界面与动效审查",
+      goal: "核对多视口排版、悬停稳定性与深浅色对比度",
+      status: "awaiting_reverify",
+      currentRound: 2,
+      maxRounds: 4,
+      subjectSha: "52f8ab6",
+      dirtyFingerprint: "demo-fp",
+      stale: false,
+      counts: { p0: 0, p1: 0, p2: 1, p3: 0, openBlocking: 0, reopened: 0, regression: 0, verifiedClosed: 2 },
+      rounds: [{
+        round: 2,
+        openedAt: now,
+        submittedAt: now,
+        reviewerAgent: "claude",
+        subjectSha: "52f8ab6",
+        dirtyFingerprint: "demo-fp",
+        findings: [
+          { id: "F1-01", severity: "P1", dimension: "hover-clip", file: "ui/src/kit/charts/common.tsx", line: 252, viewport: "1440x900", theme: "light", title: "费用走势右侧悬浮读数贴边折行", observed: "折成 2 行且首行被裁切", expected: "单行同步测量不折行", status: "verified_closed", rootCauseFix: "使用同步宽度测量并锁死单行显示" },
+          { id: "F1-02", severity: "P1", dimension: "ui-surface", file: "ui/src/pages/projects/governance-tab-views.tsx", line: 700, viewport: "1440x900", theme: "light", title: "代码检查需处理列表粉底大框突兀", observed: "大块红底与页面节奏不统一", expected: "采用透明底极细分隔线列表", status: "verified_closed", rootCauseFix: "统一为原生极细分隔线行" },
+          { id: "F2-01", severity: "P2", dimension: "typography", file: "ui/src/pages/projects/agent-board.tsx", line: 120, viewport: "1280x800", theme: "dark", title: "窄桌面模式次要标签间距可微调", observed: "略松散", expected: "与标题左缘平齐", status: "open" },
+        ],
+        verifiedScope: ["1440×900 浅色/深色实渲染", "1280×800 窄桌面交互验收"],
+        unverifiedScope: [],
+        domAudits: [{ docOverflowX: 0, offscreenCount: 0, clippedCount: 0, layoutTransitionCount: 0, tinyTextCount: 0, smallTargetCount: 0, brokenImageCount: 0, overlapCount: 0, nonTabularNumCount: 0, viewport: "1440x900", theme: "light" }],
+        screenshots: [],
+        receipts: [],
+        summary: "两项主要界面问题已复验闭环",
+      }],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  let demoWorkspaceItems: WorkspaceItem[] = [
+    {
+      id: "dec-demo-01",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.board",
+      slot: "main",
+      kind: "decision",
+      title: "规范库弹窗切换为宽幅双栏阅读",
+      summary: "旧窄弹窗上下切分过挤，建议改用 960px 宽双栏阅读器展示完整规范正文。",
+      status: "pending_human",
+      priority: "p1",
+      sourceAgent: "claude",
+      tags: ["视觉", "弹窗"],
+      pinned: true,
+      order: 0,
+      decision: {
+        question: "是否采用宽幅双栏阅读器作为规范库与样式预览默认布局？",
+        context: "左侧 240px 轻列表导航，右侧完整排版阅读，避免任何文字截断。",
+        options: [
+          { id: "wide-split", label: "采用 960px 宽双栏阅读器", summary: "阅读完整、层次清晰", recommended: true },
+          { id: "drawer", label: "保持右侧窄抽屉", summary: "宽度受限，长文需频繁滚动", recommended: false },
+        ],
+      },
+      blocks: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "pln-demo-01",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.board",
+      slot: "main",
+      kind: "plan",
+      title: "v0.1.10 体验打磨与协同工作台升级",
+      summary: "去重三页入口、修复首次引导触发并补齐宽幅阅读与拍板体验。",
+      status: "active",
+      priority: "p1",
+      sourceAgent: "antigravity",
+      tags: ["计划", "v0.1.10"],
+      pinned: false,
+      order: 1,
+      plan: {
+        steps: [
+          { id: "st-1", title: "打通外部 Agent 与看板的双向读写同步", done: true, ownerAgent: "antigravity" },
+          { id: "st-2", title: "补齐宽幅双栏阅读器、拍板与自定义风格面板", done: true, ownerAgent: "antigravity" },
+          { id: "st-3", title: "完成深浅色多视口实渲染验收", done: false, ownerAgent: "claude" },
+        ],
+      },
+      blocks: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "cns-demo-01",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.board",
+      slot: "main",
+      kind: "consensus",
+      title: "Helm 界面视觉与文案共识",
+      summary: "克制留白、禁止容器套容器、界面文案说人话。",
+      status: "active",
+      priority: "info",
+      sourceAgent: "claude",
+      tags: ["设计共识"],
+      pinned: false,
+      order: 2,
+      consensus: {
+        domain: "视觉与文案",
+        rules: [
+          "禁止无意义装饰性小字与容器套容器",
+          "二级信息按需展开，不一次性平铺技术路径",
+          "动态数字始终使用 tabular-nums，悬停零抖动",
+        ],
+        tokens: [
+          { name: "控件圆角", value: "8px", previewKind: "radius" },
+          { name: "面板圆角", value: "16px", previewKind: "radius" },
+          { name: "微反馈阻尼", value: "0.18s · bounce 0", previewKind: "motion" },
+          { name: "正文行高", value: "1.55", previewKind: "font" },
+        ],
+      },
+      blocks: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "fnd-demo-gov",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.governance",
+      slot: "main",
+      kind: "finding",
+      title: "宽屏卡片标题在 1280px 下可缩短 1 个词避免折行",
+      summary: "由外部 Agent 在代码检查阶段发现的细节优化项。",
+      status: "active",
+      priority: "p2",
+      sourceAgent: "codex",
+      tags: ["视觉"],
+      pinned: false,
+      order: 0,
+      finding: {
+        category: "排版",
+        file: "ui/src/pages/projects/governance-tab.tsx",
+        line: 820,
+        observed: "极窄工具栏下右侧按钮接近换行",
+        expected: "单行稳定排布",
+        suggestedFix: "精简次要按钮文案为 2-4 字",
+      },
+      blocks: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "blk-demo-storage",
+      projectId: "demo-proj-helm",
+      projectName: "helm",
+      worktreeId: "wt-main-demo-proj-helm",
+      targetPage: "projects.storage",
+      slot: "main",
+      kind: "custom_block",
+      title: "Agent 空间体检摘要",
+      summary: "识别到 2 处 9 天未动的构建缓存，可安全释放约 580 MB。",
+      status: "active",
+      priority: "info",
+      sourceAgent: "codex",
+      tags: ["空间体检"],
+      pinned: false,
+      order: 0,
+      blocks: [
+        {
+          type: "metrics",
+          items: [
+            { label: "建议优先清理", value: "580 MB", tone: "ok" },
+            { label: "源码影响", value: "零影响", tone: "neutral" },
+            { label: "预计重建耗时", value: "< 40s", tone: "neutral" },
+          ],
+        },
+        {
+          type: "actions",
+          items: [
+            { label: "查看代码检查", intent: "navigate_page", value: "projects.governance", variant: "secondary" },
+          ],
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  let demoStyleConfig: StyleConfigState = {
+    global: {
+      mode: "native",
+      accent: "native",
+      density: "comfortable",
+      radius: "native",
+      surfaceStyle: "native",
+      customBlockStyle: "native_hairline",
+      label: "Helm 原生",
+      updatedAt: now,
+    },
+    projects: {},
+    proposals: [
+      {
+        id: "sty-demo-01",
+        projectId: "demo-proj-helm",
+        title: "极简高密工作台",
+        rationale: "收紧列表行距并切换为纯极细分割线面板，适合高频排查问题",
+        sourceAgent: "claude",
+        profile: {
+          mode: "custom",
+          accent: "cobalt",
+          density: "compact",
+          radius: "crisp",
+          surfaceStyle: "hairline",
+          customBlockStyle: "native_hairline",
+          label: "极简高密工作台",
+          updatedAt: now,
+        },
+        status: "pending",
+        createdAt: now,
+      },
+    ],
+  };
   const hourAgo = new Date(Date.now() - 3600000).toISOString();
 
   let projects: ProjectEntry[] = [
@@ -576,61 +812,23 @@ export function getDemoProjectBridge(): ProjectBridge | null {
           { agent: "opencode", label: "OpenCode", scope: "user", installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.json", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "点击开关一键接入" },
           { agent: "gemini", label: "Gemini CLI", scope: "user", installed: false, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "安装后可一键接入" },
         ],
-        sessions: [
-          {
-            sessionId: "rev-demo-fe01",
-            projectId: "demo-helm",
-            projectName: "helm",
-            worktreeId: "wt-main",
-            worktreePath: "E:/work/helm",
-            branch: "main",
-            profile: "frontend",
-            playbookId: "review-frontend-visual",
-            title: "前端 UI · Motion · 字体独立精审",
-            goal: "验证费用走势悬停零跳行与代码检查列表重构",
-            status: "awaiting_reverify",
-            currentRound: 2,
-            maxRounds: 4,
-            subjectSha: "52f8ab6",
-            dirtyFingerprint: "demo-fp",
-            stale: false,
-            counts: { p0: 0, p1: 0, p2: 1, p3: 0, openBlocking: 0, reopened: 0, regression: 0, verifiedClosed: 2 },
-            rounds: [{
-              round: 2,
-              openedAt: now,
-              submittedAt: now,
-              reviewerAgent: "claude",
-              subjectSha: "52f8ab6",
-              dirtyFingerprint: "demo-fp",
-              findings: [
-                { id: "F1-01", severity: "P1", dimension: "hover-clip", file: "ui/src/kit/charts/common.tsx", line: 252, viewport: "1440x900", theme: "light", title: "费用走势右侧悬浮标签贴边折行并裁切首行", observed: "折成 2 行且首行被 overflow-hidden 裁切", expected: "单行 whitespace-nowrap 同步测量不折行", status: "verified_closed", rootCauseFix: "为 CursorReadout 补充 whitespace-nowrap w-max 与 useLayoutEffect 同步测量" },
-                { id: "F1-02", severity: "P1", dimension: "ui-surface", file: "ui/src/pages/projects/governance-tab-views.tsx", line: 700, viewport: "1440x900", theme: "light", title: "代码检查需要处理区脏粉底大框突兀", observed: "双层红底卡片与下方已通过列表割裂", expected: "统一为透明底极细 hairline 分隔行", status: "verified_closed", rootCauseFix: "移除粉底大框并分离环境受限项" },
-                { id: "F2-01", severity: "P2", dimension: "typography", file: "ui/src/pages/projects/agent-board.tsx", line: 210, viewport: "1280x800", theme: "dark", title: "窄桌面模式次要标签间距可再收紧 2px", observed: "略有留白富余", expected: "与卡片标题对齐更紧凑", status: "open" },
-              ],
-              verifiedScope: ["1440×900 浅色/深色实渲染", "1280×800 窄桌面悬停与抽屉验收", "dom-audit.js 8 项零异常"],
-              unverifiedScope: [],
-              domAudits: [{ docOverflowX: 0, offscreenCount: 0, clippedCount: 0, layoutTransitionCount: 0, tinyTextCount: 0, smallTargetCount: 0, brokenImageCount: 0, overlapCount: 0, nonTabularNumCount: 0, viewport: "1440x900", theme: "light" }],
-              screenshots: [],
-              receipts: [],
-              summary: "两项 P1 已实测复验闭环，准备签核 GO",
-            }],
-            createdAt: now,
-            updatedAt: now,
-          },
-        ],
+        sessions: [...demoSessions],
         activities: [
-          { id: "act-1", timestamp: now, source: "mcp", agent: "claude", action: "review_submit_ledger", summary: "提交「前端 UI · Motion · 字体独立精审」第 2 轮复验：P0 0 · P1 0 · P2 1", projectId: "demo-helm", sessionId: "rev-demo-fe01", tone: "ok" },
-          { id: "act-2", timestamp: now, source: "hook", agent: "claude", action: "agent_stop", summary: "外部 Agent 结束一轮编辑，已同步刷新看板状态", projectId: "demo-helm", tone: "neutral" },
+          { id: "act-1", timestamp: now, source: "mcp", agent: "claude", action: "workspace_upsert", summary: "发布待拍板「规范库弹窗切换为宽幅双栏阅读」", projectId: "demo-proj-helm", sessionId: "dec-demo-01", tone: "warn" },
+          { id: "act-2", timestamp: now, source: "mcp", agent: "antigravity", action: "workspace_upsert", summary: "更新计划「v0.1.10 体验打磨与全量扩展基座」", projectId: "demo-proj-helm", sessionId: "pln-demo-01", tone: "neutral" },
         ],
         playbooks: [
-          { id: "review-frontend-visual", title: "前端 UI · Motion · 字体独立精审", category: "visual", description: "6 维独立只读前端审查闭环（实渲染 + DOM 量化探针 + Apple 红线）", builtin: true, mcpUri: "helm://playbooks/review-frontend-visual", tags: ["frontend", "motion", "apple"], content: "# 前端 UI · Motion · 字体独立精审\n实渲染多视口 + dom-audit.js 8 项零异常。" },
-          { id: "review-release", title: "发版与里程碑全量独立终审", category: "review", description: "7 道发版门禁与 GO / CONDITIONAL GO / NO-GO 签核", builtin: true, mcpUri: "helm://playbooks/review-release", tags: ["release", "signoff"], content: "# 发版与里程碑全量独立终审\nTest What Ships。" },
-          { id: "vibe-hygiene-cleanup", title: "Vibe Coding 一键体检与过期产物瘦身", category: "cleanup", description: "自动盘点代码质量红线与多 GB 过期编译产物，两步安全清理", builtin: true, mcpUri: "helm://playbooks/vibe-hygiene-cleanup", tags: ["vibe-coding", "cleanup"], content: "# Vibe Coding 一键体检与过期产物瘦身" },
-          { id: "ui-motion-reference", title: "Apple 级 UI / Motion / 字体 / 悬停实战速查", category: "visual", description: "沉淀表面平滑度、弹簧物理参数与零跳动悬停设计参考", builtin: true, mcpUri: "helm://visual/apple-motion-rubric", tags: ["apple-design", "spring"], content: "# Apple 视觉与动效红线" },
+          { id: "review-frontend-visual", title: "前端界面与动效精审", category: "visual", description: "多视口深浅色实渲染、悬停稳定性与排版一致性审查", builtin: true, mcpUri: "helm://playbooks/review-frontend-visual", tags: ["frontend", "motion", "apple"], content: "# 前端界面与动效精审\n\n## 核心关注\n- 多视口（1440×900 / 1280×800）深浅色完整实渲染，零横向溢出与裁切。\n- 悬停与状态切换保持零跳动，数字列使用等宽 `tabular-nums`。\n- 界面克制留白，杜绝容器套容器与多余装饰性小字。\n- 每次修复连带清扫同类组件，避免单点补丁。" },
+          { id: "review-release", title: "发版全量独立终审", category: "review", description: "生产构建、回归测试、文案一致性与发版签核清单", builtin: true, mcpUri: "helm://playbooks/review-release", tags: ["release", "signoff"], content: "# 发版全量独立终审\n\n## 核验要点\n1. 对最终构建产物与安装包执行全套测试与烟雾验证。\n2. 核对版本号、更新日志与界面可见文案零过时。\n3. 确认回滚路径与自动更新签名完整可用。" },
+          { id: "vibe-hygiene-cleanup", title: "代码体检与过期产物瘦身", category: "cleanup", description: "盘点代码风险与长期未动的构建缓存，两步安全清理", builtin: true, mcpUri: "helm://playbooks/vibe-hygiene-cleanup", tags: ["cleanup"], content: "# 代码体检与过期产物瘦身\n\n## 两步安全清理\n1. 先扫描并展示超过 7 天未动的构建缓存与依赖目录体积。\n2. 跳过源码目录与当前占用进程，经确认后再执行释放。" },
+          { id: "ui-motion-reference", title: "界面动效与字体设计参考", category: "visual", description: "临界阻尼弹簧参数、字号字距与零跳动交互参考", builtin: true, mcpUri: "helm://visual/apple-motion-rubric", tags: ["apple-design", "spring"], content: "# 界面动效与字体设计参考\n\n- 常规状态切换使用临界阻尼（bounce = 0），干脆利落。\n- 仅当手势携带速度时才允许轻微回弹。\n- 只驱动合成层属性（transform / opacity），不在布局属性上过渡。" },
         ],
         playbooksDir: "%APPDATA%/dev.quotadock.reader/usage/playbooks",
+        workspaceItems: [...demoWorkspaceItems],
+        styleConfig: { ...demoStyleConfig, projects: { ...demoStyleConfig.projects }, proposals: [...demoStyleConfig.proposals] },
+        revision: String(demoMeshRev),
         orphanCargo: { count: 0, bytes: 0 },
-        visualRubric: { markdown: "# Apple UI / Motion Rubric", domProbeJs: "(() => ({ docOverflowX: 0 }))();" },
+        visualRubric: { markdown: "# Helm UI & Motion Reference", domProbeJs: "(() => ({ docOverflowX: 0 }))();" },
       };
     },
     async meshConnectMcp(_agent: string, _connect: boolean) {
@@ -644,14 +842,14 @@ export function getDemoProjectBridge(): ProjectBridge | null {
         sessionId: "rev-demo-" + Date.now(),
         projectId,
         projectName: "helm",
-        worktreeId: opts?.worktreeId ?? "wt-main",
-        worktreePath: "E:/work/helm",
+        worktreeId: opts?.worktreeId ?? "wt-main-demo-proj-helm",
+        worktreePath: "C:\\Users\\demo\\work\\helm",
         branch: "main",
         profile: opts?.profile ?? "frontend",
         playbookId: opts?.playbookId ?? "review-frontend-visual",
-        title: opts?.title ?? "前端 UI · Motion · 字体独立精审",
+        title: opts?.title ?? "前端界面与动效精审",
         goal: opts?.goal ?? "独立只读审查",
-        status: "open",
+        status: "waiting_for_agent",
         currentRound: 1,
         maxRounds: 4,
         subjectSha: "52f8ab6",
@@ -662,22 +860,157 @@ export function getDemoProjectBridge(): ProjectBridge | null {
         createdAt: now,
         updatedAt: now,
       };
+      demoSessions = [s, ...demoSessions];
+      demoMeshRev += 1;
       return {
         ok: true,
         session: s,
-        directive: { title: "MCP 协同指令", shortPrompt: `请通过 Helm MCP 执行会话 ${s.sessionId}`, sessionId: s.sessionId, playbookUri: `helm://playbooks/${s.playbookId}` },
+        directive: { title: "审查协同指令", shortPrompt: `请通过 Helm MCP 接手会话 ${s.sessionId}`, sessionId: s.sessionId, playbookUri: `helm://playbooks/${s.playbookId}` },
       };
     },
-    async meshDeleteReview() { return { ok: true, removed: true }; },
+    async meshCancelReview(_projectId: string, sessionId: string, reason?: string | null) {
+      let target: ReviewSession | null = null;
+      demoSessions = demoSessions.map(s => {
+        if (s.sessionId !== sessionId) return s;
+        target = { ...s, status: "cancelled", escalationReason: reason ?? "已取消", updatedAt: new Date().toISOString() };
+        return target;
+      });
+      demoMeshRev += 1;
+      return target ? { ok: true, session: target } : { ok: false, error: "REVIEW_SESSION_NOT_FOUND" };
+    },
+    async meshDeleteReview(_projectId: string, sessionId: string) {
+      demoSessions = demoSessions.filter(s => s.sessionId !== sessionId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
     async meshCleanupDirective(projectId: string) {
-      return { ok: true, directive: { title: "MCP 清理指令", shortPrompt: `请调用 helm_scan_stale_artifacts(project_id="${projectId}")`, playbookUri: "helm://playbooks/vibe-hygiene-cleanup" } };
+      return { ok: true, directive: { title: "空间清理指令", shortPrompt: `请调用 helm_scan_stale_artifacts(project_id="${projectId}")`, playbookUri: "helm://playbooks/vibe-hygiene-cleanup" } };
     },
     async meshCleanOrphanCargo() { return { ok: true, deleted: 0, freedBytes: 0 }; },
     async meshOpenPlaybooksDir() { return { ok: true, path: "%APPDATA%/dev.quotadock.reader/usage/playbooks" }; },
     async meshScorecardEvaluate() {
-      return { ok: true, evaluation: { mode: "standard", allowCodeEdits: true, requiresIndependentReviewer: true, requiresRollbackPlan: false, recommendedProfile: "frontend", blockers: [], recommendations: ["推荐 Standard 档并执行前端精审"] } };
+      return { ok: true, evaluation: { mode: "standard", allowCodeEdits: true, requiresIndependentReviewer: true, requiresRollbackPlan: false, recommendedProfile: "frontend", blockers: [], recommendations: ["推荐标准审查流程"] } };
     },
     async meshLaunchAgentTerminal() { return { ok: true, message: "示例模式不拉起终端" }; },
+    async meshRevision() { return { ok: true, revision: String(demoMeshRev) }; },
+    async meshWorkspaceList(opts) {
+      const items = demoWorkspaceItems.filter(it => {
+        if (opts?.projectId && it.projectId !== opts.projectId) return false;
+        if (opts?.targetPage && it.targetPage !== opts.targetPage) return false;
+        if (opts?.kind && it.kind !== opts.kind) return false;
+        return true;
+      });
+      return { ok: true, items };
+    },
+    async meshWorkspaceUpsert(projectId, payload) {
+      const ts = new Date().toISOString();
+      const item: WorkspaceItem = {
+        id: payload.id ?? ("ws-" + Date.now()),
+        projectId,
+        projectName: "helm",
+        targetPage: payload.targetPage ?? "projects.board",
+        slot: payload.slot ?? "main",
+        kind: payload.kind,
+        title: payload.title,
+        summary: payload.summary ?? null,
+        status: payload.status ?? (payload.kind === "decision" ? "pending_human" : "active"),
+        priority: payload.priority ?? "info",
+        sourceAgent: payload.sourceAgent ?? "user",
+        tags: payload.tags ?? [],
+        pinned: Boolean(payload.pinned),
+        order: payload.order ?? 0,
+        finding: payload.finding ?? null,
+        plan: payload.plan ?? null,
+        decision: payload.decision ?? null,
+        consensus: payload.consensus ?? null,
+        todo: payload.todo ?? null,
+        blocks: payload.blocks ?? [],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoWorkspaceItems = [item, ...demoWorkspaceItems.filter(x => x.id !== item.id)];
+      demoMeshRev += 1;
+      return { ok: true, item };
+    },
+    async meshWorkspaceRespond(_projectId, itemId, opts) {
+      let updated: WorkspaceItem | null = null;
+      const ts = new Date().toISOString();
+      demoWorkspaceItems = demoWorkspaceItems.map(it => {
+        if (it.id !== itemId) return it;
+        if (opts.action === "decision") {
+          updated = {
+            ...it,
+            status: opts.status ?? "approved",
+            decision: {
+              ...(it.decision ?? { options: [] }),
+              chosenOptionId: opts.chosenOptionId ?? it.decision?.chosenOptionId ?? null,
+              userNote: opts.userNote ?? it.decision?.userNote ?? null,
+              decidedAt: ts,
+            },
+            updatedAt: ts,
+          };
+          return updated;
+        }
+        if (opts.action === "toggle_step" && opts.stepId) {
+          const nextPlan = it.plan
+            ? { ...it.plan, steps: it.plan.steps.map(s => (s.id === opts.stepId ? { ...s, done: Boolean(opts.done) } : s)) }
+            : it.plan;
+          const nextTodo = it.todo
+            ? { ...it.todo, checklist: it.todo.checklist.map(c => (c.id === opts.stepId ? { ...c, done: Boolean(opts.done) } : c)) }
+            : it.todo;
+          const allDone =
+            (nextPlan ? nextPlan.steps.length > 0 && nextPlan.steps.every(s => s.done) : true) &&
+            (nextTodo ? nextTodo.checklist.length > 0 && nextTodo.checklist.every(c => c.done) : true);
+          updated = { ...it, plan: nextPlan, todo: nextTodo, status: allDone ? "completed" : "active", updatedAt: ts };
+          return updated;
+        }
+        updated = { ...it, status: opts.status ?? "resolved", updatedAt: ts };
+        return updated;
+      });
+      demoMeshRev += 1;
+      return updated ? { ok: true, item: updated } : { ok: false, error: "WORKSPACE_ITEM_NOT_FOUND" };
+    },
+    async meshWorkspaceDelete(_projectId, itemId) {
+      demoWorkspaceItems = demoWorkspaceItems.filter(it => it.id !== itemId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
+    async meshStyleGet() {
+      return { ok: true, styleConfig: demoStyleConfig };
+    },
+    async meshStyleSet(profile: StyleProfile, projectId?: string | null) {
+      if (projectId) {
+        demoStyleConfig = { ...demoStyleConfig, projects: { ...demoStyleConfig.projects, [projectId]: profile } };
+      } else {
+        demoStyleConfig = { ...demoStyleConfig, global: profile };
+      }
+      demoMeshRev += 1;
+      return { ok: true, styleConfig: demoStyleConfig };
+    },
+    async meshStyleReset(projectId?: string | null) {
+      if (projectId) {
+        const next = { ...demoStyleConfig.projects };
+        delete next[projectId];
+        demoStyleConfig = { ...demoStyleConfig, projects: next };
+      } else {
+        demoStyleConfig = { ...demoStyleConfig, global: { mode: "native", accent: "native", density: "comfortable", radius: "native", surfaceStyle: "native", customBlockStyle: "native_hairline", label: "Helm 原生" } };
+      }
+      demoMeshRev += 1;
+      return { ok: true, styleConfig: demoStyleConfig };
+    },
+    async meshStyleApplyProposal(proposalId: string, apply: boolean, projectId?: string | null) {
+      const target = demoStyleConfig.proposals.find(p => p.id === proposalId);
+      demoStyleConfig = {
+        ...demoStyleConfig,
+        proposals: demoStyleConfig.proposals.map(p => (p.id === proposalId ? { ...p, status: apply ? "applied" : "dismissed" } : p)),
+      };
+      if (apply && target) {
+        if (projectId) demoStyleConfig.projects[projectId] = target.profile;
+        else demoStyleConfig.global = target.profile;
+      }
+      demoMeshRev += 1;
+      return { ok: true, styleConfig: demoStyleConfig };
+    },
     async openFolder() {
       window.usageData?.toast("示例模式不唤起系统资源管理器。");
       return { ok: true };

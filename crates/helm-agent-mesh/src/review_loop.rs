@@ -227,6 +227,9 @@ pub fn open_or_advance_round(
 
     if let Some(sid) = input.session_id {
         if let Some(existing) = sessions.iter_mut().find(|s| s.session_id == sid) {
+            if existing.status == ReviewSessionStatus::Cancelled {
+                return Err("REVIEW_SESSION_CANCELLED".to_owned());
+            }
             if existing.current_round >= existing.max_rounds {
                 existing.status = ReviewSessionStatus::Escalated;
                 existing.escalation_reason = Some(format!(
@@ -240,10 +243,16 @@ pub fn open_or_advance_round(
             }
             let next_round = existing.current_round + 1;
             existing.current_round = next_round;
-            existing.status = ReviewSessionStatus::Open;
+            existing.status = if input.actor == "desktop" {
+                ReviewSessionStatus::WaitingForAgent
+            } else {
+                ReviewSessionStatus::InProgress
+            };
             existing.subject_sha = input.subject_sha.map(str::to_owned);
             existing.dirty_fingerprint = input.dirty_fingerprint.to_owned();
             existing.stale = false;
+            existing.escalation_reason = None;
+            existing.signoff = None;
             existing.updated_at = now.clone();
             existing.rounds.push(ReviewRound {
                 round: next_round,
@@ -305,7 +314,11 @@ pub fn open_or_advance_round(
         playbook_id,
         title: title.clone(),
         goal,
-        status: ReviewSessionStatus::Open,
+        status: if input.actor == "desktop" {
+            ReviewSessionStatus::WaitingForAgent
+        } else {
+            ReviewSessionStatus::InProgress
+        },
         current_round: 1,
         max_rounds,
         subject_sha: input.subject_sha.map(str::to_owned),
@@ -377,6 +390,9 @@ pub fn submit_ledger(
         .iter_mut()
         .find(|s| s.session_id == input.session_id)
         .ok_or_else(|| "REVIEW_SESSION_NOT_FOUND".to_owned())?;
+    if session.status == ReviewSessionStatus::Cancelled {
+        return Err("REVIEW_SESSION_CANCELLED".to_owned());
+    }
 
     // Track prior rounds' blocking finding IDs for Same-Defect Fuse (2 consecutive rounds unclosed).
     let prev_blocking_ids: HashSet<String> = session
@@ -480,6 +496,9 @@ pub fn submit_receipt(
         .iter_mut()
         .find(|s| s.session_id == session_id)
         .ok_or_else(|| "REVIEW_SESSION_NOT_FOUND".to_owned())?;
+    if session.status == ReviewSessionStatus::Cancelled {
+        return Err("REVIEW_SESSION_CANCELLED".to_owned());
+    }
 
     let by_id: HashMap<String, &FixReceiptItem> = receipts
         .iter()
@@ -541,6 +560,9 @@ pub fn signoff_session(
         .iter_mut()
         .find(|s| s.session_id == session_id)
         .ok_or_else(|| "REVIEW_SESSION_NOT_FOUND".to_owned())?;
+    if session.status == ReviewSessionStatus::Cancelled {
+        return Err("REVIEW_SESSION_CANCELLED".to_owned());
+    }
 
     let latest_round = session
         .rounds
@@ -625,6 +647,38 @@ pub fn refresh_sessions_staleness(
             }
         }
     }
+}
+
+pub fn cancel_session(
+    data_root: &Path,
+    project_id: &str,
+    session_id: &str,
+    actor: &str,
+    reason: Option<&str>,
+) -> Result<ReviewSession, String> {
+    let mut sessions = load_project_sessions(data_root, project_id);
+    let session = sessions
+        .iter_mut()
+        .find(|s| s.session_id == session_id)
+        .ok_or_else(|| "REVIEW_SESSION_NOT_FOUND".to_owned())?;
+    session.status = ReviewSessionStatus::Cancelled;
+    if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        session.escalation_reason = Some(r.to_owned());
+    }
+    session.updated_at = now_iso();
+    let out = session.clone();
+    save_project_sessions(data_root, project_id, sessions)?;
+    record_activity(
+        data_root,
+        if actor == "desktop" || actor == "user" { "desktop" } else { "mcp" },
+        actor,
+        "review_cancel",
+        &format!("已取消「{}」", out.title),
+        Some(project_id),
+        Some(&out.session_id),
+        Some("neutral"),
+    );
+    Ok(out)
 }
 
 pub fn delete_session(data_root: &Path, project_id: &str, session_id: &str) -> Result<bool, String> {

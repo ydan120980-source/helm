@@ -8,12 +8,242 @@ export type FindingStatus =
   | "disputed"
   | "wontfix";
 export type ReviewSessionStatus =
+  | "waiting_for_agent"
+  | "in_progress"
   | "open"
   | "awaiting_fix"
   | "awaiting_reverify"
   | "signed_off"
-  | "escalated";
+  | "escalated"
+  | "cancelled";
 export type SignoffVerdict = "go" | "conditional_go" | "no_go";
+
+export type SurfacePageId =
+  | "projects.board"
+  | "projects.governance"
+  | "projects.storage"
+  | "projects.overview"
+  | "projects.git"
+  | "projects.github"
+  | "projects.budget"
+  | "overview"
+  | "stats"
+  | "sessions"
+  | "sources"
+  | "settings";
+
+export type SurfaceSlot = "top" | "main" | "aside";
+
+export type WorkspaceItemKind =
+  | "finding"
+  | "plan"
+  | "decision"
+  | "consensus"
+  | "todo"
+  | "custom_block";
+
+export type WorkspaceItemStatus =
+  | "active"
+  | "pending_human"
+  | "approved"
+  | "deferred"
+  | "rejected"
+  | "resolved"
+  | "completed"
+  | "cancelled"
+  | "archived";
+
+export type WorkspacePriority = "p0" | "p1" | "p2" | "p3" | "info";
+
+export interface PlanStepItem {
+  id: string;
+  title: string;
+  done: boolean;
+  note?: string | null;
+  ownerAgent?: string | null;
+}
+
+export interface DecisionOption {
+  id: string;
+  label: string;
+  summary?: string | null;
+  recommended?: boolean;
+}
+
+export interface ConsensusToken {
+  name: string;
+  value: string;
+  previewKind: "color" | "font" | "radius" | "motion" | "spacing" | "text" | string;
+  note?: string | null;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface MetricDatum {
+  label: string;
+  value: string;
+  delta?: string | null;
+  tone?: "neutral" | "ok" | "warn" | "error" | "accent" | string | null;
+}
+
+export interface KvRow {
+  key: string;
+  value: string;
+  mono?: boolean;
+  file?: string | null;
+  line?: number | null;
+}
+
+export interface ListItemDatum {
+  title: string;
+  subtitle?: string | null;
+  meta?: string | null;
+  badge?: string | null;
+  tone?: "neutral" | "ok" | "warn" | "error" | "accent" | string | null;
+  file?: string | null;
+  line?: number | null;
+}
+
+export interface StepDatum {
+  label: string;
+  status: "done" | "active" | "pending" | "fail" | string;
+  detail?: string | null;
+}
+
+export interface ComparisonRow {
+  label: string;
+  left: string;
+  right: string;
+  tone?: string | null;
+}
+
+export interface SurfaceAction {
+  label: string;
+  intent:
+    | "copy_text"
+    | "open_file"
+    | "navigate_page"
+    | "resolve_item"
+    | "dismiss_item"
+    | "run_governance_tier"
+    | "open_storage_cleanup"
+    | "open_style_panel"
+    | string;
+  value?: string | null;
+  line?: number | null;
+  variant?: "primary" | "secondary" | "ghost" | string | null;
+}
+
+export type SurfaceBlock =
+  | { type: "metrics"; title?: string | null; items: MetricDatum[] }
+  | { type: "kv"; title?: string | null; rows: KvRow[] }
+  | { type: "list"; title?: string | null; items: ListItemDatum[] }
+  | { type: "steps"; title?: string | null; steps: StepDatum[] }
+  | { type: "swatches"; title?: string | null; tokens: ConsensusToken[] }
+  | { type: "comparison"; title?: string | null; leftLabel: string; rightLabel: string; rows: ComparisonRow[] }
+  | { type: "markdown"; title?: string | null; content: string }
+  | { type: "actions"; items: SurfaceAction[] };
+
+export interface FindingPayload {
+  category?: string | null;
+  file?: string | null;
+  line?: number | null;
+  observed?: string | null;
+  expected?: string | null;
+  suggestedFix?: string | null;
+}
+
+export interface PlanPayload {
+  goal?: string | null;
+  steps: PlanStepItem[];
+}
+
+export interface DecisionPayload {
+  question?: string | null;
+  context?: string | null;
+  options: DecisionOption[];
+  chosenOptionId?: string | null;
+  userNote?: string | null;
+  decidedAt?: string | null;
+}
+
+export interface ConsensusPayload {
+  domain?: string | null;
+  rules: string[];
+  tokens: ConsensusToken[];
+  rationale?: string | null;
+}
+
+export interface TodoPayload {
+  checklist: ChecklistItem[];
+  blockedBy?: string | null;
+  handoffNote?: string | null;
+}
+
+export interface WorkspaceItem {
+  id: string;
+  projectId: string;
+  projectName?: string | null;
+  worktreeId?: string | null;
+  targetPage: SurfacePageId;
+  slot: SurfaceSlot;
+  kind: WorkspaceItemKind;
+  title: string;
+  summary?: string | null;
+  status: WorkspaceItemStatus;
+  priority: WorkspacePriority;
+  sourceAgent: string;
+  sessionRef?: string | null;
+  tags: string[];
+  pinned: boolean;
+  order: number;
+  finding?: FindingPayload | null;
+  plan?: PlanPayload | null;
+  decision?: DecisionPayload | null;
+  consensus?: ConsensusPayload | null;
+  todo?: TodoPayload | null;
+  blocks: SurfaceBlock[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StyleMode = "native" | "custom";
+export type StyleDensity = "comfortable" | "compact";
+export type StyleRadius = "native" | "crisp" | "soft";
+export type StyleSurface = "native" | "hairline";
+export type CustomBlockPresentation = "native_hairline" | "native_card" | "minimal_inline";
+
+export interface StyleProfile {
+  mode: StyleMode;
+  accent: string;
+  density: StyleDensity;
+  radius: StyleRadius;
+  surfaceStyle: StyleSurface;
+  customBlockStyle: CustomBlockPresentation;
+  label?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface StyleProposal {
+  id: string;
+  projectId?: string | null;
+  title: string;
+  rationale?: string | null;
+  sourceAgent: string;
+  profile: StyleProfile;
+  status: "pending" | "applied" | "dismissed";
+  createdAt: string;
+}
+
+export interface StyleConfigState {
+  global: StyleProfile;
+  projects: Record<string, StyleProfile>;
+  proposals: StyleProposal[];
+}
 
 export interface AgentMcpStatus {
   agent: string;
@@ -196,6 +426,10 @@ export interface MeshSnapshot {
   activities: MeshActivityEvent[];
   playbooks: PlaybookEntry[];
   playbooksDir: string;
+  workspaceItems?: WorkspaceItem[];
+  styleConfig?: StyleConfigState;
+  revision?: string;
+  customSurfaceSchema?: string;
   orphanCargo: {
     count: number;
     bytes: number;

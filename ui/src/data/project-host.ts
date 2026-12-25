@@ -8,6 +8,12 @@ import type {
   ReviewSession,
   ScorecardEvaluation,
   ScorecardInput,
+  StyleConfigState,
+  StyleProfile,
+  SurfacePageId,
+  WorkspaceItem,
+  WorkspaceItemKind,
+  WorkspaceItemStatus,
 } from "./mesh-host";
 import type {
   EvidenceLedgerEntry,
@@ -718,6 +724,7 @@ export interface ProjectBridge {
   meshConnectMcp?(agent: string, connect: boolean, projectId?: string | null): Promise<{ ok: true; configPath: string; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
   meshConnectHooks?(agent: string, projectId: string, connect: boolean): Promise<{ ok: true; connected: boolean; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
   meshOpenReview?(projectId: string, options?: { worktreeId?: string | null; profile?: ReviewProfile; playbookId?: string | null; title?: string | null; goal?: string | null; sessionId?: string | null }): Promise<{ ok: true; session: ReviewSession; directive: McpDirective } | { ok: false; error: string }>;
+  meshCancelReview?(projectId: string, sessionId: string, reason?: string | null): Promise<{ ok: true; session: ReviewSession } | { ok: false; error: string }>;
   meshDeleteReview?(projectId: string, sessionId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
   meshCleanupDirective?(projectId: string): Promise<{ ok: true; directive: McpDirective } | { ok: false; error: string }>;
   meshCleanOrphanCargo?(): Promise<{ ok: true; deleted: number; freedBytes: number } | { ok: false; error: string }>;
@@ -725,6 +732,15 @@ export interface ProjectBridge {
   meshOpenPlaybooksDir?(): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   meshScorecardEvaluate?(input: ScorecardInput): Promise<{ ok: true; evaluation: ScorecardEvaluation } | { ok: false; error: string }>;
   meshLaunchAgentTerminal?(projectId: string, agent: string, options?: { worktreeId?: string | null; resumeSessionId?: string | null }): Promise<{ ok: true; message: string } | { ok: false; error: string }>;
+  meshRevision?(): Promise<{ ok: true; revision: string } | { ok: false; error: string }>;
+  meshWorkspaceList?(options?: { projectId?: string | null; targetPage?: SurfacePageId | null; kind?: WorkspaceItemKind | null; includeClosed?: boolean }): Promise<{ ok: true; items: WorkspaceItem[] } | { ok: false; error: string }>;
+  meshWorkspaceUpsert?(projectId: string, payload: Partial<WorkspaceItem> & { title: string; kind: WorkspaceItemKind }): Promise<{ ok: true; item: WorkspaceItem } | { ok: false; error: string }>;
+  meshWorkspaceRespond?(projectId: string, itemId: string, options: { action: "decision" | "toggle_step" | "status"; status?: WorkspaceItemStatus | null; chosenOptionId?: string | null; userNote?: string | null; stepId?: string | null; done?: boolean | null }): Promise<{ ok: true; item: WorkspaceItem } | { ok: false; error: string }>;
+  meshWorkspaceDelete?(projectId: string, itemId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshStyleGet?(): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
+  meshStyleSet?(profile: StyleProfile, projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
+  meshStyleReset?(projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
+  meshStyleApplyProposal?(proposalId: string, apply: boolean, projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }

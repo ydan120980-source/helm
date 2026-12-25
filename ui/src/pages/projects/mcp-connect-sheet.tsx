@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { IconCheck, IconCopy, IconPlugConnected, IconShieldLock } from "@tabler/icons-react";
-import { AgentMark, Button, Sheet, Switch, toast } from "@ui/kit";
+import { AgentMark, Button, Disclosure, Sheet, Switch, toast } from "@ui/kit";
 import type { AgentMcpStatus } from "@ui/data";
 import { copyPlainText } from "./governance-panels";
 
@@ -30,25 +30,18 @@ export function McpConnectSheet({
       onOpenChange={onOpenChange}
       size="lg"
       scrollable
-      title="Helm 原生 MCP 与运行时护栏连接"
-      description="零外部依赖内置于 helm.exe，仅在外部 Agent 调用时按需无窗口启动；修改任何配置前自动备份，随时可一键撤回。"
+      title="连接本机 Agent"
+      description="接通后，你的 AI 工具可以直接在 Helm 里运行检查、同步计划与待拍板决定，并在修改前自动备份原配置。"
     >
       <div className="flex flex-col gap-4" data-mcp-connect-sheet>
-        <div className="pj-mesh-scope-box">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <IconPlugConnected size={15} className="pj-tone-ok" aria-hidden="true" />
-              <span className="text-caption font-semibold text-foreground">
-                {`原生 MCP 服务就绪 · 已接入 ${connectedCount}/${agents.length} 个客户端`}
-              </span>
-            </div>
-            <span className="text-micro text-muted-foreground tabular-nums">
-              {"12 工具 · 8 类资源 · 6 套剧本 Prompt"}
+        <div className="flex items-center justify-between gap-2 pb-1">
+          <div className="flex items-center gap-2">
+            <IconPlugConnected size={15} className="pj-tone-ok" aria-hidden="true" />
+            <span className="text-caption font-semibold text-foreground">
+              {`已连接 ${connectedCount}/${agents.length} 个工具`}
             </span>
           </div>
-          <code className="mt-2 block truncate rounded-lg bg-surface-1 px-2.5 py-1.5 font-mono text-micro text-muted-foreground" title={`${mcpBinary} --mcp-server`}>
-            {`"${mcpBinary}" --mcp-server`}
-          </code>
+          <span className="text-micro text-muted-foreground">{"随时可一键断开还原"}</span>
         </div>
 
         <div className="flex flex-col">
@@ -80,11 +73,6 @@ export function McpConnectSheet({
                       ) : null}
                     </div>
                     <p className="mt-0.5 text-micro text-muted-foreground">{item.note}</p>
-                    {item.configPath ? (
-                      <code className="mt-0.5 block truncate font-mono text-micro text-muted-foreground" title={item.configPath}>
-                        {item.configPath}
-                      </code>
-                    ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <Button
@@ -123,7 +111,7 @@ export function McpConnectSheet({
                       <div className="flex min-w-0 items-center gap-2">
                         <IconShieldLock size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="text-micro text-foreground">
-                          {"项目级实时护栏 Hook（PreToolUse 越界拦截 · Stop 结束自动同步看板）"}
+                          {"项目级保护护栏（自动拦截受保护文件改写，并在回合结束后同步进度）"}
                         </span>
                       </div>
                       <Switch
@@ -149,7 +137,7 @@ export function McpConnectSheet({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-micro text-muted-foreground">
-          <span>{"更改用户级 MCP 配置后，重新打开对应 Agent 客户端即可自动加载 Helm 全部工具与剧本。"}</span>
+          <span>{"修改用户级连接后，重新打开对应 AI 工具即可自动加载 Helm 全部检查与规范能力。"}</span>
           <Button
             variant="ghost"
             size="compact"
@@ -158,6 +146,13 @@ export function McpConnectSheet({
             {"安全可撤回"}
           </Button>
         </div>
+        <Disclosure flush summary="手动配置命令与路径">
+          <div className="flex flex-col gap-1.5 pt-2">
+            <code className="block truncate rounded-lg bg-surface-1 px-2.5 py-1.5 font-mono text-micro text-muted-foreground" title={`${mcpBinary} --mcp-server`}>
+              {`"${mcpBinary}" --mcp-server`}
+            </code>
+          </div>
+        </Disclosure>
       </div>
     </Sheet>
   );

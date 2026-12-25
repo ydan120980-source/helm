@@ -151,8 +151,10 @@ fn update_codex_toml_mcp(usage_dir: &Path, path: &Path, exe: &str, connect: bool
     let existing = fs::read_to_string(path).unwrap_or_default();
     let mut cleaned = existing.clone();
     if let (Some(start), Some(end)) = (cleaned.find(CODEX_TOML_BEGIN), cleaned.find(CODEX_TOML_END)) {
-        let after = end + CODEX_TOML_END.len();
-        cleaned.replace_range(start..after, "");
+        if start < end {
+            let after = end + CODEX_TOML_END.len();
+            cleaned.replace_range(start..after, "");
+        }
     }
     // Always strip any bare [mcp_servers.helm] section so reconnecting never creates duplicate TOML keys.
     if cleaned.contains("[mcp_servers.helm]") {
@@ -307,7 +309,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: agy_cfg.is_some(),
         config_path: agy_cfg.as_deref().map(display_path),
         manual_snippet: snippet_json.clone(),
-        note: "写入 ~/.gemini/antigravity/mcp_config.json 的 mcpServers.helm，备份原文件后可随时撤回".to_owned(),
+        note: "全局自动接入，修改前自动备份原配置，随时可一键断开".to_owned(),
     });
 
     // 2. Claude Code (strictly project-level .mcp.json + .claude/settings.local.json; never ~/.claude.json)
@@ -329,7 +331,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: claude_mcp_cfg.is_some(),
         config_path: claude_mcp_cfg.as_deref().map(display_path),
         manual_snippet: snippet_json.clone(),
-        note: "项目级接入（.mcp.json 与 .claude/settings.local.json 实时越界护栏），绝不触碰 ~/.claude.json".to_owned(),
+        note: "仅对当前项目生效，支持项目级越界护栏，不触碰全局用户配置".to_owned(),
     });
 
     // 3. Codex
@@ -348,7 +350,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: codex_cfg.is_some(),
         config_path: codex_cfg.as_deref().map(display_path),
         manual_snippet: codex_snippet,
-        note: "写入 ~/.codex/config.toml 独立标记区块 [mcp_servers.helm]，保留全部原有设置".to_owned(),
+        note: "写入独立配置区块，保留你原有的全部设置".to_owned(),
     });
 
     // 4. Cursor
@@ -369,7 +371,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: cursor_cfg.is_some(),
         config_path: cursor_cfg.as_deref().map(display_path),
         manual_snippet: snippet_json.clone(),
-        note: "写入 ~/.cursor/mcp.json，Cursor Composer / Agent 模式可直接调用 Helm 审查与清理工具".to_owned(),
+        note: "接入后可在 Cursor 对话中直接运行检查、同步计划与清理缓存".to_owned(),
     });
 
     // 5. OpenCode
@@ -392,7 +394,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: oc_cfg.is_some(),
         config_path: oc_cfg.as_deref().map(display_path),
         manual_snippet: opencode_snippet,
-        note: "写入 ~/.config/opencode/opencode.json 的 mcp.helm 本地连接项".to_owned(),
+        note: "全局接入 OpenCode，随时可一键恢复原配置".to_owned(),
     });
 
     // 6. Gemini CLI
@@ -413,7 +415,7 @@ pub fn inspect_agent_mcp_statuses(project_root: Option<&Path>) -> Vec<AgentMcpSt
         can_auto_connect: gemini_cfg.is_some(),
         config_path: gemini_cfg.as_deref().map(display_path),
         manual_snippet: snippet_json,
-        note: "写入 ~/.gemini/settings.json 的 mcpServers.helm".to_owned(),
+        note: "全局接入 Gemini CLI，修改前自动备份".to_owned(),
     });
 
     out

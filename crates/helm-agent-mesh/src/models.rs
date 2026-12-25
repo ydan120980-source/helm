@@ -75,11 +75,16 @@ pub enum FindingStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewSessionStatus {
-    Open,
+    /// Created locally or awaiting an external Agent to claim via MCP (not running yet).
+    #[serde(alias = "open")]
+    WaitingForAgent,
+    /// Actively claimed / running by an external Agent.
+    InProgress,
     AwaitingFix,
     AwaitingReverify,
     SignedOff,
     Escalated,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

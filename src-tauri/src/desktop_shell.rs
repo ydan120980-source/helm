@@ -28,6 +28,7 @@ use usage_engine::{
 };
 
 pub const TRAY: &str = "quotadock";
+pub const CURRENT_ONBOARDING_VERSION: u32 = 2;
 const KEEP: usize = 40;
 
 fn default_true() -> bool {
@@ -54,6 +55,8 @@ struct Preferences {
     mini_widgets: Option<Value>,
     #[serde(default)]
     mini_drawer_open: bool,
+    #[serde(default)]
+    onboarding_version: u32,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +64,7 @@ struct Preferences {
 pub struct ShellPatch {
     pub close_to_tray: Option<bool>,
     pub guided: Option<bool>,
+    pub onboarding_version: Option<u32>,
     pub login: Option<bool>,
     pub watch: Option<WatchPatch>,
 }
@@ -106,6 +110,7 @@ pub struct DesktopShell {
 
 impl DesktopShell {
     pub fn open(root: &Path, has_accounts: bool, notices: bool) -> Self {
+        let _ = has_accounts;
         let preferences = read_owned(&root.join("desktop-shell.json"), 256 * 1024)
             .filter(|value: &Preferences| {
                 matches!(value.watch.low, 10 | 20 | 30)
@@ -116,7 +121,7 @@ impl DesktopShell {
             })
             .unwrap_or_else(|| Preferences {
                 close_to_tray: true,
-                guided: has_accounts,
+                guided: false,
                 watch: Settings::default(),
                 maximized: false,
                 theme: None,
@@ -125,6 +130,7 @@ impl DesktopShell {
                 dock_pins: Vec::new(),
                 mini_widgets: None,
                 mini_drawer_open: false,
+                onboarding_version: 0,
             });
         let mut lines: BTreeMap<String, Vec<ReadLine>> =
             read_owned(&root.join("read-history.json"), 512 * 1024).unwrap_or_default();
@@ -320,6 +326,8 @@ impl DesktopShell {
         let open = self.startup.as_ref().and_then(|startup| startup.enabled().ok());
         Ok(
             json!({"tray":tray,"closeToTray":prefs.close_to_tray,"guided":prefs.guided,
+            "onboardingVersion":prefs.onboarding_version,
+            "needsOnboarding":!prefs.guided && prefs.onboarding_version == 0,
             "notices":self.notices,"login":{"available":open.is_some(),"open":open.unwrap_or(false)},"watch":prefs.watch,
             "lows":[10,20,30]}),
         )
@@ -341,9 +349,15 @@ impl DesktopShell {
         let startup = patch.login
             .map(|enabled| self.startup.as_ref().map(|startup| (startup, enabled)).ok_or("SHELL_LOGIN_UNAVAILABLE"))
             .transpose()?;
+        let guided = patch.guided.unwrap_or(prefs.guided);
+        let onboarding_version = match patch.onboarding_version {
+            Some(v) => v,
+            None if guided && prefs.onboarding_version == 0 => CURRENT_ONBOARDING_VERSION,
+            None => prefs.onboarding_version,
+        };
         let mut next = Preferences {
             close_to_tray: patch.close_to_tray.unwrap_or(prefs.close_to_tray),
-            guided: patch.guided.unwrap_or(prefs.guided),
+            guided,
             watch: prefs.watch,
             maximized: prefs.maximized,
             theme: prefs.theme.clone(),
@@ -352,6 +366,7 @@ impl DesktopShell {
             dock_pins: prefs.dock_pins.clone(),
             mini_widgets: prefs.mini_widgets.clone(),
             mini_drawer_open: prefs.mini_drawer_open,
+            onboarding_version,
         };
         if let Some(watch) = patch.watch {
             next.watch.enabled = watch.enabled.unwrap_or(next.watch.enabled);
@@ -683,6 +698,8 @@ mod tests {
         assert_eq!(saved.theme().as_deref(), Some("dark"));
         let state = saved.snapshot(true)?;
         assert_eq!(state["guided"], true);
+        assert_eq!(state["onboardingVersion"], CURRENT_ONBOARDING_VERSION);
+        assert_eq!(state["needsOnboarding"], false);
         assert_eq!(state["watch"]["low"], 30);
         let lines = saved.read_lines(id)?;
         assert_eq!(lines.len(), 2);
@@ -740,6 +757,25 @@ mod tests {
         assert_eq!(reopened.dock_pins(), vec!["cx/main/5h", "cx/main/weekly"]);
         assert!(reopened.mini_drawer_open());
         assert_eq!(reopened.mini_widgets(), Some(layout));
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_install_always_needs_onboarding_until_dismissed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        // Even if local CLI accounts already exist, first launch with no desktop-shell.json
+        // must still trigger onboarding.
+        let fresh = DesktopShell::open(root.path(), true, false);
+        let s0 = fresh.snapshot(true)?;
+        assert_eq!(s0["needsOnboarding"], true);
+        assert_eq!(s0["onboardingVersion"], 0);
+        fresh.update(serde_json::from_value(
+            json!({"guided": true, "onboardingVersion": CURRENT_ONBOARDING_VERSION}),
+        )?)?;
+        let s1 = fresh.snapshot(true)?;
+        assert_eq!(s1["needsOnboarding"], false);
+        assert_eq!(s1["onboardingVersion"], CURRENT_ONBOARDING_VERSION);
         Ok(())
     }
 }

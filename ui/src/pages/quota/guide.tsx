@@ -6,7 +6,10 @@ import { useDesktopShell } from "@ui/data/shell-host";
 import { useUsage } from "@ui/data/widget-data";
 import type { QuotaCapability, QuotaHost } from "@ui/data/quota-host";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
+import { openProductTour } from "../tour/trigger";
 import { CodexConnectionBody, ProviderConnectionBody, type ConnectionSuccessInfo } from "./connections";
+
+const CURRENT_ONBOARDING_VERSION = 2;
 
 type Found = { agent: string; installed: boolean; files: number | null };
 type Step = "discover" | "connect" | "done";
@@ -39,7 +42,10 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [justConnected, setJustConnected] = useState<ConnectionSuccessInfo | null>(null);
 
-  const wanted = asked || shell.state?.guided === false;
+  const needsAutoGuide = Boolean(
+    shell.state && (shell.state.needsOnboarding ?? shell.state.guided === false),
+  );
+  const wanted = asked || needsAutoGuide;
 
   useEffect(() => {
     const open = () => {
@@ -89,8 +95,17 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
     setStep("discover");
     setSelectedAgent(null);
     setJustConnected(null);
-    if (shell.state?.guided === false) shell.set({ guided: true });
-  }, [host, shell]);
+    if (needsAutoGuide || shell.state?.guided === false) {
+      shell.set({ guided: true, onboardingVersion: CURRENT_ONBOARDING_VERSION });
+    }
+  }, [host, shell, needsAutoGuide]);
+
+  const finishAndStartTour = useCallback(() => {
+    finish();
+    requestAnimationFrame(() => {
+      openProductTour();
+    });
+  }, [finish]);
 
   const goDiscover = useCallback(() => {
     host.cancelProvider();
@@ -161,10 +176,10 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
       : "连接已就绪";
 
   const description = step === "discover"
-    ? "本机用量会自动统计，连接账号后可实时查看剩余额度与恢复时间。"
+    ? "本地用量、额度监控、代码检查与 Agent 协同，数据始终留在你的电脑。"
     : step === "connect"
-      ? "完成授权后将立即在概览展示剩余额度，登录信息仅加密留在你的电脑。"
-      : "你的账号已加入概览实时看板，后续无需再手动配置。";
+      ? "授权后立即在概览查看剩余额度，登录信息仅加密留在本地。"
+      : "已加入概览实时看板，后续无需重复配置。";
 
   const row = (capability: (typeof capabilities)[number]) => {
     const fact = facts.get(capability.provider);
@@ -211,21 +226,22 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
   };
 
   const footer = step === "discover" ? (
-    <div className="flex w-full items-center justify-between gap-3">
-      <span className="text-caption text-muted-foreground tabular-nums">
-        {accounts.length > 0 ? `已连接 ${accounts.length} 个额度账号` : "也可以稍后在概览随时连接"}
-      </span>
+    <div className="flex w-full flex-wrap items-center justify-between gap-3">
+      <Button variant="ghost" size="compact" onClick={finishAndStartTour}>
+        {"带我逛一遍（6 步）"}
+      </Button>
       <span data-guide-finish className="flex items-center gap-2">
-        {accounts.length > 0 ? (
-          <Button variant="primary" onClick={finish}>{"进入 Helm"}</Button>
-        ) : (
-          <Button variant="primary" onClick={finish}>{"跳过，直接进入"}</Button>
-        )}
+        <Button variant="primary" onClick={finish}>
+          {accounts.length > 0 ? "进入 Helm" : "直接开始使用"}
+        </Button>
       </span>
     </div>
   ) : step === "done" ? (
-    <div className="flex w-full items-center justify-between gap-3">
-      <Button variant="secondary" onClick={goDiscover}>{"继续连接其他 Agent"}</Button>
+    <div className="flex w-full flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2">
+        <Button variant="secondary" size="compact" onClick={goDiscover}>{"继续连接"}</Button>
+        <Button variant="ghost" size="compact" onClick={finishAndStartTour}>{"30 秒界面导览"}</Button>
+      </div>
       <span data-guide-finish>
         <Button variant="primary" onClick={finish}>{"进入 Helm"}</Button>
       </span>
@@ -276,6 +292,22 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                 </div>
               ) : (
                 <>
+                  {/* Crisp 3-pillar overview of what Helm does today */}
+                  <div className="grid gap-2 sm:grid-cols-3" data-guide-pillars>
+                    <div className="rounded-xl border border-border bg-surface-2 px-3 py-2.5">
+                      <span className="block text-caption font-semibold text-foreground">{"用量与额度"}</span>
+                      <span className="mt-0.5 block text-micro text-muted-foreground">{"汇总消耗与剩余额度"}</span>
+                    </div>
+                    <div className="rounded-xl border border-border bg-surface-2 px-3 py-2.5">
+                      <span className="block text-caption font-semibold text-foreground">{"检查与瘦身"}</span>
+                      <span className="mt-0.5 block text-micro text-muted-foreground">{"代码检查与缓存清理"}</span>
+                    </div>
+                    <div className="rounded-xl border border-border bg-surface-2 px-3 py-2.5">
+                      <span className="block text-caption font-semibold text-foreground">{"Agent 协同"}</span>
+                      <span className="mt-0.5 block text-micro text-muted-foreground">{"同步计划、发现与拍板"}</span>
+                    </div>
+                  </div>
+
                   {/* Immediate Value Banner: show local usage already captured before connecting any account */}
                   {known.length > 0 ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-2 px-4 py-3.5" data-guide-local-summary>

@@ -7,11 +7,17 @@ use crate::mcp_installer::{
     update_claude_project_hooks,
 };
 use helm_agent_mesh::{
-    build_cleanup_mcp_directive, build_review_mcp_directive, delete_session, evaluate_scorecard,
-    import_playbook_file, list_playbooks, load_all_sessions, load_recent_activities,
-    open_agent_terminal, open_or_advance_round, record_activity, refresh_sessions_staleness,
-    user_playbooks_dir, OpenReviewInput, ReviewProfile, ScorecardInput, APPLE_MOTION_RUBRIC_MD,
-    DOM_AUDIT_PROBE_JS,
+    build_cleanup_mcp_directive, build_review_mcp_directive, cancel_session, delete_session,
+    delete_workspace_item, evaluate_scorecard, import_playbook_file, list_playbooks,
+    load_all_sessions, load_all_workspace_items, load_recent_activities, load_style_config,
+    load_workspace_items, mesh_data_revision_stamp, open_agent_terminal, open_or_advance_round,
+    query_workspace_items, record_activity, refresh_sessions_staleness, reset_style_profile,
+    resolve_style_proposal, respond_workspace_decision, set_style_profile, toggle_workspace_step,
+    update_workspace_item_status, upsert_workspace_item, user_playbooks_dir, ConsensusPayload,
+    DecisionPayload, FindingPayload, OpenReviewInput, PlanPayload, ReviewProfile, ScorecardInput,
+    StyleProfile, SurfaceBlock, SurfacePageId, SurfaceSlot, TodoPayload, UpsertWorkspaceInput,
+    WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority, WorkspaceQueryFilter,
+    APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
 };
 use helm_governance::collect_worktree_changes;
 use project_workspace::display_path;
@@ -165,6 +171,12 @@ pub(super) async fn mesh_snapshot(
         let activities = load_recent_activities(&reader.usage_dir);
         let (orphan_count, orphan_bytes) = quick_orphan_cargo_summary();
         let playbooks_dir = display_path(&user_playbooks_dir(&reader.usage_dir));
+        let workspace_items = match project_id.as_deref() {
+            Some(pid) => load_workspace_items(&reader.usage_dir, pid),
+            None => load_all_workspace_items(&reader.usage_dir),
+        };
+        let style_config = load_style_config(&reader.usage_dir);
+        let revision = mesh_data_revision_stamp(&reader.usage_dir);
 
         Ok(json!({
             "ok": true,
@@ -174,6 +186,10 @@ pub(super) async fn mesh_snapshot(
             "activities": activities.into_iter().take(30).collect::<Vec<_>>(),
             "playbooks": playbooks,
             "playbooksDir": playbooks_dir,
+            "workspaceItems": workspace_items,
+            "styleConfig": style_config,
+            "revision": revision.to_string(),
+            "customSurfaceSchema": CUSTOM_SURFACE_SCHEMA_MD,
             "orphanCargo": {
                 "count": orphan_count,
                 "bytes": orphan_bytes
@@ -298,6 +314,26 @@ pub(super) async fn mesh_open_review(
         )?;
         let directive = build_review_mcp_directive(&session);
         Ok(json!({ "ok": true, "session": session, "directive": directive }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_cancel_review(
+    window: WebviewWindow,
+    project_id: String,
+    session_id: String,
+    reason: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let session = cancel_session(
+            &reader.usage_dir,
+            &project_id,
+            &session_id,
+            "desktop",
+            reason.as_deref(),
+        )?;
+        Ok(json!({ "ok": true, "session": session }))
     })
     .await
 }
@@ -462,6 +498,267 @@ pub(super) async fn mesh_launch_agent_terminal(
             Some("neutral"),
         );
         Ok(json!({ "ok": true, "message": msg }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_revision(window: WebviewWindow) -> Value {
+    run_task(&window, move |reader| {
+        let rev = mesh_data_revision_stamp(&reader.usage_dir);
+        Ok(json!({ "ok": true, "revision": rev.to_string() }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_workspace_list(
+    window: WebviewWindow,
+    project_id: Option<String>,
+    target_page: Option<String>,
+    kind: Option<String>,
+    include_closed: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let items = query_workspace_items(
+            &reader.usage_dir,
+            &WorkspaceQueryFilter {
+                project_id,
+                target_page: target_page.as_deref().and_then(SurfacePageId::parse_loose),
+                kind: kind.as_deref().and_then(WorkspaceItemKind::parse_loose),
+                include_closed: include_closed.unwrap_or(true),
+                only_pending_human: false,
+                updated_since: None,
+            },
+        );
+        Ok(json!({ "ok": true, "items": items }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_workspace_upsert(
+    window: WebviewWindow,
+    project_id: String,
+    payload: Value,
+) -> Value {
+    run_task(&window, move |reader| {
+        let trimmed_pid = project_id.trim();
+        if trimmed_pid.is_empty() || trimmed_pid.len() > 128 {
+            return Err("PROJECT_ID_INVALID".to_owned());
+        }
+        let (pid, _wt, wt_path) =
+            project_host::resolve_project_worktree_dir(reader, trimmed_pid, None)
+                .unwrap_or_else(|_| (trimmed_pid.to_owned(), String::new(), PathBuf::new()));
+        let project_name = wt_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        let parse_opt = |key: &str| -> Result<Option<Value>, String> {
+            match payload.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => Ok(Some(v.clone())),
+            }
+        };
+        let finding = parse_opt("finding")?
+            .map(|v| serde_json::from_value::<FindingPayload>(v).map_err(|_| "INVALID_PAYLOAD:finding".to_owned()))
+            .transpose()?;
+        let plan = parse_opt("plan")?
+            .map(|v| serde_json::from_value::<PlanPayload>(v).map_err(|_| "INVALID_PAYLOAD:plan".to_owned()))
+            .transpose()?;
+        let decision = parse_opt("decision")?
+            .map(|v| serde_json::from_value::<DecisionPayload>(v).map_err(|_| "INVALID_PAYLOAD:decision".to_owned()))
+            .transpose()?;
+        let consensus = parse_opt("consensus")?
+            .map(|v| serde_json::from_value::<ConsensusPayload>(v).map_err(|_| "INVALID_PAYLOAD:consensus".to_owned()))
+            .transpose()?;
+        let todo = parse_opt("todo")?
+            .map(|v| serde_json::from_value::<TodoPayload>(v).map_err(|_| "INVALID_PAYLOAD:todo".to_owned()))
+            .transpose()?;
+        let blocks = parse_opt("blocks")?
+            .map(|v| serde_json::from_value::<Vec<SurfaceBlock>>(v).map_err(|_| "INVALID_PAYLOAD:blocks".to_owned()))
+            .transpose()?
+            .unwrap_or_default();
+        let item = upsert_workspace_item(
+            &reader.usage_dir,
+            UpsertWorkspaceInput {
+                id: payload.get("id").and_then(Value::as_str).map(str::to_owned),
+                project_id: pid,
+                project_name,
+                worktree_id: payload
+                    .get("worktreeId")
+                    .or_else(|| payload.get("worktree_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                target_page: payload
+                    .get("targetPage")
+                    .or_else(|| payload.get("target_page"))
+                    .and_then(Value::as_str)
+                    .and_then(SurfacePageId::parse_loose),
+                slot: payload
+                    .get("slot")
+                    .and_then(Value::as_str)
+                    .map(|s| SurfaceSlot::parse_loose(Some(s))),
+                kind: payload
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(WorkspaceItemKind::parse_loose),
+                title: payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                summary: payload
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                status: WorkspaceItemStatus::parse_loose(
+                    payload.get("status").and_then(Value::as_str),
+                ),
+                priority: payload
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .map(|p| WorkspacePriority::parse_loose(Some(p))),
+                source_agent: payload
+                    .get("sourceAgent")
+                    .or_else(|| payload.get("source_agent"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("user")
+                    .to_owned(),
+                session_ref: payload
+                    .get("sessionRef")
+                    .or_else(|| payload.get("session_ref"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                tags: payload
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                pinned: payload.get("pinned").and_then(Value::as_bool),
+                order: payload.get("order").and_then(Value::as_i64).map(|n| n as i32),
+                finding,
+                plan,
+                decision,
+                consensus,
+                todo,
+                blocks,
+            },
+        )?;
+        Ok(json!({ "ok": true, "item": item }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_workspace_respond(
+    window: WebviewWindow,
+    project_id: String,
+    item_id: String,
+    action: String,
+    status: Option<String>,
+    chosen_option_id: Option<String>,
+    user_note: Option<String>,
+    step_id: Option<String>,
+    done: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let item = match action.as_str() {
+            "decision" => {
+                let st = WorkspaceItemStatus::parse_loose(status.as_deref())
+                    .unwrap_or(WorkspaceItemStatus::Approved);
+                respond_workspace_decision(
+                    &reader.usage_dir,
+                    &project_id,
+                    &item_id,
+                    st,
+                    chosen_option_id,
+                    user_note,
+                )?
+            }
+            "toggle_step" => {
+                let sid = step_id.ok_or_else(|| "STEP_ID_REQUIRED".to_owned())?;
+                toggle_workspace_step(
+                    &reader.usage_dir,
+                    &project_id,
+                    &item_id,
+                    &sid,
+                    done.unwrap_or(true),
+                )?
+            }
+            _ => {
+                let st = WorkspaceItemStatus::parse_loose(status.as_deref())
+                    .unwrap_or(WorkspaceItemStatus::Resolved);
+                update_workspace_item_status(&reader.usage_dir, &project_id, &item_id, st, "user")?
+            }
+        };
+        Ok(json!({ "ok": true, "item": item }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_workspace_delete(
+    window: WebviewWindow,
+    project_id: String,
+    item_id: String,
+) -> Value {
+    run_task(&window, move |reader| {
+        let removed = delete_workspace_item(&reader.usage_dir, &project_id, &item_id)?;
+        Ok(json!({ "ok": true, "removed": removed }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_style_get(window: WebviewWindow) -> Value {
+    run_task(&window, move |reader| {
+        let style = load_style_config(&reader.usage_dir);
+        Ok(json!({ "ok": true, "styleConfig": style }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_style_set(
+    window: WebviewWindow,
+    project_id: Option<String>,
+    profile: StyleProfile,
+) -> Value {
+    run_task(&window, move |reader| {
+        let style = set_style_profile(&reader.usage_dir, project_id.as_deref(), profile)?;
+        Ok(json!({ "ok": true, "styleConfig": style }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_style_reset(
+    window: WebviewWindow,
+    project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let style = reset_style_profile(&reader.usage_dir, project_id.as_deref())?;
+        Ok(json!({ "ok": true, "styleConfig": style }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_style_apply_proposal(
+    window: WebviewWindow,
+    proposal_id: String,
+    apply: bool,
+    project_id: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let style = resolve_style_proposal(
+            &reader.usage_dir,
+            &proposal_id,
+            apply,
+            project_id.as_deref(),
+        )?;
+        Ok(json!({ "ok": true, "styleConfig": style }))
     })
     .await
 }

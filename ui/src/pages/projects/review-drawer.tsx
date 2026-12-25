@@ -15,9 +15,9 @@ import {
   AgentMark,
   Button,
   EmptyState,
+  InlineConfirmAction,
   Segmented,
   Sheet,
-  toast,
 } from "@ui/kit";
 import type {
   FindingStatus,
@@ -39,9 +39,9 @@ const STATUS_LABELS: Record<FindingStatus, string> = {
 };
 
 const VERDICT_META: Record<string, { label: string; cls: string }> = {
-  go: { label: "GO · 签核通过", cls: "pj-pill-ok" },
-  conditional_go: { label: "CONDITIONAL GO · 有条件通过", cls: "pj-pill-warn" },
-  no_go: { label: "NO-GO · 拒绝放行", cls: "pj-pill-error" },
+  go: { label: "审查通过", cls: "pj-pill-ok" },
+  conditional_go: { label: "有条件通过", cls: "pj-pill-warn" },
+  no_go: { label: "未通过", cls: "pj-pill-error" },
 };
 
 const DIMENSION_LABELS: Record<string, string> = {
@@ -78,6 +78,7 @@ export function ReviewDrawer({
   session,
   onClose,
   onAdvanceRound,
+  onCancelSession,
   onDeleteSession,
   onLaunchTerminal,
   onOpenFile,
@@ -85,6 +86,7 @@ export function ReviewDrawer({
   session: ReviewSession | null;
   onClose: () => void;
   onAdvanceRound: (session: ReviewSession) => Promise<void>;
+  onCancelSession?: (session: ReviewSession) => Promise<void>;
   onDeleteSession: (session: ReviewSession) => Promise<void>;
   onLaunchTerminal: (session: ReviewSession, agent: string) => Promise<void>;
   onOpenFile?: (projectId: string, worktreeId: string | null, appId: string, relPath: string, line?: number | null) => void;
@@ -92,6 +94,7 @@ export function ReviewDrawer({
   const [sevFilter, setSevFilter] = useState<SevFilter>("all");
   const [selectedRoundIdx, setSelectedRoundIdx] = useState<number | null>(null);
   const [advancing, setAdvancing] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const rounds = session?.rounds ?? [];
@@ -128,7 +131,7 @@ export function ReviewDrawer({
       }}
       size="lg"
       scrollable
-      title={session ? `${session.title} · 审查账本` : "审查账本"}
+      title={session ? `${session.title} · 审查详情` : "审查详情"}
       description={
         session
           ? `${session.projectName}${session.branch ? ` / ${session.branch}` : ""} · 第 ${session.currentRound}/${session.maxRounds} 轮 · ${session.sessionId}`
@@ -138,6 +141,23 @@ export function ReviewDrawer({
         session ? (
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              {onCancelSession &&
+              session.status !== "cancelled" &&
+              session.status !== "signed_off" ? (
+                <InlineConfirmAction
+                  label="取消审查"
+                  confirmLabel="确认取消"
+                  busy={cancelling}
+                  onConfirm={async () => {
+                    setCancelling(true);
+                    try {
+                      await onCancelSession(session);
+                    } finally {
+                      setCancelling(false);
+                    }
+                  }}
+                />
+              ) : null}
               <Button
                 variant="ghost"
                 size="compact"
@@ -167,11 +187,13 @@ export function ReviewDrawer({
                   void onLaunchTerminal(session, preferred);
                 }}
               >
-                {"终端直开"}
+                {"打开终端"}
               </Button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {session.currentRound < session.maxRounds && session.status !== "signed_off" ? (
+              {session.currentRound < session.maxRounds &&
+              session.status !== "signed_off" &&
+              session.status !== "cancelled" ? (
                 <Button
                   variant="secondary"
                   size="compact"
@@ -186,22 +208,24 @@ export function ReviewDrawer({
                     }
                   }}
                 >
-                  {"开启下一轮复验"}
+                  {"下一轮复验"}
                 </Button>
               ) : null}
-              <Button
-                variant="primary"
-                size="compact"
-                leadingIcon={IconCopy}
-                onClick={() =>
-                  void copyPlainText(
-                    buildShortMcpDirective(session),
-                    "已复制 4 行 MCP 协同指令，粘贴给任意已连入 Agent 即可继续闭环",
-                  )
-                }
-              >
-                {"复制 MCP 协同指令"}
-              </Button>
+              {session.status !== "cancelled" ? (
+                <Button
+                  variant="primary"
+                  size="compact"
+                  leadingIcon={IconCopy}
+                  onClick={() =>
+                    void copyPlainText(
+                      buildShortMcpDirective(session),
+                      "已复制交接指令，粘贴给已连接的 Agent 即可继续",
+                    )
+                  }
+                >
+                  {"复制交接指令"}
+                </Button>
+              ) : null}
             </div>
           </div>
         ) : undefined
@@ -214,14 +238,18 @@ export function ReviewDrawer({
             <div className="flex flex-wrap items-center gap-2">
               {verdictMeta ? (
                 <span className={`pj-pill ${verdictMeta.cls}`}>{verdictMeta.label}</span>
+              ) : session.status === "cancelled" ? (
+                <span className="pj-pill pj-pill-neutral">{"已取消"}</span>
               ) : session.status === "escalated" ? (
-                <span className="pj-pill pj-pill-error">{"熔断升级 · 需人工裁决"}</span>
+                <span className="pj-pill pj-pill-error">{"需你决定"}</span>
               ) : session.status === "awaiting_fix" ? (
-                <span className="pj-pill pj-pill-warn">{"待修复阻塞项"}</span>
+                <span className="pj-pill pj-pill-warn">{"待修复"}</span>
               ) : session.status === "awaiting_reverify" ? (
-                <span className="pj-pill pj-pill-head">{"待独立复验"}</span>
+                <span className="pj-pill pj-pill-head">{"待复验"}</span>
+              ) : session.status === "in_progress" ? (
+                <span className="pj-pill pj-pill-head">{"审查中"}</span>
               ) : (
-                <span className="pj-pill pj-pill-neutral">{"等待 Agent 提交账本"}</span>
+                <span className="pj-pill pj-pill-neutral">{"待 Agent 接单"}</span>
               )}
               {session.stale ? (
                 <span className="pj-pill pj-pill-warn">{"代码已变更 · 需复验"}</span>
@@ -272,7 +300,7 @@ export function ReviewDrawer({
           {/* Non-Invasive DOM Audit Metrics (Frontend Visual Reviews) */}
           {activeRound && activeRound.domAudits.length > 0 ? (
             <div className="flex flex-col gap-2">
-              <span className="text-caption font-semibold text-foreground">{"实渲染 DOM 量化探针指标"}</span>
+              <span className="text-caption font-semibold text-foreground">{"界面实测检查"}</span>
               <div className="flex flex-col gap-2">
                 {activeRound.domAudits.map((m, idx) => {
                   const cells = [
@@ -313,7 +341,7 @@ export function ReviewDrawer({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-caption font-semibold text-foreground">
-                  {`缺陷账本 (${activeRound?.findings.length ?? 0})`}
+                  {`发现的问题 (${activeRound?.findings.length ?? 0})`}
                 </span>
                 {activeRound?.reviewerAgent ? (
                   <span className="inline-flex items-center gap-1 text-micro text-muted-foreground">
@@ -338,9 +366,11 @@ export function ReviewDrawer({
             {filteredFindings.length === 0 ? (
               <EmptyState
                 message={
-                  activeRound?.submittedAt
-                    ? "当前筛选条件下无未闭环问题。"
-                    : "已创建审查会话。点击下方「复制 MCP 协同指令」发给外部 Agent，提交账本后结果将在此实时呈现。"
+                  session.status === "cancelled"
+                    ? "本次审查已取消。"
+                    : activeRound?.submittedAt
+                      ? "当前筛选条件下没有未处理的问题。"
+                      : "已创建审查单。点击下方「复制交接指令」发给外部 Agent，完成后结果会自动显示在这里。"
                 }
               />
             ) : (

@@ -35,11 +35,14 @@ import {
   type GateTier,
   type GitState,
   type GovernanceProgressEvent,
+  type MeshSnapshot,
   type ProjectCollaborationState,
   type ProjectEntry,
   type ProjectGovernanceState,
   type ProjectOverview,
   type ProtectedViolation,
+  type ReviewProfile,
+  type ReviewSession,
   type SessionRow,
   type ToolDoctorEntry,
 } from "@ui/data";
@@ -82,6 +85,8 @@ import {
   type ProjectHandoffContext,
 } from "./agent-handoff";
 import { AgentHandoffButton } from "./agent-handoff-ui";
+import { GovernanceAgentReviews, REVIEW_PROFILE_MENU } from "./agent-review-section";
+import { AgentSurfaceSlot, filterWorkspaceItems } from "./agent-surface-slot";
 
 type GovSubView = "checks" | "rules" | "tools";
 
@@ -104,6 +109,13 @@ export function GovernanceTab({
   onGitChanged,
   onOpenDoc,
   onOpenFile,
+  meshSnapshot = null,
+  onRefreshMesh,
+  onStartAgentReview,
+  onInspectReview,
+  onOpenLibrary,
+  onOpenStylePanel,
+  onNavigatePage,
 }: {
   active?: boolean;
   project: ProjectEntry;
@@ -123,6 +135,13 @@ export function GovernanceTab({
   onGitChanged?: () => void;
   onOpenDoc: (relPath: string) => void;
   onOpenFile: (appId: string, relPath: string, line?: number | null) => void;
+  meshSnapshot?: MeshSnapshot | null;
+  onRefreshMesh?: () => Promise<void> | void;
+  onStartAgentReview?: (profile: ReviewProfile) => void;
+  onInspectReview?: (session: ReviewSession) => void;
+  onOpenLibrary?: () => void;
+  onOpenStylePanel?: () => void;
+  onNavigatePage?: (page: string) => void;
 }) {
   const bridge = getProjectBridge();
   const sessionsHost = useSessionsHost(active);
@@ -839,17 +858,24 @@ export function GovernanceTab({
                 ]}
               />
             ) : null}
-            <Button
-              variant="secondary"
-              size="compact"
-              leadingIcon={IconRobot}
-              onClick={() => {
-                window.__helmPendingOpenBoard = true;
-                window.dispatchEvent(new Event("projects-open-board"));
-              }}
-            >
-              {"AI 精审看板"}
-            </Button>
+            {onStartAgentReview ? (
+              <Menu
+                trigger={
+                  <Button variant="secondary" size="compact" leadingIcon={IconRobot}>
+                    {"Agent 审查"}
+                  </Button>
+                }
+                items={[
+                  ...REVIEW_PROFILE_MENU.map(entry => ({
+                    label: entry.label,
+                    onSelect: () => onStartAgentReview(entry.profile),
+                  })),
+                  ...(onOpenLibrary
+                    ? [{ label: "查看规范与界面风格", onSelect: onOpenLibrary }]
+                    : []),
+                ]}
+              />
+            ) : null}
             <Button
               variant="secondary"
               size="compact"
@@ -1499,6 +1525,44 @@ export function GovernanceTab({
             </TabPanel>
           </div>
         </section>
+
+        {/* Agent Deep Review Sessions & Program-level Custom Surface Slot for projects.governance */}
+        {(() => {
+          const projectReviews = (meshSnapshot?.sessions ?? []).filter(s => s.projectId === project.id);
+          const govItems = filterWorkspaceItems(meshSnapshot?.workspaceItems ?? [], {
+            page: "projects.governance",
+            projectId: project.id,
+            showClosed: false,
+          });
+          if (projectReviews.length === 0 && govItems.length === 0) return null;
+          return (
+            <section className="pj-gov-panel p-5" aria-label="Agent 深度审查与自定义发现">
+              <div className="flex flex-col gap-5">
+                {projectReviews.length > 0 && onInspectReview && onRefreshMesh ? (
+                  <GovernanceAgentReviews
+                    sessions={projectReviews}
+                    agents={meshSnapshot?.agents ?? []}
+                    onInspectSession={onInspectReview}
+                    onRefreshMesh={onRefreshMesh}
+                  />
+                ) : null}
+                {govItems.length > 0 && onRefreshMesh ? (
+                  <AgentSurfaceSlot
+                    page="projects.governance"
+                    items={meshSnapshot?.workspaceItems ?? []}
+                    projectId={project.id}
+                    sectionTitle="Agent 同步发现与扩展"
+                    onChanged={onRefreshMesh}
+                    onOpenFile={(_pid, _wt, relPath, line) => onOpenFile("system", relPath, line)}
+                    onNavigatePage={onNavigatePage}
+                    onRunGovernanceTier={tier => handleRunTier(tier)}
+                    onOpenStylePanel={onOpenStylePanel}
+                  />
+                ) : null}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Shared Sheets */}
         <GovernanceContractSheet

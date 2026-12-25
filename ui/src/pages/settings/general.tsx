@@ -26,15 +26,15 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
       <Card title="快速开始">
         <div>
           <SettingRow
-            title="体验首次引导"
-            description="逐页演练概览、统计、项目、会话、Agent 管理与设置的核心用法"
-            control={<span data-settings-tour><Button variant="primary" size="compact" onClick={() => { openProductTour(); }}>{"体验首次引导"}</Button></span>}
+            title="体验实景导览"
+            description="6 步快速了解概览、统计、代码检查与空间瘦身、Agent 协同看板与会话阅读"
+            control={<span data-settings-tour><Button variant="primary" size="compact" onClick={() => { openProductTour(); }}>{"开始导览"}</Button></span>}
           />
           {canOpenGuide ? (
             <SettingRow
-              title="连接你的 Agent"
-              description="扫描本机已安装的 Agent 并一步步连接额度账号"
-              control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"连接额度账号"}</Button></span>}
+              title="欢迎与连接向导"
+              description="扫描本机已安装的 AI 工具并连接额度账号"
+              control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"打开向导"}</Button></span>}
             />
           ) : null}
         </div>

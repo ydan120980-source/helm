@@ -1,22 +1,35 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  IconBook,
+  IconCheck,
   IconCopy,
   IconFolderOpen,
   IconPlayerPlay,
-  IconSparkles,
+  IconRefresh,
 } from "@tabler/icons-react";
-import { Button, EmptyState, Segmented, Sheet, SpringPhysicsTrack, toast, type SpringDemoPreset } from "@ui/kit";
-import type { PlaybookEntry } from "@ui/data";
+import {
+  Button,
+  Disclosure,
+  EmptyState,
+  HairlineRow,
+  HairlineSection,
+  InspectorModal,
+  Markdown,
+  Segmented,
+  SpringPhysicsTrack,
+  TokenSwatchBoard,
+  type InspectorNavItem,
+  type SpringDemoPreset,
+} from "@ui/kit";
+import type { PlaybookEntry, StyleConfigState, StyleProfile } from "@ui/data";
 import { copyPlainText } from "./governance-panels";
 
-type LibTab = "playbooks" | "visual";
+type LibTab = "playbooks" | "visual" | "style";
 
 const CATEGORY_LABELS: Record<string, string> = {
-  visual: "前端视觉与动效",
-  review: "专项审查闭环",
-  cleanup: "过期产物瘦身",
-  workflow: "工程工作流",
+  visual: "前端视觉",
+  review: "专项审查",
+  cleanup: "空间瘦身",
+  workflow: "工作流",
 };
 
 const SPRING_PRESETS: {
@@ -25,273 +38,426 @@ const SPRING_PRESETS: {
   params: string;
   note: string;
 }[] = [
-  {
-    id: "micro",
-    name: "微反馈（按压 / 开关 / 分段）",
-    params: "damping 1.0 (bounce 0) · 0.18s",
-    note: "pointerdown 100ms 内即时响应，无多余回弹",
-  },
-  {
-    id: "state",
-    name: "常规 UI 状态（弹窗 / Tab / 折叠）",
-    params: "damping 1.0 (bounce 0) · 0.30s",
-    note: "临界阻尼干脆利落，严禁无故弹簧震荡",
-  },
-  {
-    id: "gesture",
-    name: "手势甩动（抽屉 / Sheet / 拖拽）",
-    params: "damping 0.82 (bounce 0.18) · 0.34s",
-    note: "仅当携带真实手势速度时允许克制轻度过冲",
-  },
-  {
-    id: "layout",
-    name: "大布局重排（分栏 / 看板切换）",
-    params: "damping 1.0 (bounce 0) · 0.38s",
-    note: "仅驱动 transform / opacity 合成层，禁止全属性过渡",
-  },
+  { id: "micro", name: "微反馈（按压与切换）", params: "0.18s · bounce 0", note: "即时响应，无多余回弹" },
+  { id: "state", name: "常规状态（弹窗与折叠）", params: "0.30s · bounce 0", note: "临界阻尼，干脆利落" },
+  { id: "gesture", name: "手势抽屉与拖拽", params: "0.34s · bounce 0.18", note: "仅手势带速度时轻度过冲" },
+  { id: "layout", name: "大区域布局切换", params: "0.38s · bounce 0", note: "仅动画合成层属性，不触发布局重排" },
 ];
 
-const TYPO_RULES = [
-  { scale: "大标题 >= 32px", tracking: "-0.02 ~ -0.03em", leading: "1.08 – 1.25", use: "主数字 / 页面主标题" },
-  { scale: "正文 14–16px", tracking: "0 ~ -0.005em", leading: "1.45 – 1.65", use: "段落 / 说明 / 对话内容" },
-  { scale: "微标签 11–13px", tracking: "+0.01 ~ +0.03em", leading: "1.30 – 1.45", use: "徽章 / 时间 / 表格次要信息" },
-  { scale: "动态数值与金额", tracking: "tabular-nums", leading: "固定槽位", use: "悬停数字更新零左右跳动" },
+const TYPO_TOKENS = [
+  { name: "大标题 >= 32px", value: "字距 -0.02em · 行高 1.15", previewKind: "font", note: "核心数字与页面主标题" },
+  { name: "正文 14–16px", value: "字距 0 · 行高 1.55", previewKind: "font", note: "段落与说明内容" },
+  { name: "辅助信息 11–13px", value: "字距 +0.01em · 行高 1.38", previewKind: "font", note: "标签、时间与元信息" },
+  { name: "动态数值", value: "tabular-nums", previewKind: "font", note: "悬停与刷新零左右抖动" },
 ];
+
+const VISUAL_RULES = [
+  "禁止无意义的装饰性小字、宣传口号和容器套容器。",
+  "悬停与筛选保持零行高跳动，数字与图例预留稳定槽位。",
+  "二级内容与技术路径默认折叠，把阅读空间留给核心结果。",
+  "同心圆角与透明极细分隔线统一全站层次，兼容深浅双色。",
+];
+
+const ACCENT_CHOICES = [
+  { value: "native", label: "Helm 原生" },
+  { value: "cobalt", label: "冷静蓝" },
+  { value: "emerald", label: "自然绿" },
+  { value: "amber", label: "暖琥珀" },
+  { value: "violet", label: "深紫" },
+  { value: "graphite", label: "石墨灰" },
+];
+
+const DEFAULT_STYLE: StyleProfile = {
+  mode: "native",
+  accent: "native",
+  density: "comfortable",
+  radius: "native",
+  surfaceStyle: "native",
+  customBlockStyle: "native_hairline",
+  label: "Helm 原生",
+};
 
 export function PlaybookLibrarySheet({
   open,
   onOpenChange,
+  initialTab = "playbooks",
   playbooks,
   playbooksDir,
   domProbeJs,
+  styleConfig,
+  activeProjectId,
   onOpenPlaybooksDir,
   onStartPlaybookReview,
+  onSaveStyle,
+  onResetStyle,
+  onResolveStyleProposal,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab?: LibTab;
   playbooks: PlaybookEntry[];
   playbooksDir: string;
   domProbeJs: string;
+  styleConfig?: StyleConfigState | null;
+  activeProjectId?: string | null;
   onOpenPlaybooksDir: () => void;
   onStartPlaybookReview: (playbook: PlaybookEntry) => void;
+  onSaveStyle?: (profile: StyleProfile, projectId?: string | null) => Promise<void>;
+  onResetStyle?: (projectId?: string | null) => Promise<void>;
+  onResolveStyleProposal?: (proposalId: string, apply: boolean, projectId?: string | null) => Promise<void>;
 }) {
-  const [tab, setTab] = useState<LibTab>("playbooks");
+  const [tab, setTab] = useState<LibTab>(initialTab);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [springTicks, setSpringTicks] = useState<Record<string, boolean>>({});
+  const [styleScope, setStyleScope] = useState<"global" | "project">("global");
+  const [savingStyle, setSavingStyle] = useState(false);
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!activeProjectId && styleScope === "project") {
+      setStyleScope("global");
+    }
+  }, [activeProjectId, styleScope]);
 
   const selected = playbooks.find(p => p.id === selectedId) ?? playbooks[0] ?? null;
 
+  const renderedMarkdown = (() => {
+    if (!selected) return "";
+    const lines = selected.content.split(/\r?\n/);
+    if (lines[0]?.trim().startsWith("# ")) {
+      const h1 = lines[0].trim().slice(2).trim();
+      if (h1 === selected.title.trim()) {
+        return lines.slice(1).join("\n").trimStart();
+      }
+    }
+    return selected.content;
+  })();
+
+  const currentProfile: StyleProfile =
+    styleScope === "project" && activeProjectId && styleConfig?.projects?.[activeProjectId]
+      ? styleConfig.projects[activeProjectId]
+      : styleConfig?.global ?? DEFAULT_STYLE;
+
+  const pendingProposals = (styleConfig?.proposals ?? []).filter(p => p.status === "pending");
+
+  const navItems: InspectorNavItem[] | undefined =
+    tab === "playbooks"
+      ? playbooks.map(pb => ({
+          id: pb.id,
+          label: pb.title,
+          badge: pb.builtin ? (CATEGORY_LABELS[pb.category] ?? pb.category) : "自定义",
+        }))
+      : undefined;
+
+  const updateProfileField = async (patch: Partial<StyleProfile>) => {
+    if (!onSaveStyle) return;
+    setSavingStyle(true);
+    try {
+      const next: StyleProfile = {
+        ...currentProfile,
+        ...patch,
+        mode: "custom",
+      };
+      await onSaveStyle(next, styleScope === "project" ? activeProjectId : null);
+    } finally {
+      setSavingStyle(false);
+    }
+  };
+
   return (
-    <Sheet
+    <InspectorModal
       open={open}
       onOpenChange={onOpenChange}
-      size="lg"
-      scrollable
-      title="审查剧本与前端视觉规范库"
-      description="内置独立终审、Vibe Coding 清理与 Apple 级前端红线；放入本机目录的社区 .md 规范会自动热加载为 MCP 资源。"
-    >
-      <div className="flex flex-col gap-4" data-playbook-library-sheet>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      title="规范与界面风格"
+      navLabel="审查规范目录"
+      navItems={navItems}
+      activeNavId={selected?.id ?? null}
+      onSelectNav={setSelectedId}
+      navFooter={
+        tab === "playbooks" ? (
+          <Button
+            variant="ghost"
+            size="compact"
+            leadingIcon={IconFolderOpen}
+            onClick={onOpenPlaybooksDir}
+          >
+            {"导入本地规范"}
+          </Button>
+        ) : undefined
+      }
+      toolbar={
+        <>
           <Segmented
             size="compact"
             value={tab}
             onChange={v => setTab(v as LibTab)}
-            aria-label="切换规范库子页"
+            aria-label="切换阅读分区"
             items={[
-              { value: "playbooks", label: `审查剧本 (${playbooks.length})` },
-              { value: "visual", label: "前端 UI · Motion · 字体速查" },
+              { value: "playbooks", label: `审查规范 (${playbooks.length})` },
+              { value: "visual", label: "视觉与动效参考" },
+              {
+                value: "style",
+                label: "界面风格",
+                count: pendingProposals.length > 0 ? String(pendingProposals.length) : undefined,
+              },
             ]}
           />
-          {tab === "playbooks" ? (
-            <Button
-              variant="secondary"
-              size="compact"
-              leadingIcon={IconFolderOpen}
-              onClick={onOpenPlaybooksDir}
-            >
-              {"打开剧本目录（导入社区 .md）"}
-            </Button>
-          ) : (
+          {tab === "visual" ? (
             <Button
               variant="secondary"
               size="compact"
               leadingIcon={IconCopy}
-              onClick={() =>
-                void copyPlainText(domProbeJs, "已复制 dom-audit.js（8 项实渲染 DOM 量化探针脚本）")
-              }
+              onClick={() => void copyPlainText(domProbeJs, "已复制页面结构检测脚本")}
             >
-              {"复制 DOM 量化探针"}
+              {"复制检测脚本"}
             </Button>
-          )}
-        </div>
-
-        {tab === "playbooks" ? (
-          playbooks.length === 0 ? (
-            <EmptyState message="暂无可用审查剧本。" />
-          ) : (
-            <div className="flex flex-col gap-4">
-              <div className="pj-mesh-pb-grid">
-                {playbooks.map(pb => {
-                  const active = selected?.id === pb.id;
-                  return (
-                    <button
-                      key={pb.id}
-                      type="button"
-                      className="pj-mesh-pb-card"
-                      data-active={active ? "true" : undefined}
-                      onClick={() => setSelectedId(pb.id)}
-                    >
-                      <div className="flex flex-col gap-1">
-                        <span className="line-clamp-2 text-caption font-semibold text-foreground">{pb.title}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="pj-pill pj-pill-neutral shrink-0">
-                            {pb.builtin ? (CATEGORY_LABELS[pb.category] ?? pb.category) : "社区/自定义"}
-                          </span>
-                        </div>
-                      </div>
-                      <p className="mt-1.5 line-clamp-2 text-micro text-muted-foreground">{pb.description}</p>
-                      <code className="mt-2 block truncate font-mono text-micro text-muted-foreground" title={pb.mcpUri}>{pb.mcpUri}</code>
-                    </button>
-                  );
-                })}
+          ) : tab === "style" && onResetStyle ? (
+            <Button
+              variant="ghost"
+              size="compact"
+              leadingIcon={IconRefresh}
+              disabled={savingStyle}
+              onClick={() => void onResetStyle(styleScope === "project" ? activeProjectId : null)}
+            >
+              {"恢复 Helm 原生"}
+            </Button>
+          ) : null}
+        </>
+      }
+    >
+      {tab === "playbooks" ? (
+        selected ? (
+          <div className="flex flex-col gap-4 pb-6" data-playbook-library-sheet>
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-subtitle font-semibold text-foreground">{selected.title}</h3>
+                {selected.description ? (
+                  <p className="mt-1 text-caption text-muted-foreground">{selected.description}</p>
+                ) : null}
               </div>
-
-              {selected ? (
-                <div className="pj-mesh-pb-preview">
-                  <div className="flex flex-col gap-1.5 pb-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <IconBook size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <strong className="min-w-0 truncate text-caption font-semibold text-foreground">
-                          {selected.title}
-                        </strong>
-                      </div>
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="compact"
-                          leadingIcon={IconCopy}
-                          onClick={() =>
-                            void copyPlainText(
-                              `请读取 Helm MCP 资源 \`${selected.mcpUri}\` 并按其中的审查与验收规范执行。`,
-                              `已复制 ${selected.mcpUri} 引用指令`,
-                            )
-                          }
-                        >
-                          {"复制 MCP 引用"}
-                        </Button>
-                        <Button
-                          variant="primary"
-                          size="compact"
-                          leadingIcon={IconPlayerPlay}
-                          onClick={() => {
-                            onOpenChange(false);
-                            onStartPlaybookReview(selected);
-                          }}
-                        >
-                          {"用此剧本发起审查"}
-                        </Button>
-                      </div>
-                    </div>
-                    <code className="block truncate font-mono text-micro text-muted-foreground" title={selected.mcpUri}>
-                      {`MCP Resource：${selected.mcpUri}`}
-                    </code>
-                  </div>
-                  <pre className="pj-handoff-preview max-h-72">{selected.content}</pre>
-                </div>
-              ) : null}
-
-              <p className="text-micro text-muted-foreground" title={playbooksDir}>
-                {"社区扩展：点击上方「打开剧本目录」放入 GitHub / 社区收藏的 Markdown 规范，所有已连接 Helm MCP 的 Agent 立即可读。"}
-              </p>
-            </div>
-          )
-        ) : (
-          <div className="flex flex-col gap-5" data-visual-reference-tab>
-            {/* Interactive Spring Physics Comparison */}
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2">
-                <IconSparkles size={15} className="text-muted-foreground" aria-hidden="true" />
-                <span className="text-caption font-semibold text-foreground">
-                  {"物理弹簧参数速查（点击滑块体验阻尼质感）"}
-                </span>
-              </div>
-              <div className="flex flex-col gap-2">
-                {SPRING_PRESETS.map(p => {
-                  const toggled = Boolean(springTicks[p.id]);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="pj-mesh-spring-row"
-                      onClick={() => setSpringTicks(prev => ({ ...prev, [p.id]: !prev[p.id] }))}
-                    >
-                      <div className="min-w-0 flex-1 text-left">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-caption font-medium text-foreground">{p.name}</span>
-                          <code className="font-mono text-micro text-muted-foreground">{p.params}</code>
-                        </div>
-                        <span className="text-micro text-muted-foreground">{p.note}</span>
-                      </div>
-                      <SpringPhysicsTrack preset={p.id} toggled={toggled} />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Typography & Anti-Layout-Shift Matrix */}
-            <div className="flex flex-col gap-2">
-              <span className="text-caption font-semibold text-foreground">{"字体清晰度与字距行高对照"}</span>
-              <div className="pj-mesh-typo-grid">
-                {TYPO_RULES.map(r => (
-                  <div key={r.scale} className="pj-mesh-scope-box">
-                    <span className="text-caption font-semibold text-foreground">{r.scale}</span>
-                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-micro text-muted-foreground">
-                      <span>{`字距 ${r.tracking}`}</span>
-                      <span>{`行高 ${r.leading}`}</span>
-                    </div>
-                    <span className="mt-1 block text-micro text-muted-foreground">{r.use}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Surface & Hover Anti-Slop Redlines */}
-            <div className="pj-mesh-scope-box">
-              <span className="text-caption font-semibold text-foreground">{"高频视觉红线（前端精审必查）"}</span>
-              <ul className="mt-2 flex flex-col gap-1.5 text-micro text-muted-foreground">
-                <li>{"1. 悬停零跳动：图例使用固定槽位网格，悬浮胶囊加 whitespace-nowrap + 同步测量，严禁行高/行数跳变或右边界裁切。"}</li>
-                <li>{"2. 同心圆角与克制分层：innerRadius = max(0, outerRadius - padding)；列表采用透明底 + 极细 hairline 分隔，禁脏色块大框套框。"}</li>
-                <li>{"3. 具名容器查询：凡声明 container-type 必须配 container-name，杜绝窄卡片误匹配外层视口。"}</li>
-                <li>{"4. 全视口实测：每次视觉改动必过 1440×900 / 1280×800 × 深浅色 × dom-audit.js 8 项零异常 + 截图目测。"}</li>
-              </ul>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="compact"
-                  leadingIcon={IconCopy}
-                  onClick={() => {
-                    void copyPlainText(
-                      "请读取 Helm MCP 的 `helm://visual/apple-motion-rubric` 与 `helm://visual/dom-audit.js`，对照其中全部视觉/动效/字体/悬停红线审计当前界面并回报问题。",
-                      "已复制前端视觉红线分享指令",
-                    );
-                  }}
-                >
-                  {"复制前端红线给 Agent"}
-                </Button>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <Button
                   variant="ghost"
                   size="compact"
-                  onClick={() => toast.show("可在看板一键发起「前端 UI & Motion 精审」自动跑完整闭环")}
+                  leadingIcon={IconCopy}
+                  onClick={() =>
+                    void copyPlainText(
+                      `请读取 Helm 规范 ${selected.mcpUri} 并按其中标准执行审查。`,
+                      "已复制规范引用",
+                    )
+                  }
                 >
-                  {"MCP 资源：helm://visual/apple-motion-rubric"}
+                  {"复制引用"}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="compact"
+                  leadingIcon={IconPlayerPlay}
+                  onClick={() => {
+                    onOpenChange(false);
+                    onStartPlaybookReview(selected);
+                  }}
+                >
+                  {"按此规范审查"}
                 </Button>
               </div>
             </div>
+
+            <div className="min-w-0 text-body leading-relaxed text-foreground">
+              <Markdown text={renderedMarkdown} />
+            </div>
+
+            <div className="pt-2">
+              <Disclosure flush summary="技术路径与本地扩展">
+                <div className="flex flex-col gap-1.5 pt-2 text-micro text-muted-foreground">
+                  <span className="font-mono">{`资源标识：${selected.mcpUri}`}</span>
+                  {playbooksDir ? (
+                    <span className="font-mono">{`本地规范目录：${playbooksDir}`}</span>
+                  ) : null}
+                </div>
+              </Disclosure>
+            </div>
           </div>
-        )}
-      </div>
-    </Sheet>
+        ) : (
+          <EmptyState message="暂无可用审查规范。" />
+        )
+      ) : tab === "visual" ? (
+        <div className="flex flex-col gap-6 pb-6" data-visual-reference-tab>
+          <HairlineSection title="物理阻尼参考" meta="点击体验手感">
+            <div className="flex flex-col gap-2 pt-1">
+              {SPRING_PRESETS.map(p => {
+                const toggled = Boolean(springTicks[p.id]);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="pj-mesh-spring-row"
+                    onClick={() => setSpringTicks(prev => ({ ...prev, [p.id]: !prev[p.id] }))}
+                  >
+                    <div className="min-w-0 flex-1 text-left">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-caption font-medium text-foreground">{p.name}</span>
+                        <code className="font-mono text-micro text-muted-foreground">{p.params}</code>
+                      </div>
+                      <span className="text-micro text-muted-foreground">{p.note}</span>
+                    </div>
+                    <SpringPhysicsTrack preset={p.id} toggled={toggled} />
+                  </button>
+                );
+              })}
+            </div>
+          </HairlineSection>
+
+          <HairlineSection title="字体与视觉准绳">
+            <div className="pt-1">
+              <TokenSwatchBoard tokens={TYPO_TOKENS} rules={VISUAL_RULES} />
+            </div>
+          </HairlineSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-6 pb-6" data-style-profile-tab>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-subtitle font-semibold text-foreground">
+                {currentProfile.mode === "native" ? "当前：Helm 原生风格" : `当前：自定义风格（${currentProfile.label || "已定制"}）`}
+              </h3>
+              <p className="mt-0.5 text-caption text-muted-foreground">
+                {"默认严格遵循 Helm 原生界面与组件规范；也可以按项目或全局微调强调色、密度与圆角。"}
+              </p>
+            </div>
+            {activeProjectId ? (
+              <Segmented
+                size="compact"
+                value={styleScope}
+                onChange={v => setStyleScope(v as "global" | "project")}
+                aria-label="风格作用域"
+                items={[
+                  { value: "global", label: "全局默认" },
+                  { value: "project", label: "仅当前项目" },
+                ]}
+              />
+            ) : null}
+          </div>
+
+          {pendingProposals.length > 0 && onResolveStyleProposal ? (
+            <HairlineSection title="Agent 风格建议" count={pendingProposals.length}>
+              {pendingProposals.map(prop => (
+                <HairlineRow
+                  key={prop.id}
+                  title={prop.title}
+                  subtitle={prop.rationale ?? undefined}
+                  meta={`来自 ${prop.sourceAgent}${prop.projectId ? " · 项目建议" : " · 全局建议"}`}
+                  trailing={
+                    <>
+                      <Button
+                        variant="primary"
+                        size="compact"
+                        leadingIcon={IconCheck}
+                        onClick={() =>
+                          void onResolveStyleProposal(
+                            prop.id,
+                            true,
+                            styleScope === "project" ? activeProjectId : null,
+                          )
+                        }
+                      >
+                        {"应用"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="compact"
+                        onClick={() => void onResolveStyleProposal(prop.id, false, null)}
+                      >
+                        {"忽略"}
+                      </Button>
+                    </>
+                  }
+                />
+              ))}
+            </HairlineSection>
+          ) : null}
+
+          <HairlineSection title="风格参数">
+            <HairlineRow
+              title="强调色"
+              trailing={
+                <Segmented
+                  size="compact"
+                  value={ACCENT_CHOICES.some(a => a.value === currentProfile.accent) ? currentProfile.accent : "native"}
+                  onChange={v => void updateProfileField({ accent: v })}
+                  aria-label="选择强调色"
+                  items={ACCENT_CHOICES}
+                />
+              }
+            />
+            <HairlineRow
+              title="信息密度"
+              trailing={
+                <Segmented
+                  size="compact"
+                  value={currentProfile.density}
+                  onChange={v => void updateProfileField({ density: v as StyleProfile["density"] })}
+                  aria-label="选择信息密度"
+                  items={[
+                    { value: "comfortable", label: "舒适" },
+                    { value: "compact", label: "紧凑" },
+                  ]}
+                />
+              }
+            />
+            <HairlineRow
+              title="圆角风格"
+              trailing={
+                <Segmented
+                  size="compact"
+                  value={currentProfile.radius}
+                  onChange={v => void updateProfileField({ radius: v as StyleProfile["radius"] })}
+                  aria-label="选择圆角风格"
+                  items={[
+                    { value: "native", label: "原生" },
+                    { value: "crisp", label: "利落" },
+                    { value: "soft", label: "柔和" },
+                  ]}
+                />
+              }
+            />
+            <HairlineRow
+              title="面板层次"
+              trailing={
+                <Segmented
+                  size="compact"
+                  value={currentProfile.surfaceStyle}
+                  onChange={v => void updateProfileField({ surfaceStyle: v as StyleProfile["surfaceStyle"] })}
+                  aria-label="选择面板层次"
+                  items={[
+                    { value: "native", label: "柔雾阴影" },
+                    { value: "hairline", label: "极细线条" },
+                  ]}
+                />
+              }
+            />
+            <HairlineRow
+              title="扩展块呈现"
+              trailing={
+                <Segmented
+                  size="compact"
+                  value={currentProfile.customBlockStyle}
+                  onChange={v => void updateProfileField({ customBlockStyle: v as StyleProfile["customBlockStyle"] })}
+                  aria-label="选择扩展块呈现方式"
+                  items={[
+                    { value: "native_hairline", label: "原生分隔" },
+                    { value: "native_card", label: "轻量卡片" },
+                    { value: "minimal_inline", label: "极简内联" },
+                  ]}
+                />
+              }
+            />
+          </HairlineSection>
+        </div>
+      )}
+    </InspectorModal>
   );
 }

@@ -35,6 +35,7 @@ import {
   Sheet,
   SideRow,
   SplitPane,
+  StyleProfileProvider,
   TextArea,
   TextField,
   formatBytes,
@@ -47,6 +48,7 @@ import {
   normalizePathKey,
   projectErrorMessage,
   projectNavigation,
+  showView,
   useProjectSelection,
   useSessionsHost,
   useViewActive,
@@ -56,10 +58,14 @@ import {
   type GitState,
   type GovernanceProgressEvent,
   type MeshSnapshot,
+  type PlaybookEntry,
   type ProjectCollaborationState,
   type ProjectGovernanceState,
   type ProjectOverview,
+  type ReviewProfile,
+  type ReviewSession,
   type StorageScanResult,
+  type StyleProfile,
 } from "@ui/data";
 import { useGithub } from "@ui/data/github-host";
 import { OverviewTab } from "./overview-tab";
@@ -70,6 +76,11 @@ import { GovernanceTab } from "./governance-tab";
 import { SessionsBudgetTab } from "./sessions-budget-tab";
 import { StorageTab } from "./storage-tab";
 import { AgentBoard } from "./agent-board";
+import { McpConnectSheet } from "./mcp-connect-sheet";
+import { PlaybookLibrarySheet } from "./playbook-library-sheet";
+import { ReviewDrawer } from "./review-drawer";
+import { UnconnectedAgentPrompt } from "./agent-review-section";
+import { copyPlainText } from "./governance-panels";
 import { TimelineSheet, type TimelineSheetTarget } from "./timeline-sheet";
 import {
   aggregateWorktreeConflicts,
@@ -231,6 +242,11 @@ export function ProjectsPage() {
   const [boardLoading, setBoardLoading] = useState(false);
   const [meshSnapshot, setMeshSnapshot] = useState<MeshSnapshot | null>(null);
   const [meshLoading, setMeshLoading] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [libraryState, setLibraryState] = useState<{ open: boolean; tab: "playbooks" | "visual" | "style" }>({ open: false, tab: "playbooks" });
+  const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
+  const [unconnectedPrompt, setUnconnectedPrompt] = useState<{ title: string; manualCopy: () => Promise<void> } | null>(null);
+  const lastMeshRevisionRef = useRef<string | null>(null);
   const [collaboration, setCollaboration] = useState<ProjectCollaborationState | null>(() => (initialProjectId ? moduleCollabCache.get(initialProjectId) ?? null : null));
   const [timelineTarget, setTimelineTarget] = useState<TimelineSheetTarget | null>(null);
   const [projectQuery, setProjectQuery] = useState(() => savedProjectsUi.projectQuery);
@@ -499,7 +515,10 @@ export function ProjectsPage() {
       const reply = await bridge.meshSnapshot(scopeId, focusId ?? scopeId ?? selectedProjectId);
       if (meshSeqRef.current !== seq) return;
       setMeshLoading(false);
-      if (reply.ok) setMeshSnapshot(reply);
+      if (reply.ok) {
+        setMeshSnapshot(reply);
+        if (reply.revision) lastMeshRevisionRef.current = reply.revision;
+      }
     } catch {
       if (meshSeqRef.current === seq) setMeshLoading(false);
     }
@@ -519,21 +538,74 @@ export function ProjectsPage() {
     return () => window.removeEventListener("projects-open-board", onOpenBoard);
   }, []);
 
-  useEffect(() => {
-    if (!active || viewMode !== "board") return;
-    void loadBoard(boardScopeProjectId);
-    void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
-  }, [active, viewMode, boardScopeProjectId, selectedProjectId, loadBoard, loadMesh]);
+  // Load mesh snapshot whenever viewing Board, Code Checks, or Storage so Agent reviews,
+  // orphan caches, custom surfaces, and style profiles stay synchronized everywhere.
+  const meshSurfaceActive =
+    active && (viewMode === "board" || sel.tab === "governance" || sel.tab === "storage");
 
   useEffect(() => {
-    if (!active || viewMode !== "board") return;
-    const onFocus = () => {
-      void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
+    if (!meshSurfaceActive) return;
+    const scopeId = viewMode === "board" ? boardScopeProjectId : null;
+    void loadMesh(scopeId, scopeId ?? selectedProjectId);
+    if (viewMode === "board") {
       void loadBoard(boardScopeProjectId);
+    }
+  }, [meshSurfaceActive, viewMode, boardScopeProjectId, selectedProjectId, loadBoard, loadMesh]);
+
+  // Strict foreground-focused revision check so external MCP writes appear automatically
+  // within seconds while holding zero timers whenever blurred, hidden, or inactive.
+  useEffect(() => {
+    if (!meshSurfaceActive || !bridge?.meshRevision) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stopTimer = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [active, viewMode, boardScopeProjectId, selectedProjectId, loadMesh, loadBoard]);
+    const check = async () => {
+      if (disposed || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      try {
+        const res = await bridge.meshRevision?.();
+        if (disposed || !res || !res.ok) return;
+        if (lastMeshRevisionRef.current === null || res.revision !== lastMeshRevisionRef.current) {
+          lastMeshRevisionRef.current = res.revision;
+          const scopeId = viewMode === "board" ? boardScopeProjectId : null;
+          void loadMesh(scopeId, scopeId ?? selectedProjectId);
+          if (viewMode === "board") void loadBoard(boardScopeProjectId);
+        }
+      } catch {
+        /* Ignore transient IPC errors during focus transitions. */
+      }
+    };
+    const startTimer = () => {
+      if (disposed || timer || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      timer = setInterval(() => void check(), 4000);
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) {
+        stopTimer();
+        return;
+      }
+      const scopeId = viewMode === "board" ? boardScopeProjectId : null;
+      void loadMesh(scopeId, scopeId ?? selectedProjectId);
+      if (viewMode === "board") void loadBoard(boardScopeProjectId);
+      startTimer();
+    };
+    const onBlur = () => stopTimer();
+    startTimer();
+    window.addEventListener("focus", onFocusOrVisible);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      disposed = true;
+      stopTimer();
+      window.removeEventListener("focus", onFocusOrVisible);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [meshSurfaceActive, bridge, viewMode, boardScopeProjectId, selectedProjectId, loadMesh, loadBoard]);
 
   useEffect(() => {
     if (!active || !selectedProjectId) return;
@@ -1588,7 +1660,159 @@ export function ProjectsPage() {
     ? (sel.projects.find(p => p.id === boardScopeProjectId)?.name ?? "当前项目")
     : `全部项目 (${sel.projects.length})`;
 
+  const connectedAgentCount = (meshSnapshot?.agents ?? []).filter(a => a.mcpConnected).length;
+  const effectiveStyleProfile: StyleProfile | null = useMemo(() => {
+    const cfg = meshSnapshot?.styleConfig;
+    if (!cfg) return null;
+    const scopePid = viewMode === "board" ? boardScopeProjectId : selectedProject?.id ?? null;
+    if (scopePid && cfg.projects?.[scopePid]) return cfg.projects[scopePid];
+    return cfg.global ?? null;
+  }, [meshSnapshot?.styleConfig, viewMode, boardScopeProjectId, selectedProject?.id]);
+
+  const selectedReviewSession: ReviewSession | null = useMemo(
+    () => (meshSnapshot?.sessions ?? []).find(s => s.sessionId === selectedReviewId) ?? null,
+    [meshSnapshot?.sessions, selectedReviewId],
+  );
+
+  const refreshActiveMesh = useCallback(async () => {
+    const scopeId = viewMode === "board" ? boardScopeProjectId : null;
+    await Promise.allSettled([
+      loadMesh(scopeId, scopeId ?? selectedProjectId),
+      viewMode === "board" ? loadBoard(boardScopeProjectId) : Promise.resolve(),
+    ]);
+  }, [viewMode, boardScopeProjectId, selectedProjectId, loadMesh, loadBoard]);
+
+  const executeOpenReview = useCallback(
+    async (profile: ReviewProfile, playbook?: PlaybookEntry) => {
+      const targetProj = selectedProject ?? sel.projects[0] ?? null;
+      if (!targetProj || !bridge?.meshOpenReview) {
+        toast.show("请先选择一个本地项目", { tone: "warn" });
+        return;
+      }
+      const res = await bridge.meshOpenReview(targetProj.id, {
+        worktreeId: activeWorktreeIdRef.current,
+        profile,
+        playbookId: playbook?.id ?? null,
+        title: playbook?.title ?? null,
+      });
+      if (!res.ok) {
+        toast.show("创建审查单失败，请重试", { tone: "warn" });
+        return;
+      }
+      await copyPlainText(
+        res.directive.shortPrompt,
+        `已生成「${res.session.title}」并复制交接指令，粘贴给外部 Agent 即可开始`,
+      );
+      setViewMode("workbench");
+      projectNavigation.setTab("governance");
+      await refreshActiveMesh();
+    },
+    [selectedProject, sel.projects, bridge, refreshActiveMesh],
+  );
+
+  const requestAgentReview = useCallback(
+    (profile: ReviewProfile, playbook?: PlaybookEntry) => {
+      const label =
+        playbook?.title ??
+        (profile === "frontend"
+          ? "前端界面与动效审查"
+          : profile === "backend"
+            ? "后端与接口审查"
+            : profile === "release"
+              ? "发版全量终审"
+              : "当前改动快速审查");
+      if (connectedAgentCount === 0) {
+        setUnconnectedPrompt({
+          title: label,
+          manualCopy: () => executeOpenReview(profile, playbook),
+        });
+        return;
+      }
+      void executeOpenReview(profile, playbook);
+    },
+    [connectedAgentCount, executeOpenReview],
+  );
+
+  const executeCopyCleanup = useCallback(async () => {
+    const targetProj = selectedProject ?? sel.projects[0] ?? null;
+    if (!targetProj || !bridge?.meshCleanupDirective) return;
+    const res = await bridge.meshCleanupDirective(targetProj.id);
+    if (res.ok) {
+      await copyPlainText(res.directive.shortPrompt, "已复制空间体检指令（两步确认，不删源码）");
+    }
+  }, [selectedProject, sel.projects, bridge]);
+
+  const requestAgentCleanup = useCallback(() => {
+    if (connectedAgentCount === 0) {
+      setUnconnectedPrompt({
+        title: "Agent 空间体检",
+        manualCopy: executeCopyCleanup,
+      });
+      return;
+    }
+    void executeCopyCleanup();
+  }, [connectedAgentCount, executeCopyCleanup]);
+
+  const handleNavigateSurfacePage = useCallback((target: string) => {
+    switch (target) {
+      case "projects.board":
+        setViewMode("board");
+        return;
+      case "projects.governance":
+        setViewMode("workbench");
+        projectNavigation.setTab("governance");
+        return;
+      case "projects.storage":
+        setViewMode("workbench");
+        projectNavigation.setTab("storage");
+        return;
+      case "projects.overview":
+        setViewMode("workbench");
+        projectNavigation.setTab("overview");
+        return;
+      case "projects.git":
+        setViewMode("workbench");
+        projectNavigation.setTab("git");
+        return;
+      case "projects.github":
+        setViewMode("workbench");
+        projectNavigation.setTab("github");
+        return;
+      case "projects.budget":
+        setViewMode("workbench");
+        projectNavigation.setTab("sessions");
+        return;
+      case "overview":
+        showView("quota");
+        return;
+      case "stats":
+        showView("stats");
+        return;
+      case "sessions":
+        showView("sessions");
+        return;
+      case "sources":
+        showView("sources");
+        return;
+      case "settings":
+        showView("settings");
+        return;
+      default:
+        return;
+    }
+  }, []);
+
+  const handleSurfaceRunGovernance = useCallback(
+    (tier: GateTier) => {
+      setViewMode("workbench");
+      projectNavigation.setTab("governance");
+      void handleRunGovernance(tier);
+    },
+    [handleRunGovernance],
+  );
+
   return (
+      <StyleProfileProvider profile={effectiveStyleProfile} className="h-full min-h-0">
       <div ref={workbenchRef} className="pj-workbench" data-projects-page data-view-mode={viewMode}>
         <header className="pj-topbar" aria-label="项目工作台工具栏" data-unified-topbar>
           <div className="pj-topbar-l">
@@ -1925,8 +2149,8 @@ export function ProjectsPage() {
                 <MemoAgentBoard
                   project={
                     boardScopeProjectId
-                      ? (sel.projects.find(p => p.id === boardScopeProjectId) ?? selectedProject)
-                      : selectedProject
+                      ? (sel.projects.find(p => p.id === boardScopeProjectId) ?? null)
+                      : null
                   }
                   projects={sel.projects}
                   meshSnapshot={meshSnapshot}
@@ -1934,12 +2158,10 @@ export function ProjectsPage() {
                   boardSnapshot={boardSnapshot}
                   boardLoading={boardLoading}
                   query={boardQuery}
-                  onRefreshMesh={async () => {
-                    await Promise.allSettled([
-                      loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId),
-                      loadBoard(boardScopeProjectId),
-                    ]);
-                  }}
+                  onRefreshMesh={refreshActiveMesh}
+                  onOpenConnect={() => setConnectOpen(true)}
+                  onOpenLibrary={() => setLibraryState({ open: true, tab: "playbooks" })}
+                  onOpenStylePanel={() => setLibraryState({ open: true, tab: "style" })}
                   onOpenSeat={handleOpenBoardSeat}
                   onOpenTimeline={setTimelineTarget}
                   onCopySeatHandoff={handleCopySeatHandoff}
@@ -1951,6 +2173,8 @@ export function ProjectsPage() {
                     setViewMode("workbench");
                     projectNavigation.setTab("governance");
                   }}
+                  onNavigatePage={handleNavigateSurfacePage}
+                  onRunGovernanceTier={handleSurfaceRunGovernance}
                   onOpenFile={(projectId, wtId, appId, relPath, line) => void openMeshFile(projectId, wtId, appId, relPath, line)}
                 />
               </FrozenTabPane>
@@ -2213,6 +2437,13 @@ export function ProjectsPage() {
                         openGitView("worktrees");
                         if (selectedProject) void loadGitOnly(selectedProject.id, { wtId });
                       }}
+                      meshSnapshot={meshSnapshot}
+                      onRefreshMesh={refreshActiveMesh}
+                      onRequestAgentCleanup={requestAgentCleanup}
+                      onOpenStylePanel={() => setLibraryState({ open: true, tab: "style" })}
+                      onNavigatePage={handleNavigateSurfacePage}
+                      onRunGovernanceTier={handleSurfaceRunGovernance}
+                      onOpenFile={(pid, wtId, relPath, line) => void openMeshFile(pid, wtId, "system", relPath, line)}
                     />
                     </FrozenTabPane>
                   </div>
@@ -2339,6 +2570,13 @@ export function ProjectsPage() {
                       }}
                       onOpenDoc={openGovernanceDoc}
                       onOpenFile={(appId, relPath, line) => void openGovernanceFile(appId, relPath, line)}
+                      meshSnapshot={meshSnapshot}
+                      onRefreshMesh={refreshActiveMesh}
+                      onStartAgentReview={profile => requestAgentReview(profile)}
+                      onInspectReview={sess => setSelectedReviewId(sess.sessionId)}
+                      onOpenLibrary={() => setLibraryState({ open: true, tab: "playbooks" })}
+                      onOpenStylePanel={() => setLibraryState({ open: true, tab: "style" })}
+                      onNavigatePage={handleNavigateSurfacePage}
                     />
                     </FrozenTabPane>
                   </div>
@@ -2491,7 +2729,140 @@ export function ProjectsPage() {
           onClose={() => setTimelineTarget(null)}
         />
 
+        <McpConnectSheet
+          open={connectOpen}
+          onOpenChange={setConnectOpen}
+          mcpBinary={meshSnapshot?.mcpBinary ?? "helm.exe"}
+          agents={meshSnapshot?.agents ?? []}
+          projectName={selectedProject?.name ?? null}
+          onToggleMcp={async (agent, connect) => {
+            if (!bridge?.meshConnectMcp) return;
+            const res = await bridge.meshConnectMcp(agent, connect, selectedProject?.id ?? null);
+            if (res.ok) {
+              toast.show(`${connect ? "已连接" : "已断开"} ${agent}（原配置已自动备份）`);
+              await refreshActiveMesh();
+            } else {
+              toast.show("连接配置更新失败，请检查目标目录权限", { tone: "warn" });
+            }
+          }}
+          onToggleHooks={async (agent, connect) => {
+            if (!bridge?.meshConnectHooks || !selectedProject) return;
+            const res = await bridge.meshConnectHooks(agent, selectedProject.id, connect);
+            if (res.ok) {
+              toast.show(`${connect ? "已开启" : "已关闭"}项目级越界护栏`);
+              await refreshActiveMesh();
+            } else {
+              toast.show("更新护栏失败", { tone: "warn" });
+            }
+          }}
+        />
+
+        <PlaybookLibrarySheet
+          open={libraryState.open}
+          onOpenChange={open => setLibraryState(prev => ({ ...prev, open }))}
+          initialTab={libraryState.tab}
+          playbooks={meshSnapshot?.playbooks ?? []}
+          playbooksDir={meshSnapshot?.playbooksDir ?? ""}
+          domProbeJs={meshSnapshot?.visualRubric.domProbeJs ?? ""}
+          styleConfig={meshSnapshot?.styleConfig ?? null}
+          activeProjectId={selectedProject?.id ?? null}
+          onOpenPlaybooksDir={() => void bridge?.meshOpenPlaybooksDir?.()}
+          onStartPlaybookReview={pb => {
+            const prof: ReviewProfile =
+              pb.id === "review-frontend-visual" || pb.category === "visual"
+                ? "frontend"
+                : pb.id === "review-release"
+                  ? "release"
+                  : pb.id === "review-backend"
+                    ? "backend"
+                    : pb.id === "review-fast"
+                      ? "fast"
+                      : "custom";
+            requestAgentReview(prof, pb);
+          }}
+          onSaveStyle={async (profile, pid) => {
+            if (!bridge?.meshStyleSet) return;
+            const res = await bridge.meshStyleSet(profile, pid);
+            if (res.ok) {
+              toast.show("界面风格已更新");
+              await refreshActiveMesh();
+            }
+          }}
+          onResetStyle={async pid => {
+            if (!bridge?.meshStyleReset) return;
+            const res = await bridge.meshStyleReset(pid);
+            if (res.ok) {
+              toast.show("已恢复 Helm 原生风格");
+              await refreshActiveMesh();
+            }
+          }}
+          onResolveStyleProposal={async (proposalId, apply, pid) => {
+            if (!bridge?.meshStyleApplyProposal) return;
+            const res = await bridge.meshStyleApplyProposal(proposalId, apply, pid ?? null);
+            if (res.ok) {
+              toast.show(apply ? "已应用建议风格" : "已忽略该建议");
+              await refreshActiveMesh();
+            }
+          }}
+        />
+
+        <ReviewDrawer
+          session={selectedReviewSession}
+          onClose={() => setSelectedReviewId(null)}
+          onAdvanceRound={async sess => {
+            if (!bridge?.meshOpenReview) return;
+            const res = await bridge.meshOpenReview(sess.projectId, {
+              worktreeId: sess.worktreeId,
+              profile: sess.profile,
+              playbookId: sess.playbookId,
+              sessionId: sess.sessionId,
+            });
+            if (res.ok) {
+              await copyPlainText(res.directive.shortPrompt, "已开启下一轮复验并复制交接指令");
+              await refreshActiveMesh();
+            }
+          }}
+          onCancelSession={async sess => {
+            if (!bridge?.meshCancelReview) return;
+            const res = await bridge.meshCancelReview(sess.projectId, sess.sessionId, "已取消");
+            if (res.ok) {
+              toast.show(`已取消「${sess.title}」`);
+              await refreshActiveMesh();
+            }
+          }}
+          onDeleteSession={async sess => {
+            if (!bridge?.meshDeleteReview) return;
+            const res = await bridge.meshDeleteReview(sess.projectId, sess.sessionId);
+            if (res.ok) {
+              toast.show("已移除审查记录");
+              await refreshActiveMesh();
+            }
+          }}
+          onLaunchTerminal={async (sess, agent) => {
+            if (!bridge?.meshLaunchAgentTerminal) return;
+            const res = await bridge.meshLaunchAgentTerminal(sess.projectId, agent, {
+              worktreeId: sess.worktreeId,
+            });
+            if (res.ok) toast.show(res.message);
+            else toast.show("无法打开终端，请检查本机环境", { tone: "warn" });
+          }}
+          onOpenFile={(pid, wtId, appId, relPath, line) => void openMeshFile(pid, wtId, appId, relPath, line)}
+        />
+
+        <UnconnectedAgentPrompt
+          open={Boolean(unconnectedPrompt)}
+          actionTitle={unconnectedPrompt?.title ?? "Agent 协同"}
+          onOpenChange={open => {
+            if (!open) setUnconnectedPrompt(null);
+          }}
+          onOpenConnect={() => setConnectOpen(true)}
+          onProceedManualCopy={async () => {
+            if (unconnectedPrompt) await unconnectedPrompt.manualCopy();
+          }}
+        />
+
         <AgentHandoffSheet />
       </div>
+      </StyleProfileProvider>
   );
 }

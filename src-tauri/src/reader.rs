@@ -3224,6 +3224,7 @@ pub fn run() -> Result<(), String> {
             agent_mesh_host::mesh_connect_mcp,
             agent_mesh_host::mesh_connect_hooks,
             agent_mesh_host::mesh_open_review,
+            agent_mesh_host::mesh_cancel_review,
             agent_mesh_host::mesh_delete_review,
             agent_mesh_host::mesh_cleanup_directive,
             agent_mesh_host::mesh_clean_orphan_cargo,
@@ -3231,6 +3232,15 @@ pub fn run() -> Result<(), String> {
             agent_mesh_host::mesh_open_playbooks_dir,
             agent_mesh_host::mesh_scorecard_evaluate,
             agent_mesh_host::mesh_launch_agent_terminal,
+            agent_mesh_host::mesh_revision,
+            agent_mesh_host::mesh_workspace_list,
+            agent_mesh_host::mesh_workspace_upsert,
+            agent_mesh_host::mesh_workspace_respond,
+            agent_mesh_host::mesh_workspace_delete,
+            agent_mesh_host::mesh_style_get,
+            agent_mesh_host::mesh_style_set,
+            agent_mesh_host::mesh_style_reset,
+            agent_mesh_host::mesh_style_apply_proposal,
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {

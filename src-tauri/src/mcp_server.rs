@@ -7,10 +7,16 @@
 //! built-in + hot-reloadable community playbooks, and non-invasive DOM audit probe.
 
 use helm_agent_mesh::{
-    evaluate_scorecard, get_playbook, list_playbooks, load_all_sessions, load_project_sessions,
-    open_or_advance_round, record_activity, signoff_session, submit_ledger, submit_receipt,
-    DomAuditMetrics, FindingStatus, FixReceiptItem, OpenReviewInput, ReviewFinding, ReviewProfile,
-    ReviewSeverity, ScorecardInput, SubmitLedgerInput, APPLE_MOTION_RUBRIC_MD, DOM_AUDIT_PROBE_JS,
+    cancel_session, delete_workspace_item, effective_style_profile, evaluate_scorecard,
+    get_playbook, list_playbooks, load_all_sessions, load_all_workspace_items,
+    load_project_sessions, load_style_config, load_workspace_items, open_or_advance_round,
+    propose_style_profile, query_workspace_items, record_activity, signoff_session, submit_ledger,
+    submit_receipt, update_workspace_item_status, upsert_workspace_item, DomAuditMetrics,
+    FindingStatus, FixReceiptItem, OpenReviewInput, ReviewFinding, ReviewProfile, ReviewSeverity,
+    ScorecardInput, StyleProfile, SubmitLedgerInput, SurfaceBlock, SurfacePageId, SurfaceSlot,
+    UpsertWorkspaceInput, WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
+    WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
+    NATIVE_STYLE_TOKENS_MD,
 };
 use helm_governance::{
     collect_worktree_changes, evaluate_violations_with_approvals, inspect_toolchain_doctor,
@@ -267,7 +273,7 @@ fn scan_orphan_gov_cargo_dirs() -> Vec<Value> {
 }
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "helm_list_projects",
             "description": "List projects registered in Helm along with active branches, worktrees, and open review sessions.",
@@ -443,7 +449,143 @@ fn tool_definitions() -> Value {
                 "required": ["session_id"]
             }
         }
-    ])
+    ]);
+    let extra = json!([
+        {
+            "name": "helm_review_cancel",
+            "description": "Cancel an open, waiting, or in-progress review session immediately.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["session_id"]
+            }
+        },
+        {
+            "name": "helm_workspace_upsert",
+            "description": "Publish or update a structured Agent item or safe declarative custom UI module in Helm (finding, plan, decision, consensus, todo, or custom_block). Read helm://schema/custom-surface for full block schema.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional stable ID for idempotent updates" },
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "worktree_id": { "type": "string" },
+                    "target_page": { "type": "string", "description": "projects.board | projects.governance | projects.storage (or reserved site pages)" },
+                    "slot": { "type": "string", "enum": ["top", "main", "aside"] },
+                    "kind": { "type": "string", "enum": ["finding", "plan", "decision", "consensus", "todo", "custom_block"] },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "status": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["p0", "p1", "p2", "p3", "info"] },
+                    "agent": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "pinned": { "type": "boolean" },
+                    "finding": { "type": "object" },
+                    "plan": { "type": "object" },
+                    "decision": { "type": "object" },
+                    "consensus": { "type": "object" },
+                    "todo": { "type": "object" },
+                    "blocks": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["kind", "title"]
+            }
+        },
+        {
+            "name": "helm_workspace_batch_upsert",
+            "description": "Batch publish or update multiple structured items/custom blocks (plans, decisions, findings, consensus, todos) in one MCP call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "items": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["items"]
+            }
+        },
+        {
+            "name": "helm_workspace_query",
+            "description": "Read back workspace items, including human approvals/rejections/notes on decisions and user-toggled plan/todo checklists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "target_page": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "include_closed": { "type": "boolean" },
+                    "only_pending_human": { "type": "boolean" },
+                    "updated_since": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_workspace_resolve",
+            "description": "Update an existing workspace item's status (active, resolved, completed, cancelled, archived).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "id": { "type": "string" },
+                    "status": { "type": "string" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["id", "status"]
+            }
+        },
+        {
+            "name": "helm_workspace_delete",
+            "description": "Remove an obsolete workspace item or custom block by ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "helm_style_get",
+            "description": "Read Helm's active native or custom UI StyleProfile and pending style proposals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_style_propose",
+            "description": "Propose a safe, token-based UI StyleProfile update (accent, density, radius, surfaceStyle, customBlockStyle) for human confirmation in Helm.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "title": { "type": "string" },
+                    "rationale": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "profile": { "type": "object" }
+                },
+                "required": ["title", "profile"]
+            }
+        }
+    ]);
+    if let (Some(a), Some(b)) = (tools.as_array_mut(), extra.as_array()) {
+        a.extend(b.iter().cloned());
+    }
+    tools
 }
 
 fn resource_definitions(usage_dir: &Path) -> Value {
@@ -471,6 +613,18 @@ fn resource_definitions(usage_dir: &Path) -> Value {
             "name": "Non-Invasive DOM Visual Audit Probe",
             "description": "Runnable JavaScript snippet for Playwright/DevTools measuring 8 hard layout, clipping, motion, and typography metrics.",
             "mimeType": "application/javascript"
+        }),
+        json!({
+            "uri": "helm://schema/custom-surface",
+            "name": "Helm Custom Surface & Knowledge Bus Schema",
+            "description": "Self-describing protocol for publishing findings, plans, decisions, consensus styles, todos, and safe declarative Kit UI blocks to Helm pages.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "helm://style/native-tokens",
+            "name": "Helm Native UI Style & Kit Tokens",
+            "description": "Helm's native design system tokens, radii, motion curves, and customizable StyleProfile fields.",
+            "mimeType": "text/markdown"
         }),
     ];
     for pb in list_playbooks(usage_dir, None) {
@@ -584,7 +738,11 @@ fn execute_tool(
             let sessions = load_all_sessions(usage_dir);
             let mut active_by_project: HashMap<String, usize> = HashMap::new();
             for s in &sessions {
-                if !matches!(s.status, helm_agent_mesh::ReviewSessionStatus::SignedOff) {
+                if !matches!(
+                    s.status,
+                    helm_agent_mesh::ReviewSessionStatus::SignedOff
+                        | helm_agent_mesh::ReviewSessionStatus::Cancelled
+                ) {
                     *active_by_project.entry(s.project_id.clone()).or_default() += 1;
                 }
             }
@@ -885,7 +1043,16 @@ fn execute_tool(
             Ok(serde_json::to_value(eval).unwrap_or_else(|_| json!({})))
         }
         "helm_review_open_round" => {
-            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str);
+            let target = match sid {
+                Some(id) if !id.trim().is_empty() => {
+                    resolve_target_for_session(usage_dir, id, project_id, cwd, worktree_id)?
+                }
+                _ => resolve_target(usage_dir, project_id, cwd, worktree_id)?,
+            };
             let changes = collect_worktree_changes(&target.worktree_path, None);
             let profile = parse_profile(args.get("profile").and_then(Value::as_str));
             let session = open_or_advance_round(
@@ -900,7 +1067,7 @@ fn execute_tool(
                     playbook_id: args.get("playbook_id").or_else(|| args.get("playbookId")).and_then(Value::as_str),
                     title: args.get("title").and_then(Value::as_str),
                     goal: args.get("goal").and_then(Value::as_str),
-                    session_id: args.get("session_id").or_else(|| args.get("sessionId")).and_then(Value::as_str),
+                    session_id: sid,
                     subject_sha: changes.head_sha.as_deref(),
                     dirty_fingerprint: &changes.dirty_fingerprint,
                     actor,
@@ -927,6 +1094,7 @@ fn execute_tool(
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
+                        .take(100)
                         .enumerate()
                         .map(|(i, v)| ReviewFinding {
                             id: v.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("F-{:02}", i + 1)),
@@ -1040,8 +1208,209 @@ fn execute_tool(
             )?;
             Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
         }
+        "helm_review_cancel" => {
+            let session_id = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "SESSION_ID_REQUIRED".to_owned())?;
+            let target = resolve_target_for_session(usage_dir, session_id, project_id, cwd, worktree_id)?;
+            let reason = args.get("reason").and_then(Value::as_str);
+            let session = cancel_session(usage_dir, &target.id, session_id, actor, reason)?;
+            Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
+        }
+        "helm_workspace_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let item = upsert_from_mcp_value(usage_dir, &target, args, actor)?;
+            Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
+        }
+        "helm_workspace_batch_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let list = args
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "ITEMS_ARRAY_REQUIRED".to_owned())?;
+            let mut out = Vec::with_capacity(list.len());
+            for entry in list.iter().take(40) {
+                out.push(upsert_from_mcp_value(usage_dir, &target, entry, actor)?);
+            }
+            Ok(json!({ "count": out.len(), "items": out }))
+        }
+        "helm_workspace_query" => {
+            let resolved_pid = if project_id.is_some() || cwd.is_some() {
+                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
+            } else {
+                None
+            };
+            let items = query_workspace_items(
+                usage_dir,
+                &WorkspaceQueryFilter {
+                    project_id: resolved_pid,
+                    target_page: args
+                        .get("target_page")
+                        .or_else(|| args.get("targetPage"))
+                        .and_then(Value::as_str)
+                        .and_then(SurfacePageId::parse_loose),
+                    kind: args
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .and_then(WorkspaceItemKind::parse_loose),
+                    include_closed: args
+                        .get("include_closed")
+                        .or_else(|| args.get("includeClosed"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    only_pending_human: args
+                        .get("only_pending_human")
+                        .or_else(|| args.get("onlyPendingHuman"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    updated_since: args
+                        .get("updated_since")
+                        .or_else(|| args.get("updatedSince"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                },
+            );
+            Ok(json!({ "count": items.len(), "items": items }))
+        }
+        "helm_workspace_resolve" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ITEM_ID_REQUIRED".to_owned())?;
+            let status = WorkspaceItemStatus::parse_loose(args.get("status").and_then(Value::as_str))
+                .ok_or_else(|| "INVALID_STATUS".to_owned())?;
+            let item = update_workspace_item_status(usage_dir, &target.id, id, status, actor)?;
+            Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
+        }
+        "helm_workspace_delete" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ITEM_ID_REQUIRED".to_owned())?;
+            let removed = delete_workspace_item(usage_dir, &target.id, id)?;
+            Ok(json!({ "removed": removed, "id": id }))
+        }
+        "helm_style_get" => {
+            let pid = if project_id.is_some() || cwd.is_some() {
+                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
+            } else {
+                None
+            };
+            let active = effective_style_profile(usage_dir, pid.as_deref());
+            let config = load_style_config(usage_dir);
+            Ok(json!({
+                "effective": active,
+                "config": config,
+                "tokensUri": "helm://style/native-tokens"
+            }))
+        }
+        "helm_style_propose" => {
+            let pid = if project_id.is_some() || cwd.is_some() {
+                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
+            } else {
+                None
+            };
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "STYLE_PROPOSAL_TITLE_REQUIRED".to_owned())?;
+            let rationale = args.get("rationale").and_then(Value::as_str);
+            let profile: StyleProfile = args
+                .get("profile")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let proposal = propose_style_profile(usage_dir, pid.as_deref(), title, rationale, actor, profile)?;
+            Ok(serde_json::to_value(proposal).unwrap_or_else(|_| json!({})))
+        }
         _ => Err(format!("UNKNOWN_TOOL:{name}")),
     }
+}
+
+fn parse_opt_typed<T: serde::de::DeserializeOwned>(
+    v: &Value,
+    key: &str,
+) -> Result<Option<T>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => serde_json::from_value::<T>(raw.clone())
+            .map(Some)
+            .map_err(|_| format!("INVALID_PAYLOAD:{key}")),
+    }
+}
+
+fn upsert_from_mcp_value(
+    usage_dir: &Path,
+    target: &ResolvedProject,
+    v: &Value,
+    default_actor: &str,
+) -> Result<helm_agent_mesh::WorkspaceItem, String> {
+    let source_agent = v
+        .get("agent")
+        .or_else(|| v.get("sourceAgent"))
+        .or_else(|| v.get("source_agent"))
+        .and_then(Value::as_str)
+        .unwrap_or(default_actor)
+        .to_owned();
+    let slot = v
+        .get("slot")
+        .and_then(Value::as_str)
+        .map(|s| SurfaceSlot::parse_loose(Some(s)));
+    let priority = v
+        .get("priority")
+        .and_then(Value::as_str)
+        .map(|p| WorkspacePriority::parse_loose(Some(p)));
+    let blocks: Vec<SurfaceBlock> = parse_opt_typed(v, "blocks")?.unwrap_or_default();
+    upsert_workspace_item(
+        usage_dir,
+        UpsertWorkspaceInput {
+            id: v.get("id").and_then(Value::as_str).map(str::to_owned),
+            project_id: target.id.clone(),
+            project_name: Some(target.name.clone()),
+            worktree_id: v
+                .get("worktree_id")
+                .or_else(|| v.get("worktreeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| Some(target.worktree_id.clone())),
+            target_page: v
+                .get("target_page")
+                .or_else(|| v.get("targetPage"))
+                .and_then(Value::as_str)
+                .and_then(SurfacePageId::parse_loose),
+            slot,
+            kind: v
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(WorkspaceItemKind::parse_loose),
+            title: v.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
+            summary: v.get("summary").and_then(Value::as_str).map(str::to_owned),
+            status: WorkspaceItemStatus::parse_loose(v.get("status").and_then(Value::as_str)),
+            priority,
+            source_agent,
+            session_ref: v
+                .get("session_ref")
+                .or_else(|| v.get("sessionRef"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            tags: v
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default(),
+            pinned: v.get("pinned").and_then(Value::as_bool),
+            order: v.get("order").and_then(Value::as_i64).map(|n| n as i32),
+            finding: parse_opt_typed(v, "finding")?,
+            plan: parse_opt_typed(v, "plan")?,
+            decision: parse_opt_typed(v, "decision")?,
+            consensus: parse_opt_typed(v, "consensus")?,
+            todo: parse_opt_typed(v, "todo")?,
+            blocks,
+        },
+    )
 }
 
 fn read_resource(
@@ -1069,6 +1438,35 @@ fn read_resource(
     }
     if uri == "helm://visual/dom-audit.js" {
         return Ok(("application/javascript".to_owned(), DOM_AUDIT_PROBE_JS.to_owned()));
+    }
+    if uri == "helm://schema/custom-surface" {
+        return Ok(("text/markdown".to_owned(), CUSTOM_SURFACE_SCHEMA_MD.to_owned()));
+    }
+    if uri == "helm://style/native-tokens" {
+        return Ok(("text/markdown".to_owned(), NATIVE_STYLE_TOKENS_MD.to_owned()));
+    }
+    if let Some(rest) = uri.strip_prefix("helm://workspace/") {
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() == 2 && parts[1] == "state" {
+            let items = if parts[0] == "all" {
+                load_all_workspace_items(usage_dir)
+            } else {
+                load_workspace_items(usage_dir, parts[0])
+            };
+            let style = effective_style_profile(
+                usage_dir,
+                if parts[0] == "all" { None } else { Some(parts[0]) },
+            );
+            let payload = json!({
+                "projectId": parts[0],
+                "items": items,
+                "style": style,
+            });
+            return Ok((
+                "application/json".to_owned(),
+                serde_json::to_string_pretty(&payload).unwrap_or_default(),
+            ));
+        }
     }
     if let Some(pb_id) = uri.strip_prefix("helm://playbooks/") {
         let pb = get_playbook(usage_dir, None, pb_id)
@@ -1278,12 +1676,12 @@ mod tests {
         let tools = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/list"
         })).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 20);
 
         let resources = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 3, "method": "resources/list"
         })).unwrap();
-        assert!(resources["result"]["resources"].as_array().unwrap().len() >= 10);
+        assert!(resources["result"]["resources"].as_array().unwrap().len() >= 12);
 
         let dom_js = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 4, "method": "resources/read",
@@ -1325,5 +1723,59 @@ mod tests {
         })).unwrap();
         let signoff_json: Value = serde_json::from_str(signoff["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(signoff_json["signoff"]["verdict"], "go");
+
+        // Workspace custom surface upsert, query, style propose, and cancel review
+        let up = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {
+                "name": "helm_workspace_upsert",
+                "arguments": {
+                    "cwd": repo.to_string_lossy(),
+                    "target_page": "projects.board",
+                    "kind": "decision",
+                    "title": "是否拆分大组件",
+                    "agent": "claude",
+                    "decision": {
+                        "question": "是否按功能拆分？",
+                        "options": [{ "id": "yes", "label": "拆分", "recommended": true }]
+                    }
+                }
+            }
+        })).unwrap();
+        assert_eq!(up["result"]["isError"], false);
+
+        let q = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {
+                "name": "helm_workspace_query",
+                "arguments": { "cwd": repo.to_string_lossy(), "only_pending_human": true }
+            }
+        })).unwrap();
+        let q_json: Value = serde_json::from_str(q["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(q_json["count"], 1);
+
+        let cancel_target = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {
+                "name": "helm_review_open_round",
+                "arguments": { "cwd": repo.to_string_lossy(), "profile": "fast", "agent": "codex" }
+            }
+        })).unwrap();
+        let cancel_sid = serde_json::from_str::<Value>(cancel_target["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["session"]["sessionId"].as_str().unwrap().to_owned();
+        let cancelled = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": "helm_review_cancel",
+                "arguments": { "session_id": cancel_sid, "reason": "用户主动取消" }
+            }
+        })).unwrap();
+        let cancelled_json: Value = serde_json::from_str(cancelled["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(cancelled_json["status"], "cancelled");
+
+        let schema_doc = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 12, "method": "resources/read",
+            "params": { "uri": "helm://schema/custom-surface" }
+        })).unwrap();
+        assert!(schema_doc["result"]["contents"][0]["text"].as_str().unwrap().contains("projects.board"));
     }
 }

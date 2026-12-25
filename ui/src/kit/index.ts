@@ -63,6 +63,14 @@ export {
 } from "./task-stage-card";
 export { ProductTour, type ProductTourProps, type ProductTourStep } from "./product-tour";
 export { SpringPhysicsTrack, type SpringDemoPreset } from "./spring-demo";
+export { InspectorModal, type InspectorModalProps, type InspectorNavItem } from "./inspector-modal";
+export { HairlineSection, HairlineRow, type HairlineSectionProps, type HairlineRowProps } from "./hairline-list";
+export { InlineConfirmAction, type InlineConfirmActionProps } from "./inline-confirm";
+export { DecisionRow, type DecisionRowProps, type DecisionRowOption } from "./decision-row";
+export { PlanTrack, TodoChecklist, type PlanTrackStep, type TodoChecklistEntry } from "./plan-track";
+export { TokenSwatchBoard, type DesignTokenSwatch } from "./token-swatch-board";
+export { DeclarativeSurfaceRenderer, type DeclarativeSurfaceHandlers } from "./surface-blocks";
+export { StyleProfileProvider } from "./style-profile-provider";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 
 export { WindowedList, WindowedItem } from "./windowed-list";
