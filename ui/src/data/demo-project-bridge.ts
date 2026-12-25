@@ -473,6 +473,15 @@ export function getDemoProjectBridge(): ProjectBridge | null {
     };
   }
 
+  let demoAgents = [
+    { agent: "antigravity", label: "Antigravity", scope: "user" as const, installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/antigravity/mcp_config.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "已通过原生 Stdio MCP 接入" },
+    { agent: "claude", label: "Claude Code", scope: "project" as const, installed: true, mcpConnected: true, hookSupported: true, hookConnected: true, canAutoConnect: true, configPath: ".mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "项目级接入 + PreToolUse 实时越界护栏" },
+    { agent: "codex", label: "Codex", scope: "user" as const, installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.codex/config.toml", manualSnippet: '[mcp_servers.helm]\ncommand = "helm.exe"\nargs = ["--mcp-server"]', note: "已写入独立标记区块" },
+    { agent: "cursor", label: "Cursor", scope: "user" as const, installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.cursor/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "点击开关一键接入" },
+    { agent: "opencode", label: "OpenCode", scope: "user" as const, installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.json", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "点击开关一键接入" },
+    { agent: "gemini", label: "Gemini CLI", scope: "user" as const, installed: false, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "安装后可一键接入" },
+  ];
+
   cachedDemoProjectBridge = {
     async list() { return { ok: true, projects: [...projects] }; },
     async add() {
@@ -804,14 +813,7 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       return {
         ok: true,
         mcpBinary: "C:/Program Files/Helm/helm.exe",
-        agents: [
-          { agent: "antigravity", label: "Antigravity", scope: "user", installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/antigravity/mcp_config.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "已通过原生 Stdio MCP 接入" },
-          { agent: "claude", label: "Claude Code", scope: "project", installed: true, mcpConnected: true, hookSupported: true, hookConnected: true, canAutoConnect: true, configPath: ".mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "项目级接入 + PreToolUse 实时越界护栏" },
-          { agent: "codex", label: "Codex", scope: "user", installed: true, mcpConnected: true, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.codex/config.toml", manualSnippet: '[mcp_servers.helm]\ncommand = "helm.exe"\nargs = ["--mcp-server"]', note: "已写入独立标记区块" },
-          { agent: "cursor", label: "Cursor", scope: "user", installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.cursor/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "点击开关一键接入" },
-          { agent: "opencode", label: "OpenCode", scope: "user", installed: true, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.config/opencode/opencode.json", manualSnippet: '{"mcp":{"helm":{"type":"local","command":["helm.exe","--mcp-server"],"enabled":true}}}', note: "点击开关一键接入" },
-          { agent: "gemini", label: "Gemini CLI", scope: "user", installed: false, mcpConnected: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.gemini/settings.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "安装后可一键接入" },
-        ],
+        agents: demoAgents.map(a => ({ ...a })),
         sessions: [...demoSessions],
         activities: [
           { id: "act-1", timestamp: now, source: "mcp", agent: "claude", action: "workspace_upsert", summary: "发布待拍板「规范库弹窗切换为宽幅双栏阅读」", projectId: "demo-proj-helm", sessionId: "dec-demo-01", tone: "warn" },
@@ -831,11 +833,16 @@ export function getDemoProjectBridge(): ProjectBridge | null {
         visualRubric: { markdown: "# Helm UI & Motion Reference", domProbeJs: "(() => ({ docOverflowX: 0 }))();" },
       };
     },
-    async meshConnectMcp(_agent: string, _connect: boolean) {
-      return { ok: true, configPath: ".mcp.json", agents: [] };
+    async meshConnectMcp(agent: string, connect: boolean) {
+      demoAgents = demoAgents.map(a => (a.agent === agent ? { ...a, mcpConnected: connect } : a));
+      demoMeshRev++;
+      const hit = demoAgents.find(a => a.agent === agent);
+      return { ok: true, configPath: hit?.configPath ?? ".mcp.json", agents: demoAgents.map(a => ({ ...a })) };
     },
-    async meshConnectHooks(_agent: string, _projectId: string, connect: boolean) {
-      return { ok: true, connected: connect, agents: [] };
+    async meshConnectHooks(agent: string, _projectId: string, connect: boolean) {
+      demoAgents = demoAgents.map(a => (a.agent === agent ? { ...a, hookConnected: connect } : a));
+      demoMeshRev++;
+      return { ok: true, connected: connect, agents: demoAgents.map(a => ({ ...a })) };
     },
     async meshOpenReview(projectId: string, opts) {
       const s: ReviewSession = {

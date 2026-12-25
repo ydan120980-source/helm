@@ -33,7 +33,7 @@ export function DeclarativeSurfaceRenderer({
                   <span className="text-micro font-medium text-muted-foreground">{block.title}</span>
                 ) : null}
                 <div className="kit-sb-metrics">
-                  {block.items.slice(0, 4).map((m, i) => (
+                  {block.items.slice(0, 8).map((m, i) => (
                     <div key={i} className="kit-sb-metric">
                       <span className="flex items-center gap-1.5 text-micro text-muted-foreground">
                         {m.tone && m.tone !== "neutral" ? (

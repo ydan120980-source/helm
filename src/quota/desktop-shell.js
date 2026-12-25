@@ -44,7 +44,9 @@ class DesktopShell {
     this.file = path.join(root, 'desktop-shell.json'); this.tray = null; this.card = null; this.toldTray = false; this.last = null;
     let saved = null; try { saved = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* First run, or a damaged file. */ }
     // Someone already using the app has nothing to be introduced to.
-    this.settings = { closeToTray: saved?.closeToTray !== false, guided: saved?.guided === true || !saved && hasAccounts(), toldTray: saved?.toldTray === true };
+    const guided = saved?.guided === true || (!saved && hasAccounts());
+    const onboardingVersion = Number.isInteger(saved?.onboardingVersion) ? saved.onboardingVersion : (guided ? 1 : 0);
+    this.settings = { closeToTray: saved?.closeToTray !== false, guided, onboardingVersion, toldTray: saved?.toldTray === true };
     if (!saved) this.save();
   }
   save() { try { require('../m1/fs-atomic').writeJsonAtomic(this.file, this.settings); } catch { /* The defaults come back next time. */ } }
@@ -52,10 +54,28 @@ class DesktopShell {
     if (!this.packaged) return { available: false, open: false };
     return { available: true, open: this.electron.app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin === true };
   }
-  state() { return { tray: Boolean(this.tray), closeToTray: this.settings.closeToTray, guided: this.settings.guided, login: this.login(), watch: this.watch.settings, lows: require('./quota-watch').LOWS, notices: this.electron.Notification.isSupported() }; }
+  state() {
+    return {
+      tray: Boolean(this.tray),
+      closeToTray: this.settings.closeToTray,
+      guided: this.settings.guided,
+      onboardingVersion: this.settings.onboardingVersion,
+      needsOnboarding: !this.settings.guided && this.settings.onboardingVersion === 0,
+      login: this.login(),
+      watch: this.watch.settings,
+      lows: require('./quota-watch').LOWS,
+      notices: this.electron.Notification.isSupported(),
+    };
+  }
   set(patch) {
     if (typeof patch?.closeToTray === 'boolean') this.settings.closeToTray = patch.closeToTray;
-    if (typeof patch?.guided === 'boolean') this.settings.guided = patch.guided;
+    if (typeof patch?.guided === 'boolean') {
+      this.settings.guided = patch.guided;
+      if (patch.guided && this.settings.onboardingVersion === 0) this.settings.onboardingVersion = 2;
+    }
+    if (Number.isInteger(patch?.onboardingVersion) && patch.onboardingVersion >= 0) {
+      this.settings.onboardingVersion = patch.onboardingVersion;
+    }
     this.save();
     // Only the person's own switch registers the app with Windows, and only the installed app can be.
     if (typeof patch?.login === 'boolean' && this.packaged) this.electron.app.setLoginItemSettings({ openAtLogin: patch.login, args: ['--hidden'] });

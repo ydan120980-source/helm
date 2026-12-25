@@ -30,7 +30,7 @@ pub fn build_review_mcp_directive(session: &ReviewSession) -> McpDirective {
     let short_prompt = format!(
         "请通过已连接的 Helm MCP 对当前工作区执行「{}」（会话 `{}`，第 {}/{} 轮）：\n\
          - 先调用 `helm_get_project_context` 与读取 `{}` 获取任务边界、规范与检查结果；{}\n\
-         - 按独立只读审查铁律审计，完成后调用 `helm_review_submit_ledger(project_id=\"{}\", session_id=\"{}\", ...)` 把结构化缺陷、量化指标与截图路径回传到 Helm 看板；\n\
+         - 按独立只读审查铁律审计，完成后调用 `helm_review_submit_ledger(project_id=\"{}\", session_id=\"{}\", ...)` 把结构化缺陷、量化指标与截图路径回传到 Helm 代码检查；\n\
          - 若全部阻塞项已闭环，调用 `helm_review_signoff` 签发 GO / CONDITIONAL GO / NO-GO。",
         session.title,
         session.session_id,

@@ -28,6 +28,8 @@ export function PlanTrack({
             <button
               key={step.id}
               type="button"
+              role="checkbox"
+              aria-checked={step.done}
               className="kit-check-row"
               data-done={step.done ? "true" : undefined}
               disabled={!onToggleStep}
@@ -82,6 +84,8 @@ export function TodoChecklist({
             <button
               key={item.id}
               type="button"
+              role="checkbox"
+              aria-checked={item.done}
               className="kit-check-row"
               data-done={item.done ? "true" : undefined}
               disabled={!onToggleItem}

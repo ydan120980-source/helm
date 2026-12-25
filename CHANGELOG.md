@@ -4,6 +4,43 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-25
+
+### 安全与持久化加固
+
+- **MCP 目标解析 fail-closed**：显式传入未注册或拼写错误的 `project_id` / 不存在的 `cwd` 时严格报错拒绝，不再静默回退到首个已注册项目或放宽为全量查询/全局风格提案。
+- **自定义规范导入边界**：`mesh_import_playbook` 改为在 Rust 侧唤起原生系统文件选择器（仅限 `.md`），不再接受渲染层传入任意本机路径，并拦截隐藏文件与敏感文件名。
+- **跨进程锁与崩溃安全存储**：`workspace_bus`、`style_profile`、`review_loop` 与 `mcp_installer` 统一使用跨进程排他文件锁、无删除窗口的原子重命名重试、4 MiB 读取上限与损坏 JSON 自动隔离（`quarantine/`）；过滤 Windows 保留设备名（`CON`/`NUL`/`COM*`/`LPT*`）及 `.`/`workspace` 目录冲突；新版审查会话独立存于 `review_sessions_v2.json`，避免回滚旧版本时破坏既有记录。
+- **MCP 协议一致性**：去重 `resources/list`、补齐 `resources/templates/list`（含 `helm://workspace/{project_id}/state`）、补全 `StyleProfile` snake_case 别名并在非法参数/枚举时明确报错，补齐 `helm://schema/custom-surface` 工具清单与最小示例。
+
+### 体验与无障碍修复
+
+- **首次引导顶层挂载与升级兼容**：将首次引导提升至应用根层、补充本机已装 Agent 一键接入原生 MCP 入口，且已连接过 Helm 额度账号的老用户升级不会再被重复弹窗打扰。
+- **全局界面风格跨页与弹窗生效**：全局默认 `StyleProfile` 同步至文档根容器，覆盖所有主页面与弹窗，自定义 hex 强调色准确展示。
+- **前端动效、排版与无障碍收口**：`AgentHeatProgress` 改为纯合成层 `clip-path` 过渡；修复「视觉与动效参考」列表圆点缺失与数值 `tabular-nums`；为新 Kit 控件补全 `role="checkbox"`、`aria-checked`、`:focus-visible` 焦点环、应用内 `data-motion` 减动效规则与最小点击热区；空间页孤儿缓存清理与 Agent 扩展槽不再受限于扫描完成状态；窗口获焦改为轻量版本号探测防重复全量刷新。
+
+## [0.1.10] - 2026-12-25
+
+### 新增
+
+- **程序层全量 Agent 协同总线与界面风格自定义**：原生 MCP 扩展至 20 Tools + 12+ Resources，支持外部 Agent 读写 `finding` / `plan` / `decision` / `consensus` / `todo` / `custom_block`（8 种安全声明式原语），支持用户在界面在线拍板与勾选并实时回写，支持全局/单项目受控界面风格自定义与一键恢复 Helm 原生。
+- **补全原生 Kit 组件库**：新增 `InspectorModal`（宽幅双栏规范与风格阅读器）、`HairlineSection` / `HairlineRow`、`InlineConfirmAction`、`DecisionRow`、`PlanTrack` / `TodoChecklist`、`TokenSwatchBoard`、`DeclarativeSurfaceRenderer`、`StyleProfileProvider`。
+
+### 变更与修复
+
+- **去 AI 化与三页职责归位**：移除看板顶部重复介绍大卡；代码检查页吸收 Agent 专项审查，空间与产物页吸收临时编译缓存清理与 Agent 空间体检，看板专注呈现待拍板、计划、待办、新发现、共识风格与并行工作树。
+- **未连接 Agent 拦截与审查可取消**：零外部 Agent 连接时弹出引导或显式手动复制交接，不再静默假执行；全链路支持随时取消与移除审查单。
+- **宽幅双栏规范与风格弹窗**：替代窄居中弹窗，左轻薄导航、右宽松完整 Markdown 阅读与界面风格配置。
+- **首次引导修复与更新**：修复新安装打开未弹出引导的竞态，将实景导览精简更新为 6 步。
+
+## [0.1.9] - 2026-12-24
+
+### 新增与修复
+
+- 内置轻量零外部依赖 Stdio MCP Server（`helm.exe --mcp-server`）与运行时护栏（`helm.exe --hook`），重构代码检查并区分环境阻塞与代码失败，修复后台空闲内存/CPU 泄漏与悬停跳动。
+
+### 历史记录（v0.1.0 后持续演进）
+
 ### 移除
 
 - 会话归档。之前归档的会话回到列表。
@@ -32,7 +69,7 @@
 - Continue 的会话出现在会话页，用量显示未知。
 - Agent 选择器改成一行：Agent 多时，没有记录的收进“更多”，其余可以横向滚动。
 - 7 个新 Agent 换上官方 logo。
-- 设置里新增 GitHub 账号、同步到私有仓库和检查更新的界面；真实连接尚未接入。
+- 设置里新增 GitHub 账号、同步到私有仓库与自动更新检查，并已完成线上签名发布接入。
 - 非官方额度路线默认关闭，可在设置中打开；已连接的不受影响。
 - 日历改成按钮下的小弹窗；费用构成只滚动 Agent 列表；缓存卡片的列表撑满卡片。
 - 会话阅读：七个 Agent 的对话按轮次阅读，目录、位置条、查找、跟随进行中的会话、复制和导出 Markdown，读完不保留正文。

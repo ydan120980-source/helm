@@ -699,6 +699,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   flex-shrink: 0;
 }
 .ff-agent-heat-fill {
+  width: 100%;
   height: 100%;
   border-radius: 9999px;
   background-image: linear-gradient(
@@ -710,7 +711,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
     var(--task-heat-100) 100%
   );
   background-repeat: no-repeat;
-  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: clip-path 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ff-agent-pct {
   min-width: 30px;
@@ -1336,22 +1337,37 @@ body.dark .ff-tour-card {
   opacity: 0.78;
 }
 .ff-tour-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  margin: 0 -4px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0 4px;
+  cursor: pointer;
+  background: transparent;
+}
+.ff-tour-dot:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.ff-tour-dot-pill {
+  display: block;
   height: 6px;
   width: 6px;
   border-radius: 999px;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
   background: var(--task-spine-track);
   transition: background-color var(--motion-feedback) var(--motion-ease), opacity var(--motion-feedback) var(--motion-ease);
 }
-.ff-tour-dot:hover {
+.ff-tour-dot:hover .ff-tour-dot-pill {
   background: var(--muted-foreground);
 }
-.ff-tour-dot[data-done="true"] {
+.ff-tour-dot[data-done="true"] .ff-tour-dot-pill {
   background: color-mix(in srgb, var(--blue) 45%, var(--task-spine-track));
 }
-.ff-tour-dot[aria-current="step"] {
+.ff-tour-dot[aria-current="step"] .ff-tour-dot-pill {
   width: 22px;
   background: var(--blue);
 }
@@ -1368,8 +1384,8 @@ body.dark .ff-tour-card {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-body[data-motion='reduced'] .ff-tour-dot,
-body[data-motion='off'] .ff-tour-dot {
+body[data-motion='reduced'] .ff-tour-dot-pill,
+body[data-motion='off'] .ff-tour-dot-pill {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1769,7 +1785,12 @@ body[data-motion='off'] .ff-tour-dot {
   flex-direction: column;
   gap: 5px;
   margin: 0;
-  padding-left: 16px;
+  padding-left: 18px;
+  list-style-type: disc;
+  list-style-position: outside;
+}
+.kit-consensus-rules li::marker {
+  color: var(--muted-foreground);
 }
 
 .kit-token-grid {
@@ -1927,8 +1948,13 @@ body[data-motion='off'] .ff-tour-dot {
 }
 
 .kit-file-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   border: 0;
-  padding: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--accent-text, var(--foreground));
   cursor: pointer;
@@ -1940,30 +1966,57 @@ body[data-motion='off'] .ff-tour-dot {
   text-underline-offset: 2px;
 }
 
-/* Scoped Custom StyleProfile Overrides (native mode applies zero overrides) */
+.kit-avatar-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.kit-inspector-nav-item:focus-visible,
+.kit-hl-title-btn:focus-visible,
+.kit-decision-opt:focus-visible,
+.kit-check-row:focus-visible,
+.kit-file-link:focus-visible,
+.kit-avatar-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Scoped & Root Custom StyleProfile Overrides (native mode applies zero overrides) */
 .kit-style-scope[data-helm-accent="cobalt"] {
   --accent-text: var(--palette-blue);
   --focus-ring: var(--blue);
+  --blue: var(--palette-blue);
 }
 .kit-style-scope[data-helm-accent="emerald"] {
   --accent-text: var(--good-text);
   --focus-ring: var(--palette-green);
+  --blue: var(--good-text);
 }
 .kit-style-scope[data-helm-accent="amber"] {
   --accent-text: var(--warn-text);
   --focus-ring: var(--palette-orange);
+  --blue: var(--warn-text);
 }
 .kit-style-scope[data-helm-accent="violet"] {
   --accent-text: var(--color-cost-write, var(--palette-blue));
   --focus-ring: var(--color-cost-write, var(--blue));
+  --blue: var(--color-cost-write, var(--palette-blue));
 }
 .kit-style-scope[data-helm-accent="graphite"] {
   --accent-text: var(--foreground);
   --focus-ring: var(--muted-foreground);
+  --blue: var(--foreground);
 }
 .kit-style-scope[data-helm-accent="hex"] {
   --accent-text: var(--helm-custom-accent, var(--foreground));
   --focus-ring: var(--helm-custom-accent, var(--ring));
+  --blue: var(--helm-custom-accent, var(--foreground));
 }
 .kit-style-scope[data-helm-density="compact"] .kit-hl-row,
 .kit-style-scope[data-helm-density="compact"] .kit-decision-row {
@@ -1971,16 +2024,19 @@ body[data-motion='off'] .ff-tour-dot {
   padding-bottom: 7px;
 }
 .kit-style-scope[data-helm-surface="hairline"] .pj-gov-panel,
-.kit-style-scope[data-helm-surface="hairline"] .pj-storage-panel {
+.kit-style-scope[data-helm-surface="hairline"] .pj-storage-panel,
+.kit-style-scope[data-helm-surface="hairline"] .card {
   box-shadow: none;
   border: 1px solid color-mix(in srgb, var(--border) 64%, transparent);
 }
 .kit-style-scope[data-helm-radius="crisp"] .pj-gov-panel,
-.kit-style-scope[data-helm-radius="crisp"] .pj-storage-panel {
+.kit-style-scope[data-helm-radius="crisp"] .pj-storage-panel,
+.kit-style-scope[data-helm-radius="crisp"] .card {
   border-radius: 10px;
 }
 .kit-style-scope[data-helm-radius="soft"] .pj-gov-panel,
-.kit-style-scope[data-helm-radius="soft"] .pj-storage-panel {
+.kit-style-scope[data-helm-radius="soft"] .pj-storage-panel,
+.kit-style-scope[data-helm-radius="soft"] .card {
   border-radius: 20px;
 }
 .kit-style-scope[data-helm-block-style="native_card"] .kit-surface-blocks {
@@ -1996,10 +2052,17 @@ body[data-motion='off'] .ff-tour-dot {
   background: transparent;
 }
 
+body[data-motion='reduced'] :is(.kit-inspector-nav-item, .kit-decision-opt, .kit-check-row, .ff-agent-heat-fill),
+body[data-motion='off'] :is(.kit-inspector-nav-item, .kit-decision-opt, .kit-check-row, .ff-agent-heat-fill) {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kit-inspector-nav-item,
   .kit-decision-opt,
-  .kit-check-row {
+  .kit-check-row,
+  .ff-agent-heat-fill,
+  .ff-tour-dot-pill {
     transition: none;
   }
 }

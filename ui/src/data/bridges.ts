@@ -623,9 +623,7 @@ function installTauriReader(api: TauriApi) {
       projectId,
     }),
     meshCleanOrphanCargo: () => invoke("mesh_clean_orphan_cargo", {}),
-    meshImportPlaybook: (sourcePath) => invoke("mesh_import_playbook", {
-      sourcePath,
-    }),
+    meshImportPlaybook: () => invoke("mesh_import_playbook", {}),
     meshOpenPlaybooksDir: () => invoke("mesh_open_playbooks_dir", {}),
     meshScorecardEvaluate: (input) => invoke("mesh_scorecard_evaluate", {
       input,

@@ -70,7 +70,7 @@ export { DecisionRow, type DecisionRowProps, type DecisionRowOption } from "./de
 export { PlanTrack, TodoChecklist, type PlanTrackStep, type TodoChecklistEntry } from "./plan-track";
 export { TokenSwatchBoard, type DesignTokenSwatch } from "./token-swatch-board";
 export { DeclarativeSurfaceRenderer, type DeclarativeSurfaceHandlers } from "./surface-blocks";
-export { StyleProfileProvider } from "./style-profile-provider";
+export { StyleProfileProvider, applyGlobalStyleProfile, styleProfileAttrs } from "./style-profile-provider";
 export { SideRow, TreeChevron, FileMark, FileStatus, DiffCount, fileNameTone } from "./side-list";
 
 export { WindowedList, WindowedItem } from "./windowed-list";

@@ -63,8 +63,8 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 ### Project Workbench, Native MCP Server & Agent Board / 项目工作台、原生 MCP 与 Agent 协同看板
 
 - **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, code governance checks (with environment-blocked separation and circuit-breaker controls), and stale build-artifact cleanup.
-- **Built-in Stdio MCP Server (`helm.exe --mcp-server`) & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no HTTP/TCP ports; exposes **12 Tools, 10+ Resources, and 6 Prompts** for multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), Apple UI/Motion/Typography redlines + `dom-audit.js`, 7-dimension sprint scorecards, and safe two-step stale artifact cleanup.
-- **Redesigned Agent Collaboration Board**: one-click backup-safe MCP connect/disconnect for Antigravity, Claude Code (strictly project-level `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, OpenCode, and Gemini CLI, plus hot-reloaded community Markdown playbooks.
+- **Built-in Stdio MCP Server (`helm.exe --mcp-server`) & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no HTTP/TCP ports; exposes **20 Tools, 12+ deduplicated Resources + 3 Resource Templates, and 6 Prompts** for multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), an extensible program-level Agent Workspace Bus (`finding`, `plan`, `decision`, `consensus`, `todo`, and 8 safe declarative Kit blocks with bidirectional human approvals), controlled UI Style Profiles, Apple UI/Motion/Typography redlines + `dom-audit.js`, 7-dimension sprint scorecards, and safe two-step stale artifact cleanup.
+- **De-duplicated Project Workbench & Agent Collaboration Board**: Code Checks natively hosts Agent reviews (with zero-agent connection guard and instant cancel/delete), Storage hosts artifact and orphan temp-cargo cleanup, and the Collaboration Board aggregates cross-project human decisions, plans, unfinished todos, findings, style consensus, and parallel worktrees — with one-click backup-safe MCP connect/disconnect for Antigravity, Claude Code (strictly project-level `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, OpenCode, and Gemini CLI, plus a wide two-pane Playbook & Style Inspector.
 - Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
 - **Source management**: per-source status, add local directories, disable or exclude locations. Disabling a source stops collection; history is kept.
 
@@ -76,10 +76,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.9_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.11_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.9** (with signed Tauri updater manifest `latest-tauri.json`).
+- Current release: **v0.1.11** (with signed Tauri updater manifest `latest-tauri.json`).
 
 ## Privacy & Security / 隐私与安全
 
@@ -131,7 +131,7 @@ crates/usage-engine/        Rust usage collector, pricing, transcript reader
 crates/quota-engine/        Rust provider catalog, quota adapters, DPAPI vault, GitHub & update clients
 crates/project-workspace/   Rust Git / worktree, storage scanner, GitHub PR & board derivation
 crates/helm-governance/     Rust multi-tier code governance, protected-paths guard, UI visual audit & breaker
-crates/helm-agent-mesh/     Rust independent review-loop engine, 7-dimension scorecard & hot-reloaded playbooks
+crates/helm-agent-mesh/     Rust independent review-loop engine, locked Agent Workspace Bus, controlled Style Profiles, 7-dimension scorecard & playbooks
 src-tauri/                  Tauri v2 Windows desktop host (`helm.exe`), built-in Stdio MCP server, hooks, tray & updater
 ui/                         React 19 + TypeScript + Tailwind v4 frontend source
 design/desktop-reference/   Renderer host assets & built UI bundle

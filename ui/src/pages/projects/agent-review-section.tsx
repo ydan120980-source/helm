@@ -153,7 +153,11 @@ export function GovernanceAgentReviews({
       if (res.ok) {
         toast.show(`已取消「${session.title}」`);
         await onRefreshMesh();
+      } else {
+        toast.show("取消审查失败，请重试", { tone: "warn" });
       }
+    } catch {
+      toast.show("取消审查失败，请重试", { tone: "warn" });
     } finally {
       setBusyId(null);
     }
@@ -167,7 +171,11 @@ export function GovernanceAgentReviews({
       if (res.ok) {
         toast.show("已移除审查记录");
         await onRefreshMesh();
+      } else {
+        toast.show("移除审查记录失败，请重试", { tone: "warn" });
       }
+    } catch {
+      toast.show("移除审查记录失败，请重试", { tone: "warn" });
     } finally {
       setBusyId(null);
     }

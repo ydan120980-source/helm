@@ -655,6 +655,7 @@ pub fn process_memory_mb() -> Option<f64> {
 }
 
 /// Pure helper: builds compact Dock chip items from quota window rows and up to 2 pinned keys.
+#[allow(dead_code)]
 pub fn select_dock_items(rows: &[Value], pinned_keys: &[String]) -> Vec<Value> {
     if pinned_keys.is_empty() {
         return Vec::new();

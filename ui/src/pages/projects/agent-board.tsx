@@ -174,7 +174,11 @@ export function AgentBoard({
       if (res.ok) {
         toast.show(`已取消「${session.title}」`);
         await onRefreshMesh();
+      } else {
+        toast.show("取消审查失败，请重试", { tone: "warn" });
       }
+    } catch {
+      toast.show("取消审查失败，请重试", { tone: "warn" });
     } finally {
       setCancellingId(null);
     }
@@ -200,8 +204,9 @@ export function AgentBoard({
             {connectedChips.length > 0 ? (
               <button
                 type="button"
-                className="cursor-pointer border-0 bg-transparent p-0"
+                className="kit-avatar-trigger"
                 onClick={onOpenConnect}
+                aria-label="管理 Agent 连接"
                 title="管理 Agent 连接"
               >
                 <AgentAvatarStack items={connectedChips} size={20} max={5} />

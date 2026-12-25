@@ -12,12 +12,14 @@
 
 use crate::models::now_iso;
 use crate::review_loop::record_activity;
+use crate::store_io::{
+    read_json_bounded, sanitize_safe_key, with_file_lock, write_json_atomic, MAX_MESH_JSON_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_ITEMS_PER_PROJECT: usize = 200;
@@ -25,8 +27,7 @@ const MAX_BLOCKS_PER_ITEM: usize = 16;
 const MAX_ARRAY_ITEMS: usize = 64;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_SHORT_BYTES: usize = 1024;
-
-static WORKSPACE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_ID_BYTES: usize = 128;
 
 /// Unified site-wide surface registry.
 /// Phase 1 mounts `projects.board`, `projects.governance`, and `projects.storage`;
@@ -588,6 +589,10 @@ fn clamp_short(s: String) -> String {
     clamp_limit(s, MAX_SHORT_BYTES)
 }
 
+fn clamp_id(s: String) -> String {
+    clamp_limit(s.trim().to_owned(), MAX_ID_BYTES)
+}
+
 fn sanitize_safe_action_intent(intent: &str) -> String {
     match intent.trim().to_ascii_lowercase().as_str() {
         "copy_text"
@@ -616,6 +621,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                         m.label = clamp_short(m.label);
                         m.value = clamp_short(m.value);
                         m.delta = m.delta.map(clamp_short);
+                        m.tone = m.tone.map(clamp_id);
                         m
                     })
                     .collect(),
@@ -628,6 +634,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                     .map(|mut r| {
                         r.key = clamp_short(r.key);
                         r.value = clamp_short(r.value);
+                        r.file = r.file.map(clamp_short);
                         r
                     })
                     .collect(),
@@ -641,6 +648,9 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                         it.title = clamp_short(it.title);
                         it.subtitle = it.subtitle.map(clamp_short);
                         it.meta = it.meta.map(clamp_short);
+                        it.badge = it.badge.map(clamp_id);
+                        it.tone = it.tone.map(clamp_id);
+                        it.file = it.file.map(clamp_short);
                         it
                     })
                     .collect(),
@@ -652,6 +662,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                     .take(MAX_ARRAY_ITEMS)
                     .map(|mut s| {
                         s.label = clamp_short(s.label);
+                        s.status = clamp_id(s.status);
                         s.detail = s.detail.map(clamp_short);
                         s
                     })
@@ -665,6 +676,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                     .map(|mut t| {
                         t.name = clamp_short(t.name);
                         t.value = clamp_short(t.value);
+                        t.preview_kind = clamp_id(t.preview_kind);
                         t.note = t.note.map(clamp_short);
                         t
                     })
@@ -686,6 +698,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                         r.label = clamp_short(r.label);
                         r.left = clamp_short(r.left);
                         r.right = clamp_short(r.right);
+                        r.tone = r.tone.map(clamp_id);
                         r
                     })
                     .collect(),
@@ -702,6 +715,7 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                         a.label = clamp_short(a.label);
                         a.intent = sanitize_safe_action_intent(&a.intent);
                         a.value = a.value.map(clamp_short);
+                        a.variant = a.variant.map(clamp_id);
                         a
                     })
                     .collect(),
@@ -714,8 +728,10 @@ fn sanitize_plan(mut p: PlanPayload) -> PlanPayload {
     p.goal = p.goal.map(clamp_short);
     p.steps.truncate(MAX_ARRAY_ITEMS);
     for s in &mut p.steps {
+        s.id = clamp_id(std::mem::take(&mut s.id));
         s.title = clamp_short(std::mem::take(&mut s.title));
         s.note = s.note.take().map(clamp_short);
+        s.owner_agent = s.owner_agent.take().map(clamp_id);
     }
     p
 }
@@ -723,8 +739,12 @@ fn sanitize_plan(mut p: PlanPayload) -> PlanPayload {
 fn sanitize_decision(mut d: DecisionPayload) -> DecisionPayload {
     d.question = d.question.map(clamp_short);
     d.context = d.context.map(clamp_text);
+    d.chosen_option_id = d.chosen_option_id.map(clamp_id);
+    d.user_note = d.user_note.map(clamp_text);
+    d.decided_at = d.decided_at.map(clamp_id);
     d.options.truncate(16);
     for o in &mut d.options {
+        o.id = clamp_id(std::mem::take(&mut o.id));
         o.label = clamp_short(std::mem::take(&mut o.label));
         o.summary = o.summary.take().map(clamp_short);
     }
@@ -742,6 +762,7 @@ fn sanitize_consensus(mut c: ConsensusPayload) -> ConsensusPayload {
     for t in &mut c.tokens {
         t.name = clamp_short(std::mem::take(&mut t.name));
         t.value = clamp_short(std::mem::take(&mut t.value));
+        t.preview_kind = clamp_id(std::mem::take(&mut t.preview_kind));
         t.note = t.note.take().map(clamp_short);
     }
     c
@@ -750,6 +771,7 @@ fn sanitize_consensus(mut c: ConsensusPayload) -> ConsensusPayload {
 fn sanitize_todo(mut t: TodoPayload) -> TodoPayload {
     t.checklist.truncate(MAX_ARRAY_ITEMS);
     for c in &mut t.checklist {
+        c.id = clamp_id(std::mem::take(&mut c.id));
         c.text = clamp_short(std::mem::take(&mut c.text));
     }
     t.blocked_by = t.blocked_by.map(clamp_short);
@@ -770,49 +792,8 @@ fn workspace_dir(data_root: &Path) -> PathBuf {
     data_root.join("mesh").join("workspace")
 }
 
-fn sanitize_key(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(64));
-    for ch in raw.chars() {
-        if out.len() >= 48 {
-            break;
-        }
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        return "default".to_owned();
-    }
-    if out != raw {
-        let mut h = DefaultHasher::new();
-        raw.hash(&mut h);
-        return format!("{out}-{:08x}", (h.finish() & 0xffff_ffff) as u32);
-    }
-    out
-}
-
 fn project_workspace_file(data_root: &Path, project_id: &str) -> PathBuf {
-    workspace_dir(data_root).join(format!("{}.json", sanitize_key(project_id)))
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "WORKSPACE_DIR_CREATE_FAILED".to_owned())?;
-    }
-    let seq = WORKSPACE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let tmp = path.with_extension(format!("tmp.{pid}.{seq}"));
-    fs::write(&tmp, bytes).map_err(|_| "WORKSPACE_WRITE_FAILED".to_owned())?;
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|_| {
-            let _ = fs::remove_file(&tmp);
-            "WORKSPACE_RENAME_FAILED".to_owned()
-        })?;
-    }
-    Ok(())
+    workspace_dir(data_root).join(format!("{}.json", sanitize_safe_key(project_id)))
 }
 
 fn next_item_id(kind: WorkspaceItemKind, seed: &str) -> String {
@@ -834,12 +815,16 @@ fn next_item_id(kind: WorkspaceItemKind, seed: &str) -> String {
     format!("{prefix}-{:08x}", (h.finish() & 0xffff_ffff) as u32)
 }
 
+fn load_workspace_items_locked(path: &Path, quarantine_on_corrupt: bool) -> Result<Vec<WorkspaceItem>, String> {
+    Ok(read_json_bounded::<Vec<WorkspaceItem>>(path, MAX_MESH_JSON_BYTES, quarantine_on_corrupt)?.unwrap_or_default())
+}
+
 pub fn load_workspace_items(data_root: &Path, project_id: &str) -> Vec<WorkspaceItem> {
     let path = project_workspace_file(data_root, project_id);
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<WorkspaceItem>>(&raw).unwrap_or_default()
+    read_json_bounded::<Vec<WorkspaceItem>>(&path, MAX_MESH_JSON_BYTES, false)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 pub fn load_all_workspace_items(data_root: &Path) -> Vec<WorkspaceItem> {
@@ -853,10 +838,8 @@ pub fn load_all_workspace_items(data_root: &Path) -> Vec<WorkspaceItem> {
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(items) = serde_json::from_str::<Vec<WorkspaceItem>>(&raw) {
-                all.extend(items);
-            }
+        if let Ok(Some(items)) = read_json_bounded::<Vec<WorkspaceItem>>(&p, MAX_MESH_JSON_BYTES, false) {
+            all.extend(items);
         }
     }
     sort_items(&mut all);
@@ -873,15 +856,10 @@ fn sort_items(items: &mut [WorkspaceItem]) {
     });
 }
 
-fn save_workspace_items(
-    data_root: &Path,
-    project_id: &str,
-    mut items: Vec<WorkspaceItem>,
-) -> Result<(), String> {
+fn save_workspace_items_locked(path: &Path, mut items: Vec<WorkspaceItem>) -> Result<(), String> {
     sort_items(&mut items);
     items.truncate(MAX_ITEMS_PER_PROJECT);
-    let bytes = serde_json::to_vec_pretty(&items).map_err(|_| "WORKSPACE_ENCODE_FAILED".to_owned())?;
-    write_atomic(&project_workspace_file(data_root, project_id), &bytes)
+    write_json_atomic(path, &items)
 }
 
 pub fn upsert_workspace_item(
@@ -894,147 +872,158 @@ pub fn upsert_workspace_item(
     }
     let kind = input.kind.unwrap_or(WorkspaceItemKind::CustomBlock);
     let now = now_iso();
-    let mut items = load_workspace_items(data_root, &input.project_id);
+    let path = project_workspace_file(data_root, &input.project_id);
+    let clean_id = input.id.map(clamp_id).filter(|s| !s.is_empty());
+    let clean_source = clamp_id(input.source_agent);
+    let clean_project_name = input.project_name.map(clamp_short);
+    let clean_worktree_id = input.worktree_id.map(clamp_id).filter(|s| !s.is_empty());
+    let clean_session_ref = input.session_ref.map(clamp_id).filter(|s| !s.is_empty());
+    let clean_tags: Vec<String> = input
+        .tags
+        .into_iter()
+        .map(clamp_id)
+        .filter(|s| !s.is_empty())
+        .take(12)
+        .collect();
 
-    if let Some(ref id) = input.id {
-        if let Some(existing) = items.iter_mut().find(|item| item.id == *id) {
-            existing.title = title.clone();
-            if let Some(summary) = input.summary {
-                existing.summary = Some(clamp_text(summary));
-            }
-            if let Some(page) = input.target_page {
-                existing.target_page = page;
-            }
-            if let Some(slot) = input.slot {
-                existing.slot = slot;
-            }
-            if let Some(status) = input.status {
-                existing.status = status;
-            }
-            if let Some(priority) = input.priority {
-                existing.priority = priority;
-            }
-            if !input.source_agent.trim().is_empty() {
-                existing.source_agent = input.source_agent.clone();
-            }
-            if input.project_name.is_some() {
-                existing.project_name = input.project_name;
-            }
-            if input.worktree_id.is_some() {
-                existing.worktree_id = input.worktree_id;
-            }
-            if input.session_ref.is_some() {
-                existing.session_ref = input.session_ref;
-            }
-            if !input.tags.is_empty() {
-                existing.tags = input.tags.into_iter().take(12).collect();
-            }
-            if let Some(pinned) = input.pinned {
-                existing.pinned = pinned;
-            }
-            if let Some(order) = input.order {
-                existing.order = order;
-            }
-            if let Some(f) = input.finding {
-                existing.finding = Some(sanitize_finding(f));
-            }
-            if let Some(p) = input.plan {
-                existing.plan = Some(sanitize_plan(p));
-            }
-            if let Some(incoming_dec) = input.decision {
-                let mut incoming_dec = sanitize_decision(incoming_dec);
-                // Preserve human response if agent updates context/options without overwriting decision.
-                if let Some(ref prev_dec) = existing.decision {
-                    if incoming_dec.chosen_option_id.is_none() {
-                        incoming_dec.chosen_option_id = prev_dec.chosen_option_id.clone();
-                    }
-                    if incoming_dec.user_note.is_none() {
-                        incoming_dec.user_note = prev_dec.user_note.clone();
-                    }
-                    if incoming_dec.decided_at.is_none() {
-                        incoming_dec.decided_at = prev_dec.decided_at.clone();
-                    }
+    let (out, was_update) = with_file_lock(&path, || {
+        let mut items = load_workspace_items_locked(&path, true)?;
+
+        if let Some(ref id) = clean_id {
+            if let Some(existing) = items.iter_mut().find(|item| item.id == *id) {
+                existing.title = title.clone();
+                if let Some(summary) = input.summary {
+                    existing.summary = Some(clamp_text(summary));
                 }
-                existing.decision = Some(incoming_dec);
+                if let Some(page) = input.target_page {
+                    existing.target_page = page;
+                }
+                if let Some(slot) = input.slot {
+                    existing.slot = slot;
+                }
+                if let Some(status) = input.status {
+                    existing.status = status;
+                }
+                if let Some(priority) = input.priority {
+                    existing.priority = priority;
+                }
+                if !clean_source.is_empty() {
+                    existing.source_agent = clean_source.clone();
+                }
+                if clean_project_name.is_some() {
+                    existing.project_name = clean_project_name;
+                }
+                if clean_worktree_id.is_some() {
+                    existing.worktree_id = clean_worktree_id;
+                }
+                if clean_session_ref.is_some() {
+                    existing.session_ref = clean_session_ref;
+                }
+                if !clean_tags.is_empty() {
+                    existing.tags = clean_tags;
+                }
+                if let Some(pinned) = input.pinned {
+                    existing.pinned = pinned;
+                }
+                if let Some(order) = input.order {
+                    existing.order = order;
+                }
+                if let Some(f) = input.finding {
+                    existing.finding = Some(sanitize_finding(f));
+                }
+                if let Some(p) = input.plan {
+                    existing.plan = Some(sanitize_plan(p));
+                }
+                if let Some(incoming_dec) = input.decision {
+                    let mut incoming_dec = sanitize_decision(incoming_dec);
+                    // Preserve human response if agent updates context/options without overwriting decision.
+                    if let Some(ref prev_dec) = existing.decision {
+                        if incoming_dec.chosen_option_id.is_none() {
+                            incoming_dec.chosen_option_id = prev_dec.chosen_option_id.clone();
+                        }
+                        if incoming_dec.user_note.is_none() {
+                            incoming_dec.user_note = prev_dec.user_note.clone();
+                        }
+                        if incoming_dec.decided_at.is_none() {
+                            incoming_dec.decided_at = prev_dec.decided_at.clone();
+                        }
+                    }
+                    existing.decision = Some(incoming_dec);
+                }
+                if let Some(c) = input.consensus {
+                    existing.consensus = Some(sanitize_consensus(c));
+                }
+                if let Some(t) = input.todo {
+                    existing.todo = Some(sanitize_todo(t));
+                }
+                if !input.blocks.is_empty() {
+                    existing.blocks = sanitize_blocks(input.blocks);
+                }
+                existing.updated_at = now;
+                let out = existing.clone();
+                save_workspace_items_locked(&path, items)?;
+                return Ok((out, true));
             }
-            if let Some(c) = input.consensus {
-                existing.consensus = Some(sanitize_consensus(c));
-            }
-            if let Some(t) = input.todo {
-                existing.todo = Some(sanitize_todo(t));
-            }
-            if !input.blocks.is_empty() {
-                existing.blocks = sanitize_blocks(input.blocks);
-            }
-            existing.updated_at = now;
-            let out = existing.clone();
-            save_workspace_items(data_root, &input.project_id, items)?;
-            record_activity(
-                data_root,
-                "mcp",
-                &out.source_agent,
-                "workspace_upsert",
-                &format!("更新{}「{}」", out.kind.label(), out.title),
-                Some(&out.project_id),
-                Some(&out.id),
-                Some("neutral"),
-            );
-            return Ok(out);
         }
-    }
 
-    let id = input
-        .id
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| next_item_id(kind, &format!("{}:{title}", input.project_id)));
-    let default_status = if kind == WorkspaceItemKind::Decision {
-        WorkspaceItemStatus::PendingHuman
-    } else {
-        WorkspaceItemStatus::Active
-    };
-    let item = WorkspaceItem {
-        id: id.clone(),
-        project_id: input.project_id.clone(),
-        project_name: input.project_name,
-        worktree_id: input.worktree_id,
-        target_page: input.target_page.unwrap_or_else(|| kind.default_page()),
-        slot: input.slot.unwrap_or_default(),
-        kind,
-        title: title.clone(),
-        summary: input.summary.map(clamp_text),
-        status: input.status.unwrap_or(default_status),
-        priority: input.priority.unwrap_or_default(),
-        source_agent: if input.source_agent.trim().is_empty() {
-            "agent".to_owned()
+        let id = clean_id
+            .unwrap_or_else(|| next_item_id(kind, &format!("{}:{title}", input.project_id)));
+        let default_status = if kind == WorkspaceItemKind::Decision {
+            WorkspaceItemStatus::PendingHuman
         } else {
-            input.source_agent
-        },
-        session_ref: input.session_ref,
-        tags: input.tags.into_iter().take(12).collect(),
-        pinned: input.pinned.unwrap_or(false),
-        order: input.order.unwrap_or(0),
-        finding: input.finding.map(sanitize_finding),
-        plan: input.plan.map(sanitize_plan),
-        decision: input.decision.map(sanitize_decision),
-        consensus: input.consensus.map(sanitize_consensus),
-        todo: input.todo.map(sanitize_todo),
-        blocks: sanitize_blocks(input.blocks),
-        created_at: now.clone(),
-        updated_at: now,
-    };
-    items.insert(0, item.clone());
-    save_workspace_items(data_root, &input.project_id, items)?;
+            WorkspaceItemStatus::Active
+        };
+        let item = WorkspaceItem {
+            id: id.clone(),
+            project_id: input.project_id.clone(),
+            project_name: clean_project_name,
+            worktree_id: clean_worktree_id,
+            target_page: input.target_page.unwrap_or_else(|| kind.default_page()),
+            slot: input.slot.unwrap_or_default(),
+            kind,
+            title: title.clone(),
+            summary: input.summary.map(clamp_text),
+            status: input.status.unwrap_or(default_status),
+            priority: input.priority.unwrap_or_default(),
+            source_agent: if clean_source.is_empty() {
+                "agent".to_owned()
+            } else {
+                clean_source
+            },
+            session_ref: clean_session_ref,
+            tags: clean_tags,
+            pinned: input.pinned.unwrap_or(false),
+            order: input.order.unwrap_or(0),
+            finding: input.finding.map(sanitize_finding),
+            plan: input.plan.map(sanitize_plan),
+            decision: input.decision.map(sanitize_decision),
+            consensus: input.consensus.map(sanitize_consensus),
+            todo: input.todo.map(sanitize_todo),
+            blocks: sanitize_blocks(input.blocks),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        items.insert(0, item.clone());
+        save_workspace_items_locked(&path, items)?;
+        Ok((item, false))
+    })?;
+
     record_activity(
         data_root,
         "mcp",
-        &item.source_agent,
+        &out.source_agent,
         "workspace_upsert",
-        &format!("发布{}「{}」", item.kind.label(), item.title),
-        Some(&item.project_id),
-        Some(&item.id),
-        Some(if item.kind == WorkspaceItemKind::Decision { "warn" } else { "neutral" }),
+        &format!(
+            "{}{}「{}」",
+            if was_update { "更新" } else { "发布" },
+            out.kind.label(),
+            out.title
+        ),
+        Some(&out.project_id),
+        Some(&out.id),
+        Some(if !was_update && out.kind == WorkspaceItemKind::Decision { "warn" } else { "neutral" }),
     );
-    Ok(item)
+    Ok(out)
 }
 
 pub fn query_workspace_items(
@@ -1081,29 +1070,33 @@ pub fn respond_workspace_decision(
     chosen_option_id: Option<String>,
     user_note: Option<String>,
 ) -> Result<WorkspaceItem, String> {
-    let mut items = load_workspace_items(data_root, project_id);
-    let item = items
-        .iter_mut()
-        .find(|i| i.id == item_id)
-        .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
-    let now = now_iso();
-    item.status = status;
-    let dec = item.decision.get_or_insert_with(DecisionPayload::default);
-    if chosen_option_id.is_some() {
-        dec.chosen_option_id = chosen_option_id;
-    }
-    if let Some(note) = user_note {
-        let trimmed = note.trim();
-        dec.user_note = if trimmed.is_empty() {
-            None
-        } else {
-            Some(clamp_text(trimmed.to_owned()))
-        };
-    }
-    dec.decided_at = Some(now.clone());
-    item.updated_at = now;
-    let out = item.clone();
-    save_workspace_items(data_root, project_id, items)?;
+    let path = project_workspace_file(data_root, project_id);
+    let out = with_file_lock(&path, || {
+        let mut items = load_workspace_items_locked(&path, true)?;
+        let item = items
+            .iter_mut()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
+        let now = now_iso();
+        item.status = status;
+        let dec = item.decision.get_or_insert_with(DecisionPayload::default);
+        if let Some(opt) = chosen_option_id {
+            dec.chosen_option_id = Some(clamp_id(opt));
+        }
+        if let Some(note) = user_note {
+            let trimmed = note.trim();
+            dec.user_note = if trimmed.is_empty() {
+                None
+            } else {
+                Some(clamp_text(trimmed.to_owned()))
+            };
+        }
+        dec.decided_at = Some(now.clone());
+        item.updated_at = now;
+        let out = item.clone();
+        save_workspace_items_locked(&path, items)?;
+        Ok(out)
+    })?;
     let verb = match status {
         WorkspaceItemStatus::Approved => "已同意",
         WorkspaceItemStatus::Deferred => "已暂缓",
@@ -1130,51 +1123,54 @@ pub fn toggle_workspace_step(
     step_id: &str,
     done: bool,
 ) -> Result<WorkspaceItem, String> {
-    let mut items = load_workspace_items(data_root, project_id);
-    let item = items
-        .iter_mut()
-        .find(|i| i.id == item_id)
-        .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
-    let mut plan_matched = false;
-    let mut todo_matched = false;
-    if let Some(ref mut plan) = item.plan {
-        for s in &mut plan.steps {
-            if s.id == step_id {
-                s.done = done;
-                plan_matched = true;
+    let path = project_workspace_file(data_root, project_id);
+    with_file_lock(&path, || {
+        let mut items = load_workspace_items_locked(&path, true)?;
+        let item = items
+            .iter_mut()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
+        let mut plan_matched = false;
+        let mut todo_matched = false;
+        if let Some(ref mut plan) = item.plan {
+            for s in &mut plan.steps {
+                if s.id == step_id {
+                    s.done = done;
+                    plan_matched = true;
+                }
             }
         }
-    }
-    if let Some(ref mut todo) = item.todo {
-        for c in &mut todo.checklist {
-            if c.id == step_id {
-                c.done = done;
-                todo_matched = true;
+        if let Some(ref mut todo) = item.todo {
+            for c in &mut todo.checklist {
+                if c.id == step_id {
+                    c.done = done;
+                    todo_matched = true;
+                }
             }
         }
-    }
-    if !plan_matched && !todo_matched {
-        return Err("WORKSPACE_STEP_NOT_FOUND".to_owned());
-    }
-    let has_any_steps = item.plan.as_ref().is_some_and(|p| !p.steps.is_empty())
-        || item.todo.as_ref().is_some_and(|t| !t.checklist.is_empty());
-    let all_plan_done = item
-        .plan
-        .as_ref()
-        .is_none_or(|p| p.steps.iter().all(|s| s.done));
-    let all_todo_done = item
-        .todo
-        .as_ref()
-        .is_none_or(|t| t.checklist.iter().all(|c| c.done));
-    if has_any_steps && all_plan_done && all_todo_done {
-        item.status = WorkspaceItemStatus::Completed;
-    } else if item.status == WorkspaceItemStatus::Completed {
-        item.status = WorkspaceItemStatus::Active;
-    }
-    item.updated_at = now_iso();
-    let out = item.clone();
-    save_workspace_items(data_root, project_id, items)?;
-    Ok(out)
+        if !plan_matched && !todo_matched {
+            return Err("WORKSPACE_STEP_NOT_FOUND".to_owned());
+        }
+        let has_any_steps = item.plan.as_ref().is_some_and(|p| !p.steps.is_empty())
+            || item.todo.as_ref().is_some_and(|t| !t.checklist.is_empty());
+        let all_plan_done = item
+            .plan
+            .as_ref()
+            .is_none_or(|p| p.steps.iter().all(|s| s.done));
+        let all_todo_done = item
+            .todo
+            .as_ref()
+            .is_none_or(|t| t.checklist.iter().all(|c| c.done));
+        if has_any_steps && all_plan_done && all_todo_done {
+            item.status = WorkspaceItemStatus::Completed;
+        } else if item.status == WorkspaceItemStatus::Completed {
+            item.status = WorkspaceItemStatus::Active;
+        }
+        item.updated_at = now_iso();
+        let out = item.clone();
+        save_workspace_items_locked(&path, items)?;
+        Ok(out)
+    })
 }
 
 pub fn update_workspace_item_status(
@@ -1184,15 +1180,19 @@ pub fn update_workspace_item_status(
     status: WorkspaceItemStatus,
     actor: &str,
 ) -> Result<WorkspaceItem, String> {
-    let mut items = load_workspace_items(data_root, project_id);
-    let item = items
-        .iter_mut()
-        .find(|i| i.id == item_id)
-        .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
-    item.status = status;
-    item.updated_at = now_iso();
-    let out = item.clone();
-    save_workspace_items(data_root, project_id, items)?;
+    let path = project_workspace_file(data_root, project_id);
+    let out = with_file_lock(&path, || {
+        let mut items = load_workspace_items_locked(&path, true)?;
+        let item = items
+            .iter_mut()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| "WORKSPACE_ITEM_NOT_FOUND".to_owned())?;
+        item.status = status;
+        item.updated_at = now_iso();
+        let out = item.clone();
+        save_workspace_items_locked(&path, items)?;
+        Ok(out)
+    })?;
     record_activity(
         data_root,
         if actor == "user" || actor == "desktop" { "desktop" } else { "mcp" },
@@ -1211,14 +1211,17 @@ pub fn delete_workspace_item(
     project_id: &str,
     item_id: &str,
 ) -> Result<bool, String> {
-    let mut items = load_workspace_items(data_root, project_id);
-    let before = items.len();
-    items.retain(|i| i.id != item_id);
-    if items.len() != before {
-        save_workspace_items(data_root, project_id, items)?;
-        return Ok(true);
-    }
-    Ok(false)
+    let path = project_workspace_file(data_root, project_id);
+    with_file_lock(&path, || {
+        let mut items = load_workspace_items_locked(&path, true)?;
+        let before = items.len();
+        items.retain(|i| i.id != item_id);
+        if items.len() != before {
+            save_workspace_items_locked(&path, items)?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
 }
 
 /// Ultra-cheap directory fingerprint (`mtime` + `len`) across `{data_root}/mesh`,
@@ -1258,8 +1261,10 @@ pub fn mesh_data_revision_stamp(data_root: &Path) -> u64 {
                         }
                     }
                 } else {
-                    let rev = p.join("review_sessions.json");
-                    collect_file(format!("rev/{name}/review_sessions.json"), &rev);
+                    for fname in ["review_sessions_v2.json", "review_sessions.json"] {
+                        let rev = p.join(fname);
+                        collect_file(format!("rev/{name}/{fname}"), &rev);
+                    }
                 }
             }
         }
@@ -1274,6 +1279,28 @@ pub fn mesh_data_revision_stamp(data_root: &Path) -> u64 {
 pub const CUSTOM_SURFACE_SCHEMA_MD: &str = r#"# Helm Custom Surface & Agent Knowledge Bus Protocol
 
 External Agents connected to Helm native MCP can publish, update, and query structured workspace state and safe declarative UI modules rendered natively by Helm Kit.
+
+## 0. MCP Tools Overview
+- `helm_workspace_upsert` — Publish or idempotently update one item (`project_id` or `cwd`, `target_page`, `kind`, `title`, plus typed payload / `blocks[]`).
+- `helm_workspace_batch_upsert` — Publish or update up to 40 items in one call (`items[]`).
+- `helm_workspace_query` — Query items and read back user decision approvals/notes or toggled plan/todo steps.
+- `helm_workspace_resolve` — Update an item's status (`active | pending_human | approved | deferred | rejected | resolved | completed | cancelled | archived`).
+- `helm_workspace_delete` — Delete an obsolete item by `id`.
+- `helm_style_get` / `helm_style_propose` — Inspect Helm native tokens / active StyleProfile or propose a token-based style update for user confirmation.
+
+Minimal example (`helm_workspace_upsert`):
+```json
+{
+  "cwd": "E:/repo",
+  "target_page": "projects.board",
+  "kind": "decision",
+  "title": "Confirm storage strategy",
+  "decision": {
+    "question": "Which option should we adopt?",
+    "options": [{ "id": "a", "label": "Option A", "recommended": true }]
+  }
+}
+```
 
 ## 1. Supported Pages (`target_page`)
 - Mounted now (Phase 1):

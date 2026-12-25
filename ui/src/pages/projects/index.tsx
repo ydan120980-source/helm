@@ -557,6 +557,7 @@ export function ProjectsPage() {
   useEffect(() => {
     if (!meshSurfaceActive || !bridge?.meshRevision) return;
     let disposed = false;
+    let inFlight = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     const stopTimer = () => {
       if (timer) {
@@ -565,7 +566,8 @@ export function ProjectsPage() {
       }
     };
     const check = async () => {
-      if (disposed || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (disposed || inFlight || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      inFlight = true;
       try {
         const res = await bridge.meshRevision?.();
         if (disposed || !res || !res.ok) return;
@@ -577,6 +579,8 @@ export function ProjectsPage() {
         }
       } catch {
         /* Ignore transient IPC errors during focus transitions. */
+      } finally {
+        inFlight = false;
       }
     };
     const startTimer = () => {
@@ -588,9 +592,8 @@ export function ProjectsPage() {
         stopTimer();
         return;
       }
-      const scopeId = viewMode === "board" ? boardScopeProjectId : null;
-      void loadMesh(scopeId, scopeId ?? selectedProjectId);
-      if (viewMode === "board") void loadBoard(boardScopeProjectId);
+      // Run lightweight revision stamp check on refocus instead of unconditional full reloads.
+      void check();
       startTimer();
     };
     const onBlur = () => stopTimer();
@@ -1812,7 +1815,11 @@ export function ProjectsPage() {
   );
 
   return (
-      <StyleProfileProvider profile={effectiveStyleProfile} className="h-full min-h-0">
+      <StyleProfileProvider
+        profile={effectiveStyleProfile}
+        globalProfile={meshSnapshot?.styleConfig?.global}
+        className="h-full min-h-0"
+      >
       <div ref={workbenchRef} className="pj-workbench" data-projects-page data-view-mode={viewMode}>
         <header className="pj-topbar" aria-label="项目工作台工具栏" data-unified-topbar>
           <div className="pj-topbar-l">
@@ -2569,7 +2576,13 @@ export function ProjectsPage() {
                         void loadGitOnly(selectedProject.id, { wtId: activeWorktreeIdRef.current }, true);
                       }}
                       onOpenDoc={openGovernanceDoc}
-                      onOpenFile={(appId, relPath, line) => void openGovernanceFile(appId, relPath, line)}
+                      onOpenFile={(appId, relPath, line, overrideWorktreeId) => {
+                        if (overrideWorktreeId && selectedProject) {
+                          void openMeshFile(selectedProject.id, overrideWorktreeId, appId, relPath, line);
+                        } else {
+                          void openGovernanceFile(appId, relPath, line);
+                        }
+                      }}
                       meshSnapshot={meshSnapshot}
                       onRefreshMesh={refreshActiveMesh}
                       onStartAgentReview={profile => requestAgentReview(profile)}
@@ -2782,26 +2795,47 @@ export function ProjectsPage() {
           }}
           onSaveStyle={async (profile, pid) => {
             if (!bridge?.meshStyleSet) return;
-            const res = await bridge.meshStyleSet(profile, pid);
-            if (res.ok) {
-              toast.show("界面风格已更新");
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshStyleSet(profile, pid);
+              if (res.ok) {
+                toast.show("界面风格已更新");
+                window.dispatchEvent(new Event("helm-style-changed"));
+                await refreshActiveMesh();
+              } else {
+                toast.show("保存界面风格失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("保存界面风格失败，请重试", { tone: "warn" });
             }
           }}
           onResetStyle={async pid => {
             if (!bridge?.meshStyleReset) return;
-            const res = await bridge.meshStyleReset(pid);
-            if (res.ok) {
-              toast.show("已恢复 Helm 原生风格");
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshStyleReset(pid);
+              if (res.ok) {
+                toast.show("已恢复 Helm 原生风格");
+                window.dispatchEvent(new Event("helm-style-changed"));
+                await refreshActiveMesh();
+              } else {
+                toast.show("恢复原生风格失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("恢复原生风格失败，请重试", { tone: "warn" });
             }
           }}
           onResolveStyleProposal={async (proposalId, apply, pid) => {
             if (!bridge?.meshStyleApplyProposal) return;
-            const res = await bridge.meshStyleApplyProposal(proposalId, apply, pid ?? null);
-            if (res.ok) {
-              toast.show(apply ? "已应用建议风格" : "已忽略该建议");
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshStyleApplyProposal(proposalId, apply, pid ?? null);
+              if (res.ok) {
+                toast.show(apply ? "已应用建议风格" : "已忽略该建议");
+                window.dispatchEvent(new Event("helm-style-changed"));
+                await refreshActiveMesh();
+              } else {
+                toast.show("处理风格建议失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("处理风格建议失败，请重试", { tone: "warn" });
             }
           }}
         />
@@ -2811,31 +2845,49 @@ export function ProjectsPage() {
           onClose={() => setSelectedReviewId(null)}
           onAdvanceRound={async sess => {
             if (!bridge?.meshOpenReview) return;
-            const res = await bridge.meshOpenReview(sess.projectId, {
-              worktreeId: sess.worktreeId,
-              profile: sess.profile,
-              playbookId: sess.playbookId,
-              sessionId: sess.sessionId,
-            });
-            if (res.ok) {
-              await copyPlainText(res.directive.shortPrompt, "已开启下一轮复验并复制交接指令");
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshOpenReview(sess.projectId, {
+                worktreeId: sess.worktreeId,
+                profile: sess.profile,
+                playbookId: sess.playbookId,
+                sessionId: sess.sessionId,
+              });
+              if (res.ok) {
+                await copyPlainText(res.directive.shortPrompt, "已开启下一轮复验并复制交接指令");
+                await refreshActiveMesh();
+              } else {
+                toast.show("开启复验失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("开启复验失败，请重试", { tone: "warn" });
             }
           }}
           onCancelSession={async sess => {
             if (!bridge?.meshCancelReview) return;
-            const res = await bridge.meshCancelReview(sess.projectId, sess.sessionId, "已取消");
-            if (res.ok) {
-              toast.show(`已取消「${sess.title}」`);
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshCancelReview(sess.projectId, sess.sessionId, "已取消");
+              if (res.ok) {
+                toast.show(`已取消「${sess.title}」`);
+                await refreshActiveMesh();
+              } else {
+                toast.show("取消审查失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("取消审查失败，请重试", { tone: "warn" });
             }
           }}
           onDeleteSession={async sess => {
             if (!bridge?.meshDeleteReview) return;
-            const res = await bridge.meshDeleteReview(sess.projectId, sess.sessionId);
-            if (res.ok) {
-              toast.show("已移除审查记录");
-              await refreshActiveMesh();
+            try {
+              const res = await bridge.meshDeleteReview(sess.projectId, sess.sessionId);
+              if (res.ok) {
+                toast.show("已移除审查记录");
+                await refreshActiveMesh();
+              } else {
+                toast.show("移除审查记录失败，请重试", { tone: "warn" });
+              }
+            } catch {
+              toast.show("移除审查记录失败，请重试", { tone: "warn" });
             }
           }}
           onLaunchTerminal={async (sess, agent) => {

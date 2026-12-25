@@ -9,7 +9,6 @@ import { AttentionList, IdleList, QuotaFootnote } from "./summary";
 import { QuotaDetails } from "./details";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { CodexConnection, ProviderConnection } from "./connections";
-import { FirstRunGuide } from "./guide";
 
 const FLASH_MS = 1800;
 const smooth = () => document.body.dataset.motion === "full" ? "smooth" as const : "auto" as const;
@@ -130,7 +129,6 @@ export function QuotaPage() {
     <QuotaDetails host={host} selection={details} onClose={() => setDetails(null)} connect={connect} />
     <CodexConnection host={host} open={codexOpen} onClose={() => setCodexOpen(false)} />
     <ProviderConnection host={host} selection={provider} onClose={() => setProvider(null)} />
-    <FirstRunGuide host={host} away={Boolean(provider) || codexOpen} />
   </>;
 }
 // Below the cards: the connections that need attention and the Agents not yet connected.

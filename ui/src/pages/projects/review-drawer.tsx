@@ -70,7 +70,7 @@ function buildShortMcpDirective(session: ReviewSession): string {
   return (
     `请通过已连接的 Helm MCP 继续处理「${session.title}」（会话 \`${session.sessionId}\`，第 ${session.currentRound}/${session.maxRounds} 轮）：\n` +
     `- 先调用 \`helm_get_project_context(project_id="${session.projectId}")\` 与读取 \`${playbookUri}\` 获取任务边界与当前缺陷账本；${visualExtra}\n` +
-    `- 修复后调用 \`helm_review_submit_receipt\`，独立只读复验后调用 \`helm_review_submit_ledger\` 与 \`helm_review_signoff\` 更新 Helm 看板。`
+    `- 修复后调用 \`helm_review_submit_receipt\`，独立只读复验后调用 \`helm_review_submit_ledger\` 与 \`helm_review_signoff\` 更新 Helm 代码检查。`
   );
 }
 

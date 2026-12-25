@@ -134,7 +134,7 @@ export function GovernanceTab({
   onStateChange: (next: ProjectGovernanceState) => void;
   onGitChanged?: () => void;
   onOpenDoc: (relPath: string) => void;
-  onOpenFile: (appId: string, relPath: string, line?: number | null) => void;
+  onOpenFile: (appId: string, relPath: string, line?: number | null, overrideWorktreeId?: string | null) => void;
   meshSnapshot?: MeshSnapshot | null;
   onRefreshMesh?: () => Promise<void> | void;
   onStartAgentReview?: (profile: ReviewProfile) => void;
@@ -1553,7 +1553,7 @@ export function GovernanceTab({
                     projectId={project.id}
                     sectionTitle="Agent 同步发现与扩展"
                     onChanged={onRefreshMesh}
-                    onOpenFile={(_pid, _wt, relPath, line) => onOpenFile("system", relPath, line)}
+                    onOpenFile={(_pid, wtId, relPath, line) => onOpenFile("system", relPath, line, wtId)}
                     onNavigatePage={onNavigatePage}
                     onRunGovernanceTier={tier => handleRunTier(tier)}
                     onOpenStylePanel={onOpenStylePanel}

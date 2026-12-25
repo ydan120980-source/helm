@@ -645,8 +645,7 @@ export function AgentHeatProgress({
         <div
           className="ff-agent-heat-fill"
           style={{
-            width: `${clamped}%`,
-            backgroundSize: `${width}px 100%`,
+            clipPath: `inset(0 ${100 - clamped}% 0 0 round 9999px)`,
           }}
         />
       </div>

@@ -7,6 +7,7 @@ pub mod models;
 pub mod playbooks;
 pub mod review_loop;
 pub mod scorecard;
+pub mod store_io;
 pub mod style_profile;
 pub mod workspace_bus;
 

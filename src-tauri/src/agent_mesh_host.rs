@@ -429,12 +429,23 @@ pub(super) async fn mesh_clean_orphan_cargo(window: WebviewWindow) -> Value {
 }
 
 #[tauri::command]
-pub(super) async fn mesh_import_playbook(
-    window: WebviewWindow,
-    source_path: String,
-) -> Value {
+pub(super) async fn mesh_import_playbook(window: WebviewWindow) -> Value {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("导入自定义审查规范（Markdown）")
+        .add_filter("Markdown 规范", &["md"])
+        .blocking_pick_file();
+    let Some(picked) = picked else {
+        return json!({ "ok": false, "canceled": true });
+    };
+    let Ok(source_path) = picked.into_path() else {
+        return json!({ "ok": false, "error": "PLAYBOOK_SOURCE_INVALID" });
+    };
     run_task(&window, move |reader| {
-        let entry = import_playbook_file(&reader.usage_dir, Path::new(&source_path))?;
+        let entry = import_playbook_file(&reader.usage_dir, &source_path)?;
         record_activity(
             &reader.usage_dir,
             "desktop",

@@ -381,18 +381,32 @@ export function PlaybookLibrarySheet({
           ) : null}
 
           <HairlineSection title="风格参数">
-            <HairlineRow
-              title="强调色"
-              trailing={
-                <Segmented
-                  size="compact"
-                  value={ACCENT_CHOICES.some(a => a.value === currentProfile.accent) ? currentProfile.accent : "native"}
-                  onChange={v => void updateProfileField({ accent: v })}
-                  aria-label="选择强调色"
-                  items={ACCENT_CHOICES}
+            {(() => {
+              const isCustomHex =
+                !ACCENT_CHOICES.some(a => a.value === currentProfile.accent) &&
+                /^#[0-9a-fA-F]{6}$/.test(currentProfile.accent);
+              const accentItems = isCustomHex
+                ? [...ACCENT_CHOICES, { value: currentProfile.accent, label: currentProfile.accent.toUpperCase() }]
+                : ACCENT_CHOICES;
+              const accentVal = accentItems.some(a => a.value === currentProfile.accent)
+                ? currentProfile.accent
+                : "native";
+              return (
+                <HairlineRow
+                  title="强调色"
+                  subtitle={isCustomHex ? `当前使用自定义色值 ${currentProfile.accent}` : undefined}
+                  trailing={
+                    <Segmented
+                      size="compact"
+                      value={accentVal}
+                      onChange={v => void updateProfileField({ accent: v })}
+                      aria-label="选择强调色"
+                      items={accentItems}
+                    />
+                  }
                 />
-              }
-            />
+              );
+            })()}
             <HairlineRow
               title="信息密度"
               trailing={

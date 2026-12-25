@@ -110,28 +110,42 @@ pub struct DesktopShell {
 
 impl DesktopShell {
     pub fn open(root: &Path, has_accounts: bool, notices: bool) -> Self {
-        let _ = has_accounts;
-        let preferences = read_owned(&root.join("desktop-shell.json"), 256 * 1024)
-            .filter(|value: &Preferences| {
-                matches!(value.watch.low, 10 | 20 | 30)
-                    && value
-                        .theme
-                        .as_deref()
-                        .is_none_or(|t| matches!(t, "light" | "dark"))
-            })
-            .unwrap_or_else(|| Preferences {
-                close_to_tray: true,
-                guided: false,
-                watch: Settings::default(),
-                maximized: false,
-                theme: None,
-                marks: Map::new(),
-                lightweight_mode: true,
-                dock_pins: Vec::new(),
-                mini_widgets: None,
-                mini_drawer_open: false,
-                onboarding_version: 0,
-            });
+        let shell_file = root.join("desktop-shell.json");
+        let saved: Option<Preferences> = read_owned(&shell_file, 256 * 1024).filter(|value: &Preferences| {
+            matches!(value.watch.low, 10 | 20 | 30)
+                && value
+                    .theme
+                    .as_deref()
+                    .is_none_or(|t| matches!(t, "light" | "dark"))
+        });
+        let preferences = match saved {
+            Some(mut prefs) => {
+                // Migrate legacy guided:true users cleanly to onboarding_version >= 1
+                // so upgrading never re-prompts them.
+                if prefs.guided && prefs.onboarding_version == 0 {
+                    prefs.onboarding_version = 1;
+                }
+                prefs
+            }
+            None => {
+                // `has_accounts` indicates existing Helm saved quota connections (NOT external CLI presence).
+                // Legacy v0.1.9 users who already connected Helm accounts without touching shell prefs
+                // must NOT be re-interrupted on upgrade; genuinely fresh installs (`!has_accounts`) always onboard.
+                Preferences {
+                    close_to_tray: true,
+                    guided: has_accounts,
+                    watch: Settings::default(),
+                    maximized: false,
+                    theme: None,
+                    marks: Map::new(),
+                    lightweight_mode: true,
+                    dock_pins: Vec::new(),
+                    mini_widgets: None,
+                    mini_drawer_open: false,
+                    onboarding_version: if has_accounts { 1 } else { 0 },
+                }
+            }
+        };
         let mut lines: BTreeMap<String, Vec<ReadLine>> =
             read_owned(&root.join("read-history.json"), 512 * 1024).unwrap_or_default();
         lines.retain(|id, rows| {
@@ -239,12 +253,14 @@ impl DesktopShell {
         Ok(clean)
     }
 
+    #[allow(dead_code)]
     pub fn mini_drawer_open(&self) -> bool {
         self.preferences
             .lock()
             .is_ok_and(|prefs| prefs.mini_drawer_open)
     }
 
+    #[allow(dead_code)]
     pub fn set_mini_drawer_open(&self, open: bool) -> Result<bool, String> {
         let mut prefs = self.preferences.lock().map_err(|_| "SHELL_STATE_UNAVAILABLE")?;
         if self.closed.load(Ordering::Acquire) {
@@ -262,6 +278,7 @@ impl DesktopShell {
         Ok(open)
     }
 
+    #[allow(dead_code)]
     pub fn mini_widgets(&self) -> Option<Value> {
         self.preferences
             .lock()
@@ -761,12 +778,11 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_always_needs_onboarding_until_dismissed(
+    fn fresh_install_needs_onboarding_while_upgrading_existing_accounts_does_not(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        // Even if local CLI accounts already exist, first launch with no desktop-shell.json
-        // must still trigger onboarding.
-        let fresh = DesktopShell::open(root.path(), true, false);
+        // Fresh install (no desktop-shell.json and no saved Helm accounts) must trigger onboarding.
+        let fresh = DesktopShell::open(root.path(), false, false);
         let s0 = fresh.snapshot(true)?;
         assert_eq!(s0["needsOnboarding"], true);
         assert_eq!(s0["onboardingVersion"], 0);
@@ -776,6 +792,15 @@ mod tests {
         let s1 = fresh.snapshot(true)?;
         assert_eq!(s1["needsOnboarding"], false);
         assert_eq!(s1["onboardingVersion"], CURRENT_ONBOARDING_VERSION);
+
+        // Existing v0.1.9 user who already connected Helm accounts but never wrote desktop-shell.json
+        // must NOT be re-interrupted on upgrade.
+        let upgrade_root = tempfile::tempdir()?;
+        let upgraded = DesktopShell::open(upgrade_root.path(), true, false);
+        let u0 = upgraded.snapshot(true)?;
+        assert_eq!(u0["needsOnboarding"], false);
+        assert_eq!(u0["guided"], true);
+        assert_eq!(u0["onboardingVersion"], 1);
         Ok(())
     }
 }

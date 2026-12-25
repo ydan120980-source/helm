@@ -102,61 +102,136 @@ fn resolve_target(
     cwd: Option<&str>,
     worktree_id: Option<&str>,
 ) -> Result<ResolvedProject, String> {
+    let explicit_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let explicit_cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+    let explicit_wt = worktree_id.map(str::trim).filter(|s| !s.is_empty());
     let projects = discover_registered_projects(usage_dir);
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(mut found) = projects.into_iter().find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid)) {
-            if let Some(wt) = worktree_id.map(str::trim).filter(|s| !s.is_empty()) {
+
+    if let Some(pid) = explicit_pid {
+        if let Some(mut found) = projects
+            .iter()
+            .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+            .cloned()
+        {
+            if let Some(wt) = explicit_wt {
                 found.worktree_id = wt.to_owned();
             }
             return Ok(found);
         }
-    }
-    if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        let cwd_path = PathBuf::from(raw_cwd);
-        if cwd_path.is_dir() {
-            let norm_cwd = normalize_path(&cwd_path);
-            let (_, common_dir) = git_common_dir_fast(&cwd_path);
-            for mut p in discover_registered_projects(usage_dir) {
-                let norm_root = normalize_path(&p.root);
-                if norm_cwd == norm_root || norm_cwd.starts_with(&format!("{norm_root}/")) {
-                    p.worktree_path = cwd_path.clone();
-                    p.worktree_id = worktree_id
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| worktree_id_for_path(&p.id, &cwd_path));
-                    return Ok(p);
-                }
-            }
-            // Ad-hoc unregistered Vibe Coding directory: serve immediately without forcing UI setup.
-            let key = common_dir
-                .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
-                .unwrap_or_else(|| format!("dir:{norm_cwd}"));
-            let id = project_id_for_key(&key);
-            let name = cwd_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("workspace")
-                .to_owned();
-            let wt_id = worktree_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| worktree_id_for_path(&id, &cwd_path));
-            return Ok(ResolvedProject {
-                id,
-                name,
-                root: cwd_path.clone(),
-                worktree_id: wt_id,
-                worktree_path: cwd_path,
-                branch: None,
-            });
+        // Fail closed when an explicit `project_id` is provided without a valid fallback `cwd`
+        // so typoed or foreign IDs NEVER fall through to an unrelated registered project.
+        if explicit_cwd.is_none() {
+            return Err(format!("PROJECT_NOT_FOUND:{pid}"));
         }
     }
-    discover_registered_projects(usage_dir)
+
+    if let Some(raw_cwd) = explicit_cwd {
+        let cwd_path = PathBuf::from(raw_cwd);
+        if !cwd_path.is_dir() {
+            return Err("CWD_NOT_FOUND: pass an existing directory path".to_owned());
+        }
+        let norm_cwd = normalize_path(&cwd_path);
+        let (_, common_dir) = git_common_dir_fast(&cwd_path);
+        for mut p in projects {
+            let norm_root = normalize_path(&p.root);
+            if norm_cwd == norm_root || norm_cwd.starts_with(&format!("{norm_root}/")) {
+                p.worktree_path = cwd_path.clone();
+                p.worktree_id = explicit_wt
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| worktree_id_for_path(&p.id, &cwd_path));
+                return Ok(p);
+            }
+        }
+        // Ad-hoc unregistered Vibe Coding directory: serve immediately without forcing UI setup.
+        let key = common_dir
+            .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
+            .unwrap_or_else(|| format!("dir:{norm_cwd}"));
+        let id = project_id_for_key(&key);
+        let name = cwd_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("workspace")
+            .to_owned();
+        let wt_id = explicit_wt
+            .map(str::to_owned)
+            .unwrap_or_else(|| worktree_id_for_path(&id, &cwd_path));
+        return Ok(ResolvedProject {
+            id,
+            name,
+            root: cwd_path.clone(),
+            worktree_id: wt_id,
+            worktree_path: cwd_path,
+            branch: None,
+        });
+    }
+
+    projects
         .into_iter()
         .next()
         .ok_or_else(|| "PROJECT_NOT_FOUND: pass `project_id` or `cwd`".to_owned())
+}
+
+/// Resolves a project target for Workspace Bus / Style tools.
+/// - Registered projects or valid `cwd` resolve normally (ad-hoc `cwd` gets deterministic ID).
+/// - If an explicit `project_id` matches an existing workspace store file or safe validated ad-hoc ID
+///   (e.g. a `proj-*` hash returned earlier from `cwd`), allow reading/updating that isolated ID
+///   without touching unrelated projects.
+/// - Invalid/path-traversal/reserved `project_id` or missing `cwd` fails closed with an error.
+fn resolve_workspace_target(
+    usage_dir: &Path,
+    project_id: Option<&str>,
+    cwd: Option<&str>,
+    worktree_id: Option<&str>,
+) -> Result<ResolvedProject, String> {
+    let explicit_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let explicit_cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+
+    match resolve_target(usage_dir, explicit_pid, explicit_cwd, worktree_id) {
+        Ok(found) => Ok(found),
+        Err(err) => {
+            if explicit_cwd.is_some() {
+                return Err(err);
+            }
+            let Some(pid) = explicit_pid else {
+                return Err(err);
+            };
+            // Only allow an already-existing workspace store or valid ad-hoc project ID
+            // after strict segment validation (blocks traversal & Windows reserved names).
+            let safe_pid = helm_agent_mesh::store_io::validate_safe_segment(pid, true)
+                .map_err(|_| format!("PROJECT_ID_INVALID:{pid}"))?;
+            let existing_ws = !load_workspace_items(usage_dir, &safe_pid).is_empty();
+            let existing_sess = !load_project_sessions(usage_dir, &safe_pid).is_empty();
+            if existing_ws || existing_sess {
+                return Ok(ResolvedProject {
+                    id: safe_pid.clone(),
+                    name: safe_pid.clone(),
+                    root: PathBuf::new(),
+                    worktree_id: worktree_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main")
+                        .to_owned(),
+                    worktree_path: PathBuf::new(),
+                    branch: None,
+                });
+            }
+            Err(err)
+        }
+    }
+}
+
+fn resolve_optional_workspace_project_id(
+    usage_dir: &Path,
+    project_id: Option<&str>,
+    cwd: Option<&str>,
+    worktree_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let has_pid = project_id.map(str::trim).is_some_and(|s| !s.is_empty());
+    let has_cwd = cwd.map(str::trim).is_some_and(|s| !s.is_empty());
+    if !has_pid && !has_cwd {
+        return Ok(None);
+    }
+    resolve_workspace_target(usage_dir, project_id, cwd, worktree_id).map(|t| Some(t.id))
 }
 
 fn dir_size_bounded(path: &Path, limit_files: usize) -> (u64, usize) {
@@ -196,8 +271,10 @@ fn resolve_target_for_session(
     cwd: Option<&str>,
     worktree_id: Option<&str>,
 ) -> Result<ResolvedProject, String> {
-    if project_id.is_some() || cwd.is_some() {
-        return resolve_target(usage_dir, project_id, cwd, worktree_id);
+    if project_id.map(str::trim).is_some_and(|s| !s.is_empty())
+        || cwd.map(str::trim).is_some_and(|s| !s.is_empty())
+    {
+        return resolve_workspace_target(usage_dir, project_id, cwd, worktree_id);
     }
     if let Some(session) = load_all_sessions(usage_dir)
         .into_iter()
@@ -213,7 +290,7 @@ fn resolve_target_for_session(
             branch: session.branch,
         });
     }
-    resolve_target(usage_dir, project_id, cwd, worktree_id)
+    Err(format!("REVIEW_SESSION_NOT_FOUND:{session_id}"))
 }
 
 fn is_safe_orphan_cargo_dir(p: &Path) -> bool {
@@ -401,7 +478,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "helm_review_submit_ledger",
-            "description": "Submit an independent read-only reviewer's structured Fix Ledger (P0-P3 findings, DOM audit metrics, screenshots, verified/unverified scope) directly to the Helm Board. Automatically enforces P3 non-blocking & 2-round Same-Defect Fuse.",
+            "description": "Submit an independent read-only reviewer's structured Fix Ledger (P0-P3 findings, DOM audit metrics, screenshots, verified/unverified scope) directly to Helm Code Checks. Automatically enforces P3 non-blocking & 2-round Same-Defect Fuse.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -481,11 +558,13 @@ fn tool_definitions() -> Value {
                     "kind": { "type": "string", "enum": ["finding", "plan", "decision", "consensus", "todo", "custom_block"] },
                     "title": { "type": "string" },
                     "summary": { "type": "string" },
-                    "status": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "pending_human", "approved", "deferred", "rejected", "resolved", "completed", "cancelled", "archived"] },
                     "priority": { "type": "string", "enum": ["p0", "p1", "p2", "p3", "info"] },
                     "agent": { "type": "string" },
+                    "session_ref": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "pinned": { "type": "boolean" },
+                    "order": { "type": "integer" },
                     "finding": { "type": "object" },
                     "plan": { "type": "object" },
                     "decision": { "type": "object" },
@@ -528,14 +607,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "helm_workspace_resolve",
-            "description": "Update an existing workspace item's status (active, resolved, completed, cancelled, archived).",
+            "description": "Update an existing workspace item's status (active, pending_human, approved, deferred, rejected, resolved, completed, cancelled, archived).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string" },
                     "cwd": { "type": "string" },
                     "id": { "type": "string" },
-                    "status": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "pending_human", "approved", "deferred", "rejected", "resolved", "completed", "cancelled", "archived"] },
                     "agent": { "type": "string" }
                 },
                 "required": ["id", "status"]
@@ -567,7 +646,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "helm_style_propose",
-            "description": "Propose a safe, token-based UI StyleProfile update (accent, density, radius, surfaceStyle, customBlockStyle) for human confirmation in Helm.",
+            "description": "Propose a safe, token-based UI StyleProfile update (accent, density, radius, surfaceStyle/surface_style, customBlockStyle/custom_block_style) for human confirmation in Helm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -576,7 +655,20 @@ fn tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "rationale": { "type": "string" },
                     "agent": { "type": "string" },
-                    "profile": { "type": "object" }
+                    "profile": {
+                        "type": "object",
+                        "properties": {
+                            "mode": { "type": "string", "enum": ["native", "custom"] },
+                            "accent": { "type": "string", "description": "native | graphite | cobalt | emerald | amber | violet | #rrggbb" },
+                            "density": { "type": "string", "enum": ["comfortable", "compact"] },
+                            "radius": { "type": "string", "enum": ["native", "crisp", "soft"] },
+                            "surfaceStyle": { "type": "string", "enum": ["native", "hairline"] },
+                            "surface_style": { "type": "string", "enum": ["native", "hairline"] },
+                            "customBlockStyle": { "type": "string", "enum": ["native_hairline", "native_card", "minimal_inline"] },
+                            "custom_block_style": { "type": "string", "enum": ["native_hairline", "native_card", "minimal_inline"] },
+                            "label": { "type": "string" }
+                        }
+                    }
                 },
                 "required": ["title", "profile"]
             }
@@ -626,8 +718,21 @@ fn resource_definitions(usage_dir: &Path) -> Value {
             "description": "Helm's native design system tokens, radii, motion curves, and customizable StyleProfile fields.",
             "mimeType": "text/markdown"
         }),
+        json!({
+            "uri": "helm://workspace/all/state",
+            "name": "Helm All Projects Workspace State",
+            "description": "Current cross-project workspace items (decisions, plans, todos, findings, consensus, custom blocks) and active global StyleProfile.",
+            "mimeType": "application/json"
+        }),
     ];
+    let mut seen_uris: std::collections::HashSet<String> = resources
+        .iter()
+        .filter_map(|r| r.get("uri").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     for pb in list_playbooks(usage_dir, None) {
+        if !seen_uris.insert(pb.mcp_uri.clone()) {
+            continue;
+        }
         resources.push(json!({
             "uri": pb.mcp_uri,
             "name": pb.title,
@@ -636,6 +741,29 @@ fn resource_definitions(usage_dir: &Path) -> Value {
         }));
     }
     Value::Array(resources)
+}
+
+fn resource_template_definitions() -> Value {
+    json!([
+        {
+            "uriTemplate": "helm://workspace/{project_id}/state",
+            "name": "Project Workspace State & Style",
+            "description": "Structured workspace items (decisions, plans, todos, findings, consensus, custom blocks) and effective StyleProfile for one project (or `all`).",
+            "mimeType": "application/json"
+        },
+        {
+            "uriTemplate": "helm://playbooks/{playbook_id}",
+            "name": "Helm Playbook Markdown",
+            "description": "Built-in or user/community hot-loaded playbook document by ID.",
+            "mimeType": "text/markdown"
+        },
+        {
+            "uriTemplate": "helm://projects/{project_id}/worktrees/{worktree_id}/ledger",
+            "name": "Worktree Review Ledger",
+            "description": "Independent review sessions and findings ledger for a project worktree.",
+            "mimeType": "application/json"
+        }
+    ])
 }
 
 fn prompt_definitions() -> Value {
@@ -1220,12 +1348,12 @@ fn execute_tool(
             Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
         }
         "helm_workspace_upsert" => {
-            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
             let item = upsert_from_mcp_value(usage_dir, &target, args, actor)?;
             Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
         }
         "helm_workspace_batch_upsert" => {
-            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
             let list = args
                 .get("items")
                 .and_then(Value::as_array)
@@ -1237,24 +1365,39 @@ fn execute_tool(
             Ok(json!({ "count": out.len(), "items": out }))
         }
         "helm_workspace_query" => {
-            let resolved_pid = if project_id.is_some() || cwd.is_some() {
-                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
-            } else {
-                None
+            let resolved_pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let target_page = match args
+                .get("target_page")
+                .or_else(|| args.get("targetPage"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => Some(
+                    SurfacePageId::parse_loose(raw)
+                        .ok_or_else(|| format!("INVALID_TARGET_PAGE:{raw}"))?,
+                ),
+                None => None,
+            };
+            let kind = match args
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => Some(
+                    WorkspaceItemKind::parse_loose(raw)
+                        .ok_or_else(|| format!("INVALID_KIND:{raw}"))?,
+                ),
+                None => None,
             };
             let items = query_workspace_items(
                 usage_dir,
                 &WorkspaceQueryFilter {
                     project_id: resolved_pid,
-                    target_page: args
-                        .get("target_page")
-                        .or_else(|| args.get("targetPage"))
-                        .and_then(Value::as_str)
-                        .and_then(SurfacePageId::parse_loose),
-                    kind: args
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .and_then(WorkspaceItemKind::parse_loose),
+                    target_page,
+                    kind,
                     include_closed: args
                         .get("include_closed")
                         .or_else(|| args.get("includeClosed"))
@@ -1275,7 +1418,7 @@ fn execute_tool(
             Ok(json!({ "count": items.len(), "items": items }))
         }
         "helm_workspace_resolve" => {
-            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
@@ -1286,7 +1429,7 @@ fn execute_tool(
             Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
         }
         "helm_workspace_delete" => {
-            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
@@ -1295,11 +1438,8 @@ fn execute_tool(
             Ok(json!({ "removed": removed, "id": id }))
         }
         "helm_style_get" => {
-            let pid = if project_id.is_some() || cwd.is_some() {
-                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
-            } else {
-                None
-            };
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
             let active = effective_style_profile(usage_dir, pid.as_deref());
             let config = load_style_config(usage_dir);
             Ok(json!({
@@ -1309,20 +1449,35 @@ fn execute_tool(
             }))
         }
         "helm_style_propose" => {
-            let pid = if project_id.is_some() || cwd.is_some() {
-                resolve_target(usage_dir, project_id, cwd, worktree_id).ok().map(|t| t.id)
-            } else {
-                None
-            };
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
             let title = args
                 .get("title")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "STYLE_PROPOSAL_TITLE_REQUIRED".to_owned())?;
             let rationale = args.get("rationale").and_then(Value::as_str);
-            let profile: StyleProfile = args
+            let raw_profile = args
                 .get("profile")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
+                .ok_or_else(|| "STYLE_PROFILE_REQUIRED".to_owned())?;
+            if !raw_profile.is_object() {
+                return Err("INVALID_STYLE_PROFILE: `profile` must be an object".to_owned());
+            }
+            if let Some(raw_accent) = raw_profile.get("accent").and_then(Value::as_str) {
+                let trimmed = raw_accent.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                let valid_preset = matches!(
+                    lower.as_str(),
+                    "native" | "graphite" | "cobalt" | "emerald" | "amber" | "violet"
+                );
+                let valid_hex = trimmed.len() == 7
+                    && trimmed.starts_with('#')
+                    && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit());
+                if !trimmed.is_empty() && !valid_preset && !valid_hex {
+                    return Err("INVALID_STYLE_ACCENT: use preset or #rrggbb".to_owned());
+                }
+            }
+            let profile: StyleProfile = serde_json::from_value(raw_profile.clone())
+                .map_err(|e| format!("INVALID_STYLE_PROFILE:{e}"))?;
             let proposal = propose_style_profile(usage_dir, pid.as_deref(), title, rationale, actor, profile)?;
             Ok(serde_json::to_value(proposal).unwrap_or_else(|_| json!({})))
         }
@@ -1363,6 +1518,42 @@ fn upsert_from_mcp_value(
         .get("priority")
         .and_then(Value::as_str)
         .map(|p| WorkspacePriority::parse_loose(Some(p)));
+    let target_page = match v
+        .get("target_page")
+        .or_else(|| v.get("targetPage"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            SurfacePageId::parse_loose(raw)
+                .ok_or_else(|| format!("INVALID_TARGET_PAGE:{raw}"))?,
+        ),
+        None => None,
+    };
+    let kind = match v
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            WorkspaceItemKind::parse_loose(raw).ok_or_else(|| format!("INVALID_KIND:{raw}"))?,
+        ),
+        None => None,
+    };
+    let status = match v
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            WorkspaceItemStatus::parse_loose(Some(raw))
+                .ok_or_else(|| format!("INVALID_STATUS:{raw}"))?,
+        ),
+        None => None,
+    };
     let blocks: Vec<SurfaceBlock> = parse_opt_typed(v, "blocks")?.unwrap_or_default();
     upsert_workspace_item(
         usage_dir,
@@ -1376,19 +1567,12 @@ fn upsert_from_mcp_value(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .or_else(|| Some(target.worktree_id.clone())),
-            target_page: v
-                .get("target_page")
-                .or_else(|| v.get("targetPage"))
-                .and_then(Value::as_str)
-                .and_then(SurfacePageId::parse_loose),
+            target_page,
             slot,
-            kind: v
-                .get("kind")
-                .and_then(Value::as_str)
-                .and_then(WorkspaceItemKind::parse_loose),
+            kind,
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
             summary: v.get("summary").and_then(Value::as_str).map(str::to_owned),
-            status: WorkspaceItemStatus::parse_loose(v.get("status").and_then(Value::as_str)),
+            status,
             priority,
             source_agent,
             session_ref: v
@@ -1587,6 +1771,9 @@ pub fn handle_mcp_request(
             }
         }
         "resources/list" => Ok(json!({ "resources": resource_definitions(usage_dir) })),
+        "resources/templates/list" => {
+            Ok(json!({ "resourceTemplates": resource_template_definitions() }))
+        }
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
             match read_resource(usage_dir, scheduler, uri) {
@@ -1681,7 +1868,18 @@ mod tests {
         let resources = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 3, "method": "resources/list"
         })).unwrap();
-        assert!(resources["result"]["resources"].as_array().unwrap().len() >= 12);
+        let res_arr = resources["result"]["resources"].as_array().unwrap();
+        assert!(res_arr.len() >= 12);
+        let unique_uris: std::collections::HashSet<&str> = res_arr
+            .iter()
+            .filter_map(|r| r.get("uri").and_then(Value::as_str))
+            .collect();
+        assert_eq!(unique_uris.len(), res_arr.len(), "resources/list must not contain duplicate URIs");
+
+        let templates = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 31, "method": "resources/templates/list"
+        })).unwrap();
+        assert!(templates["result"]["resourceTemplates"].as_array().unwrap().len() >= 3);
 
         let dom_js = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 4, "method": "resources/read",
@@ -1776,6 +1974,66 @@ mod tests {
             "jsonrpc": "2.0", "id": 12, "method": "resources/read",
             "params": { "uri": "helm://schema/custom-surface" }
         })).unwrap();
-        assert!(schema_doc["result"]["contents"][0]["text"].as_str().unwrap().contains("projects.board"));
+        let schema_text = schema_doc["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(schema_text.contains("projects.board"));
+        assert!(schema_text.contains("helm_workspace_upsert"));
+
+        // Fail-closed security & contract checks when a registered project exists:
+        // Passing an unknown project_id must NEVER fall back to project A or leak project A data.
+        fs::write(
+            data.join("workspace-projects.json"),
+            serde_json::to_string(&json!({ "projects": [repo.to_string_lossy()] })).unwrap(),
+        )
+        .unwrap();
+        let bad_upsert = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": {
+                "name": "helm_workspace_upsert",
+                "arguments": {
+                    "project_id": "nonexistent-project",
+                    "kind": "finding",
+                    "title": "must not leak into repo A"
+                }
+            }
+        })).unwrap();
+        assert_eq!(bad_upsert["result"]["isError"], true);
+
+        let bad_query = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": {
+                "name": "helm_workspace_query",
+                "arguments": { "project_id": "nonexistent-project" }
+            }
+        })).unwrap();
+        assert_eq!(bad_query["result"]["isError"], true);
+
+        let bad_style = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+            "params": {
+                "name": "helm_style_propose",
+                "arguments": {
+                    "cwd": repo.to_string_lossy(),
+                    "title": "bad accent",
+                    "profile": { "accent": "#ff0000; background:url(javascript:alert(1))" }
+                }
+            }
+        })).unwrap();
+        assert_eq!(bad_style["result"]["isError"], true);
+
+        let snake_style = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+            "params": {
+                "name": "helm_style_propose",
+                "arguments": {
+                    "cwd": repo.to_string_lossy(),
+                    "title": "snake case profile",
+                    "profile": { "accent": "cobalt", "surface_style": "hairline", "custom_block_style": "minimal_inline" }
+                }
+            }
+        })).unwrap();
+        assert_eq!(snake_style["result"]["isError"], false);
+        let snake_json: Value = serde_json::from_str(snake_style["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(snake_json["profile"]["surfaceStyle"], "hairline");
+        assert_eq!(snake_json["profile"]["customBlockStyle"], "minimal_inline");
     }
 }

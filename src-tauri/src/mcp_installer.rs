@@ -59,19 +59,8 @@ fn backup_before_write(usage_dir: &Path, target: &Path) {
 }
 
 fn write_text_atomic(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "MCP_CONFIG_DIR_FAILED".to_owned())?;
-    }
-    let tmp = path.with_extension(format!("helm.tmp.{}", std::process::id()));
-    fs::write(&tmp, content.as_bytes()).map_err(|_| "MCP_CONFIG_WRITE_FAILED".to_owned())?;
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|_| {
-            let _ = fs::remove_file(&tmp);
-            "MCP_CONFIG_RENAME_FAILED".to_owned()
-        })?;
-    }
-    Ok(())
+    helm_agent_mesh::store_io::write_bytes_atomic(path, content.as_bytes())
+        .map_err(|_| "MCP_CONFIG_WRITE_FAILED".to_owned())
 }
 
 fn read_json_object(path: &Path) -> Value {

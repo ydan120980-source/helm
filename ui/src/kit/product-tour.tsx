@@ -199,6 +199,7 @@ export function ProductTour({ open, steps, index, onIndexChange, onClose, finalA
     let cancelled = false;
     let frame = 0;
     let attempts = 0;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let targetEl: HTMLElement | null = null;
     let resizeObs: ResizeObserver | null = null;
     let scrolledOnce = false;
@@ -241,7 +242,7 @@ export function ProductTour({ open, steps, index, onIndexChange, onClose, finalA
         attachObservers(found);
         syncRect();
         // Re-sync after smooth scroll or shell glide settles.
-        window.setTimeout(() => { if (!cancelled) syncRect(); }, 280);
+        settleTimer = setTimeout(() => { if (!cancelled) syncRect(); }, 280);
         return;
       }
       if (++attempts < 40) {
@@ -258,6 +259,7 @@ export function ProductTour({ open, steps, index, onIndexChange, onClose, finalA
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      if (settleTimer) clearTimeout(settleTimer);
       resizeObs?.disconnect();
       window.removeEventListener("resize", syncRect);
       window.removeEventListener("scroll", syncRect, true);
@@ -427,7 +429,9 @@ export function ProductTour({ open, steps, index, onIndexChange, onClose, finalA
                     data-done={idx < clampedIndex ? "true" : undefined}
                     title={`${idx + 1}. ${item.chapter} · ${item.title}`}
                     onClick={() => onIndexChange(idx)}
-                  />
+                  >
+                    <span className="ff-tour-dot-pill" aria-hidden="true" />
+                  </button>
                 ))}
               </div>
               <span className="inline-flex items-center gap-1 text-micro text-muted-foreground">

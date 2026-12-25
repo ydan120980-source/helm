@@ -1108,53 +1108,53 @@ export function StorageTab({
                   </div>
                 </section>
               ) : null}
-
-              {orphanCount > 0 ? (
-                <section className="pj-storage-panel px-5 py-3" aria-label="临时编译缓存">
-                  <HairlineRow
-                    leading={<IconTrash size={14} aria-hidden="true" />}
-                    title={`发现 ${orphanCount} 份历史临时编译缓存`}
-                    subtitle={`共占用 ${formatBytes(orphanBytes)}，已自动避让运行中的进程`}
-                    trailing={
-                      <Button
-                        variant="secondary"
-                        size="compact"
-                        loading={cleaningOrphan}
-                        onClick={() => void handleCleanOrphanCargo()}
-                      >
-                        {"一键清理"}
-                      </Button>
-                    }
-                  />
-                </section>
-              ) : null}
-
-              {(() => {
-                const scopedPid = scope === "project" ? (project?.id ?? null) : null;
-                const storageItems = filterWorkspaceItems(meshSnapshot?.workspaceItems ?? [], {
-                  page: "projects.storage",
-                  projectId: scopedPid,
-                  showClosed: false,
-                });
-                if (storageItems.length === 0 || !onRefreshMesh) return null;
-                return (
-                  <section className="pj-storage-panel p-5" aria-label="Agent 空间建议与自定义模块">
-                    <AgentSurfaceSlot
-                      page="projects.storage"
-                      items={meshSnapshot?.workspaceItems ?? []}
-                      projectId={scopedPid}
-                      sectionTitle="Agent 空间洞察与建议"
-                      onChanged={onRefreshMesh}
-                      onOpenFile={onOpenFile}
-                      onNavigatePage={onNavigatePage}
-                      onRunGovernanceTier={onRunGovernanceTier}
-                      onOpenStylePanel={onOpenStylePanel}
-                    />
-                  </section>
-                );
-              })()}
             </>
           ) : null}
+
+          {orphanCount > 0 ? (
+            <section className="pj-storage-panel px-5 py-3" aria-label="临时编译缓存" data-storage-orphan-cargo>
+              <HairlineRow
+                leading={<IconTrash size={14} aria-hidden="true" />}
+                title={`发现 ${orphanCount} 份历史临时编译缓存`}
+                subtitle={`共占用 ${formatBytes(orphanBytes)}，已自动避让运行中的进程`}
+                trailing={
+                  <Button
+                    variant="secondary"
+                    size="compact"
+                    loading={cleaningOrphan}
+                    onClick={() => void handleCleanOrphanCargo()}
+                  >
+                    {"一键清理"}
+                  </Button>
+                }
+              />
+            </section>
+          ) : null}
+
+          {(() => {
+            const scopedPid = scope === "project" ? (project?.id ?? null) : null;
+            const storageItems = filterWorkspaceItems(meshSnapshot?.workspaceItems ?? [], {
+              page: "projects.storage",
+              projectId: scopedPid,
+              showClosed: false,
+            });
+            if (storageItems.length === 0 || !onRefreshMesh) return null;
+            return (
+              <section className="pj-storage-panel p-5" aria-label="Agent 空间建议与自定义模块">
+                <AgentSurfaceSlot
+                  page="projects.storage"
+                  items={meshSnapshot?.workspaceItems ?? []}
+                  projectId={scopedPid}
+                  sectionTitle="Agent 空间洞察与建议"
+                  onChanged={onRefreshMesh}
+                  onOpenFile={onOpenFile}
+                  onNavigatePage={onNavigatePage}
+                  onRunGovernanceTier={onRunGovernanceTier}
+                  onOpenStylePanel={onOpenStylePanel}
+                />
+              </section>
+            );
+          })()}
         </div>
       </div>
 

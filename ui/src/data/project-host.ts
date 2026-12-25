@@ -728,7 +728,7 @@ export interface ProjectBridge {
   meshDeleteReview?(projectId: string, sessionId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
   meshCleanupDirective?(projectId: string): Promise<{ ok: true; directive: McpDirective } | { ok: false; error: string }>;
   meshCleanOrphanCargo?(): Promise<{ ok: true; deleted: number; freedBytes: number } | { ok: false; error: string }>;
-  meshImportPlaybook?(sourcePath: string): Promise<{ ok: true; playbook: PlaybookEntry; playbooks: PlaybookEntry[] } | { ok: false; error: string }>;
+  meshImportPlaybook?(): Promise<{ ok: true; playbook: PlaybookEntry; playbooks: PlaybookEntry[] } | { ok: false; error?: string; canceled?: boolean }>;
   meshOpenPlaybooksDir?(): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   meshScorecardEvaluate?(input: ScorecardInput): Promise<{ ok: true; evaluation: ScorecardEvaluation } | { ok: false; error: string }>;
   meshLaunchAgentTerminal?(projectId: string, agent: string, options?: { worktreeId?: string | null; resumeSessionId?: string | null }): Promise<{ ok: true; message: string } | { ok: false; error: string }>;

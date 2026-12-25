@@ -1,7 +1,7 @@
 import { Suspense, createElement, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconBrandGithub, IconCloudUpload, IconDots, IconDownload, IconPencil, IconRefresh } from "@tabler/icons-react";
-import { AgentConcentricSpinner, AgentShimmerText, clearCodeTokenCache, clearMarkdownCache, Segmented } from "@ui/kit";
+import { AgentConcentricSpinner, AgentShimmerText, applyGlobalStyleProfile, clearCodeTokenCache, clearMarkdownCache, Segmented } from "@ui/kit";
 import { appShell, useShell, viewNames } from "./app-store";
 import { Navigation, QuotaFilters } from "./app-navigation";
 import { ago, useCollection, useShellBehavior } from "./app-shell";
@@ -11,10 +11,11 @@ import { isComposing } from "./kit/ime";
 import { startPricing, usePricing } from "./pages/settings/pricing/store";
 import { PRODUCT_TOUR_EVENT } from "./pages/tour/trigger";
 import { QuotaPage, QuotaAfter } from "./pages/quota";
+import { FirstRunGuide } from "./pages/quota/guide";
 import { TitleReadout } from "./pages/widgets";
 import { PageSummary } from "./pages/summary";
 import { githubActions, useGithub } from "./data/github-host";
-import { projectNavigation, useProjectSelector } from "./data/project-host";
+import { getProjectBridge, projectNavigation, useProjectSelector } from "./data/project-host";
 import { updateActions, useUpdate } from "./data/update-host";
 import {
   RightUtilityRail,
@@ -80,6 +81,28 @@ const ProductTourOverlay = memo(function ProductTourOverlay() {
   }, []);
   if (!everOpened) return null;
   return <div data-ui-root="" className="contents"><Suspense fallback={null}><HelmProductTour /></Suspense></div>;
+});
+
+const GlobalStyleSync = memo(function GlobalStyleSync() {
+  useEffect(() => {
+    let cancelled = false;
+    const sync = () => {
+      const bridge = getProjectBridge();
+      if (!bridge?.meshStyleGet) return;
+      void bridge.meshStyleGet().then(res => {
+        if (!cancelled && res.ok && res.styleConfig) {
+          applyGlobalStyleProfile(res.styleConfig.global);
+        }
+      }).catch(() => {});
+    };
+    sync();
+    window.addEventListener("helm-style-changed", sync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("helm-style-changed", sync);
+    };
+  }, []);
+  return null;
 });
 function Image({ name }: { name: string }) { return <img src={"assets/ui/" + name + ".svg"} alt="" />; }
 
@@ -845,6 +868,8 @@ export function App() {
     {state.ready ? <RightUtilityRailWithCollection ready={state.ready} visible={shell.integrated} currentView={state.view} summaryOffered={shell.summaryOffered} summaryOpen={summaryOpen} summaryDocked={shell.dock} activeLens={activeRailLens} attentionCount={shell.attention.count} sourcesBadge={state.badges.sources?.count ?? 0} onSelectLens={handleSelectLens} onNavigate={navigateAndReset} onRefresh={handleQuickRefresh} onExport={handleQuickExport} /> : null}
     {state.ready ? <PricingOverlay /> : null}
     {state.ready ? <ProductTourOverlay /> : null}
+    {state.ready ? <GlobalStyleSync /> : null}
+    {state.ready ? <div data-ui-root="" className="contents"><FirstRunGuide /></div> : null}
     <div id="toast" role="status" hidden={!state.toast}>{state.toast}</div>
   </>;
 }

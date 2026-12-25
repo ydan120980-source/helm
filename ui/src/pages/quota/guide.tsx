@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconArrowLeft, IconCheck, IconFolderPlus, IconSparkles } from "@tabler/icons-react";
-import { AccentProgressBar, AgentMark, Badge, Button, Disclosure, ScanPulseRow, SettingRow, Sheet, StepPills, StepStage, Switch, compactTokens, type StepPillItem } from "@ui/kit";
-import { showView, useSourcesHost } from "@ui/data";
+import { IconArrowLeft, IconCheck, IconFolderPlus, IconPlugConnected, IconSparkles } from "@tabler/icons-react";
+import { AccentProgressBar, AgentMark, Badge, Button, Disclosure, ScanPulseRow, SettingRow, Sheet, StepPills, StepStage, Switch, compactTokens, toast, type StepPillItem } from "@ui/kit";
+import { getProjectBridge, showView, useSourcesHost, type AgentMcpStatus } from "@ui/data";
 import { useDesktopShell } from "@ui/data/shell-host";
 import { useUsage } from "@ui/data/widget-data";
-import type { QuotaCapability, QuotaHost } from "@ui/data/quota-host";
+import { useQuotaHost, type QuotaCapability, type QuotaHost } from "@ui/data/quota-host";
 import { isInteractiveDemoMode } from "../sources/demo-agent-bridge";
 import { openProductTour } from "../tour/trigger";
 import { CodexConnectionBody, ProviderConnectionBody, type ConnectionSuccessInfo } from "./connections";
@@ -30,22 +30,61 @@ export const openGuide = () => window.dispatchEvent(new Event(OPEN_EVENT));
  * Step 2 (Connect): in-place horizontal spring slide into the simplified connection form (no dialog swap!).
  * Step 3 (Done): live newly-connected account preview card + celebratory CheckMark + smooth entry.
  */
-export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agent: string) => void; away: boolean }) {
+export function FirstRunGuide({ host: providedHost, away = false }: { host?: QuotaHost; connect?: (agent: string) => void; away?: boolean }) {
   const shell = useDesktopShell();
-  const sources = useSourcesHost(true);
-  const usage = useUsage(true);
-
   const [asked, setAsked] = useState(false);
+  const needsAutoGuide = Boolean(
+    shell.state && (shell.state.needsOnboarding ?? shell.state.guided === false),
+  );
+  const wanted = asked || needsAutoGuide;
+
+  const ownHost = useQuotaHost(Boolean(wanted && !providedHost));
+  const host = providedHost ?? ownHost;
+  const sources = useSourcesHost(wanted);
+  const usage = useUsage(wanted);
+
   const [found, setFound] = useState<Found[] | null>(null);
+  const [mcpAgents, setMcpAgents] = useState<AgentMcpStatus[]>([]);
+  const [mcpBusyAgent, setMcpBusyAgent] = useState<string | null>(null);
   const [step, setStep] = useState<Step>("discover");
   const [direction, setDirection] = useState<1 | -1>(1);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [justConnected, setJustConnected] = useState<ConnectionSuccessInfo | null>(null);
 
-  const needsAutoGuide = Boolean(
-    shell.state && (shell.state.needsOnboarding ?? shell.state.guided === false),
-  );
-  const wanted = asked || needsAutoGuide;
+  useEffect(() => {
+    if (!wanted) return;
+    const bridge = getProjectBridge();
+    if (!bridge?.meshSnapshot) return;
+    let cancelled = false;
+    void bridge.meshSnapshot().then(res => {
+      if (!cancelled && res.ok) setMcpAgents(res.agents ?? []);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [wanted]);
+
+  const handleToggleMcp = useCallback(async (agent: AgentMcpStatus) => {
+    const bridge = getProjectBridge();
+    if (!bridge?.meshConnectMcp) return;
+    setMcpBusyAgent(agent.agent);
+    try {
+      const next = !agent.mcpConnected;
+      const res = await bridge.meshConnectMcp(agent.agent, next);
+      if (res.ok) {
+        setMcpAgents(prev =>
+          res.agents && res.agents.length > 0
+            ? res.agents
+            : prev.map(a => (a.agent === agent.agent ? { ...a, mcpConnected: next } : a)),
+        );
+        toast.show(next ? `已为 ${agent.label} 接入 Helm MCP` : `已断开 ${agent.label} MCP`);
+      } else {
+        toast.show("配置未能写入，可稍后在协同看板重试", { tone: "warn" });
+      }
+    } catch {
+      toast.show("配置未能写入，可稍后在协同看板重试", { tone: "warn" });
+    } finally {
+      setMcpBusyAgent(null);
+    }
+  }, []);
 
   useEffect(() => {
     const open = () => {
@@ -367,6 +406,50 @@ export function FirstRunGuide({ host, away }: { host: QuotaHost; connect?: (agen
                       <Disclosure summary={known.length ? "另外 " + others.length + " 个可连接的 Agent" : "全部 " + others.length + " 个 Agent"}>
                         <div>{others.map(row)}</div>
                       </Disclosure>
+                    </div>
+                  ) : null}
+
+                  {mcpAgents.some(a => a.installed && a.canAutoConnect && a.scope === "user") ? (
+                    <div className="rounded-2xl bg-surface-2 px-4 py-3" data-guide-mcp>
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-foreground">
+                          <IconPlugConnected size={14} aria-hidden="true" />
+                          {"一步接入原生 MCP（可选）"}
+                        </span>
+                        <span className="text-micro text-muted-foreground">{"接入后可在代码检查与看板双向协同"}</span>
+                      </div>
+                      <div className="flex flex-col">
+                        {mcpAgents
+                          .filter(a => a.installed && a.canAutoConnect && a.scope === "user")
+                          .map(agent => (
+                            <div
+                              key={agent.agent}
+                              className="flex items-center justify-between gap-3 border-t border-border/60 py-2 first:border-t-0"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <AgentMark agent={agent.agent} variant="icon" size={16} />
+                                <span className="truncate text-caption font-medium text-foreground">{agent.label}</span>
+                              </div>
+                              {agent.mcpConnected ? (
+                                <Badge tone="neutral">
+                                  <span className="inline-flex items-center gap-1">
+                                    <IconCheck size={12} aria-hidden="true" />
+                                    {"已接入"}
+                                  </span>
+                                </Badge>
+                              ) : (
+                                <Button
+                                  variant="secondary"
+                                  size="compact"
+                                  loading={mcpBusyAgent === agent.agent}
+                                  onClick={() => void handleToggleMcp(agent)}
+                                >
+                                  {"接入 MCP"}
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                      </div>
                     </div>
                   ) : null}
                 </>

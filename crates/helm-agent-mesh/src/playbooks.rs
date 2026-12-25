@@ -298,7 +298,10 @@ fn sanitize_playbook_id(raw: &str) -> Option<String> {
         })
         .collect();
     let trimmed = clean.trim_matches('-').to_owned();
-    if trimmed.is_empty() || trimmed.len() > 64 {
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || crate::store_io::is_windows_reserved_name(&trimmed)
+    {
         None
     } else {
         Some(trimmed)
@@ -445,7 +448,42 @@ pub fn get_playbook(data_root: &Path, project_root: Option<&Path>, id: &str) -> 
         .find(|p| p.id == id)
 }
 
+fn is_sensitive_filename(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.starts_with('.') {
+        return true;
+    }
+    let blocked_tokens = [
+        "auth",
+        "credential",
+        "secret",
+        "token",
+        "passwd",
+        "password",
+        "id_rsa",
+        "id_ed25519",
+        "private_key",
+        "keystore",
+        "claude.json",
+    ];
+    blocked_tokens.iter().any(|tok| name.contains(tok))
+}
+
 pub fn import_playbook_file(data_root: &Path, source_file: &Path) -> Result<PlaybookEntry, String> {
+    let ext_ok = source_file
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if !ext_ok {
+        return Err("PLAYBOOK_MUST_BE_MARKDOWN".to_owned());
+    }
+    if is_sensitive_filename(source_file) {
+        return Err("PLAYBOOK_SOURCE_FORBIDDEN".to_owned());
+    }
     let meta = fs::symlink_metadata(source_file).map_err(|_| "PLAYBOOK_SOURCE_NOT_FOUND".to_owned())?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
         return Err("PLAYBOOK_SOURCE_INVALID".to_owned());
@@ -459,7 +497,8 @@ pub fn import_playbook_file(data_root: &Path, source_file: &Path) -> Result<Play
     let dir = user_playbooks_dir(data_root);
     fs::create_dir_all(&dir).map_err(|_| "PLAYBOOK_DIR_FAILED".to_owned())?;
     let dest = dir.join(format!("{stem}.md"));
-    fs::write(&dest, raw).map_err(|_| "PLAYBOOK_WRITE_FAILED".to_owned())?;
+    crate::store_io::write_bytes_atomic(&dest, raw.as_bytes())
+        .map_err(|_| "PLAYBOOK_WRITE_FAILED".to_owned())?;
     let mut loaded = Vec::new();
     load_playbooks_from_dir(&dir, &mut loaded);
     loaded
@@ -492,5 +531,17 @@ mod tests {
         assert!(!imported.builtin);
         let all = list_playbooks(dir.path(), None);
         assert!(all.iter().any(|p| p.id == "x-motion-guide" && p.mcp_uri == "helm://playbooks/x-motion-guide"));
+
+        // Non-markdown, sensitive filenames, and Windows reserved stems must be rejected.
+        let env_file = dir.path().join(".env");
+        fs::write(&env_file, "SECRET=1").unwrap();
+        assert_eq!(import_playbook_file(dir.path(), &env_file).unwrap_err(), "PLAYBOOK_MUST_BE_MARKDOWN");
+
+        let secret_md = dir.path().join("auth-credentials.md");
+        fs::write(&secret_md, "token=abc").unwrap();
+        assert_eq!(import_playbook_file(dir.path(), &secret_md).unwrap_err(), "PLAYBOOK_SOURCE_FORBIDDEN");
+
+        assert!(sanitize_playbook_id("nul").is_none());
+        assert!(sanitize_playbook_id("CON").is_none());
     }
 }

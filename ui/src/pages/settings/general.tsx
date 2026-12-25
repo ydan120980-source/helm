@@ -33,8 +33,8 @@ export function General({ onEditProfile }: { onEditProfile: () => void }) {
           {canOpenGuide ? (
             <SettingRow
               title="欢迎与连接向导"
-              description="扫描本机已安装的 AI 工具并连接额度账号"
-              control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { showView("quota"); openGuide(); }}>{"打开向导"}</Button></span>}
+              description="扫描本机已安装的 AI 工具，按需连接额度账号与原生 MCP"
+              control={<span data-settings-guide><Button variant="secondary" size="compact" onClick={() => { openGuide(); }}>{"打开向导"}</Button></span>}
             />
           ) : null}
         </div>

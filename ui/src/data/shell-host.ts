@@ -85,7 +85,9 @@ export function useDesktopShell() {
   }, []);
   const set = (patch: DesktopShellPatch) => {
     if (!window.shellBridge) return;
-    void window.shellBridge.set(patch).then(publish).catch(() => {});
+    void window.shellBridge.set(patch).then(publish).catch(() => {
+      window.usageData?.toast("保存桌面设置失败，请稍后重试");
+    });
   };
   return { state: current, set };
 }

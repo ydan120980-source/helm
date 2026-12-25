@@ -50,13 +50,20 @@ export function TokenSwatchBoard({
                   {swatch ? (
                     <span className="kit-token-swatch" style={swatch} aria-hidden="true" />
                   ) : null}
-                  <span className="truncate text-micro font-medium text-foreground">{token.name}</span>
+                  <span className="truncate text-micro font-medium text-foreground" title={token.name}>
+                    {token.name}
+                  </span>
                 </div>
-                <code className="mt-0.5 block truncate font-mono text-micro text-muted-foreground">
+                <code
+                  className="mt-0.5 block truncate font-mono text-micro text-muted-foreground tabular-nums"
+                  title={token.value}
+                >
                   {token.value}
                 </code>
                 {token.note ? (
-                  <span className="mt-0.5 block truncate text-micro text-muted-foreground">{token.note}</span>
+                  <span className="mt-0.5 block truncate text-micro text-muted-foreground" title={token.note}>
+                    {token.note}
+                  </span>
                 ) : null}
               </div>
             );
