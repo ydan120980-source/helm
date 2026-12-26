@@ -142,8 +142,12 @@ export function McpConnectSheet({
     return () => cancelAnimationFrame(raf);
   }, [open, addingCustom]);
 
-  const connectedCount = agents.filter(a => a.mcpConnected && !isRepairNeeded(a)).length;
-  const repairCount = agents.filter(isRepairNeeded).length;
+  const connectedCount = agents.filter(
+    a => !(a.scope === "project" && !projectName) && a.mcpConnected && !isRepairNeeded(a),
+  ).length;
+  const repairCount = agents.filter(
+    a => !(a.scope === "project" && !projectName) && isRepairNeeded(a),
+  ).length;
 
   const { primaryAgents, otherAgents } = useMemo(() => {
     const primary: AgentMcpStatus[] = [];
@@ -205,8 +209,11 @@ export function McpConnectSheet({
   const renderAgentRow = (item: AgentMcpStatus) => {
     const mcpBusy = busyKeys.has(`mcp:${item.agent}`);
     const hookBusy = busyKeys.has(`hook:${item.agent}`);
-    const needsRepair = isRepairNeeded(item);
-    const showHookBar = item.hookSupported && (item.mcpConnected || item.hookConnected);
+    const missingProjectScope = item.scope === "project" && !projectName;
+    const needsRepair = !missingProjectScope && isRepairNeeded(item);
+    // All runtime guard hooks are project-scoped (.claude/settings.local.json, .codex/hooks.json, etc.).
+    const hookRequiresProject = !projectName;
+    const showHookBar = !missingProjectScope && item.hookSupported && (item.mcpConnected || item.hookConnected);
     const pathDisplay = compactConfigPath(item.configPath, item.scope);
 
     return (
@@ -224,7 +231,9 @@ export function McpConnectSheet({
               <span className="pj-pill pj-pill-neutral shrink-0">
                 {item.scope === "project" ? "项目级" : "用户级"}
               </span>
-              {needsRepair ? (
+              {missingProjectScope ? (
+                <span className="pj-pill pj-pill-warn shrink-0">{"需选项目"}</span>
+              ) : needsRepair ? (
                 <span className="pj-pill pj-pill-warn shrink-0">{"需修复"}</span>
               ) : item.mcpConnected ? (
                 <span className="pj-pill pj-pill-ok shrink-0">
@@ -237,7 +246,11 @@ export function McpConnectSheet({
             </div>
 
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-              {needsRepair && item.healthDetail ? (
+              {missingProjectScope ? (
+                <span className="truncate text-micro pj-tone-warn" data-mcp-project-scope-hint>
+                  {"请先在顶栏选中具体项目后再开启项目级接入"}
+                </span>
+              ) : needsRepair && item.healthDetail ? (
                 <span
                   className="truncate text-micro pj-tone-warn"
                   title={item.shadowConfigPath ?? item.configPath ?? undefined}
@@ -255,7 +268,7 @@ export function McpConnectSheet({
                 <span className="truncate text-micro text-muted-foreground">{item.note}</span>
               ) : null}
 
-              {item.customPath && !item.customAgent && onResetConfigOverride ? (
+              {!missingProjectScope && item.customPath && !item.customAgent && onResetConfigOverride ? (
                 <button
                   type="button"
                   disabled={mcpBusy}
@@ -292,12 +305,12 @@ export function McpConnectSheet({
               />
             </span>
             {onPickConfig && !item.customAgent ? (
-              <span title="指定配置文件路径">
+              <span title={missingProjectScope ? "请先选择具体项目后再指定项目级配置" : "指定配置文件路径"}>
                 <IconButton
                   icon={IconFolderCog}
                   size="compact"
                   label={`指定 ${item.label} 配置文件路径`}
-                  disabled={mcpBusy}
+                  disabled={missingProjectScope || mcpBusy}
                   onClick={() => void runAction(`mcp:${item.agent}`, () => onPickConfig(item.agent))}
                 />
               </span>
@@ -316,8 +329,8 @@ export function McpConnectSheet({
               </span>
             ) : null}
             <Switch
-              checked={item.mcpConnected}
-              disabled={!item.canAutoConnect || mcpBusy}
+              checked={!missingProjectScope && item.mcpConnected}
+              disabled={missingProjectScope || !item.canAutoConnect || mcpBusy}
               label={`切换 ${item.label} 的 Helm MCP 接入`}
               labelHidden
               onChange={next =>
@@ -334,24 +347,32 @@ export function McpConnectSheet({
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <IconShieldLock size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span
-                className="truncate text-micro text-foreground"
-                title={item.hookConfigPath ?? undefined}
-              >
-                {item.hookLabel ?? "写受保护文件前拦截，回合结束同步进度"}
-              </span>
+              {hookRequiresProject ? (
+                <span className="truncate text-micro text-muted-foreground" data-mcp-hook-scope-hint>
+                  {"项目级越界护栏 · 请先在顶栏选中具体项目后开启"}
+                </span>
+              ) : (
+                <span
+                  className="truncate text-micro text-foreground"
+                  title={item.hookConfigPath ?? undefined}
+                >
+                  {item.hookLabel ?? "写受保护文件前拦截，回合结束同步进度"}
+                </span>
+              )}
             </div>
-            <span className="shrink-0">
-              <Switch
-                checked={item.hookConnected}
-                disabled={hookBusy}
-                label={`切换 ${item.label} 运行时护栏 Hook`}
-                labelHidden
-                onChange={next =>
-                  void runAction(`hook:${item.agent}`, () => onToggleHooks(item.agent, next))
-                }
-              />
-            </span>
+            {!hookRequiresProject ? (
+              <span className="shrink-0">
+                <Switch
+                  checked={item.hookConnected}
+                  disabled={hookBusy}
+                  label={`切换 ${item.label} 运行时护栏 Hook`}
+                  labelHidden
+                  onChange={next =>
+                    void runAction(`hook:${item.agent}`, () => onToggleHooks(item.agent, next))
+                  }
+                />
+              </span>
+            ) : null}
           </div>
         ) : null}
       </div>

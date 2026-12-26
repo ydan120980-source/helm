@@ -444,7 +444,7 @@ body {
   --ff-shadow-3-inset: var(--ff-shadow-2-inset), 0 3px 3px -1.5px var(--ff-shadow-color);
   /* AffectUI-inspired Agent Runtime & Task Stage tokens (Light: Apple monochrome-first + calm system blue). */
   --task-sheet-bg: var(--card);
-  --task-matrix-well: color-mix(in srgb, var(--text) 3.5%, transparent);
+  --task-matrix-well: transparent;
   --task-dot-idle: rgba(15, 23, 42, 0.12);
   --task-dot-hero: rgba(15, 23, 42, 0.24);
   --task-band-0: #2b2f38;
@@ -529,7 +529,7 @@ body.dark {
   --ff-active: rgb(255 255 255 / .1);
   /* AffectUI-inspired Agent Runtime & Task Stage tokens (Dark: obsidian monochrome-first + calm system blue). */
   --task-sheet-bg: #141418;
-  --task-matrix-well: color-mix(in srgb, #ffffff 3.5%, transparent);
+  --task-matrix-well: transparent;
   --task-dot-idle: rgba(255, 255, 255, 0.13);
   --task-dot-hero: rgba(255, 255, 255, 0.24);
   --task-band-0: #d8dbe4;

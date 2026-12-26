@@ -14,6 +14,7 @@ mod overview;
 mod paths;
 mod state_db;
 mod storage;
+mod storage_extensions;
 mod worktree;
 
 pub use attribution::{
@@ -66,6 +67,13 @@ pub use storage::{
     ArtifactCategory, ArtifactEntry, CleanArtifactItemResult, CleanItemStatus, SharedCacheInfo,
     SharedCacheStatus, StorageCleanResult, StorageProjectInput, StorageScanResult,
     StorageWorktreeGroup, StorageWorktreeInput,
+};
+pub use storage_extensions::{
+    clean_artifact_target_with_extensions, clean_artifact_target_with_extensions_checked,
+    delete_custom_artifact_rule, inspect_projects_storage_with_extensions,
+    load_agent_storage_findings, load_custom_artifact_rules, normalize_custom_artifact_rel_path,
+    resolve_agent_storage_finding, upsert_agent_storage_finding, upsert_custom_artifact_rule,
+    AgentStorageFinding, AgentStorageFindingInput, CustomArtifactRule, CustomArtifactRuleInput,
 };
 pub use worktree::{
     create_worktree, create_worktree_detailed, detect_worktree_conflicts, remove_worktree,

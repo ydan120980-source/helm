@@ -7,6 +7,7 @@ mod adapters;
 mod approval;
 mod budget;
 mod contract;
+mod custom_extensions;
 mod cycle_scan;
 mod doctor;
 mod hooks;
@@ -30,12 +31,19 @@ pub use contract::{
     is_workspace_trusted, load_all_project_contracts, load_contract, load_ledger, save_contract,
     set_workspace_trusted,
 };
+pub use custom_extensions::{
+    delete_custom_check_rule, load_agent_check_reports, load_custom_check_rules,
+    resolve_agent_check_report, run_custom_check_rule, select_runnable_custom_rules,
+    set_custom_check_rule_trust, upsert_agent_check_report, upsert_custom_check_rule,
+    REPO_CUSTOM_CHECKS_REL,
+};
 pub use doctor::{detect_repo_profile, inspect_toolchain_doctor};
 pub use hooks::{inspect_hooks_status, render_lefthook_yaml, sync_hooks};
 pub use models::{
-    AcceptanceCriterion, ApprovedViolation, BreakerLevel, CheckRunResult, CircuitBreakerState,
-    ContractStage, CoverageSummary, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry,
-    FailureKind, FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
+    AcceptanceCriterion, AgentCheckReport, AgentCheckReportInput, ApprovedViolation, BreakerLevel,
+    CheckRunResult, CircuitBreakerState, ContractStage, CoverageSummary, CustomCheckRule,
+    CustomCheckRuleInput, DiagnosticSeverity, DocPresence, EvidenceLedgerEntry, FailureKind,
+    FileApproval, FileRevertResult, GateStatus, GateTier, GovernanceBudgetPolicy,
     GovernanceDiagnostic, GovernanceLayer, GovernanceProgressEvent, HookSyncResult, HookSyncState,
     HookSyncStatus, InitReviewResult, OverallStatus, ProjectGovernanceState, ProtectedPathsPolicy,
     ProtectedViolation, ScopeOverlapWarning, StaleApprovalNotice, TaskContract, TaskContractInput,

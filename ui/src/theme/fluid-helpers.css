@@ -785,7 +785,7 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   gap: 6px;
   margin-left: auto;
 }
-@container task-card (max-width: 460px) {
+@container task-card (max-width: 610px) {
   .ff-agent-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -847,6 +847,9 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 }
 .ff-agent-node-done[data-all-done="true"] {
   fill: var(--task-good);
+}
+.ff-agent-node-warn {
+  fill: var(--warn-text);
 }
 .ff-agent-node-fail {
   fill: var(--task-fail);
@@ -943,9 +946,19 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   min-width: 0;
   line-height: 18px;
 }
+.ff-agent-step-label {
+  flex: 0 1 auto;
+}
 .ff-agent-step-detail {
+  flex: 1 1 0;
   min-width: 0;
   line-height: 18px;
+}
+@container task-card (max-width: 639px) {
+  .ff-agent-step-label {
+    flex: 0 0 auto;
+    max-width: 58%;
+  }
 }
 @container task-card (min-width: 640px) {
   .ff-agent-step-text[data-has-detail="true"] {
@@ -1062,6 +1075,9 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
 }
 .ff-agent-signal[data-tone="urgent"] rect[data-lit="true"] {
   fill: var(--task-fail);
+}
+.ff-agent-signal[data-tone="warn"] rect[data-lit="true"] {
+  fill: var(--warn-text);
 }
 .ff-agent-signal[data-tone="high"] rect[data-lit="true"] {
   fill: var(--task-accent);

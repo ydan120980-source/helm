@@ -368,6 +368,8 @@ pub struct CoverageSummary {
     pub missing: usize,
     pub passed: usize,
     pub failed: usize,
+    #[serde(default)]
+    pub env_blocked: usize,
     pub blocked: usize,
     pub coverage_pct: u8,
 }
@@ -476,6 +478,119 @@ pub struct CircuitBreakerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CustomCheckRule {
+    pub id: String,
+    pub name: String,
+    pub layer: GovernanceLayer,
+    pub tier: GateTier,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+    #[serde(default = "default_custom_rule_timeout_sec")]
+    pub timeout_sec: u64,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_registered_by")]
+    pub registered_by: String,
+    #[serde(default = "default_rule_source")]
+    pub source: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn default_custom_rule_timeout_sec() -> u64 {
+    30
+}
+
+fn default_registered_by() -> String {
+    "agent".to_owned()
+}
+
+fn default_rule_source() -> String {
+    "helm_store".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomCheckRuleInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub layer: Option<GovernanceLayer>,
+    #[serde(default)]
+    pub tier: Option<GateTier>,
+    pub command: String,
+    #[serde(default)]
+    pub cwd_rel: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub registered_by: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCheckReport {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    pub name: String,
+    pub layer: GovernanceLayer,
+    pub status: GateStatus,
+    pub summary: String,
+    #[serde(default)]
+    pub diagnostics: Vec<GovernanceDiagnostic>,
+    pub source_agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_action: Option<String>,
+    #[serde(default)]
+    pub resolved: bool,
+    pub reported_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCheckReportInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub worktree_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub layer: Option<GovernanceLayer>,
+    #[serde(default)]
+    pub status: Option<GateStatus>,
+    pub summary: String,
+    #[serde(default)]
+    pub diagnostics: Vec<GovernanceDiagnostic>,
+    #[serde(default)]
+    pub source_agent: Option<String>,
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub suggested_action: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectGovernanceState {
     pub project_id: String,
     pub worktree_id: String,
@@ -506,6 +621,10 @@ pub struct ProjectGovernanceState {
     pub hooks: HookSyncStatus,
     pub budget_policy: GovernanceBudgetPolicy,
     pub circuit_breaker: CircuitBreakerState,
+    #[serde(default)]
+    pub custom_rules: Vec<CustomCheckRule>,
+    #[serde(default)]
+    pub agent_reports: Vec<AgentCheckReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -138,6 +138,12 @@ Use this skill whenever the workspace is tracked by Helm (via Helm MCP tools or 
 
 ## 3. Verify, Visual Hard Gate, Compare Studio & Lessons
 - Run `helm_run_checks` or `helm --cli review checks --cwd "<repo>" --tier quick` before finishing.
+- Extend project checks or storage hygiene natively via dual-track tools:
+  - Code Checks: propose reusable check rules (`helm_check_rule_upsert`, starts `trusted=false` until the user approves in Helm) or publish live audit findings directly into Helm's Code Checks flow (`helm_check_report_upsert` / `helm_check_report_resolve`).
+  - Storage & Artifacts: register safe worktree-relative cache rules (`helm_storage_rule_upsert`) or report reclaimable directories (`helm_storage_finding_upsert`, live disk size & process locks verified by Helm before human-confirmed cleanup).
+- Inspect global telemetry & hot health signals (zero credentials, read-only):
+  - `helm_quota_overview` / `helm_quota_alerts`, `helm_usage_stats`, `helm_usage_sources_health`, `helm_sessions_search` / `helm_session_detail`, `helm_app_health`, `helm_signals_list` / `helm_signals_ack` (or matching `helm --cli quota|stats|sources|sessions|health|signals`).
+  - Watch `hotAlerts` returned on `helm_get_project_context`, subscribe to `helm://signals/inbox` / `helm://health/live` when supported, and proactively warn the user about runtime faults, low quota, or collector drift — never auto-edit code, delete files, or trust new commands without explicit human approval.
 - Check or configure the project Visual Redline Hard Gate (`advisory | blocking`, 8 static UI/motion/a11y rules, turn-end Stop hook) via `helm_visual_gate_get` / `helm_visual_gate_set` or `helm --cli visual-gate status|scan|set --cwd "<repo>"`.
 - Register or inspect local before/after visual comparison sessions via `helm_compare_session_list` / `helm_compare_session_upsert` or `helm --cli compare list|open --cwd "<repo>"` (strictly `localhost` / `127.0.0.1` / `[::1]` URLs only).
 - Record or probe before/after frontend/backend performance telemetry (FPS, long tasks, p50/p95/p99, N+1 counts, steady-state memory slope) via `helm_perf_autopsy_list` / `helm_perf_autopsy_record` / `helm_perf_autopsy_probe` or `helm --cli perf list|record|probe --cwd "<repo>"` so Helm produces honest Anti-Bluff Evidence Cards.

@@ -1540,27 +1540,68 @@ fn run_generic_linter(
     }
 }
 
+fn line_has_ps_policy_marker(line: &str) -> bool {
+    line.contains("about_Execution_Policies")
+        || line.contains("PSSecurityException")
+        || line.contains("UnauthorizedAccess")
+        || line.contains("running scripts is disabled")
+        || line.contains("禁止运行脚本")
+        || (line.contains("无法加载文件") && line.contains("数字签名"))
+}
+
 fn is_host_environment_policy_block(stdout: &str, stderr: &str) -> bool {
-    let mut ps_policy = false;
-    let mut has_non_policy_failure = false;
-    for line in stdout.lines().chain(stderr.lines()) {
-        let trimmed = line.trim();
-        if trimmed.contains("about_Execution_Policies")
-            || trimmed.contains("PSSecurityException")
-            || trimmed.contains("running scripts is disabled")
-            || trimmed.contains("禁止运行脚本")
-            || (trimmed.contains("无法加载文件") && trimmed.contains("数字签名"))
-        {
-            ps_policy = true;
-        }
-        if trimmed.starts_with("AssertionError")
-            && !trimmed.contains("Execution_Policies")
-            && !trimmed.contains("UnauthorizedAccess")
-        {
-            has_non_policy_failure = true;
-        }
+    let combined = format!("{stdout}\n{stderr}");
+    if !combined.lines().any(line_has_ps_policy_marker) {
+        return false;
     }
-    ps_policy && !has_non_policy_failure
+
+    // Split `node:test` failure blocks (`✖ ` or `not ok `) so multi-line AssertionError
+    // caused by a PowerShell execution-policy stderr on a later line is properly recognized
+    // as EnvironmentBlocked, while a genuinely unrelated AssertionError in another test
+    // block still surfaces as CodeDefect.
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in combined.lines() {
+        let trimmed = line.trim();
+        let is_test_header = trimmed.starts_with("✖ ")
+            || trimmed.starts_with("not ok ")
+            || trimmed.starts_with("✔ ")
+            || trimmed.starts_with("ok ")
+            || trimmed.starts_with("ℹ ")
+            || trimmed.starts_with("# ");
+        if is_test_header && !current.is_empty() {
+            blocks.push(std::mem::take(&mut current));
+        }
+        current.push(trimmed);
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+
+    let failure_blocks: Vec<&Vec<&str>> = blocks
+        .iter()
+        .filter(|blk| {
+            blk.first()
+                .is_some_and(|h| h.starts_with("✖ ") || h.starts_with("not ok "))
+        })
+        .collect();
+
+    if !failure_blocks.is_empty() {
+        let mut saw_policy_block = false;
+        for blk in failure_blocks {
+            let blk_has_policy = blk.iter().any(|l| line_has_ps_policy_marker(l));
+            let blk_has_assertion = blk.iter().any(|l| l.starts_with("AssertionError"));
+            if blk_has_policy {
+                saw_policy_block = true;
+            } else if blk_has_assertion {
+                // Separate test block failed with an assertion unrelated to execution policy.
+                return false;
+            }
+        }
+        return saw_policy_block;
+    }
+
+    true
 }
 
 fn extract_failure_headline(stdout: &str, stderr: &str) -> String {
@@ -2563,7 +2604,8 @@ pub fn summarize_checks(checks: &[CheckRunResult]) -> (CoverageSummary, OverallS
         applicable,
         missing,
         passed,
-        failed: failed + env_blocked,
+        failed,
+        env_blocked,
         blocked,
         coverage_pct,
     };
@@ -3134,5 +3176,55 @@ mod tests {
         assert!(!clean_multi.contains("eyJhbGci"));
         assert!(!clean_multi.contains("secret_value_123456"));
         assert!(!clean_multi.contains("xoxa-123456"));
+    }
+
+    #[test]
+    fn host_env_policy_block_recognizes_multiline_node_test_and_keeps_real_code_defects() {
+        let multiline_ps = r#"
+✖ powershell script test (42ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  1 !== 0
+    at TestContext.<anonymous> (test.js:12:10)
+  stderr: 无法加载文件 C:\foo\bar.ps1，因为在此系统上禁止运行脚本。有关详细信息，请参阅 https:/go.microsoft.com/fwlink/?LinkID=135170 中的 about_Execution_Policies。
+ℹ tests 10
+ℹ fail 1
+"#;
+        assert!(
+            is_host_environment_policy_block(multiline_ps, ""),
+            "multi-line node:test AssertionError caused by PowerShell policy must classify as EnvironmentBlocked"
+        );
+
+        let mixed = r#"
+✖ powershell script test (42ms)
+  AssertionError [ERR_ASSERTION]: exit 1
+  stderr: PSSecurityException about_Execution_Policies
+✖ real math bug (5ms)
+  AssertionError [ERR_ASSERTION]: 2 !== 3
+    at TestContext.<anonymous> (math.test.js:4:8)
+"#;
+        assert!(
+            !is_host_environment_policy_block(mixed, ""),
+            "mixed run containing an unrelated AssertionError must remain CodeDefect"
+        );
+
+        let env_check = CheckRunResult {
+            id: "project-tests-npm".to_owned(),
+            name: "项目测试套件".to_owned(),
+            layer: GovernanceLayer::L6,
+            tier: GateTier::PreCommit,
+            status: GateStatus::Fail,
+            failure_kind: Some(FailureKind::EnvironmentBlocked),
+            exit_code: Some(1),
+            duration_ms: 500,
+            summary: "本机 PowerShell 执行策略禁止运行未签名脚本".to_owned(),
+            diagnostics: Vec::new(),
+            command_preview: Some("npm test".to_owned()),
+            raw_output: None,
+            truncated: false,
+        };
+        let (cov, overall, _) = summarize_checks(&[env_check]);
+        assert_eq!(cov.failed, 0, "env_blocked must NOT pollute failed count");
+        assert_eq!(cov.env_blocked, 1);
+        assert_eq!(overall, OverallStatus::Partial);
     }
 }

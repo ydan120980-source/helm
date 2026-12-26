@@ -60,6 +60,13 @@ pub struct ArtifactEntry {
     pub in_use: bool,
     pub in_use_reason: Option<String>,
     pub truncated: bool,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -617,6 +624,10 @@ fn scan_worktree_artifacts(
                         in_use,
                         in_use_reason,
                         truncated: measured.truncated,
+                        origin: "builtin".to_owned(),
+                        source_agent: None,
+                        reason: None,
+                        finding_id: None,
                     });
                     // Do not descend into matched artifact directories to avoid double-counting.
                     continue;
@@ -1044,6 +1055,51 @@ pub fn inspect_projects_storage(
 
 /// Validates that `rel_path` resolves strictly inside `worktree_root`, traverses zero
 /// symlinks/reparse points, matches a whitelisted artifact directory, and has zero Git-tracked files.
+pub(crate) fn is_forbidden_custom_artifact_root(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "src"
+            | "crates"
+            | "src-tauri"
+            | "ui"
+            | "client"
+            | "frontend"
+            | "backend"
+            | "server"
+            | "web"
+            | "lib"
+            | "app"
+            | "packages"
+            | "tests"
+            | "test"
+            | "docs"
+            | "scripts"
+            | "assets"
+            | "design"
+            | "public"
+            | "config"
+            | "migrations"
+            | "cmd"
+            | "internal"
+            | "pkg"
+            | "core"
+            | ".git"
+            | ".github"
+            | ".agents"
+            | ".claude"
+            | ".codex"
+            | ".vscode"
+    )
+}
+
+pub(crate) fn reject_absolute_or_leading_sep(raw: &str) -> bool {
+    raw.starts_with('/')
+        || raw.starts_with('\\')
+        || raw.starts_with("\\\\")
+        || Path::new(raw).is_absolute()
+        || (raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':')
+}
+
 fn validate_clean_target(
     worktree_root: &Path,
     rel_path: &str,
@@ -1053,8 +1109,11 @@ fn validate_clean_target(
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err((CleanItemStatus::SkippedUnsafe, "路径为空或包含非法字符".to_owned()));
     }
+    if reject_absolute_or_leading_sep(trimmed) {
+        return Err((CleanItemStatus::SkippedUnsafe, "仅允许项目内部相对路径".to_owned()));
+    }
     let clean = trimmed.replace('\\', "/");
-    let clean = clean.trim_matches('/');
+    let clean = clean.trim_end_matches('/');
     if clean.is_empty() || is_sensitive_path(clean) {
         return Err((CleanItemStatus::SkippedUnsafe, "路径受保护，禁止清理".to_owned()));
     }
@@ -1250,6 +1309,218 @@ fn remove_dir_tree_no_follow(root: &Path) -> (u64, Option<String>) {
     }
 
     (freed, first_err)
+}
+
+pub(crate) fn measure_custom_dir_for_extension(
+    worktree_root: &Path,
+    rel_path: &str,
+    is_git: bool,
+) -> Option<(PathBuf, u64, u64, u64, u32, bool, Option<String>, bool)> {
+    let target = validate_custom_worktree_dir(worktree_root, rel_path, is_git).ok()?;
+    let current_ms = now_ms();
+    let measured = measure_dir_bounded(
+        &target,
+        MAX_WALK_ENTRIES_PER_ARTIFACT,
+        MAX_SCAN_MILLIS_PER_ARTIFACT,
+    );
+    let in_use_reason = detect_artifact_in_use(&target);
+    let in_use = in_use_reason.is_some();
+    let idle_days = compute_idle_days(measured.last_modified_ms, current_ms);
+    Some((
+        target,
+        measured.size_bytes,
+        measured.file_count,
+        measured.last_modified_ms,
+        idle_days,
+        in_use,
+        in_use_reason,
+        measured.truncated,
+    ))
+}
+
+pub(crate) fn artifact_id_for_extension(project_id: &str, worktree_id: &str, rel_path: &str) -> String {
+    artifact_id(project_id, worktree_id, rel_path)
+}
+
+pub(crate) fn recompute_storage_totals(result: &mut StorageScanResult) {
+    for g in &mut result.groups {
+        g.artifacts.sort_by(|a, b| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        g.total_bytes = g.artifacts.iter().fold(0u64, |acc, a| acc.saturating_add(a.size_bytes));
+        g.reclaimable_bytes = g
+            .artifacts
+            .iter()
+            .filter(|a| !a.in_use)
+            .fold(0u64, |acc, a| acc.saturating_add(a.size_bytes));
+    }
+    result.groups.sort_by(|a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then_with(|| a.project_name.cmp(&b.project_name))
+            .then_with(|| b.is_main.cmp(&a.is_main))
+            .then_with(|| a.worktree_name.cmp(&b.worktree_name))
+    });
+    result.total_bytes = result
+        .groups
+        .iter()
+        .fold(0u64, |acc, g| acc.saturating_add(g.total_bytes));
+    result.reclaimable_bytes = result
+        .groups
+        .iter()
+        .fold(0u64, |acc, g| acc.saturating_add(g.reclaimable_bytes));
+    result.stale_build_bytes = result
+        .groups
+        .iter()
+        .flat_map(|g| g.artifacts.iter())
+        .filter(|a| !a.in_use && a.idle_days >= STALE_IDLE_DAYS && a.category != ArtifactCategory::Deps)
+        .fold(0u64, |acc, a| acc.saturating_add(a.size_bytes));
+    result.in_use_bytes = result
+        .groups
+        .iter()
+        .flat_map(|g| g.artifacts.iter())
+        .filter(|a| a.in_use)
+        .fold(0u64, |acc, a| acc.saturating_add(a.size_bytes));
+}
+
+pub(crate) fn validate_custom_worktree_dir(
+    worktree_root: &Path,
+    rel_path: &str,
+    is_git: bool,
+) -> Result<PathBuf, (CleanItemStatus, String)> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err((CleanItemStatus::SkippedUnsafe, "路径为空或包含非法字符".to_owned()));
+    }
+    if reject_absolute_or_leading_sep(trimmed) {
+        return Err((CleanItemStatus::SkippedUnsafe, "仅允许项目内部相对路径".to_owned()));
+    }
+    let clean = trimmed.replace('\\', "/");
+    let clean = clean.trim_end_matches('/');
+    if clean.is_empty() || is_sensitive_path(clean) {
+        return Err((CleanItemStatus::SkippedUnsafe, "路径受保护，禁止操作".to_owned()));
+    }
+    let first_seg = clean.split('/').next().unwrap_or("");
+    if is_forbidden_custom_artifact_root(first_seg) {
+        return Err((
+            CleanItemStatus::SkippedUnsafe,
+            "核心源码或配置顶层目录禁止作为产物规则清理".to_owned(),
+        ));
+    }
+
+    let mut segments = Vec::new();
+    for comp in Path::new(clean).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy().to_string();
+                if should_skip_traversal_dir(&s) {
+                    return Err((CleanItemStatus::SkippedUnsafe, "版本控制目录禁止清理".to_owned()));
+                }
+                segments.push(s);
+            }
+            _ => {
+                return Err((CleanItemStatus::SkippedUnsafe, "仅允许项目内部相对路径".to_owned()));
+            }
+        }
+    }
+    if segments.is_empty() || segments.len() > 5 {
+        return Err((CleanItemStatus::SkippedUnsafe, "目录层级超出允许范围".to_owned()));
+    }
+
+    let root_real = fs::canonicalize(worktree_root)
+        .map_err(|_| (CleanItemStatus::SkippedMissing, "项目或工作副本目录不存在".to_owned()))?;
+
+    let mut cur = root_real.clone();
+    for seg in &segments {
+        cur = cur.join(seg);
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(_) => return Err((CleanItemStatus::SkippedMissing, "目录已不存在".to_owned())),
+        };
+        if is_reparse_or_symlink(&meta) {
+            return Err((CleanItemStatus::SkippedUnsafe, "检测到链接或映射目录，已自动跳过".to_owned()));
+        }
+        if !meta.is_dir() {
+            return Err((CleanItemStatus::SkippedUnsafe, "目标不是目录".to_owned()));
+        }
+    }
+
+    let target_real = fs::canonicalize(&cur)
+        .map_err(|_| (CleanItemStatus::SkippedMissing, "无法解析目标目录".to_owned()))?;
+    if target_real == root_real || !target_real.starts_with(&root_real) {
+        return Err((CleanItemStatus::SkippedUnsafe, "目标超出项目目录边界".to_owned()));
+    }
+
+    if is_git {
+        let canonical_rel = target_real
+            .strip_prefix(&root_real)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| clean.to_owned());
+        if has_tracked_git_files(&root_real, &canonical_rel) {
+            return Err((
+                CleanItemStatus::SkippedUnsafe,
+                "目录内包含已纳入版本控制的文件，已拒绝清理".to_owned(),
+            ));
+        }
+    }
+
+    Ok(target_real)
+}
+
+pub(crate) fn clean_validated_custom_dir(
+    project_id: &str,
+    worktree_id: &str,
+    worktree_root: &Path,
+    rel_path: &str,
+    is_git: bool,
+) -> CleanArtifactItemResult {
+    let target = match validate_custom_worktree_dir(worktree_root, rel_path, is_git) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            return CleanArtifactItemResult {
+                project_id: project_id.to_owned(),
+                worktree_id: worktree_id.to_owned(),
+                rel_path: rel_path.to_owned(),
+                status,
+                freed_bytes: 0,
+                message: Some(msg),
+            };
+        }
+    };
+    if let Some(reason) = detect_artifact_in_use(&target) {
+        return CleanArtifactItemResult {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            status: CleanItemStatus::SkippedInUse,
+            freed_bytes: 0,
+            message: Some(reason),
+        };
+    }
+    let (freed_bytes, err) = remove_dir_tree_no_follow(&target);
+    if !target.exists() {
+        CleanArtifactItemResult {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            status: CleanItemStatus::Deleted,
+            freed_bytes,
+            message: None,
+        }
+    } else {
+        CleanArtifactItemResult {
+            project_id: project_id.to_owned(),
+            worktree_id: worktree_id.to_owned(),
+            rel_path: rel_path.to_owned(),
+            status: CleanItemStatus::Failed,
+            freed_bytes,
+            message: Some(
+                err.unwrap_or_else(|| "部分文件可能正被系统或外部进程占用，未能完全移除".to_owned()),
+            ),
+        }
+    }
 }
 
 pub fn clean_artifact_target(

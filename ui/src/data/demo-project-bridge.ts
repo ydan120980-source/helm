@@ -15,6 +15,8 @@ import type {
 } from "./project-host";
 import { registerDemoProjectBridge } from "./project-host";
 import type {
+  AgentCheckReport,
+  CustomCheckRule,
   EvidenceLedgerEntry,
   GateTier,
   GovernanceBudgetPolicy,
@@ -389,32 +391,132 @@ export function getDemoProjectBridge(): ProjectBridge | null {
   let ignoredToolsMap: Record<string, string[]> = { "demo-proj-helm": [], "demo-proj-docs": [] };
   let cleanedPaths = new Set<string>();
 
-  const makeRun = (projectId: string, tier: GateTier): EvidenceLedgerEntry => ({
-    runId: "demo-run-" + Date.now(),
-    projectId,
-    worktreeId: "wt-main-" + projectId,
-    worktreePath: projects.find(p => p.id === projectId)?.root ?? "C:\\Users\\demo\\work\\helm",
-    branch: "main",
-    headSha: "acfcba74",
-    dirtyFingerprint: "demo-clean",
-    contractId: contractMap[projectId]?.taskId ?? null,
-    contractDigest: contractMap[projectId]?.contractDigest ?? null,
-    tier,
-    overallStatus: "pass",
-    verdictLabel: "全部通过",
-    coverage: { executed: 4, applicable: 4, missing: 0, passed: 4, failed: 0, blocked: 0, coveragePct: 100 },
-    protectedViolations: [],
-    checks: [
-      { id: "typecheck", name: "TypeScript 类型检查", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 2140, summary: "0 错误", diagnostics: [], commandPreview: "npm run typecheck:ui", rawOutput: "tsc -p ui/tsconfig.json\n✓ 0 errors", truncated: false },
-      { id: "eslint", name: "ESLint 代码规范", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 1680, summary: "0 警告 · 0 错误", diagnostics: [], commandPreview: "npm run lint", rawOutput: "eslint passed cleanly", truncated: false },
-      { id: "unit-tests", name: "核心单元测试", layer: "L3", tier: "pre_commit", status: "pass", exitCode: 0, durationMs: 3920, summary: "76 / 76 通过", diagnostics: [], commandPreview: "npm test", rawOutput: "76 passing (3.9s)", truncated: false },
-      { id: "audit-runtime", name: "运行时模块审计", layer: "L4", tier: "full", status: "pass", exitCode: 0, durationMs: 840, summary: "213 模块全部可达", diagnostics: [], commandPreview: "npm run audit:runtime", rawOutput: "audit:runtime OK", truncated: false },
+  const makeRun = (projectId: string, tier: GateTier): EvidenceLedgerEntry => {
+    const isHelm = projectId === "demo-proj-helm";
+    return {
+      runId: "demo-run-" + projectId + "-" + tier,
+      projectId,
+      worktreeId: "wt-main-" + projectId,
+      worktreePath: projects.find(p => p.id === projectId)?.root ?? "C:\\Users\\demo\\work\\helm",
+      branch: "main",
+      headSha: "acfcba74",
+      dirtyFingerprint: "demo-clean",
+      contractId: contractMap[projectId]?.taskId ?? null,
+      contractDigest: contractMap[projectId]?.contractDigest ?? null,
+      tier,
+      overallStatus: isHelm ? "partial" : "pass",
+      verdictLabel: isHelm ? "本机环境受限" : "全部通过",
+      coverage: isHelm
+        ? { executed: 5, applicable: 6, missing: 1, passed: 4, failed: 0, envBlocked: 1, blocked: 0, coveragePct: 83 }
+        : { executed: 4, applicable: 4, missing: 0, passed: 4, failed: 0, envBlocked: 0, blocked: 0, coveragePct: 100 },
+      protectedViolations: [],
+      checks: isHelm
+        ? [
+            { id: "builtin-boundary", name: "改动边界与受保护文件", layer: "L1", tier: "quick", status: "pass", exitCode: 0, durationMs: 120, summary: "未越界修改受保护文件", diagnostics: [], commandPreview: "helm-governance builtin-boundary", rawOutput: "OK", truncated: false },
+            { id: "builtin-ui-visual-audit", name: "前端视觉与动效静态红线", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 45, summary: "8/8 视觉红线通过", diagnostics: [], commandPreview: "helm-governance builtin-ui-visual-audit", rawOutput: "OK", truncated: false },
+            { id: "typecheck", name: "TypeScript 类型检查", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 2140, summary: "0 错误", diagnostics: [], commandPreview: "npm run typecheck:ui", rawOutput: "tsc -p ui/tsconfig.json\n✓ 0 errors", truncated: false },
+            { id: "eslint", name: "ESLint 代码规范", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 1680, summary: "0 警告 · 0 错误", diagnostics: [], commandPreview: "npm run lint", rawOutput: "eslint passed cleanly", truncated: false },
+            { id: "unit-tests", name: "项目测试套件", layer: "L3", tier: "pre_commit", status: "fail", failureKind: "environment_blocked", exitCode: 1, durationMs: 3920, summary: "14 项测试受本机 PowerShell 执行策略限制未能运行（并非代码缺陷）", diagnostics: [], commandPreview: "npm test", rawOutput: "SecurityError: PowerShell execution policy blocks unsigned local test script", truncated: false },
+            { id: "gitleaks", name: "密钥与凭据防泄露", layer: "L1", tier: "quick", status: "not_run", exitCode: null, durationMs: 0, summary: "本机未安装 gitleaks（不计为通过）", diagnostics: [], commandPreview: "gitleaks detect", rawOutput: "", truncated: false },
+          ]
+        : [
+            { id: "typecheck", name: "TypeScript 类型检查", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 2140, summary: "0 错误", diagnostics: [], commandPreview: "npm run typecheck:ui", rawOutput: "tsc -p ui/tsconfig.json\n✓ 0 errors", truncated: false },
+            { id: "eslint", name: "ESLint 代码规范", layer: "L2", tier: "quick", status: "pass", exitCode: 0, durationMs: 1680, summary: "0 警告 · 0 错误", diagnostics: [], commandPreview: "npm run lint", rawOutput: "eslint passed cleanly", truncated: false },
+            { id: "unit-tests", name: "核心单元测试", layer: "L3", tier: "pre_commit", status: "pass", exitCode: 0, durationMs: 3920, summary: "76 / 76 通过", diagnostics: [], commandPreview: "npm test", rawOutput: "76 passing (3.9s)", truncated: false },
+            { id: "audit-runtime", name: "运行时模块审计", layer: "L4", tier: "full", status: "pass", exitCode: 0, durationMs: 840, summary: "213 模块全部可达", diagnostics: [], commandPreview: "npm run audit:runtime", rawOutput: "audit:runtime OK", truncated: false },
+          ],
+      fixPrompt: "",
+      startedAt: hourAgo,
+      finishedAt: now,
+      durationMs: 8580,
+    };
+  };
+
+  let demoCustomCheckRules: Record<string, CustomCheckRule[]> = {
+    "demo-proj-helm": [
+      {
+        id: "rule-copy-consistency",
+        name: "术语与文案一致性检查",
+        layer: "L2",
+        tier: "pre_commit",
+        command: "node scripts/m1/check-copy.mjs",
+        cwdRel: null,
+        timeoutSec: 30,
+        description: "核对界面文案不含过时产品名与英文技术黑话",
+        registeredBy: "project_config",
+        source: "project_config",
+        enabled: true,
+        trusted: true,
+        updatedAt: now,
+      },
+      {
+        id: "rule-bundle-budget",
+        name: "前端首屏包体预算门禁",
+        layer: "L4",
+        tier: "full",
+        command: "node scripts/m1/check-bundle-budget.mjs",
+        cwdRel: null,
+        timeoutSec: 45,
+        description: "Claude 建议新增：防止主入口打包超过 600 KB",
+        registeredBy: "claude",
+        source: "agent_registered",
+        enabled: true,
+        trusted: false,
+        updatedAt: now,
+      },
     ],
-    fixPrompt: "",
-    startedAt: hourAgo,
-    finishedAt: now,
-    durationMs: 8580,
-  });
+    "demo-proj-docs": [],
+  };
+
+  let demoAgentCheckReports: Record<string, AgentCheckReport[]> = {
+    "demo-proj-helm": [
+      {
+        id: "rep-demo-contrast",
+        projectId: "demo-proj-helm",
+        worktreeId: "wt-main-demo-proj-helm",
+        name: "深色态视觉对比度巡检",
+        layer: "L4",
+        status: "fail",
+        summary: "检测到 1 处深色辅助按钮对比度略低于 4.5:1，建议调亮次级文字变量",
+        diagnostics: [
+          {
+            toolId: "agent-contrast-audit",
+            layer: "L4",
+            file: "design/desktop-reference/tokens.css",
+            line: 248,
+            column: 3,
+            severity: "warning",
+            ruleId: "contrast-aa",
+            message: "深色态 --muted 在 #12151a 背景下对比度为 4.1:1",
+          },
+        ],
+        sourceAgent: "claude",
+        headSha: "acfcba74",
+        stale: false,
+        suggestedAction: "将深色 --muted 提亮至 #9aa5b4 并重跑深色截图验收",
+        resolved: false,
+        reportedAt: now,
+      },
+    ],
+    "demo-proj-docs": [],
+  };
+
+  const demoResolvedStorageFindings = new Set<string>();
+  const demoDeletedStorageRules = new Set<string>();
+  let demoHealthSignals: { id: string; projectId?: string | null; dedupeKey: string; category: string; severity: string; title: string; summary: string; acked: boolean; resolved: boolean; updatedAt: string }[] = [
+    {
+      id: "sig-demo-01",
+      projectId: "demo-proj-helm",
+      dedupeKey: "governance:env_blocked:demo-proj-helm",
+      category: "governance",
+      severity: "p1",
+      title: "本机策略拦截了 14 项签名脚本测试",
+      summary: "代码检查均无缺陷，仅宿主机 PowerShell 策略拦截未签名测试夹具。",
+      acked: false,
+      resolved: false,
+      updatedAt: now,
+    },
+  ];
 
   const latestRuns: Record<string, EvidenceLedgerEntry> = {
     "demo-proj-helm": makeRun("demo-proj-helm", "quick"),
@@ -471,6 +573,8 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       },
       budgetPolicy: budgetMap[proj.id] ?? budgetMap["demo-proj-helm"],
       circuitBreaker: { level: "normal", consecutiveFailures: 0, threshold: 3, repeatedErrorFingerprints: [], message: "连续通过，无需熔断" },
+      customRules: (demoCustomCheckRules[proj.id] ?? []).map(r => ({ ...r })),
+      agentReports: (demoAgentCheckReports[proj.id] ?? []).map(r => ({ ...r })),
     };
   }
 
@@ -490,10 +594,16 @@ export function getDemoProjectBridge(): ProjectBridge | null {
 
   function makeStorage(scope: "project" | "all", projectId?: string | null): StorageScanResult {
     const allItems = [
-      { id: "art-1", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: "target/debug", fullPath: "C:\\Users\\demo\\work\\helm\\target\\debug", name: "target/debug", category: "build" as const, ecosystem: "Rust / Cargo", sizeBytes: 486 * 1024 * 1024, fileCount: 1420, lastModifiedMs: Date.now() - 9 * 86400000, idleDays: 9, inUse: false, inUseReason: null, truncated: false },
-      { id: "art-2", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: "ui/dist", fullPath: "C:\\Users\\demo\\work\\helm\\ui\\dist", name: "ui/dist", category: "output" as const, ecosystem: "Vite", sizeBytes: 18 * 1024 * 1024, fileCount: 42, lastModifiedMs: Date.now() - 1 * 86400000, idleDays: 1, inUse: false, inUseReason: null, truncated: false },
-      { id: "art-3", projectId: "demo-proj-docs", worktreeId: "wt-main-demo-proj-docs", relPath: ".astro/cache", fullPath: "D:\\repos\\docs-site\\.astro\\cache", name: ".astro/cache", category: "cache" as const, ecosystem: "Node", sizeBytes: 94 * 1024 * 1024, fileCount: 310, lastModifiedMs: Date.now() - 12 * 86400000, idleDays: 12, inUse: false, inUseReason: null, truncated: false },
-    ].filter(item => !cleanedPaths.has(item.projectId + ":" + item.relPath));
+      { id: "art-1", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: "target/debug", fullPath: "C:\\Users\\demo\\work\\helm\\target\\debug", name: "target/debug", category: "build" as const, ecosystem: "Rust / Cargo", sizeBytes: 486 * 1024 * 1024, fileCount: 1420, lastModifiedMs: Date.now() - 9 * 86400000, idleDays: 9, inUse: false, inUseReason: null, truncated: false, origin: "builtin" as const },
+      { id: "art-2", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: "ui/dist", fullPath: "C:\\Users\\demo\\work\\helm\\ui\\dist", name: "ui/dist", category: "output" as const, ecosystem: "Vite", sizeBytes: 18 * 1024 * 1024, fileCount: 42, lastModifiedMs: Date.now() - 1 * 86400000, idleDays: 1, inUse: false, inUseReason: null, truncated: false, origin: "builtin" as const },
+      { id: "art-agent-1", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: "artifacts/stale-snapshots", fullPath: "C:\\Users\\demo\\work\\helm\\artifacts\\stale-snapshots", name: "artifacts/stale-snapshots", category: "cache" as const, ecosystem: "Agent 发现", sizeBytes: 142 * 1024 * 1024, fileCount: 284, lastModifiedMs: Date.now() - 14 * 86400000, idleDays: 14, inUse: false, inUseReason: null, truncated: false, origin: "agent_finding" as const, sourceAgent: "codex", reason: "Codex 深扫发现 14 天未动的临时视觉对比快照，可安全释放", findingId: "sf-demo-01" },
+      { id: "art-rule-1", projectId: "demo-proj-helm", worktreeId: "wt-main-demo-proj-helm", relPath: ".vite-cache-old", fullPath: "C:\\Users\\demo\\work\\helm\\.vite-cache-old", name: ".vite-cache-old", category: "cache" as const, ecosystem: "自定义规则", sizeBytes: 64 * 1024 * 1024, fileCount: 118, lastModifiedMs: Date.now() - 11 * 86400000, idleDays: 11, inUse: false, inUseReason: null, truncated: false, origin: "custom_rule" as const, sourceAgent: "claude", reason: "由 .helm/storage.json 自定义规则识别" },
+      { id: "art-3", projectId: "demo-proj-docs", worktreeId: "wt-main-demo-proj-docs", relPath: ".astro/cache", fullPath: "D:\\repos\\docs-site\\.astro\\cache", name: ".astro/cache", category: "cache" as const, ecosystem: "Node", sizeBytes: 94 * 1024 * 1024, fileCount: 310, lastModifiedMs: Date.now() - 12 * 86400000, idleDays: 12, inUse: false, inUseReason: null, truncated: false, origin: "builtin" as const },
+    ].filter(item =>
+      !cleanedPaths.has(item.projectId + ":" + item.relPath) &&
+      !(item.findingId && demoResolvedStorageFindings.has(item.findingId)) &&
+      !(item.id === "art-rule-1" && demoDeletedStorageRules.has("rule-vite-cache"))
+    );
 
     const filtered = scope === "project" && projectId ? allItems.filter(a => a.projectId === projectId) : allItems;
     const totalBytes = filtered.reduce((n, a) => n + a.sizeBytes, 0);
@@ -1517,6 +1627,17 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       });
       return { ok: true, result: { deletedCount: results.length, skippedCount: 0, failedCount: 0, freedBytes: freed, items: results } };
     },
+    async storageFindingResolve(_projectId: string, findingId: string, resolved: boolean) {
+      if (resolved) demoResolvedStorageFindings.add(findingId);
+      else demoResolvedStorageFindings.delete(findingId);
+      demoMeshRev += 1;
+      return { ok: true, finding: { id: findingId, resolved } };
+    },
+    async storageRuleDelete(_projectId: string, ruleId: string) {
+      demoDeletedStorageRules.add(ruleId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
     async governanceState(projectId: string) { return { ok: true, state: makeGovernance(projectId) }; },
     async governanceRun(projectId: string, opts) {
       const run = makeRun(projectId, opts?.tier ?? "quick");
@@ -1569,11 +1690,51 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       budgetMap[projectId] = { ...cur, breakerResetAt: new Date().toISOString() };
       return { ok: true, budget: budgetMap[projectId], state: makeGovernance(projectId) };
     },
-    async meshSnapshot() {
+    async governanceCustomRuleTrust(projectId: string, ruleId: string, trusted: boolean, options) {
+      const list = demoCustomCheckRules[projectId] ?? [];
+      let updated: CustomCheckRule | null = null;
+      demoCustomCheckRules[projectId] = list.map(rule => {
+        if (rule.id !== ruleId) return rule;
+        updated = {
+          ...rule,
+          trusted,
+          enabled: options?.enabled ?? rule.enabled,
+          updatedAt: new Date().toISOString(),
+        };
+        return updated;
+      });
+      demoMeshRev += 1;
+      if (!updated) return { ok: false, error: "CUSTOM_RULE_NOT_FOUND" };
+      return { ok: true, rule: updated, state: makeGovernance(projectId) };
+    },
+    async governanceCustomRuleDelete(projectId: string, ruleId: string) {
+      const prev = demoCustomCheckRules[projectId] ?? [];
+      demoCustomCheckRules[projectId] = prev.filter(r => r.id !== ruleId);
+      demoMeshRev += 1;
+      return { ok: true, removed: demoCustomCheckRules[projectId].length < prev.length, state: makeGovernance(projectId) };
+    },
+    async governanceAgentReportResolve(projectId: string, reportId: string, resolved: boolean) {
+      const list = demoAgentCheckReports[projectId] ?? [];
+      let updated: AgentCheckReport | null = null;
+      demoAgentCheckReports[projectId] = list.map(rep => {
+        if (rep.id !== reportId) return rep;
+        updated = { ...rep, resolved };
+        return updated;
+      });
+      demoMeshRev += 1;
+      return { ok: true, report: updated, state: makeGovernance(projectId) };
+    },
+    async meshSnapshot(projectId?: string | null, focusProjectId?: string | null) {
+      const hasProject = Boolean(focusProjectId ?? projectId);
+      const scopedAgents = demoAgents.map(a =>
+        a.scope === "project" && !hasProject
+          ? { ...a, mcpConnected: false, hookConnected: false, canAutoConnect: false, health: "disconnected" as const }
+          : { ...a },
+      );
       return {
         ok: true,
         mcpBinary: "C:/Program Files/Helm/helm.exe",
-        agents: demoAgents.map(a => ({ ...a })),
+        agents: scopedAgents,
         sessions: [...demoSessions],
         activities: [
           { id: "act-1", timestamp: now, source: "mcp", agent: "claude", action: "workspace_upsert", summary: "发布待拍板「规范库弹窗切换为宽幅双栏阅读」", projectId: "demo-proj-helm", sessionId: "dec-demo-01", tone: "warn" },
@@ -2496,6 +2657,56 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       demoWorkspaceItems = [finding, ...demoWorkspaceItems];
       demoMeshRev += 1;
       return { ok: true, result: { finding, lesson, agentPrompt: card.agentFixPrompt } };
+    },
+    async meshSignalsList(options) {
+      const list = demoHealthSignals.filter(sig => {
+        if (options?.projectId && sig.projectId && sig.projectId !== options.projectId) return false;
+        if (!options?.includeResolved && sig.resolved) return false;
+        return true;
+      });
+      const unreadCount = list.filter(s => !s.acked && !s.resolved).length;
+      return { ok: true, revision: demoMeshRev, unreadCount, signals: list.map(s => ({ ...s })) };
+    },
+    async meshSignalsAck(signalId: string, options) {
+      let updated = null;
+      demoHealthSignals = demoHealthSignals.map(sig => {
+        if (sig.id !== signalId) return sig;
+        updated = {
+          ...sig,
+          acked: options?.acked ?? sig.acked,
+          resolved: options?.resolved ?? sig.resolved,
+          updatedAt: new Date().toISOString(),
+        };
+        return updated;
+      });
+      demoMeshRev += 1;
+      return updated ? { ok: true, signal: updated } : { ok: false, error: "SIGNAL_NOT_FOUND" };
+    },
+    async meshReportUiFault(input) {
+      const ts = new Date().toISOString();
+      const existing = demoHealthSignals.find(s => s.dedupeKey === input.dedupeKey && !s.resolved);
+      if (existing) {
+        existing.summary = input.summary;
+        existing.updatedAt = ts;
+      } else {
+        demoHealthSignals = [
+          {
+            id: `sig-ui-${Date.now()}`,
+            projectId: null,
+            dedupeKey: input.dedupeKey,
+            category: "ui_fault",
+            severity: input.severity ?? "p1",
+            title: input.title,
+            summary: input.summary,
+            acked: false,
+            resolved: false,
+            updatedAt: ts,
+          },
+          ...demoHealthSignals,
+        ];
+      }
+      demoMeshRev += 1;
+      return { ok: true, revision: demoMeshRev };
     },
     async openFolder() {
       window.usageData?.toast("示例模式不唤起系统资源管理器。");

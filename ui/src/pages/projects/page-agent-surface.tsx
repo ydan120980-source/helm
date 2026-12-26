@@ -25,7 +25,9 @@ function emit() {
 export function notifyGlobalMeshSurfaceChanged(origin = "external") {
   void refreshGlobalWorkspaceItems(true);
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("helm-mesh-changed", { detail: { origin } }));
+    window.dispatchEvent(
+      new CustomEvent("helm-mesh-changed", { detail: { origin, globalRefreshed: true } }),
+    );
   }
 }
 
@@ -55,8 +57,8 @@ function ensureEventHook() {
   if (eventHooked || typeof window === "undefined") return;
   eventHooked = true;
   window.addEventListener("helm-mesh-changed", (event: Event) => {
-    const detail = (event as CustomEvent<{ origin?: string }>).detail;
-    if (detail?.origin === "page-surface") return;
+    const detail = (event as CustomEvent<{ origin?: string; globalRefreshed?: boolean }>).detail;
+    if (detail?.origin === "page-surface" || detail?.globalRefreshed) return;
     void refreshGlobalWorkspaceItems(true);
   });
   window.addEventListener("focus", () => {

@@ -45,6 +45,7 @@ pub enum PathRuleMode {
     EnvDirExistingFile,
     EnvDirFile,
     ExistingFile,
+    ExistingGlobSubdir,
     InExistingDir,
     CreateDefault,
 }
@@ -563,6 +564,43 @@ fn resolve_candidates_for_entry(
                 let active = p.is_file();
                 (p, active)
             }),
+            PathRuleMode::ExistingGlobSubdir => {
+                rule.path.split_once("/*/").and_then(|(prefix, suffix)| {
+                    let parent = env.expand_template(prefix)?;
+                    let entries = fs::read_dir(&parent).ok()?;
+                    let mut best: Option<(PathBuf, u128, u64)> = None;
+                    for entry in entries.flatten() {
+                        let Ok(dir_meta) = fs::symlink_metadata(entry.path()) else {
+                            continue;
+                        };
+                        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+                            continue;
+                        }
+                        let candidate = join_rel(&entry.path(), suffix);
+                        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                            continue;
+                        };
+                        if meta.file_type().is_symlink() || !meta.is_file() {
+                            continue;
+                        }
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let len = meta.len();
+                        let better = match &best {
+                            None => true,
+                            Some((_, bm, bl)) => (len > 0 && *bl == 0) || (mtime, len) > (*bm, *bl),
+                        };
+                        if better {
+                            best = Some((candidate, mtime, len));
+                        }
+                    }
+                    best.map(|(p, _, _)| (p, true))
+                })
+            }
             PathRuleMode::InExistingDir => {
                 let dir_ok = rule
                     .required_dir
@@ -1689,6 +1727,23 @@ mod tests {
             .unwrap()
             .replace('\\', "/")
             .ends_with("/.workbuddy/mcp.json"));
+
+        // WorkBuddy real connector subdir (`connectors/*/mcp.json`) takes priority over legacy `~/.workbuddy/mcp.json`
+        fs::create_dir_all(home.join(".workbuddy/connectors/default")).unwrap();
+        fs::write(home.join(".workbuddy/mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+        fs::write(home.join(".workbuddy/connectors/default/mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+        let list_wb = inspect_agent_mcp_statuses_with_env(&usage, &env);
+        let wb_conn = list_wb.iter().find(|a| a.agent == "workbuddy").unwrap();
+        assert!(
+            wb_conn
+                .config_path
+                .as_deref()
+                .unwrap()
+                .replace('\\', "/")
+                .ends_with("/.workbuddy/connectors/default/mcp.json"),
+            "WorkBuddy connector subdir config must outrank legacy mcp.json: {:?}",
+            wb_conn.config_path
+        );
 
         let claude = list.iter().find(|a| a.agent == "claude").unwrap();
         assert!(claude.mcp_connected);

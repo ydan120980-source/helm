@@ -3205,6 +3205,8 @@ pub fn run() -> Result<(), String> {
             project_host::project_github_create_pr,
             project_host::project_storage_inspect,
             project_host::project_storage_clean,
+            project_host::project_storage_finding_resolve,
+            project_host::project_storage_rule_delete,
             project_host::project_open_folder,
             project_host::project_open_url,
             governance_host::governance_state,
@@ -3224,6 +3226,9 @@ pub fn run() -> Result<(), String> {
             governance_host::governance_run_check,
             governance_host::governance_set_tool_ignored,
             governance_host::governance_trace_files,
+            governance_host::governance_custom_rule_trust,
+            governance_host::governance_custom_rule_delete,
+            governance_host::governance_agent_report_resolve,
             agent_mesh_host::mesh_snapshot,
             agent_mesh_host::mesh_connect_mcp,
             agent_mesh_host::mesh_connect_hooks,
@@ -3275,6 +3280,9 @@ pub fn run() -> Result<(), String> {
             agent_mesh_host::mesh_perf_probe_http,
             agent_mesh_host::mesh_perf_delete,
             agent_mesh_host::mesh_perf_dispatch_finding,
+            agent_mesh_host::mesh_signals_list,
+            agent_mesh_host::mesh_signals_ack,
+            agent_mesh_host::mesh_report_ui_fault,
         ]))
         .on_window_event(|window, event| {
             if window.label() == MAIN {

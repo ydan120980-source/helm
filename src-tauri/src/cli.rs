@@ -192,7 +192,13 @@ fn help_json() -> Value {
             "perf": "helm --cli perf list|record|probe [--cwd <dir>] [--project <id>] [--url <localhost>] [--runs 10] [--phase before|after] [--group <key>] [--title <text>] [--file <path> | --stdin]",
             "style": "helm --cli style get|propose|reset [--cwd <dir>] [--project <id>] [--file <path> | --stdin]",
             "review": "helm --cli review status|checks [--cwd <dir>] [--project <id>] [--tier quick|pre_commit|full]",
-            "skills": "helm --cli skills list|export|sync [--dir <target>] [--target <id>] [--force]"
+            "skills": "helm --cli skills list|export|sync [--dir <target>] [--target <id>] [--force]",
+            "quota": "helm --cli quota [overview|alerts]",
+            "stats": "helm --cli stats|usage [today|7d|30d|all]",
+            "sources": "helm --cli sources",
+            "sessions": "helm --cli sessions [search|detail] [--query <q>] [--agent <id>] [--cwd <dir>] [--session <key>]",
+            "health": "helm --cli health",
+            "signals": "helm --cli signals [list|all|ack] [--id <signal_id>] [--resolved true|false]"
         }
     })
 }
@@ -1145,6 +1151,45 @@ pub(crate) fn run_cli_args(
         "visual-gate" | "visual_gate" | "vgate" => cmd_visual_gate(usage_dir, &scheduler, &action, &flags),
         "compare" => cmd_compare(usage_dir, &scheduler, &action, &flags),
         "perf" | "perf-autopsy" => cmd_perf(usage_dir, &scheduler, &action, &flags, stdin_override),
+        "quota" => {
+            let tool = if action == "alerts" { "helm_quota_alerts" } else { "helm_quota_overview" };
+            execute_tool(usage_dir, &scheduler, tool, &json!({})).map(|v| (v, None))
+        }
+        "stats" | "usage" => {
+            let range = if action.is_empty() {
+                flags.str("range").unwrap_or("7d")
+            } else {
+                action.as_str()
+            };
+            execute_tool(usage_dir, &scheduler, "helm_usage_stats", &json!({ "range": range })).map(|v| (v, None))
+        }
+        "sources" => execute_tool(usage_dir, &scheduler, "helm_usage_sources_health", &json!({})).map(|v| (v, None)),
+        "sessions" => {
+            if action == "detail" || action == "get" {
+                let sk = flags.str("session").or_else(|| flags.str("key")).unwrap_or("");
+                execute_tool(usage_dir, &scheduler, "helm_session_detail", &json!({ "session_key": sk })).map(|v| (v, None))
+            } else {
+                let mut obj = Map::new();
+                if let Some(q) = flags.str("query") { obj.insert("query".to_owned(), json!(q)); }
+                if let Some(a) = flags.str("agent") { obj.insert("agent".to_owned(), json!(a)); }
+                if let Some(c) = flags.str("cwd") { obj.insert("cwd".to_owned(), json!(c)); }
+                execute_tool(usage_dir, &scheduler, "helm_sessions_search", &Value::Object(obj)).map(|v| (v, None))
+            }
+        }
+        "health" => execute_tool(usage_dir, &scheduler, "helm_app_health", &json!({})).map(|v| (v, None)),
+        "signals" => {
+            if action == "ack" {
+                let id = flags.str("id").unwrap_or("");
+                let mut args = json!({ "signal_id": id, "acked": true });
+                if let Some(res_str) = flags.str("resolved") {
+                    let resolved = matches!(res_str.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+                    args["resolved"] = json!(resolved);
+                }
+                execute_tool(usage_dir, &scheduler, "helm_signals_ack", &args).map(|v| (v, None))
+            } else {
+                execute_tool(usage_dir, &scheduler, "helm_signals_list", &json!({ "include_resolved": action == "all" })).map(|v| (v, None))
+            }
+        }
         _ => Err(format!("CLI_UNKNOWN_GROUP:{group}")),
     };
 

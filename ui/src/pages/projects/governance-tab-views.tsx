@@ -34,6 +34,7 @@ import {
 import {
   CONTRACT_STAGE_LABELS,
   type CheckRunResult,
+  type CustomCheckRule,
   type EvidenceLedgerEntry,
   type FileProvenanceEntry,
   type FileProvenanceHit,
@@ -50,6 +51,8 @@ import {
   extractInstallHint,
   formatClockTime,
   getCheckDisplay,
+  hasBuiltinVisualAudit,
+  isEnvBlockedCheck,
   summarizeHookStatus,
   type GovernanceTone,
 } from "./governance-copy";
@@ -216,6 +219,7 @@ export function GovernanceChecksView({
   approvingPaths,
   revokingApprovalIds,
   ignoringToolIds,
+  resolvingReportIds,
   canRunSingleCheck,
   canApproveViolation,
   canIgnoreTool,
@@ -230,6 +234,7 @@ export function GovernanceChecksView({
   onJumpSessionHit,
   onOpenHooksSheet,
   onOpenFile,
+  onResolveAgentReport,
 }: {
   state: ProjectGovernanceState | null;
   handoffCtx: ProjectHandoffContext;
@@ -252,6 +257,7 @@ export function GovernanceChecksView({
   approvingPaths: ReadonlySet<string>;
   revokingApprovalIds: ReadonlySet<string>;
   ignoringToolIds: ReadonlySet<string>;
+  resolvingReportIds?: ReadonlySet<string>;
   canRunSingleCheck: boolean;
   canApproveViolation: boolean;
   canIgnoreTool: boolean;
@@ -266,6 +272,7 @@ export function GovernanceChecksView({
   onJumpSessionHit: (hit: FileProvenanceHit) => void;
   onOpenHooksSheet: () => void;
   onOpenFile: (appId: string, relPath: string, line?: number | null) => void;
+  onResolveAgentReport?: (reportId: string, resolved: boolean) => void;
 }) {
   const [approvedOpen, setApprovedOpen] = useState(false);
 
@@ -480,6 +487,69 @@ export function GovernanceChecksView({
     );
   };
 
+  const openAgentReports = !isViewingHistory
+    ? (state?.agentReports ?? []).filter(r => !r.resolved)
+    : [];
+
+  const renderAgentReportsSection = () => {
+    if (openAgentReports.length === 0) return null;
+    return (
+      <div className="pj-gov-section" data-gov-agent-reports>
+        <div className="pj-gov-section-head">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="pj-gov-legend-dot" data-kind="warn" aria-hidden="true" />
+              <span className="text-caption font-semibold text-foreground">
+                {`Agent 同步检查发现 (${openAgentReports.length})`}
+              </span>
+            </div>
+            <span className="text-micro text-muted-foreground">
+              {"外部 Agent 在深度审计中上报的检查结论，直接融入本项目检查流"}
+            </span>
+          </div>
+        </div>
+        <div className="flex flex-col">
+          {openAgentReports.map(rep => {
+            const busy = Boolean(resolvingReportIds?.has(rep.id));
+            return (
+              <div key={rep.id} className="pj-gov-issue-row-wrap" data-gov-agent-report={rep.id}>
+                <div className="pj-gov-issue-row" data-tone={rep.status === "pass" ? "ok" : "warn"}>
+                  <span className="pj-gov-row-icon" data-tone={rep.status === "pass" ? "ok" : "warn"} aria-hidden="true">
+                    {rep.status === "pass" ? <IconCheck size={13} /> : <IconAlertTriangle size={13} />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-caption font-medium text-foreground">{rep.name}</span>
+                      <span className="pj-pill pj-pill-neutral">{`来自 ${rep.sourceAgent}`}</span>
+                      {rep.stale ? (
+                        <span className="pj-pill pj-pill-warn">{"旧提交报告"}</span>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 text-micro text-muted-foreground">{rep.summary}</p>
+                    {rep.suggestedAction ? (
+                      <p className="mt-0.5 text-micro text-muted-foreground">{`建议：${rep.suggestedAction}`}</p>
+                    ) : null}
+                  </div>
+                  {onResolveAgentReport ? (
+                    <Button
+                      variant="ghost"
+                      size="compact"
+                      loading={busy}
+                      disabled={busy}
+                      onClick={() => onResolveAgentReport(rep.id, true)}
+                    >
+                      {"标记已处理"}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   if (!inspectedRun) {
     const quickTools = (state?.doctor?.tools ?? []).filter(
       t => t.applicable && t.id !== "lefthook" && t.tier === "quick" && !ignoredSet.has(t.id),
@@ -487,10 +557,15 @@ export function GovernanceChecksView({
     const builtinPreviews = [
       { id: "protected-paths", title: "改动边界与受保护文件", category: "边界防线", purpose: "核对是否触碰受保护文件或超出任务范围" },
       { id: "builtin-cycle-scan", title: "模块循环依赖检查", category: "架构", purpose: "扫描 TS/JS 与 Rust 内部模块循环引用" },
+      ...(hasBuiltinVisualAudit(state?.doctor)
+        ? [{ id: "builtin-ui-visual-audit", title: "前端视觉与动效静态红线", category: "界面视觉", purpose: "扫描未命名容器查询、硬编码色值、超预算 !important 与动效红线" }]
+        : []),
     ];
 
     return (
       <div className="flex flex-col gap-5 py-1" data-governance-empty>
+        {renderAgentReportsSection()}
+
         {liveViolations.length > 0 ? (
           <div className="pj-gov-section">
             <div className="pj-gov-section-head">
@@ -643,15 +718,14 @@ export function GovernanceChecksView({
   const hasProtectedIssueInRun = groupedChecks.issues.some(c => c.id === "protected-paths");
   const showStandaloneLiveViolations = !isViewingHistory && liveViolations.length > 0 && !hasProtectedIssueInRun;
   const visibleMissingChecks = groupedChecks.missing.filter(c => !ignoredSet.has(c.id));
-  const isEnvBlockedCheck = (c: CheckRunResult) =>
-    c.failureKind === "environment_blocked" ||
-    (c.status === "fail" && /PowerShell\s*执行策略|环境受限/.test(c.summary));
   const codeIssues = groupedChecks.issues.filter(c => !isEnvBlockedCheck(c));
   const envBlockedIssues = groupedChecks.issues.filter(isEnvBlockedCheck);
   const totalCodeIssueRows = codeIssues.length + (showStandaloneLiveViolations ? 1 : 0);
 
   return (
     <div className="flex flex-col gap-5">
+      {/* Dual-track Track 2: Live Agent Check Reports fused natively into Check Details */}
+      {renderAgentReportsSection()}
       {/* Group 1: Needs Attention (Real Code / Boundary Issues — frameless hairline rows matching Passed) */}
       {totalCodeIssueRows > 0 ? (
         <div className="pj-gov-section">
@@ -1340,10 +1414,14 @@ export function GovernanceToolsView({
   toolsByGroup,
   ignoredTools,
   ignoringToolIds,
+  trustedCustomRules = [],
+  customRuleBusyId = null,
   canIgnoreTool,
   creatingReview,
   onRefresh,
   onToggleIgnoreTool,
+  onRevokeCustomRule,
+  onDeleteCustomRule,
   onInitReview,
   onOpenDoc,
   onOpenPolicySheet,
@@ -1354,10 +1432,14 @@ export function GovernanceToolsView({
   toolsByGroup: { key: string; title: string; subtitle: string; items: ToolDoctorEntry[] }[];
   ignoredTools: string[];
   ignoringToolIds: ReadonlySet<string>;
+  trustedCustomRules?: CustomCheckRule[];
+  customRuleBusyId?: string | null;
   canIgnoreTool: boolean;
   creatingReview: boolean;
   onRefresh?: () => void;
   onToggleIgnoreTool: (toolId: string, ignored: boolean) => void;
+  onRevokeCustomRule?: (ruleId: string) => void;
+  onDeleteCustomRule?: (ruleId: string) => void;
   onInitReview: () => void;
   onOpenDoc: (relPath: string) => void;
   onOpenPolicySheet: () => void;
@@ -1561,6 +1643,69 @@ export function GovernanceToolsView({
       ) : (
         <EmptyState message="正在检测可用工具…" />
       )}
+
+      {trustedCustomRules.length > 0 ? (
+        <div className="pj-gov-section" data-gov-trusted-custom-rules>
+          <div className="pj-gov-section-head">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-caption font-semibold text-foreground">
+                {`已批准自定义检查规则 (${trustedCustomRules.length})`}
+              </span>
+              <span className="text-micro text-muted-foreground">
+                {"已信任并融入自动检查基底，命令改动时会自动撤销信任，也可在此随时停用或移除"}
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-col">
+            {trustedCustomRules.map(rule => {
+              const busy = customRuleBusyId === rule.id;
+              return (
+                <div key={rule.id} className="pj-gov-approved-row" data-gov-trusted-rule={rule.id}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-caption font-medium text-foreground">{rule.name}</span>
+                      <span className="pj-pill pj-pill-neutral">{`来自 ${rule.registeredBy}`}</span>
+                      {rule.source === "repo_config" ? (
+                        <span className="pj-pill pj-pill-neutral">{".helm/checks.json"}</span>
+                      ) : null}
+                    </div>
+                    <code className="mt-0.5 block truncate font-mono text-micro text-muted-foreground" title={rule.command}>
+                      {rule.command}
+                    </code>
+                    {rule.description ? (
+                      <p className="mt-0.5 text-micro text-muted-foreground">{rule.description}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {onRevokeCustomRule ? (
+                      <Button
+                        variant="secondary"
+                        size="compact"
+                        loading={busy}
+                        disabled={busy}
+                        onClick={() => onRevokeCustomRule(rule.id)}
+                      >
+                        {"撤销信任"}
+                      </Button>
+                    ) : null}
+                    {onDeleteCustomRule && rule.source !== "repo_config" ? (
+                      <Button
+                        variant="ghost"
+                        size="compact"
+                        loading={busy}
+                        disabled={busy}
+                        onClick={() => onDeleteCustomRule(rule.id)}
+                      >
+                        {"移除"}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {ignoredEntries.length > 0 ? (
         <div className="pj-gov-approved-strip px-3 py-1" data-gov-ignored-tools>

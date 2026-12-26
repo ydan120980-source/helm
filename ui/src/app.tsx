@@ -16,6 +16,7 @@ import { TitleReadout } from "./pages/widgets";
 import { PageSummary } from "./pages/summary";
 import { githubActions, useGithub } from "./data/github-host";
 import { getProjectBridge, projectNavigation, useProjectSelector } from "./data/project-host";
+import { createUiFaultReporter, safeErrorString } from "./data/ui-fault-reporter";
 import { updateActions, useUpdate } from "./data/update-host";
 import { TitlebarUpdatePill } from "./shell-update-pill";
 import {
@@ -98,9 +99,40 @@ const GlobalStyleSync = memo(function GlobalStyleSync() {
     };
     sync();
     window.addEventListener("helm-style-changed", sync);
+
+    // Hot-driven UI runtime fault reporter: PII-redacted, sliding-window rate-limited,
+    // reentrancy-safe forwarding of uncaught JS errors and promise rejections into Helm's Health Signal Engine.
+    const faultReporter = createUiFaultReporter(payload => {
+      const bridge = getProjectBridge();
+      if (!bridge?.meshReportUiFault) return;
+      return bridge.meshReportUiFault(payload);
+    });
+    const onError = (ev: ErrorEvent) => {
+      try {
+        const loc = ev.filename ? `${ev.filename}:${ev.lineno}:${ev.colno}` : "";
+        const stack = ev.error instanceof Error && ev.error.stack ? ev.error.stack : loc;
+        faultReporter.report("error", ev.message || "ErrorEvent", stack || ev.message || "Uncaught UI error");
+      } catch {
+        /* Never rethrow from global fault hook */
+      }
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      try {
+        const reason = ev.reason;
+        const msg = safeErrorString(reason, "Unhandled rejection");
+        const stack = reason instanceof Error && reason.stack ? reason.stack : msg;
+        faultReporter.report("rejection", msg, stack);
+      } catch {
+        /* Never rethrow from global fault hook */
+      }
+    };
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
     return () => {
       cancelled = true;
       window.removeEventListener("helm-style-changed", sync);
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
     };
   }, []);
   return null;

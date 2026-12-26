@@ -6,6 +6,7 @@ pub mod compare_studio;
 pub mod custom_views;
 pub mod dispatcher;
 pub mod handoff;
+pub mod health_signals;
 pub mod jsonc_edit;
 pub mod lessons;
 pub mod mcp_adapters;
@@ -40,6 +41,12 @@ pub use handoff::{
     build_handoff_bundle, redact_secrets, write_handoff_to_project, HandoffBuildInput,
     HandoffBundle, HandoffCounts, HandoffSections, HandoffSessionExcerpt,
     MAX_SESSION_EXCERPT_CHARS,
+};
+pub use health_signals::{
+    ack_health_signal, format_hook_alert_banner, health_signals_path, hot_alerts_for_context,
+    list_health_signals, load_health_signals_store, record_health_signal, sync_observed_signals,
+    HealthSignal, HealthSignalInput, HealthSignalStore, HotAlertsSummary, SignalCategory,
+    SignalSeverity,
 };
 pub use lessons::{
     add_lesson, delete_lesson, lessons_path, load_lessons, match_lessons_for_project,

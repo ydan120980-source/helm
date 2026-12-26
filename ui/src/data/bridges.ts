@@ -503,6 +503,15 @@ function installTauriReader(api: TauriApi) {
       scope: options?.scope ?? "project",
     }),
     storageClean: items => invoke("project_storage_clean", { items }),
+    storageFindingResolve: (projectId, findingId, resolved) => invoke("project_storage_finding_resolve", {
+      projectId,
+      findingId,
+      resolved,
+    }),
+    storageRuleDelete: (projectId, ruleId) => invoke("project_storage_rule_delete", {
+      projectId,
+      ruleId,
+    }),
     governanceState: (projectId, worktreeId) => invoke("governance_state", {
       projectId,
       worktreeId: worktreeId ?? null,
@@ -584,6 +593,24 @@ function installTauriReader(api: TauriApi) {
       worktreeId: worktreeId ?? null,
       toolId,
       ignored,
+    }),
+    governanceCustomRuleTrust: (projectId, ruleId, trusted, options) => invoke("governance_custom_rule_trust", {
+      projectId,
+      worktreeId: options?.worktreeId ?? null,
+      ruleId,
+      trusted,
+      enabled: options?.enabled ?? null,
+    }),
+    governanceCustomRuleDelete: (projectId, ruleId, worktreeId) => invoke("governance_custom_rule_delete", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      ruleId,
+    }),
+    governanceAgentReportResolve: (projectId, reportId, resolved, worktreeId) => invoke("governance_agent_report_resolve", {
+      projectId,
+      worktreeId: worktreeId ?? null,
+      reportId,
+      resolved,
     }),
     governanceTraceFiles: (projectId, paths, worktreeId) => invoke("governance_trace_files", {
       projectId,
@@ -832,6 +859,21 @@ function installTauriReader(api: TauriApi) {
       projectId,
       groupKey,
       recordLesson: options?.recordLesson ?? false,
+    }),
+    meshSignalsList: options => invoke("mesh_signals_list", {
+      projectId: options?.projectId ?? null,
+      includeResolved: options?.includeResolved ?? false,
+    }),
+    meshSignalsAck: (signalId, options) => invoke("mesh_signals_ack", {
+      signalId,
+      acked: options?.acked ?? true,
+      resolved: options?.resolved ?? null,
+    }),
+    meshReportUiFault: input => invoke("mesh_report_ui_fault", {
+      dedupeKey: input.dedupeKey,
+      title: input.title,
+      summary: input.summary,
+      severity: input.severity ?? "p1",
     }),
     openFolder: (projectId, worktreeId) => invoke("project_open_folder", { projectId, worktreeId: worktreeId ?? null }),
     openUrl: url => invoke("project_open_url", { url }),

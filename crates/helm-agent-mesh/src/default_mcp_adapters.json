@@ -251,6 +251,7 @@
       { "mode": "env_dir_existing_file", "envVar": "CODEBUDDY_CONFIG_DIR", "path": "mcp.json" },
       { "mode": "env_dir_existing_file", "envVar": "CODEBUDDY_CONFIG_DIR", "path": ".mcp.json" },
       { "mode": "env_dir_file", "envVar": "CODEBUDDY_CONFIG_DIR", "path": "mcp.json" },
+      { "mode": "existing_glob_subdir", "path": "$HOME/.workbuddy/connectors/*/mcp.json" },
       { "mode": "existing_file", "path": "$HOME/.workbuddy/mcp.json" },
       { "mode": "existing_file", "path": "$HOME/.workbuddy/.mcp.json" },
       { "mode": "create_default", "path": "$HOME/.workbuddy/mcp.json" }

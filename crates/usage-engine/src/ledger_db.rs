@@ -2039,6 +2039,555 @@ impl LedgerDb {
         (sessions, tok_24h, rec_24h, tok_7d, rec_7d)
     }
 
+    fn open_readonly_conn(dir: &Path) -> Option<Connection> {
+        let db_path = dir.join(DB_FILE);
+        let meta = fs::symlink_metadata(&db_path).ok()?;
+        if !meta.is_file() || is_reparse_or_symlink(&meta) || meta.len() < 100 {
+            return None;
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&db_path, flags).ok()?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        Some(conn)
+    }
+
+    /// Lock-free read-only usage & cost summary for MCP/CLI (`today`, `7d`, `30d`, `all`).
+    /// Never fabricates unknown USD prices or cache hit rates (emits `null` when unavailable).
+    pub fn query_usage_stats_readonly(dir: &Path, range: &str) -> Value {
+        let Some(conn) = Self::open_readonly_conn(dir) else {
+            return serde_json::json!({
+                "available": false,
+                "range": range,
+                "totalTokens": 0.0,
+                "recordCount": 0,
+                "byAgent": [],
+                "byModel": [],
+                "dailyTrend": []
+            });
+        };
+
+        let now = now_ms();
+        let cutoff_ms: Option<i64> = match range {
+            "today" | "24h" => Some(now.saturating_sub(24 * 60 * 60 * 1000)),
+            "7d" => Some(now.saturating_sub(7 * 24 * 60 * 60 * 1000)),
+            "30d" => Some(now.saturating_sub(30 * 24 * 60 * 60 * 1000)),
+            _ => None,
+        };
+        let where_clause = if cutoff_ms.is_some() {
+            "is_duplicate = 0 AND ts_ms >= ?1"
+        } else {
+            "is_duplicate = 0"
+        };
+
+        let summary_sql = format!(
+            "SELECT COALESCE(SUM(total_tokens), 0.0),
+                    COALESCE(SUM(COALESCE(input_uncached, 0.0)), 0.0),
+                    COALESCE(SUM(COALESCE(output, 0.0)), 0.0),
+                    COALESCE(SUM(COALESCE(cache_read, 0.0)), 0.0),
+                    COALESCE(SUM(COALESCE(cache_write, 0.0)), 0.0),
+                    COALESCE(SUM(COALESCE(reasoning, 0.0)), 0.0),
+                    COUNT(*)
+             FROM records WHERE {where_clause}"
+        );
+        let (total_tok, input_uncached, output_tok, cache_read, cache_write, reasoning, rec_count): (
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            i64,
+        ) = if let Some(c) = cutoff_ms {
+            conn.query_row(&summary_sql, [c], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0))
+        } else {
+            conn.query_row(&summary_sql, [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0))
+        };
+
+        let cache_denom = cache_read + input_uncached;
+        let cache_hit_rate = if cache_denom > 0.0 {
+            Some(((cache_read / cache_denom) * 1000.0).round() / 10.0)
+        } else {
+            None
+        };
+
+        let agent_sql = format!(
+            "SELECT agent, COALESCE(SUM(total_tokens), 0.0) AS tok, COUNT(*) AS cnt
+             FROM records WHERE {where_clause}
+             GROUP BY agent ORDER BY tok DESC LIMIT 12"
+        );
+        let by_agent: Vec<Value> = conn
+            .prepare(&agent_sql)
+            .ok()
+            .and_then(|mut st| {
+                let mapper = |r: &rusqlite::Row<'_>| {
+                    Ok(serde_json::json!({
+                        "agent": r.get::<_, String>(0)?,
+                        "totalTokens": r.get::<_, f64>(1)?,
+                        "records": r.get::<_, i64>(2)?,
+                    }))
+                };
+                if let Some(c) = cutoff_ms {
+                    st.query_map([c], mapper).ok().map(|rows| rows.flatten().collect())
+                } else {
+                    st.query_map([], mapper).ok().map(|rows| rows.flatten().collect())
+                }
+            })
+            .unwrap_or_default();
+
+        let model_sql = format!(
+            "SELECT model, COALESCE(SUM(total_tokens), 0.0) AS tok, COUNT(*) AS cnt
+             FROM records WHERE {where_clause}
+             GROUP BY model ORDER BY tok DESC LIMIT 12"
+        );
+        let by_model: Vec<Value> = conn
+            .prepare(&model_sql)
+            .ok()
+            .and_then(|mut st| {
+                let mapper = |r: &rusqlite::Row<'_>| {
+                    Ok(serde_json::json!({
+                        "model": r.get::<_, String>(0)?,
+                        "totalTokens": r.get::<_, f64>(1)?,
+                        "records": r.get::<_, i64>(2)?,
+                    }))
+                };
+                if let Some(c) = cutoff_ms {
+                    st.query_map([c], mapper).ok().map(|rows| rows.flatten().collect())
+                } else {
+                    st.query_map([], mapper).ok().map(|rows| rows.flatten().collect())
+                }
+            })
+            .unwrap_or_default();
+
+        let trend_sql = format!(
+            "SELECT substr(timestamp, 1, 10) AS day, COALESCE(SUM(total_tokens), 0.0) AS tok, COUNT(*) AS cnt
+             FROM records WHERE {where_clause} AND length(timestamp) >= 10
+             GROUP BY day ORDER BY day DESC LIMIT 30"
+        );
+        let mut daily_trend: Vec<Value> = conn
+            .prepare(&trend_sql)
+            .ok()
+            .and_then(|mut st| {
+                let mapper = |r: &rusqlite::Row<'_>| {
+                    Ok(serde_json::json!({
+                        "day": r.get::<_, String>(0)?,
+                        "totalTokens": r.get::<_, f64>(1)?,
+                        "records": r.get::<_, i64>(2)?,
+                    }))
+                };
+                if let Some(c) = cutoff_ms {
+                    st.query_map([c], mapper).ok().map(|rows| rows.flatten().collect())
+                } else {
+                    st.query_map([], mapper).ok().map(|rows| rows.flatten().collect())
+                }
+            })
+            .unwrap_or_default();
+        daily_trend.reverse();
+
+        // 24h vs 7d daily average spike signal
+        let day_ms = now.saturating_sub(24 * 60 * 60 * 1000);
+        let week_ms = now.saturating_sub(7 * 24 * 60 * 60 * 1000);
+        let tok_24h: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(total_tokens), 0.0) FROM records WHERE is_duplicate = 0 AND ts_ms >= ?1",
+                [day_ms],
+                |r| r.get(0),
+            )
+            .unwrap_or(0.0);
+        let tok_7d: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(total_tokens), 0.0) FROM records WHERE is_duplicate = 0 AND ts_ms >= ?1",
+                [week_ms],
+                |r| r.get(0),
+            )
+            .unwrap_or(0.0);
+        let avg_daily_7d = tok_7d / 7.0;
+        let spike_ratio = if avg_daily_7d > 10_000.0 {
+            Some(((tok_24h / avg_daily_7d) * 100.0).round() / 100.0)
+        } else {
+            None
+        };
+        let is_token_spike = spike_ratio.is_some_and(|r| r >= 2.5) && tok_24h >= 5_000_000.0;
+
+        // Read cached priced totals from `snapshot_cache` (zstd Blob or Text `UsageSnapshotV1`, never fabricate cost).
+        let cached_costs: Value = conn
+            .query_row(
+                "SELECT snapshot_json FROM snapshot_cache ORDER BY sequence DESC LIMIT 1",
+                [],
+                |r| r.get::<_, rusqlite::types::Value>(0),
+            )
+            .ok()
+            .and_then(|raw_val| match raw_val {
+                rusqlite::types::Value::Blob(bytes) => {
+                    let decoded = crate::zstd_frame::decompress_bounded(
+                        &bytes,
+                        Self::MAX_CACHED_SNAPSHOT_BYTES,
+                    )
+                    .ok()?;
+                    serde_json::from_slice::<Value>(&decoded).ok()
+                }
+                rusqlite::types::Value::Text(text) => {
+                    if text.len() > Self::MAX_CACHED_SNAPSHOT_BYTES {
+                        return None;
+                    }
+                    serde_json::from_str::<Value>(&text).ok()
+                }
+                _ => None,
+            })
+            .map(|snap| {
+                let today_str = snap.get("today").and_then(Value::as_str).unwrap_or("");
+                let base_day_ms = if crate::time::is_iso_date(today_str) {
+                    crate::time::parse_iso_in(today_str, "UTC").unwrap_or(now)
+                } else {
+                    now
+                };
+                let cutoff_7d = crate::time::iso_from_ms(base_day_ms.saturating_sub(6 * 86_400_000))
+                    .chars()
+                    .take(10)
+                    .collect::<String>();
+                let cutoff_30d = crate::time::iso_from_ms(base_day_ms.saturating_sub(29 * 86_400_000))
+                    .chars()
+                    .take(10)
+                    .collect::<String>();
+                let mut sum_today: Option<f64> = None;
+                let mut sum_7d: Option<f64> = None;
+                let mut sum_30d: Option<f64> = None;
+                let mut sum_all: Option<f64> = None;
+                if let Some(daily) = snap.get("daily").and_then(Value::as_array) {
+                    for row in daily {
+                        let Some(cost) = row.get("estimatedCostUsd").and_then(Value::as_f64).filter(|v| v.is_finite()) else {
+                            continue;
+                        };
+                        let d = row.get("date").and_then(Value::as_str).unwrap_or("");
+                        sum_all = Some(sum_all.unwrap_or(0.0) + cost);
+                        if !today_str.is_empty() && d == today_str {
+                            sum_today = Some(sum_today.unwrap_or(0.0) + cost);
+                        }
+                        if !d.is_empty() && d >= cutoff_7d.as_str() {
+                            sum_7d = Some(sum_7d.unwrap_or(0.0) + cost);
+                        }
+                        if !d.is_empty() && d >= cutoff_30d.as_str() {
+                            sum_30d = Some(sum_30d.unwrap_or(0.0) + cost);
+                        }
+                    }
+                }
+                let round4 = |v: Option<f64>| v.map(|n| (n * 10_000.0).round() / 10_000.0);
+                serde_json::json!({
+                    "todayCostUsd": round4(sum_today),
+                    "last7dCostUsd": round4(sum_7d),
+                    "last30dCostUsd": round4(sum_30d),
+                    "totalCostUsd": round4(sum_all),
+                })
+            })
+            .unwrap_or(Value::Null);
+
+        serde_json::json!({
+            "available": true,
+            "range": range,
+            "totalTokens": total_tok,
+            "inputUncachedTokens": input_uncached,
+            "outputTokens": output_tok,
+            "cacheReadTokens": cache_read,
+            "cacheWriteTokens": cache_write,
+            "reasoningTokens": reasoning,
+            "cacheHitRatePct": cache_hit_rate,
+            "recordCount": rec_count,
+            "tokens24h": tok_24h,
+            "avgDailyTokens7d": avg_daily_7d,
+            "spikeRatio24hVs7d": spike_ratio,
+            "isTokenSpike": is_token_spike,
+            "cachedCosts": cached_costs,
+            "byAgent": by_agent,
+            "byModel": by_model,
+            "dailyTrend": daily_trend
+        })
+    }
+
+    /// Lock-free read-only source collector health & diagnostics from `statuses` table.
+    pub fn query_sources_health_readonly(dir: &Path) -> Value {
+        let Some(conn) = Self::open_readonly_conn(dir) else {
+            return serde_json::json!({
+                "available": false,
+                "sourceCount": 0,
+                "healthyCount": 0,
+                "errorCount": 0,
+                "sources": [],
+                "errors": []
+            });
+        };
+        let mut sources = Vec::new();
+        let mut errors = Vec::new();
+        let mut healthy = 0usize;
+
+        if let Ok(mut stmt) = conn.prepare("SELECT agent, raw_json FROM statuses ORDER BY agent ASC") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for (agent, raw) in rows.flatten() {
+                    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                    let status = parsed.get("status").and_then(Value::as_str).unwrap_or("unknown");
+                    let mut read_errors: Vec<String> = Vec::new();
+                    let mut notices: Vec<String> = Vec::new();
+                    if let Some(arr) = parsed.get("errors").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(code) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                if crate::collection_diagnostic::is_source_read_error(code) {
+                                    read_errors.push(code.to_owned());
+                                } else {
+                                    notices.push(code.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    let legacy_err = parsed
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .or_else(|| parsed.pointer("/diagnostic/message").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    let diag_code = parsed
+                        .pointer("/diagnostic/code")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .or_else(|| read_errors.first().cloned());
+                    let err_msg = legacy_err.or_else(|| {
+                        if read_errors.is_empty() {
+                            None
+                        } else {
+                            Some(read_errors.join(", "))
+                        }
+                    });
+                    let last_attempt = parsed
+                        .get("lastAttempt")
+                        .or_else(|| parsed.get("updatedAt"))
+                        .or_else(|| parsed.get("lastUpdated"))
+                        .and_then(Value::as_str);
+                    let last_success = parsed.get("lastSuccess").and_then(Value::as_str);
+                    let records = parsed
+                        .get("observedRecords")
+                        .or_else(|| parsed.get("records"))
+                        .or_else(|| parsed.get("count"))
+                        .and_then(Value::as_u64);
+                    let file_count = parsed.get("fileCount").and_then(Value::as_u64);
+                    let malformed_lines = parsed.get("malformedLines").and_then(Value::as_u64);
+                    let has_err = !read_errors.is_empty()
+                        || err_msg.is_some()
+                        || status.eq_ignore_ascii_case("error")
+                        || status.eq_ignore_ascii_case("failed");
+                    if has_err {
+                        errors.push(serde_json::json!({
+                            "agent": agent,
+                            "status": status,
+                            "code": diag_code,
+                            "error": err_msg.as_deref().unwrap_or("collector_error"),
+                            "updatedAt": last_attempt
+                        }));
+                    } else {
+                        healthy += 1;
+                    }
+                    sources.push(serde_json::json!({
+                        "agent": agent,
+                        "status": status,
+                        "records": records,
+                        "fileCount": file_count,
+                        "malformedLines": malformed_lines,
+                        "lastAttempt": last_attempt,
+                        "lastSuccess": last_success,
+                        "updatedAt": last_attempt,
+                        "error": err_msg,
+                        "notices": notices,
+                        "diagnosticCode": diag_code
+                    }));
+                }
+            }
+        }
+
+        serde_json::json!({
+            "available": true,
+            "sourceCount": sources.len(),
+            "healthyCount": healthy,
+            "errorCount": errors.len(),
+            "sources": sources,
+            "errors": errors
+        })
+    }
+
+    /// Lock-free read-only session search across all local agents.
+    pub fn search_sessions_readonly(
+        dir: &Path,
+        query: Option<&str>,
+        agent: Option<&str>,
+        cwd_contains: Option<&str>,
+        min_tokens: Option<f64>,
+        limit: usize,
+    ) -> Value {
+        let Some(conn) = Self::open_readonly_conn(dir) else {
+            return serde_json::json!({ "available": false, "count": 0, "sessions": [] });
+        };
+        let q_low = query.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        let a_low = agent.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        let cwd_low = cwd_contains.map(|s| s.trim().replace('\\', "/").to_ascii_lowercase()).filter(|s| !s.is_empty());
+        let min_tok = min_tokens.unwrap_or(0.0);
+        let capped = limit.clamp(1, 50);
+
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT s.session_key, s.agent, COALESCE(s.title, ''), COALESCE(s.cwd, ''),
+                    MAX(COALESCE(r.timestamp, s.at, '')) AS latest_ts,
+                    COALESCE(SUM(r.total_tokens), 0.0) AS tokens,
+                    COUNT(r.id) AS turns
+             FROM sessions s
+             LEFT JOIN records r ON r.session_key = s.session_key AND r.is_duplicate = 0
+             GROUP BY s.session_key
+             ORDER BY latest_ts DESC
+             LIMIT 300",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, f64>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            }) {
+                for (key, ag, title, cwd, latest_ts, tokens, turns) in rows.flatten() {
+                    if tokens < min_tok {
+                        continue;
+                    }
+                    if let Some(ref af) = a_low {
+                        if ag.to_ascii_lowercase() != *af {
+                            continue;
+                        }
+                    }
+                    if let Some(ref cf) = cwd_low {
+                        if !cwd.replace('\\', "/").to_ascii_lowercase().contains(cf) {
+                            continue;
+                        }
+                    }
+                    if let Some(ref qf) = q_low {
+                        let hay = format!("{key} {ag} {title} {cwd}").to_ascii_lowercase();
+                        if !hay.contains(qf) {
+                            continue;
+                        }
+                    }
+                    out.push(serde_json::json!({
+                        "sessionKey": key,
+                        "agent": ag,
+                        "title": title,
+                        "cwd": cwd,
+                        "latestAt": latest_ts,
+                        "totalTokens": tokens,
+                        "turns": turns
+                    }));
+                    if out.len() >= capped {
+                        break;
+                    }
+                }
+            }
+        }
+        serde_json::json!({
+            "available": true,
+            "count": out.len(),
+            "sessions": out
+        })
+    }
+
+    /// Lock-free read-only single session breakdown (models + recent turns).
+    pub fn get_session_detail_readonly(dir: &Path, session_key: &str) -> Value {
+        let Some(conn) = Self::open_readonly_conn(dir) else {
+            return serde_json::json!({ "available": false, "found": false });
+        };
+        let meta = conn
+            .query_row(
+                "SELECT session_key, agent, COALESCE(title, ''), COALESCE(cwd, ''), COALESCE(at, '')
+                 FROM sessions WHERE session_key = ?1",
+                [session_key],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .ok();
+        let Some((key, agent, title, cwd, created_at)) = meta else {
+            return serde_json::json!({ "available": true, "found": false, "sessionKey": session_key });
+        };
+
+        let models: Vec<Value> = conn
+            .prepare(
+                "SELECT model, COALESCE(SUM(total_tokens), 0.0) AS tok, COUNT(*) AS cnt
+                 FROM records WHERE is_duplicate = 0 AND session_key = ?1
+                 GROUP BY model ORDER BY tok DESC LIMIT 10",
+            )
+            .ok()
+            .and_then(|mut st| {
+                st.query_map([session_key], |r| {
+                    Ok(serde_json::json!({
+                        "model": r.get::<_, String>(0)?,
+                        "totalTokens": r.get::<_, f64>(1)?,
+                        "turns": r.get::<_, i64>(2)?
+                    }))
+                })
+                .ok()
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+
+        let recent_turns: Vec<Value> = conn
+            .prepare(
+                "SELECT timestamp, model, total_tokens, input_uncached, output, cache_read, duration_ms
+                 FROM records WHERE is_duplicate = 0 AND session_key = ?1
+                 ORDER BY ts_ms DESC, seq_order DESC LIMIT 20",
+            )
+            .ok()
+            .and_then(|mut st| {
+                st.query_map([session_key], |r| {
+                    Ok(serde_json::json!({
+                        "timestamp": r.get::<_, String>(0)?,
+                        "model": r.get::<_, String>(1)?,
+                        "totalTokens": r.get::<_, f64>(2)?,
+                        "inputUncached": r.get::<_, Option<f64>>(3)?,
+                        "output": r.get::<_, Option<f64>>(4)?,
+                        "cacheRead": r.get::<_, Option<f64>>(5)?,
+                        "durationMs": r.get::<_, Option<f64>>(6)?
+                    }))
+                })
+                .ok()
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+
+        let total_tokens: f64 = models
+            .iter()
+            .filter_map(|m| m.get("totalTokens").and_then(Value::as_f64))
+            .sum();
+
+        serde_json::json!({
+            "available": true,
+            "found": true,
+            "sessionKey": key,
+            "agent": agent,
+            "title": title,
+            "cwd": cwd,
+            "createdAt": created_at,
+            "totalTokens": total_tokens,
+            "models": models,
+            "recentTurns": recent_turns
+        })
+    }
+
     pub fn get_record_payload(&self, id: &str) -> Option<Value> {
         let raw: String = self
             .conn
@@ -3392,5 +3941,79 @@ mod uri_tests {
             db.get_cached_snapshot(7, "Asia/Shanghai", "2026-12-13", "ph-1"),
             None
         );
+    }
+
+    #[test]
+    fn readonly_stats_and_sources_health_parse_real_zstd_snapshot_and_source_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = crate::time::iso_from_ms(crate::time::now_ms())
+            .chars()
+            .take(10)
+            .collect::<String>();
+        let initial = serde_json::json!({
+            "version": 1,
+            "deviceId": "dev-ro-test",
+            "salt": "salt-ro-test",
+            "sequence": 1,
+            "updatedAt": "2026-12-26T10:00:00Z",
+            "records": {},
+            "duplicateIds": {},
+            "sessions": {},
+            "statuses": {
+                "codex": {
+                    "schemaVersion": "SourceCapability",
+                    "agent": "codex",
+                    "observedRecords": 120,
+                    "fileCount": 4,
+                    "malformedLines": 0,
+                    "status": "ok",
+                    "lastAttempt": "2026-12-26T10:00:00Z",
+                    "lastSuccess": "2026-12-26T10:00:00Z",
+                    "errors": ["USAGE_UNREPORTED"]
+                },
+                "claude": {
+                    "schemaVersion": "SourceCapability",
+                    "agent": "claude",
+                    "observedRecords": 5,
+                    "fileCount": 1,
+                    "malformedLines": 2,
+                    "status": "partial",
+                    "lastAttempt": "2026-12-26T10:01:00Z",
+                    "lastSuccess": null,
+                    "errors": ["SOURCE_UNREADABLE"]
+                }
+            }
+        });
+        let (db, _meta) = super::LedgerDb::create_fresh(dir.path(), &initial).unwrap();
+        let real_snap = serde_json::json!({
+            "schemaVersion": "UsageSnapshotV1",
+            "timezone": "UTC",
+            "today": today,
+            "daily": [
+                { "date": today, "agent": "codex", "estimatedCostUsd": 1.25 },
+                { "date": today, "agent": "claude", "estimatedCostUsd": null }
+            ]
+        });
+        db.put_cached_snapshot(1, "UTC", &today, "ph-ro", &real_snap);
+
+        let stats = super::LedgerDb::query_usage_stats_readonly(dir.path(), "7d");
+        assert_eq!(stats["available"], true);
+        assert_eq!(stats["cachedCosts"]["todayCostUsd"], 1.25);
+        assert_eq!(stats["cachedCosts"]["totalCostUsd"], 1.25);
+
+        let health = super::LedgerDb::query_sources_health_readonly(dir.path());
+        assert_eq!(health["available"], true);
+        assert_eq!(health["sourceCount"], 2);
+        assert_eq!(health["healthyCount"], 1, "DATA_NOTICES alone must not flag source as error");
+        assert_eq!(health["errorCount"], 1, "SOURCE_UNREADABLE in errors[] must flag collector error");
+        assert_eq!(health["errors"][0]["agent"], "claude");
+        let codex_row = health["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["agent"] == "codex")
+            .unwrap();
+        assert_eq!(codex_row["records"], 120);
+        assert_eq!(codex_row["lastAttempt"], "2026-12-26T10:00:00Z");
     }
 }

@@ -11,26 +11,27 @@ use crate::mcp_installer::{
 use crate::preview_bridge::{prepare_compare_bridge, probe_loopback_http_perf};
 use crate::view_resolver::{build_project_handoff_bundle, resolve_custom_view};
 use helm_agent_mesh::{
-    add_lesson, build_cleanup_mcp_directive, build_perf_evidence_cards, build_review_mcp_directive,
-    builtin_skills, cancel_session, confirm_custom_view, delete_compare_session,
-    delete_custom_view, delete_lesson, delete_perf_autopsy, delete_session, delete_workspace_item,
-    discover_project_view_templates, dispatch_perf_evidence_to_agent, evaluate_scorecard,
-    get_custom_view, import_playbook_file, import_project_view_template, list_playbooks,
-    load_all_sessions, load_all_workspace_items, load_compare_sessions, load_custom_views,
-    load_lessons, load_perf_autopsies, load_recent_activities, load_style_config,
-    load_workspace_items, mesh_data_revision_stamp, open_agent_terminal, open_or_advance_round,
-    promote_finding_to_lesson, query_workspace_items, record_activity, record_perf_autopsy,
-    refresh_sessions_staleness, reset_style_profile, resolve_style_proposal,
+    ack_health_signal, add_lesson, build_cleanup_mcp_directive, build_perf_evidence_cards,
+    build_review_mcp_directive, builtin_skills, cancel_session, confirm_custom_view,
+    delete_compare_session, delete_custom_view, delete_lesson, delete_perf_autopsy,
+    delete_session, delete_workspace_item, discover_project_view_templates,
+    dispatch_perf_evidence_to_agent, evaluate_scorecard, get_custom_view, import_playbook_file,
+    import_project_view_template, list_health_signals, list_playbooks, load_all_sessions,
+    load_all_workspace_items, load_compare_sessions, load_custom_views, load_lessons,
+    load_perf_autopsies, load_recent_activities, load_style_config, load_workspace_items,
+    mesh_data_revision_stamp, open_agent_terminal, open_or_advance_round,
+    promote_finding_to_lesson, query_workspace_items, record_activity, record_health_signal,
+    record_perf_autopsy, refresh_sessions_staleness, reset_style_profile, resolve_style_proposal,
     respond_workspace_decision, set_custom_view_pin, set_style_profile, submit_visual_annotation,
     toggle_workspace_step, update_workspace_item_status, upsert_compare_session,
     upsert_workspace_item, user_playbooks_dir, AddLessonInput, CompareLayoutMode,
     CompareViewportPreset, ConfigFormat, ConsensusPayload, DecisionPayload, FindingPayload,
-    HandoffSections, LessonCategory, LessonScope, OpenReviewInput, PerfDomain, PerfPhase,
-    PerfProvenance, PlanPayload, RecordPerfAutopsyInput, ReviewProfile, ScorecardInput,
-    StyleProfile, SurfaceBlock, SurfacePageId, SurfaceSlot, TodoPayload, UpsertCompareSessionInput,
-    UpsertWorkspaceInput, VisualAnnotationInput, WorkspaceItemKind, WorkspaceItemStatus,
-    WorkspacePriority, WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD,
-    DOM_AUDIT_PROBE_JS,
+    HandoffSections, HealthSignalInput, LessonCategory, LessonScope, OpenReviewInput, PerfDomain,
+    PerfPhase, PerfProvenance, PlanPayload, RecordPerfAutopsyInput, ReviewProfile, ScorecardInput,
+    SignalCategory, SignalSeverity, StyleProfile, SurfaceBlock, SurfacePageId, SurfaceSlot,
+    TodoPayload, UpsertCompareSessionInput, UpsertWorkspaceInput, VisualAnnotationInput,
+    WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority, WorkspaceQueryFilter,
+    APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
 };
 use helm_governance::{
     collect_worktree_changes, load_visual_gate_policy, run_builtin_ui_visual_audit_with_policy,
@@ -1609,6 +1610,81 @@ pub(super) async fn mesh_perf_dispatch_finding(
             Some("ok"),
         );
         Ok(json!({ "ok": true, "result": res }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_signals_list(
+    window: WebviewWindow,
+    project_id: Option<String>,
+    include_resolved: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        crate::mcp_server::refresh_observed_health_signals(&reader.usage_dir);
+        let (revision, signals) = list_health_signals(
+            &reader.usage_dir,
+            include_resolved.unwrap_or(false),
+            project_id.as_deref(),
+        );
+        let unread_count = signals.iter().filter(|s| !s.resolved && !s.acked).count();
+        Ok(json!({
+            "ok": true,
+            "revision": revision,
+            "unreadCount": unread_count,
+            "signals": signals
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_signals_ack(
+    window: WebviewWindow,
+    signal_id: String,
+    acked: Option<bool>,
+    resolved: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let updated = ack_health_signal(
+            &reader.usage_dir,
+            &signal_id,
+            acked.or(Some(true)),
+            resolved,
+        )?;
+        Ok(json!({ "ok": true, "signal": updated }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn mesh_report_ui_fault(
+    window: WebviewWindow,
+    dedupe_key: String,
+    title: String,
+    summary: String,
+    severity: Option<String>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let sev = match severity.as_deref() {
+            Some("p0") => SignalSeverity::P0,
+            Some("p2") => SignalSeverity::P2,
+            _ => SignalSeverity::P1,
+        };
+        let (signal, revision) = record_health_signal(
+            &reader.usage_dir,
+            HealthSignalInput {
+                dedupe_key: format!("ui_fault:{}", dedupe_key.trim()),
+                category: SignalCategory::AppFault,
+                severity: sev,
+                title,
+                summary,
+                source: "ui_runtime".to_owned(),
+                project_id: None,
+                suggested_action: Some("调用 helm_signals_list 查看前端未捕获异常堆栈并提醒用户".to_owned()),
+            },
+        )?;
+        Ok(json!({ "ok": true, "signal": signal, "revision": revision }))
     })
     .await
 }

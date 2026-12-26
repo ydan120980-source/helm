@@ -52,6 +52,7 @@ pub mod provider_observation;
 pub mod provider_vault;
 pub mod quota_json;
 pub mod quota_watch;
+pub mod readonly_snapshot;
 pub mod refresh_scheduler;
 pub mod resource_connections;
 pub mod resource_contract;

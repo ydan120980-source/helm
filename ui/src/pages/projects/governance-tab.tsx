@@ -55,11 +55,14 @@ import {
   extractInstallHint,
   formatRunFreshness,
   getCheckDisplay,
+  isEnvBlockedCheck,
+  isToolInTier,
   summarizeGovernanceState,
   summarizeHookStatus,
   summarizeToolReadiness,
   tierReadinessCounts,
 } from "./governance-copy";
+import { notifyGlobalMeshSurfaceChanged } from "./page-agent-surface";
 import {
   CopyActionButton,
   GovernanceBudgetSheet,
@@ -261,9 +264,13 @@ export function GovernanceTab({
     () => applicableTools.filter(t => t.id !== "lefthook" && !t.installed && !ignoredSet.has(t.id)),
     [applicableTools, ignoredSet],
   );
+  const trustedCustomTotal = useMemo(
+    () => (state?.customRules ?? []).filter(r => r.trusted && r.enabled).length,
+    [state?.customRules],
+  );
   const toolReadiness = useMemo(
-    () => summarizeToolReadiness(state?.doctor, ignoredTools),
-    [state?.doctor, ignoredTools],
+    () => summarizeToolReadiness(state?.doctor, ignoredTools, trustedCustomTotal),
+    [state?.doctor, ignoredTools, trustedCustomTotal],
   );
 
   // Automatic silent background session provenance tracing for pending violations & failed diagnostic files.
@@ -391,22 +398,111 @@ export function GovernanceTab({
     ].filter(g => g.items.length > 0);
   }, [applicableTools]);
 
+  const customRules = state?.customRules ?? [];
+  const untrustedCustomRules = useMemo(
+    () => customRules.filter(r => !r.trusted),
+    [customRules],
+  );
+  const trustedCustomRules = useMemo(
+    () => customRules.filter(r => r.trusted && r.enabled),
+    [customRules],
+  );
+  const activeAgentReports = useMemo(
+    () => (state?.agentReports ?? []).filter(r => !r.resolved),
+    [state?.agentReports],
+  );
+  const [customRuleBusyId, setCustomRuleBusyId] = useState<string | null>(null);
+  const [resolvingReportIds, setResolvingReportIds] = useState<Set<string>>(() => new Set());
+
+  const handleTrustCustomRule = async (ruleId: string, trusted: boolean) => {
+    if (!bridge?.governanceCustomRuleTrust) return;
+    setCustomRuleBusyId(ruleId);
+    try {
+      const reply = await bridge.governanceCustomRuleTrust(project.id, ruleId, trusted, {
+        enabled: true,
+        worktreeId,
+      });
+      if (reply.ok) {
+        onStateChange(reply.state);
+        toast.show(trusted ? "已批准自定义检查规则加入基底" : "已撤销规则信任");
+        notifyGlobalMeshSurfaceChanged("governance-rule");
+      } else {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+      }
+    } catch {
+      toast.show("更新自定义规则信任状态异常，请重试", { tone: "warn" });
+    } finally {
+      setCustomRuleBusyId(null);
+    }
+  };
+
+  const handleDeleteCustomRule = async (ruleId: string) => {
+    if (!bridge?.governanceCustomRuleDelete) return;
+    setCustomRuleBusyId(ruleId);
+    try {
+      const reply = await bridge.governanceCustomRuleDelete(project.id, ruleId, worktreeId);
+      if (reply.ok) {
+        onStateChange(reply.state);
+        toast.show(
+          reply.removed
+            ? "已移除该自定义检查规则"
+            : "该规则来自仓库 .helm/checks.json，已清除信任状态（如需删除请编辑配置文件）",
+        );
+        notifyGlobalMeshSurfaceChanged("governance-rule");
+      } else {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+      }
+    } catch {
+      toast.show("移除自定义检查规则异常，请重试", { tone: "warn" });
+    } finally {
+      setCustomRuleBusyId(null);
+    }
+  };
+
+  const handleResolveAgentReport = async (reportId: string, resolved: boolean) => {
+    if (!bridge?.governanceAgentReportResolve || resolvingReportIds.has(reportId)) return;
+    setResolvingReportIds(prev => new Set(prev).add(reportId));
+    try {
+      const reply = await bridge.governanceAgentReportResolve(project.id, reportId, resolved, worktreeId);
+      if (reply.ok) {
+        onStateChange(reply.state);
+        toast.show(resolved ? "已标记该 Agent 发现为已处理" : "已重新打开该发现");
+        notifyGlobalMeshSurfaceChanged("governance-report");
+      } else {
+        toast.show(governanceErrorMessage(reply.error), { tone: "warn" });
+      }
+    } catch {
+      toast.show("更新 Agent 发现状态异常，请重试", { tone: "warn" });
+    } finally {
+      setResolvingReportIds(prev => {
+        const next = new Set(prev);
+        next.delete(reportId);
+        return next;
+      });
+    }
+  };
+
   const passedCount = inspectedRun ? groupedChecks.passed.length : 0;
-  const issueCount = inspectedRun ? groupedChecks.issues.length : 0;
+  const envBlockedCount = inspectedRun ? groupedChecks.issues.filter(isEnvBlockedCheck).length : 0;
+  const codeIssueCount = inspectedRun ? groupedChecks.issues.length - envBlockedCount : 0;
+  const issueCount = codeIssueCount;
   const missingCount = inspectedRun ? groupedChecks.missing.length : 0;
   const totalChecksCount = inspectedRun
-    ? passedCount + issueCount + missingCount
+    ? passedCount + codeIssueCount + envBlockedCount + missingCount
     : 0;
 
   // Strictly before any conditional return so React Rules of Hooks are never violated.
   const coverageSegments = useMemo(() => {
-    const total = Math.max(1, passedCount + issueCount + missingCount);
+    const total = Math.max(1, passedCount + codeIssueCount + envBlockedCount + missingCount);
     const segs: { key: string; value: number; tone: ChartTone; pattern?: "solid" | "hatched" | "light"; label: string }[] = [];
     if (passedCount > 0) {
       segs.push({ key: "pass", value: passedCount / total, tone: "palette:green", label: `通过 ${passedCount} 项` });
     }
-    if (issueCount > 0) {
-      segs.push({ key: "fail", value: issueCount / total, tone: "destructive", label: `需处理 ${issueCount} 项` });
+    if (codeIssueCount > 0) {
+      segs.push({ key: "fail", value: codeIssueCount / total, tone: "destructive", label: `需处理 ${codeIssueCount} 项` });
+    }
+    if (envBlockedCount > 0) {
+      segs.push({ key: "env-blocked", value: envBlockedCount / total, tone: "warn", label: `环境受限 ${envBlockedCount} 项` });
     }
     if (missingCount > 0) {
       segs.push({
@@ -418,7 +514,7 @@ export function GovernanceTab({
       });
     }
     return segs;
-  }, [passedCount, issueCount, missingCount]);
+  }, [passedCount, codeIssueCount, envBlockedCount, missingCount]);
 
   if (!supported) {
     return (
@@ -782,14 +878,26 @@ export function GovernanceTab({
         },
       ];
     }
-    return checks.slice(0, 5).map(check => {
+    // Prioritize real failures & env-blocked items first so the pipeline never hides the actual blocker.
+    const rankCheck = (c: CheckRunResult): number => {
+      if (c.status === "blocked") return 0;
+      if (c.status === "fail" && !isEnvBlockedCheck(c)) return 1;
+      if (isEnvBlockedCheck(c)) return 2;
+      if (c.status === "pass" || c.status === "cached") return 3;
+      return 4;
+    };
+    const prioritized = [...checks].sort((a, b) => rankCheck(a) - rankCheck(b));
+    return prioritized.slice(0, 5).map(check => {
       const disp = getCheckDisplay(check.id, check.name, check.layer, doctorToolsById.get(check.id)?.reason);
       const retries = repeatedCountsById.get(check.id) ?? 0;
+      const envBlocked = isEnvBlockedCheck(check);
       const summaryText = check.summary
         ? cleanPlainText(check.summary)
         : check.status === "pass" || check.status === "cached"
           ? "已通过"
-          : "需要处理";
+          : envBlocked
+            ? "本机环境受限"
+            : "需要处理";
       const cmdPreview = check.commandPreview?.trim();
       const detailText = cmdPreview && summaryText.length < 24 && !summaryText.includes(cmdPreview)
         ? `${summaryText} · ${cmdPreview}`
@@ -800,12 +908,14 @@ export function GovernanceTab({
         detail: detailText,
         duration: check.durationMs > 0 ? formatDurationMs(check.durationMs) : undefined,
         retries: retries > 1 ? retries : undefined,
-        branched: check.status === "fail" || check.status === "blocked" || retries > 1,
+        branched: (!envBlocked && (check.status === "fail" || check.status === "blocked")) || retries > 1,
         status: check.status === "pass" || check.status === "cached"
           ? "done"
-          : check.status === "fail" || check.status === "blocked"
-            ? "fail"
-            : "pending",
+          : envBlocked
+            ? "warn"
+            : check.status === "fail" || check.status === "blocked"
+              ? "fail"
+              : "pending",
       };
     });
   }, [running, effectiveRunningTier, liveRunInfo, progressEvents.length, branchText, inspectedRun, govAgentChips, doctorToolsById, repeatedCountsById]);
@@ -987,9 +1097,10 @@ export function GovernanceTab({
                   if (!persistedHistory.length) return null;
                   const passedRuns = persistedHistory.filter(h => h.overallStatus === "pass").length;
                   const failedRuns = persistedHistory.filter(h => h.overallStatus === "fail" || h.overallStatus === "blocked").length;
+                  const partialRuns = Math.max(0, persistedHistory.length - passedRuns - failedRuns);
                   return (
                     <p className="text-micro text-muted-foreground tabular-nums" data-gov-history-trend>
-                      {`近期 ${persistedHistory.length} 次记录 · 通过 ${passedRuns} · 未过 ${failedRuns}`}
+                      {`近期 ${persistedHistory.length} 次记录 · 通过 ${passedRuns}${partialRuns > 0 ? ` · 部分/受限 ${partialRuns}` : ""} · 未过 ${failedRuns}`}
                     </p>
                   );
                 })()}
@@ -1055,14 +1166,25 @@ export function GovernanceTab({
                     : "选择下方检查档位即可运行"}
                 phase={govPhase}
                 stages={govStages}
-                agents={govAgentChips}
+                agents={running ? govAgentChips : undefined}
+                progressPct={
+                  running
+                    ? (liveRunInfo && liveRunInfo.total > 0
+                      ? Math.round((liveRunInfo.completed / liveRunInfo.total) * 100)
+                      : undefined)
+                    : inspectedRun && totalChecksCount > 0
+                      ? Math.round((passedCount / totalChecksCount) * 100)
+                      : undefined
+                }
                 elapsedMs={running ? undefined : inspectedRun?.durationMs}
                 priority={
                   running
                     ? { label: "执行中", tone: "high" }
                     : govPhase === "fail"
-                      ? { label: `${issueCount || 1} 项需处理`, tone: "urgent" }
-                      : { label: "全部通过", tone: "ok" }
+                      ? { label: `${codeIssueCount || 1} 项需处理`, tone: "urgent" }
+                      : envBlockedCount > 0
+                        ? { label: `${envBlockedCount} 项环境受限`, tone: "warn" }
+                        : { label: "全部通过", tone: "ok" }
                 }
                 action={running ? (
                   <Button variant="secondary" size="compact" leadingIcon={IconPlayerStop} onClick={onCancel}>{"停止"}</Button>
@@ -1076,7 +1198,8 @@ export function GovernanceTab({
             <div className="pj-gov-tier-grid" role="group" aria-label="选择检查档位">
               {TIER_ORDER.map(tier => {
                 const meta = TIER_META[tier];
-                const counts = tierReadinessCounts(doctor, tier, ignoredTools);
+                const customInTier = trustedCustomRules.filter(r => isToolInTier(r.tier, tier)).length;
+                const counts = tierReadinessCounts(doctor, tier, ignoredTools, customInTier);
                 const isRunningThis = running && effectiveRunningTier === tier;
                 const isInspectedThis = !running && inspectedRun?.tier === tier;
                 const isLatestThis = !running && !isViewingHistory && state?.latestRun?.tier === tier;
@@ -1157,17 +1280,23 @@ export function GovernanceTab({
                   variant="cost-hero"
                   height={6}
                   segments={coverageSegments}
-                  aria-label={`检查覆盖分布：通过 ${passedCount} 项，需处理 ${issueCount} 项，未装工具跳过 ${missingCount} 项`}
+                  aria-label={`检查覆盖分布：通过 ${passedCount} 项，需处理 ${issueCount} 项${envBlockedCount > 0 ? `，本机环境受限 ${envBlockedCount} 项` : ""}，未装工具跳过 ${missingCount} 项`}
                 />
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground tabular-nums">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="pj-gov-legend-dot" data-kind="pass" aria-hidden="true" />
                     <span>{`通过 ${passedCount} 项`}</span>
                   </span>
-                  {issueCount > 0 ? (
+                  {codeIssueCount > 0 ? (
                     <span className="pj-tone-error inline-flex items-center gap-1.5 font-medium">
                       <span className="pj-gov-legend-dot" data-kind="fail" aria-hidden="true" />
-                      <span>{`需处理 ${issueCount} 项`}</span>
+                      <span>{`需处理 ${codeIssueCount} 项`}</span>
+                    </span>
+                  ) : null}
+                  {envBlockedCount > 0 ? (
+                    <span className="pj-tone-warn inline-flex items-center gap-1.5 font-medium">
+                      <span className="pj-gov-legend-dot" data-kind="warn" aria-hidden="true" />
+                      <span>{`本机环境受限 ${envBlockedCount} 项`}</span>
                     </span>
                   ) : null}
                   {missingCount > 0 ? (
@@ -1268,7 +1397,7 @@ export function GovernanceTab({
                   <div className="pj-storage-metric-val">
                     <span className="truncate text-body font-semibold text-foreground tabular-nums">
                       {doctor
-                        ? `内置 ${toolReadiness.builtin} 项 · 外部 ${toolReadiness.extInstalled}/${toolReadiness.extApplicable}`
+                        ? `内置 ${toolReadiness.builtin} 项${toolReadiness.trustedCustom > 0 ? ` · 扩展 ${toolReadiness.trustedCustom} 项` : ""} · 外部 ${toolReadiness.extInstalled}/${toolReadiness.extApplicable}`
                         : error
                           ? "暂未能读取工具状态"
                           : "正在检查环境…"}
@@ -1368,6 +1497,61 @@ export function GovernanceTab({
           </Banner>
         ) : null}
 
+        {/* Dual-track Track 1: Untrusted custom check rule proposals awaiting explicit human trust */}
+        {untrustedCustomRules.length > 0 ? (
+          <section className="pj-gov-panel p-4" aria-label="待批准的自定义检查规则" data-gov-custom-proposals>
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-caption font-semibold text-foreground">
+                  {`Agent 提议新增检查规则（${untrustedCustomRules.length} 项待信任确认）`}
+                </span>
+                <span className="text-micro text-muted-foreground">
+                  {"未经你批准不会自动执行；批准后自动并入对应档位基底"}
+                </span>
+              </div>
+              {untrustedCustomRules.map(rule => (
+                <div
+                  key={rule.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5"
+                  data-custom-rule-proposal={rule.id}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-caption font-medium text-foreground">{rule.name}</span>
+                      <span className="pj-pill pj-pill-neutral">{TIER_META[rule.tier].label}</span>
+                      <span className="text-micro text-muted-foreground">{`来自 ${rule.registeredBy}`}</span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-micro text-muted-foreground" title={rule.command}>
+                      {rule.command}
+                    </p>
+                    {rule.description ? (
+                      <p className="mt-0.5 text-micro text-muted-foreground">{rule.description}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      variant="primary"
+                      size="compact"
+                      loading={customRuleBusyId === rule.id}
+                      onClick={() => void handleTrustCustomRule(rule.id, true)}
+                    >
+                      {"批准加入基底"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="compact"
+                      disabled={customRuleBusyId === rule.id}
+                      onClick={() => void handleDeleteCustomRule(rule.id)}
+                    >
+                      {"移除"}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         {/* Panel 2: Clean Segmented Sub-views with Native Motion TabPanel */}
         <section ref={panel2Ref} className="pj-gov-panel" aria-label="代码检查详情与配置">
           <div className="pj-gov-panel-bar">
@@ -1384,11 +1568,22 @@ export function GovernanceTab({
                   value: "checks",
                   label: "检查详情",
                   count: inspectedRun
-                    ? issueCount > 0
-                      ? `${issueCount} 问题`
-                      : `${passedCount}/${totalChecksCount}`
-                    : undefined,
-                  countTone: inspectedRun && issueCount > 0 ? "danger" : undefined,
+                    ? codeIssueCount > 0
+                      ? `${codeIssueCount} 问题`
+                      : envBlockedCount > 0
+                        ? `${envBlockedCount} 受限`
+                        : activeAgentReports.length > 0
+                          ? `${activeAgentReports.length} Agent发现`
+                          : `${passedCount}/${totalChecksCount}`
+                    : activeAgentReports.length > 0
+                      ? `${activeAgentReports.length} Agent发现`
+                      : undefined,
+                  countTone:
+                    inspectedRun && codeIssueCount > 0
+                      ? "danger"
+                      : (inspectedRun && envBlockedCount > 0) || activeAgentReports.length > 0
+                        ? "warn"
+                        : undefined,
                 },
                 {
                   value: "rules",
@@ -1417,10 +1612,22 @@ export function GovernanceTab({
                     aria-label="切换历史检查记录"
                     value={inspectedRun?.runId ?? recentRuns[0].runId}
                     onChange={id => setSelectedRunId(id === state?.latestRun?.runId ? null : id)}
-                    options={recentRuns.slice(0, 10).map((r, idx) => ({
-                      value: r.runId,
-                      label: `${idx === 0 ? "最新 · " : ""}${TIER_META[r.tier].label} · ${formatRunWhen(r.finishedAt)}${r.coverage.failed + r.coverage.blocked > 0 ? ` (${r.coverage.failed + r.coverage.blocked} 问题)` : ""}`,
-                    }))}
+                    options={recentRuns.slice(0, 10).map((r, idx) => {
+                      const runEnvBlocked = r.coverage.envBlocked ?? (r.checks ?? []).filter(isEnvBlockedCheck).length;
+                      const runFailed = Math.max(
+                        0,
+                        r.coverage.failed - (r.coverage.envBlocked === undefined ? runEnvBlocked : 0),
+                      ) + r.coverage.blocked;
+                      const suffix = runFailed > 0
+                        ? ` (${runFailed} 问题)`
+                        : runEnvBlocked > 0
+                          ? ` (${runEnvBlocked} 受限)`
+                          : "";
+                      return {
+                        value: r.runId,
+                        label: `${idx === 0 ? "最新 · " : ""}${TIER_META[r.tier].label} · ${formatRunWhen(r.finishedAt)}${suffix}`,
+                      };
+                    })}
                   />
                 </>
               ) : null}
@@ -1487,6 +1694,7 @@ export function GovernanceTab({
                   approvingPaths={approvingPaths}
                   revokingApprovalIds={revokingApprovalIds}
                   ignoringToolIds={ignoringToolIds}
+                  resolvingReportIds={resolvingReportIds}
                   canRunSingleCheck={Boolean(bridge?.governanceRunCheck)}
                   canApproveViolation={Boolean(bridge?.governanceApproveViolation)}
                   canIgnoreTool={Boolean(bridge?.governanceSetToolIgnored)}
@@ -1501,6 +1709,7 @@ export function GovernanceTab({
                   onJumpSessionHit={handleJumpSessionHit}
                   onOpenHooksSheet={() => setHooksSheetOpen(true)}
                   onOpenFile={onOpenFile}
+                  onResolveAgentReport={(id, resolved) => void handleResolveAgentReport(id, resolved)}
                 />
               ) : subView === "rules" ? (
                 <GovernanceRulesView
@@ -1525,10 +1734,14 @@ export function GovernanceTab({
                   toolsByGroup={toolsByGroup}
                   ignoredTools={ignoredTools}
                   ignoringToolIds={ignoringToolIds}
+                  trustedCustomRules={trustedCustomRules}
+                  customRuleBusyId={customRuleBusyId}
                   canIgnoreTool={Boolean(bridge?.governanceSetToolIgnored)}
                   creatingReview={creatingReview}
                   onRefresh={onRefresh}
                   onToggleIgnoreTool={(id, ign) => void handleToggleIgnoreTool(id, ign)}
+                  onRevokeCustomRule={bridge?.governanceCustomRuleTrust ? id => void handleTrustCustomRule(id, false) : undefined}
+                  onDeleteCustomRule={bridge?.governanceCustomRuleDelete ? id => void handleDeleteCustomRule(id) : undefined}
                   onInitReview={() => void handleInitReview()}
                   onOpenDoc={onOpenDoc}
                   onOpenPolicySheet={() => setPolicySheetOpen(true)}

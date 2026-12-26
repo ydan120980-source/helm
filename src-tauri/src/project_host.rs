@@ -1659,7 +1659,8 @@ pub(super) async fn project_storage_inspect(
         };
 
         let shared_caches = read_shared_caches_cached(reader);
-        let storage = project_workspace::inspect_projects_storage_with_caches(
+        let storage = project_workspace::inspect_projects_storage_with_extensions(
+            &reader.usage_dir,
             &inputs,
             effective_scope,
             shared_caches,
@@ -1751,7 +1752,8 @@ pub(super) async fn project_storage_clean(
                 }
             };
             let is_git = project_workspace::git_common_dir(&wt_path).is_some();
-            results.push(project_workspace::clean_artifact_target(
+            results.push(project_workspace::clean_artifact_target_with_extensions(
+                &reader.usage_dir,
                 &entry.id,
                 &item.worktree_id,
                 &wt_path,
@@ -1762,6 +1764,44 @@ pub(super) async fn project_storage_clean(
 
         let summary = project_workspace::summarize_clean_results(results);
         Ok(json!({ "ok": true, "result": summary }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_storage_finding_resolve(
+    window: WebviewWindow,
+    project_id: String,
+    finding_id: String,
+    resolved: bool,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let updated = project_workspace::resolve_agent_storage_finding(
+            &reader.usage_dir,
+            &entry.id,
+            &finding_id,
+            resolved,
+        )?;
+        Ok(json!({ "ok": true, "finding": updated }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_storage_rule_delete(
+    window: WebviewWindow,
+    project_id: String,
+    rule_id: String,
+) -> Value {
+    run_task(&window, move |reader| {
+        let entry = resolve_project(reader, &project_id)?;
+        let removed = project_workspace::delete_custom_artifact_rule(
+            &reader.usage_dir,
+            &entry.id,
+            &rule_id,
+        )?;
+        Ok(json!({ "ok": true, "removed": removed }))
     })
     .await
 }

@@ -44,6 +44,7 @@ import {
 import { buildStorageIssueHandoff, type ProjectHandoffContext } from "./agent-handoff";
 import { AgentHandoffButton, AgentHandoffIconButton } from "./agent-handoff-ui";
 import { AgentSurfaceSlot, filterWorkspaceItems } from "./agent-surface-slot";
+import { notifyGlobalMeshSurfaceChanged } from "./page-agent-surface";
 
 type CategoryFilter = "all" | ArtifactCategory;
 type ScopeMode = "project" | "all";
@@ -169,6 +170,7 @@ export function StorageTab({
   const [cacheGuideOpen, setCacheGuideOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [cleaningOrphan, setCleaningOrphan] = useState(false);
+  const [resolvingFindingIds, setResolvingFindingIds] = useState<Set<string>>(() => new Set());
   const [lastClean, setLastClean] = useState<StorageCleanResult | null>(null);
 
   const orphanCount = meshSnapshot?.orphanCargo?.count ?? 0;
@@ -425,6 +427,7 @@ export function StorageTab({
       setSelectedIds(new Set());
       setLastClean(result);
       onCleaned(result);
+      notifyGlobalMeshSurfaceChanged("storage-clean");
       if (result.skippedCount > 0 || result.failedCount > 0) {
         toast.show(
           `已清理 ${result.deletedCount} 项（释放 ${formatBytes(result.freedBytes)}），另有 ${result.skippedCount + result.failedCount} 项未清理`,
@@ -932,6 +935,15 @@ export function StorageTab({
                                         <span className="text-micro text-muted-foreground">
                                           {`${CATEGORY_LABELS[art.category]} · ${art.ecosystem}`}
                                         </span>
+                                        {art.origin === "agent_finding" ? (
+                                          <span className="pj-pill pj-pill-head" data-storage-origin="agent_finding">
+                                            {`来自 ${art.sourceAgent ?? "Agent"}`}
+                                          </span>
+                                        ) : art.origin === "custom_rule" ? (
+                                          <span className="pj-pill pj-pill-neutral" data-storage-origin="custom_rule">
+                                            {`扩展规则${art.sourceAgent ? ` · ${art.sourceAgent}` : ""}`}
+                                          </span>
+                                        ) : null}
                                         {art.inUse ? (
                                           <span
                                             className="pj-pill pj-pill-error"
@@ -953,16 +965,54 @@ export function StorageTab({
                                         <span>{formatIdleDays(art.idleDays)}</span>
                                         <span>{"·"}</span>
                                         <span>{formatFileCount(art.fileCount)}</span>
+                                        {art.reason ? (
+                                          <>
+                                            <span>{"·"}</span>
+                                            <span className="truncate" title={art.reason}>{art.reason}</span>
+                                          </>
+                                        ) : null}
                                         {art.inUseReason ? (
                                           <>
                                             <span>{"·"}</span>
-                                            <span className="truncate">{art.inUseReason}</span>
+                                            <span className="truncate" title={art.inUseReason}>{art.inUseReason}</span>
                                           </>
                                         ) : null}
                                       </div>
                                     </div>
 
                                     <div className="flex shrink-0 items-center gap-1.5">
+                                      {art.findingId && bridge?.storageFindingResolve ? (
+                                        <Button
+                                          variant="ghost"
+                                          size="compact"
+                                          loading={resolvingFindingIds.has(art.findingId)}
+                                          disabled={resolvingFindingIds.has(art.findingId)}
+                                          onClick={async () => {
+                                            const fid = art.findingId!;
+                                            setResolvingFindingIds(prev => new Set(prev).add(fid));
+                                            try {
+                                              const res = await bridge.storageFindingResolve!(art.projectId, fid, true);
+                                              if (res.ok) {
+                                                toast.show("已忽略该 Agent 空间发现");
+                                                onRefresh();
+                                                notifyGlobalMeshSurfaceChanged("storage-finding");
+                                              } else {
+                                                toast.show("忽略该发现失败，请重试", { tone: "warn" });
+                                              }
+                                            } catch {
+                                              toast.show("忽略该发现异常，请重试", { tone: "warn" });
+                                            } finally {
+                                              setResolvingFindingIds(prev => {
+                                                const next = new Set(prev);
+                                                next.delete(fid);
+                                                return next;
+                                              });
+                                            }
+                                          }}
+                                        >
+                                          {"忽略"}
+                                        </Button>
+                                      ) : null}
                                       {art.inUse && handoffCtx ? (
                                         <AgentHandoffIconButton
                                           label={`复制「${art.relPath}」占用锁定报告给 Agent`}

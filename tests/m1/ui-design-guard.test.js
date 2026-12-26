@@ -148,4 +148,17 @@ test('CSS app-region rules stay excluded from Tauri WebView2 and spinners stay l
   assert.match(trayCardRs, /disable_webview_non_client_region/, 'tray_card.rs must call disable_webview_non_client_region on mini window');
 });
 
+test('TaskStageCard keeps frameless dot-matrix well transparent in dark mode', () => {
+  const rootDir = path.resolve(__dirname, '../..');
+  const tokensCss = fs
+    .readFileSync(path.join(rootDir, 'design/desktop-reference/tokens.css'), 'utf8')
+    .replace(/@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{[\s\S]*?\n\}/g, '');
+  const decls = [...tokensCss.matchAll(/--task-matrix-well\s*:\s*([^;]+);/g)].map(m => m[1].trim());
+  assert.ok(decls.length >= 2, 'expected light and dark --task-matrix-well declarations in tokens.css');
+  assert.ok(
+    decls.every(v => v === 'transparent'),
+    `Light & dark --task-matrix-well must stay transparent (got: ${decls.join(', ')}) so TaskStageCard never draws an inner grey box.`
+  );
+});
+
 module.exports = { violations };

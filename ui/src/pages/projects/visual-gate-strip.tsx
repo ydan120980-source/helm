@@ -67,7 +67,11 @@ export function VisualGateStrip({
         setPolicy(res.policy);
         if (res.rules?.length) setRules(res.rules);
         setScan(res.scan ?? null);
+      } else {
+        toast.show("视觉红线扫描未能完成，请重试", { tone: "warn" });
       }
+    } catch {
+      toast.show("视觉红线扫描异常，请重试", { tone: "warn" });
     } finally {
       setScanning(false);
     }
@@ -91,6 +95,9 @@ export function VisualGateStrip({
       const res = await bridge.meshVisualGateSet(projectId, patch);
       if (res.ok) {
         setPolicy(res.policy);
+        if (patch.mode !== undefined || patch.disabledRules !== undefined) {
+          setScan(null);
+        }
         toast.show(
           patch.mode !== undefined
             ? (res.policy.mode === "blocking"
@@ -102,6 +109,8 @@ export function VisualGateStrip({
       } else {
         toast.show("保存视觉红线策略失败", { tone: "warn" });
       }
+    } catch {
+      toast.show("保存视觉红线策略异常，请重试", { tone: "warn" });
     } finally {
       setSaving(false);
     }
@@ -135,9 +144,6 @@ export function VisualGateStrip({
             <IconShieldCheck size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
           <span className="text-caption font-semibold text-foreground">{"视觉红线硬门禁"}</span>
-          <span className={`pj-pill shrink-0 ${isBlocking ? "pj-pill-ok" : "pj-pill-neutral"}`}>
-            {isBlocking ? "硬拦截已开" : "仅提示"}
-          </span>
           {rules.length > 0 ? (
             <span className="text-micro text-muted-foreground tabular-nums">
               {`${enabledCount}/${rules.length} 条生效`}
@@ -182,19 +188,22 @@ export function VisualGateStrip({
       {!compact ? (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-2.5">
           <div className="flex flex-wrap items-center gap-4">
-            <label
-              className={`pj-vgate-switch-label text-micro ${saving || !isBlocking ? "text-muted-foreground opacity-65" : "text-foreground"}`}
-              title={!isBlocking ? "请先切换为「硬拦截」模式后开启回合结束拦截" : undefined}
-            >
-              <span>{"回合结束 Hook 拦截"}</span>
-              <Switch
-                checked={policy.stopHookEnabled}
-                disabled={saving || !isBlocking}
-                onChange={next => void updatePolicy({ stopHookEnabled: next })}
-                label="开启回合结束视觉红线 Hook 拦截"
-                labelHidden
-              />
-            </label>
+            {isBlocking ? (
+              <label className="pj-vgate-switch-label text-micro text-foreground">
+                <span>{"回合结束 Hook 拦截"}</span>
+                <Switch
+                  checked={policy.stopHookEnabled}
+                  disabled={saving}
+                  onChange={next => void updatePolicy({ stopHookEnabled: next })}
+                  label="开启回合结束视觉红线 Hook 拦截"
+                  labelHidden
+                />
+              </label>
+            ) : (
+              <span className="text-micro text-muted-foreground" data-visual-gate-hook-hint>
+                {"回合结束 Hook 拦截（切至硬拦截后自动生效）"}
+              </span>
+            )}
             <label className="pj-vgate-switch-label text-micro text-foreground">
               <span>{"拦截自动入错题本"}</span>
               <Switch

@@ -1,11 +1,12 @@
 use super::{main_window_app, project_host, Reader, MAIN};
 use helm_governance::{
     approve_violation, build_contract, clear_contract, collect_worktree_changes,
-    compute_file_fingerprint, detect_repo_profile, init_review_md, is_workspace_trusted,
-    load_contract, reset_circuit_breaker, revert_tracked_file, revoke_approval, save_budget_policy,
-    save_contract, save_policy_effective, set_tool_ignored, set_workspace_trusted, sync_hooks,
-    BreakerLevel, GateTier, GovernanceBudgetPolicy, GovernanceProgressEvent, ProtectedPathsPolicy,
-    TaskContractInput, ViolationReason,
+    compute_file_fingerprint, delete_custom_check_rule, detect_repo_profile, init_review_md,
+    is_workspace_trusted, load_contract, reset_circuit_breaker, resolve_agent_check_report,
+    revert_tracked_file, revoke_approval, save_budget_policy, save_contract,
+    save_policy_effective, set_custom_check_rule_trust, set_tool_ignored, set_workspace_trusted,
+    sync_hooks, BreakerLevel, GateTier, GovernanceBudgetPolicy, GovernanceProgressEvent,
+    ProtectedPathsPolicy, TaskContractInput, ViolationReason,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -578,4 +579,71 @@ pub(super) async fn governance_trace_files(
         "scanned": scanned,
         "total": total,
     })
+}
+
+#[tauri::command]
+pub(super) async fn governance_custom_rule_trust(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+    rule_id: String,
+    trusted: bool,
+    enabled: Option<bool>,
+) -> Value {
+    run_task(&window, move |reader| {
+        let (pid, wt_id, wt_path) =
+            project_host::resolve_project_worktree_dir(reader, &project_id, worktree_id.as_deref())?;
+        let rule = set_custom_check_rule_trust(
+            &reader.usage_dir,
+            &pid,
+            &wt_path,
+            &rule_id,
+            trusted,
+            enabled,
+        )?;
+        let state = reader
+            .governance
+            .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
+        Ok(json!({ "ok": true, "rule": rule, "state": state }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn governance_custom_rule_delete(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+    rule_id: String,
+) -> Value {
+    run_task(&window, move |reader| {
+        let (pid, wt_id, wt_path) =
+            project_host::resolve_project_worktree_dir(reader, &project_id, worktree_id.as_deref())?;
+        let removed = delete_custom_check_rule(&reader.usage_dir, &pid, &rule_id)?;
+        let state = reader
+            .governance
+            .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
+        Ok(json!({ "ok": true, "removed": removed, "state": state }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn governance_agent_report_resolve(
+    window: WebviewWindow,
+    project_id: String,
+    worktree_id: Option<String>,
+    report_id: String,
+    resolved: bool,
+) -> Value {
+    run_task(&window, move |reader| {
+        let (pid, wt_id, wt_path) =
+            project_host::resolve_project_worktree_dir(reader, &project_id, worktree_id.as_deref())?;
+        let report = resolve_agent_check_report(&reader.usage_dir, &pid, &report_id, resolved)?;
+        let state = reader
+            .governance
+            .inspect_state(&reader.usage_dir, &pid, &wt_id, &wt_path);
+        Ok(json!({ "ok": true, "report": report, "state": state }))
+    })
+    .await
 }

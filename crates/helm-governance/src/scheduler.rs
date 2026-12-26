@@ -15,6 +15,10 @@ use crate::budget::{evaluate_circuit_breaker, load_budget_policy};
 use crate::contract::{
     append_ledger, is_workspace_trusted, load_contract, load_ledger,
 };
+use crate::custom_extensions::{
+    load_agent_check_reports, load_custom_check_rules, run_custom_check_rule,
+    select_runnable_custom_rules,
+};
 use crate::doctor::inspect_toolchain_doctor;
 use crate::hooks::inspect_hooks_status;
 use crate::models::{
@@ -230,6 +234,13 @@ impl GovernanceScheduler {
         let hooks = inspect_hooks_status(worktree);
         let budget_policy = load_budget_policy(data_root, project_id);
         let circuit_breaker = evaluate_circuit_breaker(&recent_runs, worktree_id, &budget_policy);
+        let custom_rules = load_custom_check_rules(data_root, project_id, worktree);
+        let agent_reports = load_agent_check_reports(
+            data_root,
+            project_id,
+            Some(worktree_id),
+            changes.head_sha.as_deref(),
+        );
 
         ProjectGovernanceState {
             project_id: project_id.to_owned(),
@@ -253,6 +264,8 @@ impl GovernanceScheduler {
             hooks,
             budget_policy,
             circuit_breaker,
+            custom_rules,
+            agent_reports,
         }
     }
 
@@ -405,6 +418,7 @@ impl GovernanceScheduler {
                         missing: 0,
                         passed: 0,
                         failed: 0,
+                        env_blocked: 0,
                         blocked: 1,
                         coverage_pct: 100,
                     },
@@ -424,7 +438,7 @@ impl GovernanceScheduler {
         }
 
         let visual_policy = crate::ui_audit::load_visual_gate_policy(data_root, project_id);
-        let outcome = execute_tier_checks_with_progress(
+        let mut outcome = execute_tier_checks_with_progress(
             worktree,
             worktree_id,
             tier,
@@ -456,6 +470,64 @@ impl GovernanceScheduler {
 
         if is_canceled() {
             return Err("GOVERNANCE_CANCELED".to_owned());
+        }
+
+        // Track 1 dual-track extension: run human-trusted custom check rules for this tier
+        // and fold them natively into checks, coverage, and verdict.
+        let runnable_custom = select_runnable_custom_rules(data_root, project_id, worktree, tier);
+        if !runnable_custom.is_empty() {
+            let base_done = outcome.checks.len();
+            let grand_total = base_done + runnable_custom.len();
+            for (idx, rule) in runnable_custom.iter().enumerate() {
+                if is_canceled() {
+                    return Err("GOVERNANCE_CANCELED".to_owned());
+                }
+                let cid = format!("custom:{}", rule.id);
+                emit(GovernanceProgressEvent {
+                    project_id: project_id.to_owned(),
+                    worktree_id: worktree_id.to_owned(),
+                    tier,
+                    phase: "start".to_owned(),
+                    check_id: Some(cid.clone()),
+                    check_name: Some(rule.name.clone()),
+                    status: None,
+                    completed: base_done + idx,
+                    total: grand_total,
+                    duration_ms: None,
+                    summary: Some(format!("正在运行自定义检查：{}", rule.name)),
+                });
+                let res = run_custom_check_rule(worktree, rule, &is_canceled);
+                if is_canceled() {
+                    return Err("GOVERNANCE_CANCELED".to_owned());
+                }
+                emit(GovernanceProgressEvent {
+                    project_id: project_id.to_owned(),
+                    worktree_id: worktree_id.to_owned(),
+                    tier,
+                    phase: "finish".to_owned(),
+                    check_id: Some(cid),
+                    check_name: Some(rule.name.clone()),
+                    status: Some(res.status),
+                    completed: base_done + idx + 1,
+                    total: grand_total,
+                    duration_ms: Some(res.duration_ms),
+                    summary: Some(res.summary.clone()),
+                });
+                outcome.checks.push(res);
+            }
+            let (cov, overall, label, prompt) = rebuild_outcome_summary(
+                tier,
+                &changes,
+                &policy,
+                contract.as_ref(),
+                &doctor,
+                &outcome.checks,
+                &outcome.protected_violations,
+            );
+            outcome.coverage = cov;
+            outcome.overall_status = overall;
+            outcome.verdict_label = label;
+            outcome.fix_prompt = prompt;
         }
 
         emit(GovernanceProgressEvent {
@@ -551,20 +623,47 @@ impl GovernanceScheduler {
         sync_git_approval_mirror(worktree, worktree_id, &approvals);
 
         let visual_policy = crate::ui_audit::load_visual_gate_policy(data_root, project_id);
-        let (check_res, maybe_violations) = execute_single_check(
-            worktree,
-            worktree_id,
-            check_id,
-            tier,
-            &changes,
-            &policy,
-            &visual_policy,
-            contract.as_ref(),
-            &approvals,
-            &doctor,
-            trusted,
-            &is_canceled,
-        )?;
+        let (check_res, maybe_violations) = if let Some(rule_id) = check_id.strip_prefix("custom:") {
+            let custom = load_custom_check_rules(data_root, project_id, worktree)
+                .into_iter()
+                .find(|r| r.id == rule_id);
+            match custom {
+                Some(rule) => (run_custom_check_rule(worktree, &rule, &is_canceled), None),
+                None => (
+                    CheckRunResult {
+                        id: check_id.to_owned(),
+                        name: rule_id.to_owned(),
+                        layer: GovernanceLayer::L2,
+                        tier,
+                        status: GateStatus::NotRun,
+                        failure_kind: None,
+                        exit_code: None,
+                        duration_ms: 0,
+                        summary: format!("未找到自定义检查规则：{rule_id}"),
+                        diagnostics: Vec::new(),
+                        command_preview: None,
+                        raw_output: None,
+                        truncated: false,
+                    },
+                    None,
+                ),
+            }
+        } else {
+            execute_single_check(
+                worktree,
+                worktree_id,
+                check_id,
+                tier,
+                &changes,
+                &policy,
+                &visual_policy,
+                contract.as_ref(),
+                &approvals,
+                &doctor,
+                trusted,
+                &is_canceled,
+            )?
+        };
         if is_canceled() {
             return Err("GOVERNANCE_CANCELED".to_owned());
         }
@@ -743,6 +842,7 @@ mod tests {
                 missing: 2,
                 passed: 2,
                 failed: 0,
+                env_blocked: 0,
                 blocked: 0,
                 coverage_pct: 50,
             },

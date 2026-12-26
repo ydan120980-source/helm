@@ -98,6 +98,16 @@ body.dark :where([data-ui-root], [data-ui-portal]) {
 .pj-topbar-r {
   flex-shrink: 0;
 }
+body.dark .pj-topbar-r [data-topbar-refresh] button,
+body.dark .pj-topbar-r [data-topbar-more] button,
+body.dark .pj-gov-header button[aria-haspopup="menu"] {
+  color: color-mix(in srgb, var(--foreground) 88%, transparent);
+}
+body.dark .pj-topbar-r [data-topbar-refresh] button:hover,
+body.dark .pj-topbar-r [data-topbar-more] button:hover,
+body.dark .pj-gov-header button[aria-haspopup="menu"]:hover {
+  color: var(--foreground);
+}
 
 /* Zero-jump sliding segmented switch: [ 工作台 | 看板 ] */
 .pj-mode-seg {
@@ -1763,6 +1773,9 @@ body.dark .pj-gov-overview [data-stack-bar] pattern rect {
 .pj-gov-legend-dot[data-kind="fail"] {
   background: var(--destructive);
 }
+.pj-gov-legend-dot[data-kind="warn"] {
+  background: var(--warn-text);
+}
 .pj-gov-legend-dot[data-kind="missing"] {
   background: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
 }
@@ -2903,10 +2916,10 @@ body.dark .pj-hub-group-title {
   border-radius: 999px;
   flex-shrink: 0;
 }
-.pj-storage-legend-dot[data-cat="build"] { background: var(--color-cost-input); }
-.pj-storage-legend-dot[data-cat="deps"] { background: var(--color-cost-output); }
-.pj-storage-legend-dot[data-cat="output"] { background: var(--color-cost-read); }
-.pj-storage-legend-dot[data-cat="cache"] { background: var(--color-cost-write); }
+.pj-storage-legend-dot[data-cat="build"] { background: var(--cost-input); }
+.pj-storage-legend-dot[data-cat="deps"] { background: var(--output); }
+.pj-storage-legend-dot[data-cat="output"] { background: var(--read); }
+.pj-storage-legend-dot[data-cat="cache"] { background: var(--write); }
 .pj-storage-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

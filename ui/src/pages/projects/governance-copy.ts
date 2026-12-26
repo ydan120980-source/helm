@@ -227,10 +227,37 @@ export function cleanCheckSummary(check: CheckRunResult, tool?: ToolDoctorEntry 
   return cleanPlainText(check.summary);
 }
 
+export function isEnvBlockedCheck(check: CheckRunResult): boolean {
+  return (
+    check.failureKind === "environment_blocked" ||
+    (check.status === "fail" && /PowerShell\s*执行策略|环境受限/.test(check.summary))
+  );
+}
+
+export function hasBuiltinVisualAudit(
+  doctor: ProjectGovernanceState["doctor"] | null | undefined,
+): boolean {
+  if (!doctor) return false;
+  const hasFrontendStack = (doctor.stacks ?? []).some(s =>
+    /^(js|ts|javascript|typescript|node|react|vue|svelte|frontend|web)$/i.test(s.trim()),
+  );
+  if (hasFrontendStack) return true;
+  return (doctor.tools ?? []).some(t => t.applicable && (t.id === "eslint" || t.id === "tsc"));
+}
+
+export function countBuiltinChecks(
+  doctor: ProjectGovernanceState["doctor"] | null | undefined,
+): number {
+  return hasBuiltinVisualAudit(doctor) ? 3 : 2;
+}
+
 export function formatWorktreeGatePill(run: EvidenceLedgerEntry): string {
   const { passed, failed, blocked, applicable } = run.coverage;
+  const envBlocked = run.coverage.envBlocked ?? (run.checks ?? []).filter(isEnvBlockedCheck).length;
+  const realFailed = Math.max(0, failed - (run.coverage.envBlocked === undefined ? envBlocked : 0));
   if (blocked > 0) return `拦截 ${blocked}`;
-  if (failed > 0) return `失败 ${failed}`;
+  if (realFailed > 0) return `失败 ${realFailed}`;
+  if (envBlocked > 0) return `环境受限 ${envBlocked}`;
   if (run.overallStatus === "partial") return `已检 ${passed}/${applicable}`;
   if (run.overallStatus === "pass") return "检查通过";
   return "未检查";
@@ -252,13 +279,13 @@ export function tierReadinessCounts(
   doctor: ProjectGovernanceState["doctor"] | null | undefined,
   tier: GateTier,
   ignoredTools?: readonly string[] | null,
+  trustedCustomCount = 0,
 ): {
   ready: number;
   total: number;
   missing: number;
 } {
-  // Always include the 2 built-in zero-dependency checks (protected-paths + cycle-scan).
-  const builtin = 2;
+  const builtin = countBuiltinChecks(doctor) + Math.max(0, trustedCustomCount);
   if (!doctor) return { ready: builtin, total: builtin, missing: 0 };
   const ignored = new Set(ignoredTools ?? []);
   // Lefthook is a git-hook tool, not a gate check executed during tier runs.
@@ -274,6 +301,7 @@ export function tierReadinessCounts(
 
 export interface ToolReadinessBreakdown {
   builtin: number;
+  trustedCustom: number;
   extInstalled: number;
   extApplicable: number;
   extIgnored: number;
@@ -285,17 +313,21 @@ export interface ToolReadinessBreakdown {
 export function summarizeToolReadiness(
   doctor: ProjectGovernanceState["doctor"] | null | undefined,
   ignoredTools?: readonly string[] | null,
+  trustedCustomCount = 0,
 ): ToolReadinessBreakdown {
-  const builtin = 2;
+  const builtin = countBuiltinChecks(doctor);
+  const trustedCustom = Math.max(0, trustedCustomCount);
+  const baseTotal = builtin + trustedCustom;
   if (!doctor) {
     return {
       builtin,
+      trustedCustom,
       extInstalled: 0,
       extApplicable: 0,
       extIgnored: 0,
       extMissing: 0,
-      totalReady: builtin,
-      totalApplicable: builtin,
+      totalReady: baseTotal,
+      totalApplicable: baseTotal,
     };
   }
   const ignored = new Set(ignoredTools ?? []);
@@ -309,12 +341,13 @@ export function summarizeToolReadiness(
   const extMissing = Math.max(0, extApplicable - extInstalled);
   return {
     builtin,
+    trustedCustom,
     extInstalled,
     extApplicable,
     extIgnored,
     extMissing,
-    totalReady: builtin + extInstalled,
-    totalApplicable: builtin + extApplicable,
+    totalReady: baseTotal + extInstalled,
+    totalApplicable: baseTotal + extApplicable,
   };
 }
 
@@ -469,13 +502,16 @@ export function summarizeGovernanceState(
   }
 
   const { passed, failed, blocked, missing, applicable } = latest.coverage;
-  const issueCount = failed + blocked;
+  const envBlocked = latest.coverage.envBlocked ?? (latest.checks ?? []).filter(isEnvBlockedCheck).length;
+  const realFailed = Math.max(0, failed - (latest.coverage.envBlocked === undefined ? envBlocked : 0));
+  const issueCount = realFailed + blocked;
+  const staleSuffix = isViewingLatest && !state.latestMatchesHead ? "（基于旧提交，当前代码已变更，建议重检）" : "";
 
   if (blocked > 0) {
     return {
       tone: "error",
-      headline: `${blocked} 项检查被拦截${failed > 0 ? `，另有 ${failed} 项失败` : ""}`,
-      subline: `已执行 ${passed + issueCount}/${applicable} 项检查${missing > 0 ? `（${missing} 项缺工具跳过）` : ""}。`,
+      headline: `${blocked} 项检查被拦截${realFailed > 0 ? `，另有 ${realFailed} 项失败` : ""}`,
+      subline: `已执行 ${passed + issueCount + envBlocked}/${applicable} 项检查${missing > 0 ? `（${missing} 项缺工具跳过）` : ""}${staleSuffix}。`,
       nextStep: "优先核查下方阻断项，或复制检测报告交接给 Agent。",
       topbarLabel: `受阻 ${issueCount} 项`,
       railTail: `${issueCount} 问题`,
@@ -484,16 +520,31 @@ export function summarizeGovernanceState(
     };
   }
 
-  if (failed > 0) {
+  if (realFailed > 0) {
     return {
       tone: "error",
-      headline: `发现 ${failed} 项问题需要修复`,
-      subline: `本次共执行 ${passed + failed}/${applicable} 项：${passed} 项通过、${failed} 项失败${missing > 0 ? `、${missing} 项缺工具跳过` : ""}。`,
+      headline: `发现 ${realFailed} 项问题需要修复`,
+      subline: `本次共执行 ${passed + realFailed + envBlocked}/${applicable} 项：${passed} 项通过、${realFailed} 项失败${envBlocked > 0 ? `、${envBlocked} 项本机环境受限` : ""}${missing > 0 ? `、${missing} 项缺工具跳过` : ""}${staleSuffix}。`,
       nextStep: "点「复制检测报告」将原始报错定位与约束边界交接给 Agent 排查。",
-      topbarLabel: `发现 ${failed} 问题`,
-      railTail: `${failed} 问题`,
+      topbarLabel: `发现 ${realFailed} 问题`,
+      railTail: `${realFailed} 问题`,
       railTone: "error",
       primaryAction: latest.fixPrompt ? "copy_fix" : "rerun_quick",
+    };
+  }
+
+  if (envBlocked > 0) {
+    return {
+      tone: "warn",
+      headline: `本机环境受限（${envBlocked} 项未完整运行）`,
+      subline: `本次已通过 ${passed} 项，无代码缺陷；另有 ${envBlocked} 项受宿主机系统策略或本地环境限制未完整运行${missing > 0 ? `、${missing} 项缺工具跳过` : ""}${staleSuffix}。`,
+      nextStep: isViewingLatest && !state.latestMatchesHead
+        ? "当前代码已变更，建议点击「快速自检」重检，或按下方环境提示核对本机策略。"
+        : "此类限制并非代码写坏，也不计入连续失败熔断；可点下方受限项查看环境原因。",
+      topbarLabel: `环境受限 ${envBlocked} 项`,
+      railTail: `${envBlocked} 受限`,
+      railTone: "warn",
+      primaryAction: "rerun_quick",
     };
   }
 

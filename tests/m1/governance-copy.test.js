@@ -27,23 +27,31 @@ function sampleDoctor() {
   };
 }
 
-test('tierReadinessCounts includes 2 built-in guards and excludes lefthook and ignored tools without inflating ready', () => {
+test('tierReadinessCounts counts 3 built-in guards for JS/TS repos, 2 for non-frontend repos, and excludes lefthook/ignored', () => {
   const doctor = sampleDoctor();
-  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'quick') }, { ready: 3, total: 4, missing: 1 });
-  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'pre_commit') }, { ready: 4, total: 5, missing: 1 });
-  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'full') }, { ready: 4, total: 6, missing: 2 });
+  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'quick') }, { ready: 4, total: 5, missing: 1 });
+  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'pre_commit') }, { ready: 5, total: 6, missing: 1 });
+  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'full') }, { ready: 5, total: 7, missing: 2 });
 
   // Ignoring missing gitleaks lowers total & missing, NEVER inflates ready.
-  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'quick', ['gitleaks']) }, { ready: 3, total: 3, missing: 0 });
+  assert.deepEqual({ ...copy.tierReadinessCounts(doctor, 'quick', ['gitleaks']) }, { ready: 4, total: 4, missing: 0 });
   const breakdown = copy.summarizeToolReadiness(doctor, ['gitleaks']);
   const fullWithIgnored = copy.tierReadinessCounts(doctor, 'full', ['gitleaks']);
-  assert.equal(breakdown.builtin, 2);
+  assert.equal(breakdown.builtin, 3);
   assert.equal(breakdown.extInstalled, 2);
   assert.equal(breakdown.extApplicable, 3);
   assert.equal(breakdown.extIgnored, 1);
   assert.equal(breakdown.extMissing, 1);
   assert.equal(fullWithIgnored.total - breakdown.builtin, breakdown.extApplicable);
   assert.equal(fullWithIgnored.ready - breakdown.builtin, breakdown.extInstalled);
+
+  // Non-frontend repo stays at 2 built-in checks (protected-paths + cycle-scan).
+  const rustOnly = {
+    stacks: ['rust'],
+    tools: [{ id: 'clippy', name: 'Clippy', layer: 'L3', tier: 'quick', applicable: true, installed: true }],
+  };
+  assert.equal(copy.countBuiltinChecks(rustOnly), 2);
+  assert.deepEqual({ ...copy.tierReadinessCounts(rustOnly, 'quick', [], 1) }, { ready: 4, total: 4, missing: 0 });
 });
 
 test('formatRunFreshness distinguishes stale head, multi-day unchanged head, and recent runs', () => {
@@ -93,6 +101,25 @@ test('summarizeGovernanceState produces plain reassuring headlines without inter
   assert.doesNotMatch(tripped.subline, /任务合同|Tier\s*2/);
 
   const loadErr = copy.summarizeGovernanceState(null, false, null, '无法访问工作区');
+
+  // Environment-blocked run produces amber warning instead of red code-defect alarm,
+  // and still surfaces stale-commit warning when HEAD moved.
+  const envOnly = copy.summarizeGovernanceState({
+    ...base,
+    latestMatchesHead: false,
+    latestRun: {
+      runId: 'r-env',
+      tier: 'pre_commit',
+      overallStatus: 'partial',
+      coverage: { executed: 7, applicable: 10, missing: 3, passed: 6, failed: 0, envBlocked: 1, blocked: 0, coveragePct: 70 },
+      checks: [{ id: 'project-tests-npm', name: '项目测试套件', layer: 'L6', tier: 'pre_commit', status: 'fail', failureKind: 'environment_blocked', durationMs: 500, summary: '本机 PowerShell 执行策略禁止运行未签名脚本', diagnostics: [], truncated: false }],
+      fixPrompt: 'summary',
+    },
+  }, false);
+  assert.equal(envOnly.tone, 'warn');
+  assert.equal(envOnly.railTone, 'warn');
+  assert.match(envOnly.headline, /本机环境受限/);
+  assert.match(envOnly.subline, /基于旧提交/);
   assert.equal(loadErr.tone, 'error');
   assert.match(loadErr.headline, /无法读取/);
   assert.equal(loadErr.subline, '无法访问工作区');

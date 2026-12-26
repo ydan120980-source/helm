@@ -6,8 +6,8 @@
 //! - Cursor: `after-file-edit` (post-edit protected-path audit & activity alert) & `stop`
 
 use helm_agent_mesh::{
-    add_lesson, record_activity, upsert_workspace_item, AddLessonInput, FindingPayload,
-    LessonCategory, LessonScope, SurfacePageId, SurfaceSlot, UpsertWorkspaceInput,
+    add_lesson, format_hook_alert_banner, record_activity, upsert_workspace_item, AddLessonInput,
+    FindingPayload, LessonCategory, LessonScope, SurfacePageId, SurfaceSlot, UpsertWorkspaceInput,
     WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
 };
 use helm_governance::{
@@ -157,7 +157,15 @@ fn is_cursor_payload(payload: &Value) -> bool {
             .unwrap_or(false)
 }
 
-pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), String> {
+pub fn canonical_project_id_for_worktree(wt_root: &Path) -> String {
+    let (_, common) = git_common_dir_fast(wt_root);
+    let key = common
+        .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
+        .unwrap_or_else(|| format!("dir:{}", normalize_path(wt_root)));
+    project_id_for_key(&key)
+}
+
+fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), String> {
     let tool_name = payload
         .get("tool_name")
         .or_else(|| payload.get("toolName"))
@@ -188,11 +196,7 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
         return Ok(());
     }
     let wt_root = resolve_worktree_root(&cwd);
-    let (_, common) = git_common_dir_fast(&wt_root);
-    let key = common
-        .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
-        .unwrap_or_else(|| format!("dir:{}", normalize_path(&wt_root)));
-    let project_id = project_id_for_key(&key);
+    let project_id = canonical_project_id_for_worktree(&wt_root);
     let worktree_id = worktree_id_for_path(&project_id, &wt_root);
 
     let policy = load_policy_effective(usage_dir, &project_id, &wt_root);
@@ -258,11 +262,7 @@ pub fn evaluate_stop_visual_gate(usage_dir: &Path, payload: &Value) -> Result<()
     }
 
     let wt_root = resolve_worktree_root(&cwd);
-    let (_, common) = git_common_dir_fast(&wt_root);
-    let key = common
-        .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
-        .unwrap_or_else(|| format!("dir:{}", normalize_path(&wt_root)));
-    let project_id = project_id_for_key(&key);
+    let project_id = canonical_project_id_for_worktree(&wt_root);
     let worktree_id = worktree_id_for_path(&project_id, &wt_root);
 
     // Prevent infinite Stop-hook retry loops (e.g. Claude Code sets stop_hook_active=true on re-entry)
@@ -451,29 +451,40 @@ pub fn dispatch_hook_event(
         }
         "stop" => match evaluate_stop_visual_gate(usage_dir, payload) {
             Ok(()) => {
+                let cwd = resolve_hook_cwd(payload);
+                let wt = resolve_worktree_root(&cwd);
+                let pid = canonical_project_id_for_worktree(&wt);
+                let hot_note = format_hook_alert_banner(usage_dir, Some(&pid));
                 let stdout = if is_cursor_payload(payload) {
                     Some("{}".to_owned())
                 } else {
                     None
                 };
-                (0, stdout, None)
+                (0, stdout, hot_note)
             }
             Err(msg) => {
                 if is_cursor_payload(payload) {
-                    // Cursor `stop` hook requires exit code 0 for stdout `followup_message` auto-continuation
                     (
                         0,
                         Some(json!({ "followup_message": msg }).to_string()),
                         Some(msg),
                     )
                 } else {
-                    // Claude Code / Codex / Qoder use exit code 2 + stderr for blocking feedback
                     (2, None, Some(msg))
                 }
             }
         },
         "after-agent" | "after_agent" => match evaluate_stop_visual_gate(usage_dir, payload) {
-            Ok(()) => (0, Some(json!({ "decision": "allow" }).to_string()), None),
+            Ok(()) => {
+                let cwd = resolve_hook_cwd(payload);
+                let wt = resolve_worktree_root(&cwd);
+                let pid = canonical_project_id_for_worktree(&wt);
+                let out = match format_hook_alert_banner(usage_dir, Some(&pid)) {
+                    Some(note) => json!({ "decision": "allow", "systemMessage": note }).to_string(),
+                    None => json!({ "decision": "allow" }).to_string(),
+                };
+                (0, Some(out), None)
+            }
             Err(msg) => (
                 2,
                 Some(
@@ -677,5 +688,54 @@ mod tests {
             &json!({ "agent": "claude", "cwd": repo.to_string_lossy(), "stop_hook_active": true })
         )
         .is_ok());
+    }
+
+    #[test]
+    fn stop_and_after_agent_hooks_surface_project_scoped_hot_alerts_with_canonical_pid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("usage");
+        let repo = tmp.path().join("my-app");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let pid = canonical_project_id_for_worktree(&repo);
+        helm_agent_mesh::record_health_signal(
+            &data,
+            helm_agent_mesh::HealthSignalInput {
+                dedupe_key: format!("proj:fault:{pid}"),
+                category: helm_agent_mesh::SignalCategory::GovernanceAlert,
+                severity: helm_agent_mesh::SignalSeverity::P1,
+                title: "项目级测试热警报".to_owned(),
+                summary: "确认 Hook 能用规范 project_id 命中项目级热信号".to_owned(),
+                source: "unit_test".to_owned(),
+                project_id: Some(pid.clone()),
+                suggested_action: None,
+            },
+        )
+        .unwrap();
+
+        let (code1, _out1, err1) = dispatch_hook_event(
+            &data,
+            "stop",
+            &json!({ "agent": "claude", "cwd": repo.to_string_lossy() }),
+        );
+        assert_eq!(code1, 0);
+        assert!(
+            err1.as_deref().unwrap_or("").contains("项目级测试热警报"),
+            "stop hook must surface project-scoped hot alert: {:?}",
+            err1
+        );
+
+        let (code2, out2, _err2) = dispatch_hook_event(
+            &data,
+            "after-agent",
+            &json!({ "agent": "gemini", "cwd": repo.to_string_lossy() }),
+        );
+        assert_eq!(code2, 0);
+        assert!(
+            out2.as_deref().unwrap_or("").contains("项目级测试热警报"),
+            "after-agent hook must surface project-scoped hot alert: {:?}",
+            out2
+        );
     }
 }

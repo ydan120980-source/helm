@@ -1361,8 +1361,11 @@ pub const CUSTOM_SURFACE_SCHEMA_MD: &str = r#"# Helm Custom Surface, Custom View
 
 External Agents connected to Helm native MCP (`helm.exe --mcp-server`) or headless CLI (`helm.exe --cli ...`) can publish structured workspace state, build persistent refreshable Custom Views, inspect context health, assemble lossless handoff bundles, and maintain project lessons.
 
-## 0. MCP Tools Overview (36 Tools)
+## 0. MCP Tools Overview (55 Tools)
 - **Context, Governance & Storage (8)**: `helm_list_projects`, `helm_get_project_context`, `helm_check_path_guard`, `helm_run_checks`, `helm_scan_stale_artifacts`, `helm_clean_stale_artifacts`, `helm_scorecard_evaluate`, `helm_doctor_inspect`.
+- **Dual-Track Code Check Extensions (5)**: `helm_check_rule_list`, `helm_check_rule_upsert` (always starts `trusted=false` until human approval), `helm_check_rule_delete`, `helm_check_report_upsert`, `helm_check_report_resolve`.
+- **Dual-Track Storage Extensions (5)**: `helm_storage_rule_list`, `helm_storage_rule_upsert`, `helm_storage_rule_delete`, `helm_storage_finding_upsert`, `helm_storage_finding_resolve`.
+- **Zero-Credential Telemetry & Hot Health Signals (9)**: `helm_quota_overview`, `helm_quota_alerts`, `helm_usage_stats`, `helm_usage_sources_health`, `helm_sessions_search`, `helm_session_detail`, `helm_app_health`, `helm_signals_list`, `helm_signals_ack` (plus live `resources/subscribe` push on `helm://signals/inbox`, `helm://health/live`, `helm://quota/summary`, `helm://usage/summary`).
 - **Independent Review Loop (5)**: `helm_review_open_round`, `helm_review_submit_ledger`, `helm_review_submit_receipt`, `helm_review_signoff`, `helm_review_cancel`.
 - **Workspace Knowledge Bus (5)**: `helm_workspace_upsert`, `helm_workspace_batch_upsert`, `helm_workspace_query`, `helm_workspace_resolve`, `helm_workspace_delete`.
 - **Style Profile (2)**: `helm_style_get`, `helm_style_propose`.
@@ -1581,8 +1584,10 @@ mod tests {
         assert_ne!(stamp_before, stamp_after);
 
         // Schema contract guard: no invalid slot alias, exact tool total, exact icon allowlist.
-        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("(36 Tools)"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("(55 Tools)"));
         assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("Context, Governance & Storage (8)"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("helm_check_rule_upsert"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("helm_signals_list"));
         assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("perf_evidence"));
         assert!(!CUSTOM_SURFACE_SCHEMA_MD.contains("\"primary\""));
         assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("\"top\" | \"main\" | \"aside\""));

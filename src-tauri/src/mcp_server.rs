@@ -9,42 +9,211 @@
 use crate::preview_bridge::probe_loopback_http_perf;
 use crate::view_resolver::build_project_handoff_bundle;
 use helm_agent_mesh::{
-    add_lesson, build_perf_evidence_cards, builtin_skills, cancel_session, delete_custom_view,
-    delete_lesson, delete_workspace_item, effective_style_profile, evaluate_scorecard,
-    get_builtin_skill, get_playbook, list_playbooks, load_all_sessions, load_all_workspace_items,
-    load_compare_sessions, load_custom_views, load_lessons, load_perf_autopsies,
-    load_project_sessions, load_style_config, load_workspace_items, match_lessons_for_project,
-    open_or_advance_round, promote_finding_to_lesson, propose_style_profile,
-    query_workspace_items, record_activity, record_perf_autopsy, respond_workspace_decision,
-    signoff_session, submit_ledger, submit_receipt, toggle_workspace_step,
-    update_workspace_item_status, upsert_compare_session, upsert_custom_view,
-    upsert_workspace_item, AddLessonInput, CompareLayoutMode, CompareViewportPreset,
-    DomAuditMetrics, FindingStatus, FixReceiptItem, HandoffSections, LessonCategory, LessonScope,
-    OpenReviewInput, PerfDomain, PerfPhase, PerfProvenance, RecordPerfAutopsyInput, ReviewFinding,
-    ReviewProfile, ReviewSeverity, ScorecardInput, StyleProfile, SubmitLedgerInput, SurfaceBlock,
-    SurfacePageId, SurfaceSlot, UpsertCompareSessionInput, UpsertCustomViewInput,
-    UpsertWorkspaceInput, ViewScope, WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
-    WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
-    NATIVE_STYLE_TOKENS_MD,
+    ack_health_signal, add_lesson, build_perf_evidence_cards, builtin_skills, cancel_session,
+    delete_custom_view, delete_lesson, delete_workspace_item, effective_style_profile,
+    evaluate_scorecard, get_builtin_skill, get_playbook, hot_alerts_for_context,
+    inspect_agent_mcp_statuses_with_env, list_health_signals, list_playbooks, load_all_sessions,
+    load_all_workspace_items, load_compare_sessions, load_custom_views, load_health_signals_store,
+    load_lessons, load_perf_autopsies, load_project_sessions, load_style_config,
+    load_workspace_items,
+    match_lessons_for_project, mesh_data_revision_stamp, open_or_advance_round,
+    promote_finding_to_lesson, propose_style_profile, query_workspace_items, record_activity,
+    record_perf_autopsy, respond_workspace_decision, signoff_session, submit_ledger,
+    submit_receipt, sync_observed_signals, toggle_workspace_step, update_workspace_item_status,
+    upsert_compare_session, upsert_custom_view, upsert_workspace_item, AddLessonInput,
+    CompareLayoutMode, CompareViewportPreset, DomAuditMetrics, FindingStatus, FixReceiptItem,
+    HandoffSections, HealthSignalInput, LessonCategory, LessonScope, McpHealth, OpenReviewInput,
+    PerfDomain, PerfPhase, PerfProvenance, RecordPerfAutopsyInput, ResolveEnv, ReviewFinding,
+    ReviewProfile, ReviewSeverity, ScorecardInput, SignalCategory, SignalSeverity, StyleProfile,
+    SubmitLedgerInput, SurfaceBlock, SurfacePageId, SurfaceSlot, UpsertCompareSessionInput,
+    UpsertCustomViewInput, UpsertWorkspaceInput, ViewScope, WorkspaceItemKind,
+    WorkspaceItemStatus, WorkspacePriority, WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD,
+    CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS, NATIVE_STYLE_TOKENS_MD,
 };
 use helm_governance::{
-    collect_worktree_changes, evaluate_violations_with_approvals, inspect_toolchain_doctor,
-    load_approvals, load_contract, load_policy_effective, load_visual_gate_policy,
-    run_builtin_ui_visual_audit_with_policy, save_visual_gate_policy, GateTier,
-    GovernanceScheduler, VisualGateMode, VISUAL_REDLINE_RULES,
+    collect_worktree_changes, delete_custom_check_rule, evaluate_violations_with_approvals,
+    inspect_toolchain_doctor, load_agent_check_reports, load_approvals, load_contract,
+    load_custom_check_rules, load_policy_effective, load_visual_gate_policy,
+    resolve_agent_check_report, run_builtin_ui_visual_audit_with_policy, save_visual_gate_policy,
+    upsert_agent_check_report, upsert_custom_check_rule, AgentCheckReportInput,
+    CustomCheckRuleInput, GateStatus, GateTier, GovernanceLayer, GovernanceScheduler,
+    VisualGateMode, VISUAL_REDLINE_RULES,
 };
 use project_workspace::{
-    clean_artifact_target, display_path, fast_git_summary, git_common_dir_fast,
-    group_project_candidates, inspect_projects_storage, normalize_path, project_id_for_key,
-    read_saved_roots, summarize_clean_results, worktree_id_for_path, StorageProjectInput,
-    StorageWorktreeInput,
+    clean_artifact_target_with_extensions_checked, delete_custom_artifact_rule, display_path,
+    fast_git_summary, git_common_dir, git_common_dir_fast, group_project_candidates,
+    inspect_projects_storage_with_extensions, inspect_shared_caches, load_agent_storage_findings,
+    load_custom_artifact_rules, normalize_path, project_id_for_key, read_saved_roots,
+    resolve_agent_storage_finding, summarize_clean_results, upsert_agent_storage_finding,
+    upsert_custom_artifact_rule, worktree_id_for_path, AgentStorageFindingInput, ArtifactCategory,
+    CustomArtifactRuleInput, StorageProjectInput, StorageWorktreeInput,
 };
+use quota_engine::readonly_snapshot::read_quota_overview_readonly;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use usage_engine::ledger_db::LedgerDb;
+
+static LAST_HEARTBEAT_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn quota_dir_from_usage_dir(usage_dir: &Path) -> PathBuf {
+    usage_dir.parent().unwrap_or(usage_dir).join("quota")
+}
+
+fn resolve_storage_worktree_root(path: &Path, fallback_root: &Path) -> PathBuf {
+    let mut cur = path;
+    for _ in 0..16 {
+        if cur.join(".git").exists() {
+            return cur.to_path_buf();
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    if fallback_root.is_dir() && fallback_root.join(".git").exists() {
+        return fallback_root.to_path_buf();
+    }
+    path.to_path_buf()
+}
+
+fn head_sha_for_worktree(worktree_path: &Path) -> Option<String> {
+    let out = project_workspace::run_git_safe_bounded(
+        &["rev-parse", "HEAD"],
+        Some(worktree_path),
+        256,
+        256,
+    );
+    if !out.ok {
+        return None;
+    }
+    let sha = out.stdout.trim().to_owned();
+    if sha.is_empty() { None } else { Some(sha) }
+}
+
+fn record_mcp_heartbeat_throttled(usage_dir: &Path, actor: &str, tool_or_event: &str) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let prev = LAST_HEARTBEAT_EPOCH_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(prev) < 60 {
+        return;
+    }
+    if LAST_HEARTBEAT_EPOCH_SECS
+        .compare_exchange(prev, now_secs, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+    {
+        record_activity(
+            usage_dir,
+            "mcp",
+            actor,
+            "mcp_heartbeat",
+            &format!("MCP 通道活跃（{tool_or_event}）"),
+            None,
+            None,
+            Some("ok"),
+        );
+    }
+}
+
+/// Refreshes observed global health signals (quota low/errors, collector errors,
+/// token spikes, and MCP path drift) into the unified `health_signals.json` bus.
+pub(crate) fn refresh_observed_health_signals(usage_dir: &Path) {
+    let quota_dir = quota_dir_from_usage_dir(usage_dir);
+    let quota = read_quota_overview_readonly(&quota_dir);
+    let mut quota_sigs = Vec::new();
+    for alert in &quota.alerts {
+        quota_sigs.push(HealthSignalInput {
+            dedupe_key: format!("quota:{}:{}", alert.kind, alert.account_id),
+            category: SignalCategory::QuotaAlert,
+            severity: if alert.severity == "p0" {
+                SignalSeverity::P0
+            } else {
+                SignalSeverity::P1
+            },
+            title: alert.summary.clone(),
+            summary: format!(
+                "账号 {} ({}) {}",
+                alert.alias,
+                alert.provider,
+                alert
+                    .error_code
+                    .as_deref()
+                    .map(|c| format!("返回错误码 {c}"))
+                    .unwrap_or_else(|| format!("剩余 {:.1}%", alert.remaining_pct.unwrap_or(0.0)))
+            ),
+            source: "quota_readonly".to_owned(),
+            project_id: None,
+            suggested_action: Some("调用 helm_quota_alerts 查看详情，并在长任务前提醒用户切换账号或压缩上下文".to_owned()),
+        });
+    }
+    let _ = sync_observed_signals(usage_dir, "quota:", quota_sigs);
+
+    let sources = LedgerDb::query_sources_health_readonly(usage_dir);
+    let mut col_sigs = Vec::new();
+    if let Some(errs) = sources.get("errors").and_then(Value::as_array) {
+        for err in errs {
+            let ag = err.get("agent").and_then(Value::as_str).unwrap_or("unknown");
+            let msg = err.get("error").and_then(Value::as_str).unwrap_or("采集异常");
+            col_sigs.push(HealthSignalInput {
+                dedupe_key: format!("collector:err:{ag}"),
+                category: SignalCategory::AppFault,
+                severity: SignalSeverity::P1,
+                title: format!("{ag} 用量采集器报错"),
+                summary: msg.to_owned(),
+                source: "usage_collector".to_owned(),
+                project_id: None,
+                suggested_action: Some("调用 helm_usage_sources_health 检查诊断码并告知用户".to_owned()),
+            });
+        }
+    }
+    let _ = sync_observed_signals(usage_dir, "collector:", col_sigs);
+
+    let stats = LedgerDb::query_usage_stats_readonly(usage_dir, "today");
+    let mut spike_sigs = Vec::new();
+    if stats.get("isTokenSpike").and_then(Value::as_bool) == Some(true) {
+        let ratio = stats.get("spikeRatio24hVs7d").and_then(Value::as_f64).unwrap_or(0.0);
+        spike_sigs.push(HealthSignalInput {
+            dedupe_key: "usage:spike:24h".to_owned(),
+            category: SignalCategory::CostSpike,
+            severity: SignalSeverity::P1,
+            title: format!("近 24 小时用量达 7 日均值 {ratio:.1} 倍"),
+            summary: "检测到近期 Token 消耗显著异常升高，建议检查是否存在大上下文循环或重复重试。".to_owned(),
+            source: "usage_stats".to_owned(),
+            project_id: None,
+            suggested_action: Some("调用 helm_usage_stats 与 helm_context_inspect 定位高耗会话".to_owned()),
+        });
+    }
+    let _ = sync_observed_signals(usage_dir, "usage:", spike_sigs);
+
+    let exe_str = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "helm.exe".to_owned());
+    let mcp_env = ResolveEnv::from_system(None, exe_str);
+    let statuses = inspect_agent_mcp_statuses_with_env(usage_dir, &mcp_env);
+    let mut mcp_sigs = Vec::new();
+    for st in statuses {
+        if matches!(st.health, McpHealth::StalePath | McpHealth::ShadowConfig) {
+            mcp_sigs.push(HealthSignalInput {
+                dedupe_key: format!("mcp:drift:{}", st.agent),
+                category: SignalCategory::AppFault,
+                severity: SignalSeverity::P1,
+                title: format!("{} MCP 配置路径漂移或存在影子配置", st.label),
+                summary: st.health_detail.unwrap_or_else(|| "配置指向旧版路径或被重复覆盖".to_owned()),
+                source: "mcp_adapters".to_owned(),
+                project_id: None,
+                suggested_action: Some("提醒用户在 Helm「连接管理」中一键修复配置".to_owned()),
+            });
+        }
+    }
+    let _ = sync_observed_signals(usage_dir, "mcp:", mcp_sigs);
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedProject {
@@ -375,13 +544,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "helm_get_project_context",
-            "description": "Fetch authoritative project context: active task contract, protected paths, recent governance gate status, REVIEW.md presence, and active review loop sessions.",
+            "description": "Fetch authoritative project context (slimmed by default without raw logs): contract, protected paths, governance gate summary, custom rules, live Agent check reports, lessons, context health, and top hotAlerts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string" },
                     "cwd": { "type": "string" },
-                    "worktree_id": { "type": "string" }
+                    "worktree_id": { "type": "string" },
+                    "include_raw_output": { "type": "boolean", "description": "Optional: include verbose check rawOutput logs (default false to keep context compact)." }
                 }
             }
         },
@@ -945,6 +1115,247 @@ fn tool_definitions() -> Value {
             }
         }
     ]);
+    let v15_dual_track_and_telemetry = json!([
+        {
+            "name": "helm_check_rule_list",
+            "description": "List custom check rules registered for a project (merged from Helm store and optional .helm/checks.json) with human trust status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_check_rule_upsert",
+            "description": "Register or update a reusable custom check rule for a project. New or modified commands always start with trusted=false until explicitly approved by the user in Helm UI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "command": { "type": "string" },
+                    "layer": { "type": "string", "enum": ["L1", "L2", "L3", "L4", "L5", "L6"] },
+                    "tier": { "type": "string", "enum": ["quick", "pre_commit", "full"] },
+                    "cwd_rel": { "type": "string" },
+                    "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 180 },
+                    "description": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["name", "command"]
+            }
+        },
+        {
+            "name": "helm_check_rule_delete",
+            "description": "Remove a registered custom check rule from a project's Helm store.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "rule_id": { "type": "string" }
+                },
+                "required": ["rule_id"]
+            }
+        },
+        {
+            "name": "helm_check_report_upsert",
+            "description": "Publish a live Agent code-check finding or audit result directly into Helm's main Code Checks view (merged into coverage, timeline, and check details).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "worktree_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "layer": { "type": "string", "enum": ["L1", "L2", "L3", "L4", "L5", "L6"] },
+                    "status": { "type": "string", "enum": ["pass", "fail", "blocked"] },
+                    "summary": { "type": "string" },
+                    "diagnostics": { "type": "array", "items": { "type": "object" } },
+                    "head_sha": { "type": "string" },
+                    "suggested_action": { "type": "string" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["name", "summary"]
+            }
+        },
+        {
+            "name": "helm_check_report_resolve",
+            "description": "Mark an Agent-reported code check item as resolved or reopened.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "report_id": { "type": "string" },
+                    "resolved": { "type": "boolean" }
+                },
+                "required": ["report_id"]
+            }
+        },
+        {
+            "name": "helm_storage_rule_list",
+            "description": "List custom artifact rules and Agent storage findings registered for a project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_storage_rule_upsert",
+            "description": "Register a reusable per-project custom artifact directory rule (worktree-relative, never source or .git dirs) that fuses natively into Storage & Artifacts scans.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "id": { "type": "string" },
+                    "rel_path": { "type": "string" },
+                    "category": { "type": "string", "enum": ["build", "deps", "output", "cache"] },
+                    "label": { "type": "string" },
+                    "description": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["rel_path", "label"]
+            }
+        },
+        {
+            "name": "helm_storage_rule_delete",
+            "description": "Delete a custom artifact rule from a project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "rule_id": { "type": "string" }
+                },
+                "required": ["rule_id"]
+            }
+        },
+        {
+            "name": "helm_storage_finding_upsert",
+            "description": "Report an Agent-discovered reclaimable artifact directory into Helm's main Storage & Artifacts cleanup table (live disk size and process locks are verified by Helm).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "worktree_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "rel_path": { "type": "string" },
+                    "category": { "type": "string", "enum": ["build", "deps", "output", "cache"] },
+                    "title": { "type": "string" },
+                    "reason": { "type": "string" },
+                    "risk_level": { "type": "string", "enum": ["safe", "caution", "review"] },
+                    "clean_command_preview": { "type": "string" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["rel_path", "title", "reason"]
+            }
+        },
+        {
+            "name": "helm_storage_finding_resolve",
+            "description": "Mark an Agent-discovered storage finding as resolved or active.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "finding_id": { "type": "string" },
+                    "resolved": { "type": "boolean" }
+                },
+                "required": ["finding_id"]
+            }
+        },
+        {
+            "name": "helm_quota_overview",
+            "description": "Read-only zero-credential overview of all connected provider quota windows, remaining percentages, reset times, credit balances, and errors.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "helm_quota_alerts",
+            "description": "List active quota alerts (accounts below 20% remaining or returning provider errors) without exposing credentials.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "helm_usage_stats",
+            "description": "Read-only SQLite usage & cost statistics (today | 7d | 30d | all): tokens, cache hit rate, per-agent/per-model breakdown, daily trend, and 24h-vs-7d spike detection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "range": { "type": "string", "enum": ["today", "7d", "30d", "all"] }
+                }
+            }
+        },
+        {
+            "name": "helm_usage_sources_health",
+            "description": "Read-only collector health diagnostics for all local Agent usage sources (status, last scan, and CollectionDiagnostic errors).",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "helm_sessions_search",
+            "description": "Search local multi-agent sessions across projects by keyword, agent, project path, or minimum token threshold.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "min_tokens": { "type": "number" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }
+        },
+        {
+            "name": "helm_session_detail",
+            "description": "Inspect one local session's per-model token distribution and recent 20 turns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_key": { "type": "string" }
+                },
+                "required": ["session_key"]
+            }
+        },
+        {
+            "name": "helm_app_health",
+            "description": "Inspect Helm's own live runtime health: version, quota alerts, usage collector faults, MCP adapter drift, and active hot health signals.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "helm_signals_list",
+            "description": "List unified hot-driven health signals (frontend uncaught errors, collector failures, quota alerts, token spikes, governance/storage alerts).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "include_resolved": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "helm_signals_ack",
+            "description": "Acknowledge or resolve a hot health signal after notifying the user or verifying recovery.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "signal_id": { "type": "string" },
+                    "acked": { "type": "boolean" },
+                    "resolved": { "type": "boolean" }
+                },
+                "required": ["signal_id"]
+            }
+        }
+    ]);
     if let Some(a) = tools.as_array_mut() {
         if let Some(b) = extra.as_array() {
             a.extend(b.iter().cloned());
@@ -958,12 +1369,39 @@ fn tool_definitions() -> Value {
         if let Some(e) = p3_tools.as_array() {
             a.extend(e.iter().cloned());
         }
+        if let Some(f) = v15_dual_track_and_telemetry.as_array() {
+            a.extend(f.iter().cloned());
+        }
     }
     tools
 }
 
 fn resource_definitions(usage_dir: &Path) -> Value {
     let mut resources = vec![
+        json!({
+            "uri": "helm://health/live",
+            "name": "Helm Live Self-Diagnostics & Health",
+            "description": "Live aggregated Helm health snapshot: active signals, quota alerts, collector errors, and MCP drift.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "helm://signals/inbox",
+            "name": "Helm Hot Health Signals Inbox",
+            "description": "Subscribable hot-driven signal queue pushed to connected Agents whenever Helm or project health degrades.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "helm://quota/summary",
+            "name": "Helm Read-Only Quota Overview",
+            "description": "Credential-free snapshot of connected provider quota windows, remaining percentages, balances, and alerts.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "helm://usage/summary",
+            "name": "Helm Usage & Cost Statistics Summary",
+            "description": "Read-only 24h/7d/30d token usage, cache hit rate, per-agent/model breakdown, and spike detection.",
+            "mimeType": "application/json"
+        }),
         json!({
             "uri": "helm://board/summary",
             "name": "Helm Agent Board Summary",
@@ -1166,6 +1604,7 @@ pub(crate) fn execute_tool(
 
     match name {
         "helm_list_projects" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_list_projects");
             let projects = discover_registered_projects(usage_dir);
             let sessions = load_all_sessions(usage_dir);
             let mut active_by_project: HashMap<String, usize> = HashMap::new();
@@ -1192,16 +1631,36 @@ pub(crate) fn execute_tool(
                     })
                 })
                 .collect();
-            Ok(json!({ "projects": items, "total": items.len() }))
+            let hot_alerts = hot_alerts_for_context(usage_dir, None, 3);
+            Ok(json!({ "projects": items, "total": items.len(), "hotAlerts": hot_alerts }))
         }
         "helm_get_project_context" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_get_project_context");
             let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
-            let state = scheduler.inspect_state(
+            let include_raw_output = args
+                .get("include_raw_output")
+                .or_else(|| args.get("includeRawOutput"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut state = scheduler.inspect_state(
                 usage_dir,
                 &target.id,
                 &target.worktree_id,
                 &target.worktree_path,
             );
+            if !include_raw_output {
+                if let Some(ref mut latest) = state.latest_run {
+                    for chk in &mut latest.checks {
+                        chk.raw_output = None;
+                        if chk.diagnostics.len() > 8 {
+                            chk.diagnostics.truncate(8);
+                        }
+                    }
+                    if latest.fix_prompt.len() > 2400 {
+                        latest.fix_prompt = latest.fix_prompt.chars().take(2400).collect();
+                    }
+                }
+            }
             let sessions = load_project_sessions(usage_dir, &target.id);
             let review_md_excerpt = state
                 .doctor
@@ -1225,7 +1684,9 @@ pub(crate) fn execute_tool(
                     ..Default::default()
                 },
             );
+            let hot_alerts = hot_alerts_for_context(usage_dir, Some(&target.id), 3);
             Ok(json!({
+                "hotAlerts": hot_alerts,
                 "project": {
                     "id": target.id,
                     "name": target.name,
@@ -1242,6 +1703,8 @@ pub(crate) fn execute_tool(
                 "liveViolations": state.live_violations,
                 "circuitBreaker": state.circuit_breaker,
                 "latestRun": state.latest_run,
+                "customCheckRules": state.custom_rules,
+                "agentCheckReports": state.agent_reports,
                 "reviewMdExcerpt": review_md_excerpt,
                 "lessons": lessons,
                 "contextHealth": ctx_health,
@@ -1334,20 +1797,29 @@ pub(crate) fn execute_tool(
             };
             let inputs: Vec<StorageProjectInput> = projects
                 .iter()
-                .map(|p| StorageProjectInput {
-                    project_id: p.id.clone(),
-                    project_name: p.name.clone(),
-                    is_git: p.worktree_path.join(".git").exists(),
-                    worktrees: vec![StorageWorktreeInput {
-                        id: p.worktree_id.clone(),
-                        name: p.name.clone(),
-                        path: p.worktree_path.clone(),
-                        branch: p.branch.clone(),
-                        is_main: true,
-                    }],
+                .map(|p| {
+                    let wt_root = resolve_storage_worktree_root(&p.worktree_path, &p.root);
+                    let wt_id = worktree_id_for_path(&p.id, &wt_root);
+                    StorageProjectInput {
+                        project_id: p.id.clone(),
+                        project_name: p.name.clone(),
+                        is_git: git_common_dir(&wt_root).is_some(),
+                        worktrees: vec![StorageWorktreeInput {
+                            id: wt_id,
+                            name: p.name.clone(),
+                            path: wt_root,
+                            branch: p.branch.clone(),
+                            is_main: true,
+                        }],
+                    }
                 })
                 .collect();
-            let scan = inspect_projects_storage(&inputs, scope);
+            let scan = inspect_projects_storage_with_extensions(
+                usage_dir,
+                &inputs,
+                scope,
+                inspect_shared_caches(),
+            );
             let orphans = scan_orphan_gov_cargo_dirs();
             let orphan_bytes: u64 = orphans
                 .iter()
@@ -1381,20 +1853,29 @@ pub(crate) fn execute_tool(
             };
             let inputs: Vec<StorageProjectInput> = projects
                 .iter()
-                .map(|p| StorageProjectInput {
-                    project_id: p.id.clone(),
-                    project_name: p.name.clone(),
-                    is_git: p.worktree_path.join(".git").exists(),
-                    worktrees: vec![StorageWorktreeInput {
-                        id: p.worktree_id.clone(),
-                        name: p.name.clone(),
-                        path: p.worktree_path.clone(),
-                        branch: p.branch.clone(),
-                        is_main: true,
-                    }],
+                .map(|p| {
+                    let wt_root = resolve_storage_worktree_root(&p.worktree_path, &p.root);
+                    let wt_id = worktree_id_for_path(&p.id, &wt_root);
+                    StorageProjectInput {
+                        project_id: p.id.clone(),
+                        project_name: p.name.clone(),
+                        is_git: git_common_dir(&wt_root).is_some(),
+                        worktrees: vec![StorageWorktreeInput {
+                            id: wt_id,
+                            name: p.name.clone(),
+                            path: wt_root,
+                            branch: p.branch.clone(),
+                            is_main: true,
+                        }],
+                    }
                 })
                 .collect();
-            let scan = inspect_projects_storage(&inputs, scope);
+            let scan = inspect_projects_storage_with_extensions(
+                usage_dir,
+                &inputs,
+                scope,
+                inspect_shared_caches(),
+            );
             let orphans = scan_orphan_gov_cargo_dirs();
 
             let mut matched_artifacts = Vec::new();
@@ -1439,12 +1920,18 @@ pub(crate) fn execute_tool(
             let mut results = Vec::new();
             for (wt_path, art) in &matched_artifacts {
                 let wt = Path::new(wt_path);
-                results.push(clean_artifact_target(
+                let wt_root = resolve_storage_worktree_root(wt, wt);
+                let is_git = git_common_dir(&wt_root).is_some();
+                // Security invariant: MCP dry_run=false NEVER auto-deletes unapproved Agent custom rules
+                // or Agent storage findings; those require explicit 2-step confirmation in Helm desktop UI.
+                results.push(clean_artifact_target_with_extensions_checked(
+                    usage_dir,
                     &art.project_id,
                     &art.worktree_id,
-                    wt,
+                    &wt_root,
                     &art.rel_path,
-                    wt.join(".git").exists(),
+                    is_git,
+                    false,
                 ));
             }
             let mut summary = summarize_clean_results(results);
@@ -2334,6 +2821,316 @@ pub(crate) fn execute_tool(
             );
             Ok(json!({ "run": run, "evidenceCard": card }))
         }
+        "helm_check_rule_list" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_check_rule_list");
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let rules = load_custom_check_rules(usage_dir, &target.id, &target.worktree_path);
+            let sha = head_sha_for_worktree(&target.worktree_path);
+            let reports = load_agent_check_reports(
+                usage_dir,
+                &target.id,
+                Some(&target.worktree_id),
+                sha.as_deref(),
+            );
+            Ok(json!({ "projectId": target.id, "rules": rules, "agentReports": reports }))
+        }
+        "helm_check_rule_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let layer = args
+                .get("layer")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_value::<GovernanceLayer>(json!(s)).ok());
+            let tier = match args.get("tier").and_then(Value::as_str) {
+                Some("quick") => Some(GateTier::Quick),
+                Some("full") => Some(GateTier::Full),
+                Some("pre_commit") | Some("pre-commit") => Some(GateTier::PreCommit),
+                _ => None,
+            };
+            let rule = upsert_custom_check_rule(
+                usage_dir,
+                &target.id,
+                CustomCheckRuleInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    name: args.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    layer,
+                    tier,
+                    command: args.get("command").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    cwd_rel: args.get("cwd_rel").or_else(|| args.get("cwdRel")).and_then(Value::as_str).map(str::to_owned),
+                    timeout_sec: args.get("timeout_sec").or_else(|| args.get("timeoutSec")).and_then(Value::as_u64),
+                    description: args.get("description").and_then(Value::as_str).map(str::to_owned),
+                    registered_by: Some(actor.to_owned()),
+                    enabled: args.get("enabled").and_then(Value::as_bool),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "check_rule_upsert",
+                &format!("提议新增自定义检查规则：{}", rule.name),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({
+                "rule": rule,
+                "requiresHumanTrust": !rule.trusted,
+                "note": "规则已写入并显示在 Helm「代码检查」页，需用户在界面点击批准信任后才会自动执行。"
+            }))
+        }
+        "helm_check_rule_delete" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let rule_id = args.get("rule_id").or_else(|| args.get("ruleId")).and_then(Value::as_str).unwrap_or("");
+            let removed = delete_custom_check_rule(usage_dir, &target.id, rule_id)?;
+            Ok(json!({ "removed": removed, "ruleId": rule_id }))
+        }
+        "helm_check_report_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let layer = args
+                .get("layer")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_value::<GovernanceLayer>(json!(s)).ok());
+            let status = match args.get("status").and_then(Value::as_str) {
+                Some("pass") => Some(GateStatus::Pass),
+                Some("blocked") => Some(GateStatus::Blocked),
+                _ => Some(GateStatus::Fail),
+            };
+            let diagnostics = parse_opt_typed(args, "diagnostics")?.unwrap_or_default();
+            let report = upsert_agent_check_report(
+                usage_dir,
+                &target.id,
+                AgentCheckReportInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    worktree_id: Some(target.worktree_id.clone()),
+                    name: args.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    layer,
+                    status,
+                    summary: args.get("summary").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    diagnostics,
+                    source_agent: Some(actor.to_owned()),
+                    head_sha: args.get("head_sha").or_else(|| args.get("headSha")).and_then(Value::as_str).map(str::to_owned),
+                    suggested_action: args.get("suggested_action").or_else(|| args.get("suggestedAction")).and_then(Value::as_str).map(str::to_owned),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "check_report_upsert",
+                &format!("上报代码检查发现：{}", report.name),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "report": report }))
+        }
+        "helm_check_report_resolve" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let report_id = args.get("report_id").or_else(|| args.get("reportId")).and_then(Value::as_str).unwrap_or("");
+            let resolved = args.get("resolved").and_then(Value::as_bool).unwrap_or(true);
+            let updated = resolve_agent_check_report(usage_dir, &target.id, report_id, resolved)?;
+            Ok(json!({ "updated": updated }))
+        }
+        "helm_storage_rule_list" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_storage_rule_list");
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let rules = load_custom_artifact_rules(usage_dir, &target.id);
+            let findings = load_agent_storage_findings(usage_dir, &target.id);
+            Ok(json!({ "projectId": target.id, "rules": rules, "findings": findings }))
+        }
+        "helm_storage_rule_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let category = match args.get("category").and_then(Value::as_str) {
+                Some("build") => Some(ArtifactCategory::Build),
+                Some("deps") => Some(ArtifactCategory::Deps),
+                Some("output") => Some(ArtifactCategory::Output),
+                Some("cache") => Some(ArtifactCategory::Cache),
+                _ => None,
+            };
+            let rule = upsert_custom_artifact_rule(
+                usage_dir,
+                &target.id,
+                CustomArtifactRuleInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    rel_path: args.get("rel_path").or_else(|| args.get("relPath")).and_then(Value::as_str).unwrap_or("").to_owned(),
+                    category,
+                    label: args.get("label").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    description: args.get("description").and_then(Value::as_str).map(str::to_owned),
+                    registered_by: Some(actor.to_owned()),
+                    enabled: args.get("enabled").and_then(Value::as_bool),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "storage_rule_upsert",
+                &format!("注册自定义产物规则：{} ({})", rule.label, rule.rel_path),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "rule": rule }))
+        }
+        "helm_storage_rule_delete" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let rule_id = args.get("rule_id").or_else(|| args.get("ruleId")).and_then(Value::as_str).unwrap_or("");
+            let removed = delete_custom_artifact_rule(usage_dir, &target.id, rule_id)?;
+            Ok(json!({ "removed": removed, "ruleId": rule_id }))
+        }
+        "helm_storage_finding_upsert" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let wt_root = resolve_storage_worktree_root(&target.worktree_path, &target.root);
+            let canonical_wt_id = worktree_id_for_path(&target.id, &wt_root);
+            let category = match args.get("category").and_then(Value::as_str) {
+                Some("build") => Some(ArtifactCategory::Build),
+                Some("deps") => Some(ArtifactCategory::Deps),
+                Some("output") => Some(ArtifactCategory::Output),
+                Some("cache") => Some(ArtifactCategory::Cache),
+                _ => None,
+            };
+            let finding = upsert_agent_storage_finding(
+                usage_dir,
+                &target.id,
+                AgentStorageFindingInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    worktree_id: Some(canonical_wt_id),
+                    rel_path: args.get("rel_path").or_else(|| args.get("relPath")).and_then(Value::as_str).unwrap_or("").to_owned(),
+                    category,
+                    title: args.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    reason: args.get("reason").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    risk_level: args.get("risk_level").or_else(|| args.get("riskLevel")).and_then(Value::as_str).map(str::to_owned),
+                    clean_command_preview: args.get("clean_command_preview").or_else(|| args.get("cleanCommandPreview")).and_then(Value::as_str).map(str::to_owned),
+                    source_agent: Some(actor.to_owned()),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "storage_finding_upsert",
+                &format!("上报空间产物发现：{} ({})", finding.title, finding.rel_path),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "finding": finding }))
+        }
+        "helm_storage_finding_resolve" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let finding_id = args.get("finding_id").or_else(|| args.get("findingId")).and_then(Value::as_str).unwrap_or("");
+            let resolved = args.get("resolved").and_then(Value::as_bool).unwrap_or(true);
+            let updated = resolve_agent_storage_finding(usage_dir, &target.id, finding_id, resolved)?;
+            Ok(json!({ "updated": updated }))
+        }
+        "helm_quota_overview" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_quota_overview");
+            let overview = read_quota_overview_readonly(&quota_dir_from_usage_dir(usage_dir));
+            Ok(serde_json::to_value(overview).unwrap_or_else(|_| json!({})))
+        }
+        "helm_quota_alerts" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_quota_alerts");
+            let overview = read_quota_overview_readonly(&quota_dir_from_usage_dir(usage_dir));
+            Ok(json!({
+                "available": overview.available,
+                "lowestRemainingPct": overview.lowest_remaining_pct,
+                "errorCount": overview.error_count,
+                "lowQuotaCount": overview.low_quota_count,
+                "alerts": overview.alerts
+            }))
+        }
+        "helm_usage_stats" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_usage_stats");
+            let range = args.get("range").and_then(Value::as_str).unwrap_or("7d");
+            Ok(LedgerDb::query_usage_stats_readonly(usage_dir, range))
+        }
+        "helm_usage_sources_health" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_usage_sources_health");
+            Ok(LedgerDb::query_sources_health_readonly(usage_dir))
+        }
+        "helm_sessions_search" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_sessions_search");
+            let q = args.get("query").and_then(Value::as_str);
+            let ag = args.get("agent").and_then(Value::as_str);
+            let cwd_f = args.get("cwd").and_then(Value::as_str);
+            let min_tok = args.get("min_tokens").or_else(|| args.get("minTokens")).and_then(Value::as_f64);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+            Ok(LedgerDb::search_sessions_readonly(usage_dir, q, ag, cwd_f, min_tok, limit))
+        }
+        "helm_session_detail" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_session_detail");
+            let key = args
+                .get("session_key")
+                .or_else(|| args.get("sessionKey"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if key.trim().is_empty() {
+                return Err("SESSION_KEY_REQUIRED".to_owned());
+            }
+            Ok(LedgerDb::get_session_detail_readonly(usage_dir, key))
+        }
+        "helm_app_health" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_app_health");
+            refresh_observed_health_signals(usage_dir);
+            let quota = read_quota_overview_readonly(&quota_dir_from_usage_dir(usage_dir));
+            let sources = LedgerDb::query_sources_health_readonly(usage_dir);
+            let (revision, signals) = list_health_signals(usage_dir, false, None);
+            let unread = signals.iter().filter(|s| !s.acked).count();
+            Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "signalRevision": revision,
+                "unreadSignalCount": unread,
+                "activeSignalCount": signals.len(),
+                "signals": signals,
+                "quotaSummary": {
+                    "available": quota.available,
+                    "accountCount": quota.account_count,
+                    "errorCount": quota.error_count,
+                    "lowQuotaCount": quota.low_quota_count,
+                    "lowestRemainingPct": quota.lowest_remaining_pct
+                },
+                "usageSources": {
+                    "available": sources.get("available"),
+                    "sourceCount": sources.get("sourceCount"),
+                    "errorCount": sources.get("errorCount"),
+                    "errors": sources.get("errors")
+                }
+            }))
+        }
+        "helm_signals_list" => {
+            record_mcp_heartbeat_throttled(usage_dir, actor, "helm_signals_list");
+            refresh_observed_health_signals(usage_dir);
+            let resolved_pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let include_resolved = args
+                .get("include_resolved")
+                .or_else(|| args.get("includeResolved"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (revision, signals) =
+                list_health_signals(usage_dir, include_resolved, resolved_pid.as_deref());
+            let unread = signals.iter().filter(|s| !s.resolved && !s.acked).count();
+            Ok(json!({
+                "revision": revision,
+                "unreadCount": unread,
+                "count": signals.len(),
+                "signals": signals
+            }))
+        }
+        "helm_signals_ack" => {
+            let sig_id = args
+                .get("signal_id")
+                .or_else(|| args.get("signalId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if sig_id.trim().is_empty() {
+                return Err("SIGNAL_ID_REQUIRED".to_owned());
+            }
+            let acked = args.get("acked").and_then(Value::as_bool).or(Some(true));
+            let resolved = args.get("resolved").and_then(Value::as_bool);
+            let updated = ack_health_signal(usage_dir, sig_id, acked, resolved)?;
+            Ok(json!({ "updated": updated }))
+        }
         _ => Err(format!("UNKNOWN_TOOL:{name}")),
     }
 }
@@ -2455,6 +3252,22 @@ fn read_resource(
     scheduler: &GovernanceScheduler,
     uri: &str,
 ) -> Result<(String, String), String> {
+    if uri == "helm://health/live" {
+        let val = execute_tool(usage_dir, scheduler, "helm_app_health", &json!({}))?;
+        return Ok(("application/json".to_owned(), serde_json::to_string_pretty(&val).unwrap_or_default()));
+    }
+    if uri == "helm://signals/inbox" {
+        let val = execute_tool(usage_dir, scheduler, "helm_signals_list", &json!({ "include_resolved": false }))?;
+        return Ok(("application/json".to_owned(), serde_json::to_string_pretty(&val).unwrap_or_default()));
+    }
+    if uri == "helm://quota/summary" {
+        let val = execute_tool(usage_dir, scheduler, "helm_quota_overview", &json!({}))?;
+        return Ok(("application/json".to_owned(), serde_json::to_string_pretty(&val).unwrap_or_default()));
+    }
+    if uri == "helm://usage/summary" {
+        let val = execute_tool(usage_dir, scheduler, "helm_usage_stats", &json!({ "range": "7d" }))?;
+        return Ok(("application/json".to_owned(), serde_json::to_string_pretty(&val).unwrap_or_default()));
+    }
     if uri == "helm://board/summary" {
         let projects = discover_registered_projects(usage_dir);
         let sessions = load_all_sessions(usage_dir);
@@ -2593,16 +3406,25 @@ fn get_prompt(usage_dir: &Path, name: &str, args: &Value) -> Result<Value, Strin
     }))
 }
 
+#[cfg(test)]
 pub fn handle_mcp_request(
     usage_dir: &Path,
     scheduler: &GovernanceScheduler,
     req: &Value,
 ) -> Option<Value> {
+    handle_mcp_request_with_subs(usage_dir, scheduler, req, None)
+}
+
+pub fn handle_mcp_request_with_subs(
+    usage_dir: &Path,
+    scheduler: &GovernanceScheduler,
+    req: &Value,
+    subscriptions: Option<&Arc<Mutex<HashSet<String>>>>,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-    // Notifications (no id) require no JSON-RPC response.
     if id.is_none() || method.starts_with("notifications/") {
         return None;
     }
@@ -2610,6 +3432,7 @@ pub fn handle_mcp_request(
 
     let result: Result<Value, (i32, String)> = match method {
         "initialize" => {
+            record_mcp_heartbeat_throttled(usage_dir, "mcp-client", "initialize");
             let requested_version = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
@@ -2618,7 +3441,7 @@ pub fn handle_mcp_request(
                 "protocolVersion": requested_version,
                 "capabilities": {
                     "tools": { "listChanged": false },
-                    "resources": { "subscribe": false, "listChanged": false },
+                    "resources": { "subscribe": true, "listChanged": false },
                     "prompts": { "listChanged": false }
                 },
                 "serverInfo": {
@@ -2659,6 +3482,28 @@ pub fn handle_mcp_request(
                 Err(err) => Err((-32002, err)),
             }
         }
+        "resources/subscribe" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("").trim();
+            if uri.is_empty() {
+                Err((-32602, "RESOURCE_URI_REQUIRED".to_owned()))
+            } else {
+                if let Some(subs) = subscriptions {
+                    if let Ok(mut guard) = subs.lock() {
+                        guard.insert(uri.to_owned());
+                    }
+                }
+                Ok(json!({}))
+            }
+        }
+        "resources/unsubscribe" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("").trim();
+            if let Some(subs) = subscriptions {
+                if let Ok(mut guard) = subs.lock() {
+                    guard.remove(uri);
+                }
+            }
+            Ok(json!({}))
+        }
         "prompts/list" => Ok(json!({ "prompts": prompt_definitions() })),
         "prompts/get" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -2672,6 +3517,139 @@ pub fn handle_mcp_request(
         Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
         Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
     })
+}
+
+const MAX_MCP_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MCP_HEADER_LINE_BYTES: usize = 8 * 1024;
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(out));
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP_LINE_TOO_LARGE",
+                ));
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(Some(out));
+        }
+        let chunk_len = buf.len();
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            reader.consume(chunk_len);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP_LINE_TOO_LARGE",
+            ));
+        }
+        out.extend_from_slice(buf);
+        reader.consume(chunk_len);
+    }
+}
+
+fn parse_header_kv(line: &str) -> Option<(String, &str)> {
+    let (name, value) = line.split_once(':')?;
+    let name_trimmed = name.trim();
+    if name_trimmed.is_empty()
+        || !name_trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some((name_trimmed.to_ascii_lowercase(), value.trim()))
+}
+
+fn read_mcp_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<(String, bool)>> {
+    loop {
+        let Some(line_buf) = read_bounded_line(reader, MAX_MCP_FRAME_BYTES)? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8_lossy(&line_buf);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Standard LSP / MCP HTTP-style header block (case-insensitive Content-Length, allows preceding Content-Type).
+        if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+            if let Some((key, val)) = parse_header_kv(trimmed) {
+                let mut content_length: Option<usize> = if key == "content-length" {
+                    Some(
+                        val.parse::<usize>()
+                            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "MCP_INVALID_CONTENT_LENGTH"))?,
+                    )
+                } else {
+                    None
+                };
+                let mut header_count = 1usize;
+                loop {
+                    let Some(hline) = read_bounded_line(reader, MAX_MCP_HEADER_LINE_BYTES)? else {
+                        return Ok(None);
+                    };
+                    if hline.iter().all(|b| b.is_ascii_whitespace()) {
+                        break;
+                    }
+                    header_count += 1;
+                    if header_count > 32 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "MCP_TOO_MANY_HEADERS",
+                        ));
+                    }
+                    let htext = String::from_utf8_lossy(&hline);
+                    if let Some((hk, hv)) = parse_header_kv(htext.trim()) {
+                        if hk == "content-length" {
+                            content_length = Some(
+                                hv.parse::<usize>().map_err(|_| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "MCP_INVALID_CONTENT_LENGTH",
+                                    )
+                                })?,
+                            );
+                        }
+                    }
+                }
+                let Some(len) = content_length else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "MCP_MISSING_CONTENT_LENGTH",
+                    ));
+                };
+                if len > MAX_MCP_FRAME_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "MCP_FRAME_TOO_LARGE",
+                    ));
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body)?;
+                return Ok(Some((String::from_utf8_lossy(&body).into_owned(), true)));
+            }
+        }
+        return Ok(Some((trimmed.to_owned(), false)));
+    }
+}
+
+fn write_mcp_frame(out: &mut io::BufWriter<io::Stdout>, payload: &Value, use_content_length: bool) -> io::Result<()> {
+    let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
+    if use_content_length {
+        write!(out, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
+    } else {
+        writeln!(out, "{body}")?;
+    }
+    out.flush()
 }
 
 pub fn maybe_run_from_args() -> Option<ExitCode> {
@@ -2691,28 +3669,106 @@ pub fn maybe_run_from_args() -> Option<ExitCode> {
         return Some(ExitCode::FAILURE);
     };
     let scheduler = GovernanceScheduler::default();
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+    let subscriptions: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let out_shared = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
+    let stop_watcher = Arc::new(AtomicBool::new(false));
+    let framing_cl = Arc::new(AtomicBool::new(false));
 
-    for line in stdin.lock().lines() {
-        let Ok(raw) = line else { break };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
+    let watch_dir = usage_dir.clone();
+    let watch_subs = subscriptions.clone();
+    let watch_out = out_shared.clone();
+    let watch_stop = stop_watcher.clone();
+    let watch_cl = framing_cl.clone();
+    let watcher_handle = std::thread::spawn(move || {
+        let mut last_stamp = mesh_data_revision_stamp(&watch_dir);
+        let mut last_sig_rev = load_health_signals_store(&watch_dir).revision;
+        let mut tick: u64 = 0;
+        while !watch_stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(500));
+            if watch_stop.load(Ordering::Acquire) {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+            let active_subs: Vec<String> = watch_subs
+                .lock()
+                .map(|g| g.iter().cloned().collect())
+                .unwrap_or_default();
+            if active_subs.is_empty() {
+                continue;
+            }
+            if tick % 30 == 0 {
+                refresh_observed_health_signals(&watch_dir);
+            }
+            if tick % 4 != 0 {
+                continue;
+            }
+            let sig_rev = load_health_signals_store(&watch_dir).revision;
+            let sig_changed = sig_rev != last_sig_rev;
+            let stamp = mesh_data_revision_stamp(&watch_dir);
+            let mesh_changed = stamp != last_stamp;
+            if sig_changed {
+                last_sig_rev = sig_rev;
+            }
+            if mesh_changed {
+                last_stamp = stamp;
+            }
+            if sig_changed || mesh_changed {
+                let use_cl = watch_cl.load(Ordering::Acquire);
+                if let Ok(mut guard) = watch_out.lock() {
+                    for uri in &active_subs {
+                        let is_signal_uri =
+                            uri == "helm://signals/inbox" || uri == "helm://health/live";
+                        if is_signal_uri && !sig_changed {
+                            continue;
+                        }
+                        if !is_signal_uri && !mesh_changed {
+                            continue;
+                        }
+                        let note = json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/resources/updated",
+                            "params": { "uri": uri }
+                        });
+                        if write_mcp_frame(&mut guard, &note, use_cl).is_err() {
+                            watch_stop.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+    });
+
+    let stdin = io::stdin();
+    let mut reader = io::BufReader::new(stdin.lock());
+    loop {
+        let frame = match read_mcp_frame(&mut reader) {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) => break,
+        };
+        let (raw, used_cl) = frame;
+        if used_cl {
+            framing_cl.store(true, Ordering::Release);
+        }
+        let Ok(req) = serde_json::from_str::<Value>(&raw) else {
             let err = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } });
-            let _ = writeln!(out, "{err}");
-            let _ = out.flush();
+            if let Ok(mut guard) = out_shared.lock() {
+                let _ = write_mcp_frame(&mut guard, &err, used_cl);
+            }
             continue;
         };
-        if let Some(resp) = handle_mcp_request(&usage_dir, &scheduler, &req) {
-            if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+        if let Some(resp) = handle_mcp_request_with_subs(&usage_dir, &scheduler, &req, Some(&subscriptions)) {
+            let write_err = out_shared
+                .lock()
+                .map_or(true, |mut guard| write_mcp_frame(&mut guard, &resp, used_cl).is_err());
+            if write_err {
                 break;
             }
         }
     }
+    stop_watcher.store(true, Ordering::Release);
+    let _ = watcher_handle.join();
     Some(ExitCode::SUCCESS)
 }
 
@@ -2739,7 +3795,7 @@ mod tests {
         let tools = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/list"
         })).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 36);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 55);
 
         let resources = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 3, "method": "resources/list"
@@ -3046,5 +4102,92 @@ mod tests {
             }
         })).unwrap();
         assert_eq!(perf_probe_bad["result"]["isError"], true);
+
+        let rule_up = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 113, "method": "tools/call",
+            "params": {
+                "name": "helm_check_rule_upsert",
+                "arguments": { "project_id": pid, "name": "自定义规则", "command": "echo ok", "agent": "antigravity" }
+            }
+        })).unwrap();
+        assert_eq!(rule_up["result"]["isError"], false);
+        let rule_json: Value = serde_json::from_str(rule_up["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rule_json["requiresHumanTrust"], true);
+
+        let rep_up = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 114, "method": "tools/call",
+            "params": {
+                "name": "helm_check_report_upsert",
+                "arguments": { "project_id": pid, "name": "深色对比度审计", "summary": "发现 1 处对比度偏低", "agent": "claude" }
+            }
+        })).unwrap();
+        assert_eq!(rep_up["result"]["isError"], false);
+
+        let quota_dir = quota_dir_from_usage_dir(&data);
+        fs::create_dir_all(&quota_dir).unwrap();
+        fs::write(
+            quota_dir.join("quota-accounts.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": "QuotaAccountsV1",
+                "experimentalEnabled": false,
+                "accounts": [{
+                    "id": "q1",
+                    "provider": "antigravity",
+                    "alias": "账号 2",
+                    "sealedCredential": "NEVER_EXPOSE_CREDENTIAL",
+                    "quota": { "windows": [{ "label": "Weekly", "remainingPct": 12.5 }] }
+                }]
+            })).unwrap(),
+        ).unwrap();
+        let quota_res = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 115, "method": "tools/call",
+            "params": { "name": "helm_quota_overview", "arguments": {} }
+        })).unwrap();
+        assert_eq!(quota_res["result"]["isError"], false);
+        let quota_text = quota_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!quota_text.contains("NEVER_EXPOSE_CREDENTIAL"));
+        assert!(quota_text.contains("12.5"));
+
+        let health_res = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 116, "method": "tools/call",
+            "params": { "name": "helm_app_health", "arguments": {} }
+        })).unwrap();
+        assert_eq!(health_res["result"]["isError"], false);
+        let health_json: Value = serde_json::from_str(health_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(health_json["activeSignalCount"].as_u64().unwrap() >= 1);
+
+        let subs = Arc::new(Mutex::new(HashSet::new()));
+        let sub_res = handle_mcp_request_with_subs(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 117, "method": "resources/subscribe",
+            "params": { "uri": "helm://signals/inbox" }
+        }), Some(&subs)).unwrap();
+        assert!(sub_res.get("error").is_none());
+        assert!(subs.lock().unwrap().contains("helm://signals/inbox"));
+
+        let raw_bytes: &[u8] = b"\xff\xfe invalid\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-Length: 2\r\n\r\n{}\n";
+        let mut cursor = io::BufReader::new(raw_bytes);
+        let (f1, cl1) = read_mcp_frame(&mut cursor).unwrap().unwrap();
+        assert!(!cl1);
+        assert!(f1.contains("invalid"));
+        let (f2, cl2) = read_mcp_frame(&mut cursor).unwrap().unwrap();
+        assert!(cl2);
+        assert_eq!(f2, "{}");
+
+        // Oversized Content-Length must reject cleanly without partial-read stream desync
+        let huge_header = format!("Content-Length: {}\r\n\r\n{{}}", MAX_MCP_FRAME_BYTES + 1);
+        let mut huge_cur = io::BufReader::new(huge_header.as_bytes());
+        assert!(read_mcp_frame(&mut huge_cur).is_err());
+
+        // Oversized unterminated NDJSON line must reject cleanly without OOM
+        let huge_line = vec![b'a'; MAX_MCP_FRAME_BYTES + 16];
+        let mut line_cur = io::BufReader::new(huge_line.as_slice());
+        assert!(read_mcp_frame(&mut line_cur).is_err());
+
+        // Fail-closed project_id validation on helm_signals_list
+        let bad_sig = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 118, "method": "tools/call",
+            "params": { "name": "helm_signals_list", "arguments": { "project_id": "non-existent-proj-xyz" } }
+        })).unwrap();
+        assert_eq!(bad_sig["result"]["isError"], true);
     }
 }

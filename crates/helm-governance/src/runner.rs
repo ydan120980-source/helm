@@ -67,6 +67,9 @@ pub struct RunSpec {
     pub env: BTreeMap<String, String>,
     pub timeout: Duration,
     pub max_output_bytes: usize,
+    /// When true on Windows, `args[0]` is a raw trusted shell command executed via
+    /// unquoted `cmd.exe /d /s /c "<raw>"` without MSVC argument escaping.
+    pub raw_windows_shell: bool,
 }
 
 impl RunSpec {
@@ -78,6 +81,21 @@ impl RunSpec {
             env: BTreeMap::new(),
             timeout: Duration::from_secs(30),
             max_output_bytes: 512 * 1024,
+            raw_windows_shell: false,
+        }
+    }
+
+    pub fn windows_shell(command: String, cwd: PathBuf) -> Self {
+        let system_root = env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
+        Self {
+            executable: cmd_exe,
+            args: vec![command],
+            cwd,
+            env: BTreeMap::new(),
+            timeout: Duration::from_secs(30),
+            max_output_bytes: 512 * 1024,
+            raw_windows_shell: true,
         }
     }
 }
@@ -487,7 +505,26 @@ mod win_impl {
             return Err("RUNNER_CWD_INVALID".to_owned());
         }
 
-        let (launch_exe, cmdline) = if is_batch_script(&spec.executable) {
+        let (launch_exe, cmdline) = if spec.raw_windows_shell {
+            let system_root = env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+            let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
+            let raw_cmd = spec.args.first().map(String::as_str).unwrap_or("");
+            if raw_cmd.trim().is_empty() || raw_cmd.contains('\0') || raw_cmd.contains('\r') || raw_cmd.contains('\n') {
+                return Err("RUNNER_RAW_SHELL_INVALID".to_owned());
+            }
+            let mut line = Vec::new();
+            quote_arg(cmd_exe.as_os_str(), &mut line)?;
+            for flag in ["/d", "/s", "/c"] {
+                line.push(u16::from(b' '));
+                line.extend(flag.encode_utf16());
+            }
+            line.push(u16::from(b' '));
+            line.push(u16::from(b'"'));
+            line.extend(raw_cmd.encode_utf16());
+            line.push(u16::from(b'"'));
+            line.push(0);
+            (cmd_exe, line)
+        } else if is_batch_script(&spec.executable) {
             let system_root = env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
             let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
             let mut inner = Vec::new();
@@ -521,8 +558,23 @@ mod win_impl {
             (spec.executable.clone(), line)
         };
 
+        let clean_cwd: PathBuf = {
+            let raw = spec.cwd.to_string_lossy();
+            if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{rest}"))
+            } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                let bytes = rest.as_bytes();
+                if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                    PathBuf::from(rest)
+                } else {
+                    spec.cwd.clone()
+                }
+            } else {
+                spec.cwd.clone()
+            }
+        };
         let exe_w = wide_nul(launch_exe.as_os_str())?;
-        let cwd_w = wide_nul(spec.cwd.as_os_str())?;
+        let cwd_w = wide_nul(clean_cwd.as_os_str())?;
         let mut cmd_w = cmdline;
         let env_w = build_env_block(&spec.env)?;
 

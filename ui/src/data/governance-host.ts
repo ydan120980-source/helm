@@ -207,6 +207,7 @@ export interface CoverageSummary {
   missing: number;
   passed: number;
   failed: number;
+  envBlocked?: number;
   blocked: number;
   coveragePct: number;
 }
@@ -274,6 +275,39 @@ export interface CircuitBreakerState {
   activeTier?: GateTier | null;
 }
 
+export interface CustomCheckRule {
+  id: string;
+  name: string;
+  layer: GovernanceLayer;
+  tier: GateTier;
+  command: string;
+  cwdRel?: string | null;
+  timeoutSec: number;
+  description: string;
+  registeredBy: string;
+  source: string;
+  enabled: boolean;
+  trusted: boolean;
+  updatedAt: string;
+}
+
+export interface AgentCheckReport {
+  id: string;
+  projectId: string;
+  worktreeId?: string | null;
+  name: string;
+  layer: GovernanceLayer;
+  status: GateStatus;
+  summary: string;
+  diagnostics: GovernanceDiagnostic[];
+  sourceAgent: string;
+  headSha?: string | null;
+  stale: boolean;
+  suggestedAction?: string | null;
+  resolved: boolean;
+  reportedAt: string;
+}
+
 export interface ProjectGovernanceState {
   projectId: string;
   worktreeId: string;
@@ -296,6 +330,8 @@ export interface ProjectGovernanceState {
   hooks: HookSyncStatus;
   budgetPolicy: GovernanceBudgetPolicy;
   circuitBreaker: CircuitBreakerState;
+  customRules?: CustomCheckRule[];
+  agentReports?: AgentCheckReport[];
 }
 
 export interface InitReviewResult {

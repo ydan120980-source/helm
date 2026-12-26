@@ -15,9 +15,9 @@ import { AgentMark } from "./agent-mark";
 import { subscribeBodyClass } from "./body-class";
 import { useKitMotion } from "./motion-mode";
 
-export type TaskStageStatus = "pending" | "active" | "done" | "fail";
+export type TaskStageStatus = "pending" | "active" | "done" | "warn" | "fail";
 export type TaskStageLayout = "update" | "governance" | "sync" | "agent";
-export type TaskPriorityTone = "urgent" | "high" | "normal" | "ok";
+export type TaskPriorityTone = "urgent" | "warn" | "high" | "normal" | "ok";
 
 export interface TaskStageItem {
   id: string;
@@ -723,7 +723,7 @@ export function AgentSubagentConnector({
 
 /** 3-bar ascending signal glyph used for Priority / Urgency indicators (matches video's Urgent icon). */
 export function AgentSignalBars({ tone = "normal" }: { tone?: TaskPriorityTone }) {
-  const activeBars = tone === "urgent" ? 3 : tone === "high" ? 2 : tone === "ok" ? 3 : 1;
+  const activeBars = tone === "urgent" ? 3 : tone === "warn" ? 2 : tone === "high" ? 2 : tone === "ok" ? 3 : 1;
   return (
     <svg width={13} height={12} viewBox="0 0 13 12" fill="none" aria-hidden="true" className="ff-agent-signal" data-tone={tone}>
       <rect x="1" y="7" width="2.4" height="4" rx="1" data-lit={activeBars >= 1 ? "true" : undefined} />
@@ -833,6 +833,8 @@ function computeStageProgress(stages: TaskStageItem[], phase: TaskStageCardProps
       score += typeof s.progress === "number" && Number.isFinite(s.progress)
         ? Math.max(0.15, Math.min(0.95, s.progress))
         : 0.48;
+    } else if (s.status === "warn") {
+      score += 0.8;
     } else if (s.status === "fail") {
       score += 0.65;
     }
@@ -937,6 +939,9 @@ export function AgentStageTimeline({
               />
             );
           }
+          if (stage.status === "warn") {
+            return <circle key={`node-${stage.id}`} cx={x} cy={cy} r={3.3} className="ff-agent-node-warn" />;
+          }
           if (stage.status === "fail") {
             return <circle key={`node-${stage.id}`} cx={x} cy={cy} r={3.3} className="ff-agent-node-fail" />;
           }
@@ -949,6 +954,7 @@ export function AgentStageTimeline({
         {layoutNodes.map(({ stage }) => {
           const isActive = stage.status === "active";
           const isDone = stage.status === "done";
+          const isWarn = stage.status === "warn";
           const isFail = stage.status === "fail";
           const liveDetail = isActive ? (stage.liveText || stage.detail || null) : null;
           const inlineDetail = isActive
@@ -966,17 +972,19 @@ export function AgentStageTimeline({
                 <AgentShimmerText
                   text={stage.label}
                   active={shimmerActive}
-                  className={"min-w-0 truncate text-caption font-medium" + (shimmerActive ? "" : " text-foreground")}
+                  className={"ff-agent-step-label min-w-0 truncate text-caption font-medium" + (shimmerActive ? "" : " text-foreground")}
                 />
               ) : (
                 <span
                   className={
-                    "min-w-0 truncate text-caption " +
+                    "ff-agent-step-label min-w-0 truncate text-caption " +
                     (isFail
                       ? "font-medium text-destructive"
-                      : isDone
-                        ? "text-foreground/90"
-                        : "text-muted-foreground")
+                      : isWarn
+                        ? "font-medium text-foreground"
+                        : isDone
+                          ? "text-foreground/90"
+                          : "text-muted-foreground")
                   }
                 >
                   {stage.label}
@@ -988,7 +996,9 @@ export function AgentStageTimeline({
                     "ff-agent-step-detail truncate text-micro " +
                     (isFail
                       ? "text-destructive"
-                      : "text-muted-foreground")
+                      : isWarn
+                        ? "text-warn-text"
+                        : "text-muted-foreground")
                   }
                 >
                   <span className="ff-agent-step-sep" aria-hidden="true">{"· "}</span>

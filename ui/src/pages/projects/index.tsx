@@ -514,7 +514,8 @@ export function ProjectsPage() {
     const seq = ++meshSeqRef.current;
     setMeshLoading(true);
     try {
-      const reply = await bridge.meshSnapshot(scopeId, focusId ?? scopeId ?? selectedProjectId);
+      const resolvedFocusId = focusId !== undefined ? focusId : (scopeId ?? selectedProjectId);
+      const reply = await bridge.meshSnapshot(scopeId, resolvedFocusId);
       if (meshSeqRef.current !== seq) return;
       setMeshLoading(false);
       if (reply.ok) {
@@ -548,7 +549,8 @@ export function ProjectsPage() {
   useEffect(() => {
     if (!meshSurfaceActive) return;
     const scopeId = viewMode === "board" ? boardScopeProjectId : null;
-    void loadMesh(scopeId, scopeId ?? selectedProjectId);
+    const focusId = viewMode === "board" ? boardScopeProjectId : selectedProjectId;
+    void loadMesh(scopeId, focusId);
     if (viewMode === "board") {
       void loadBoard(boardScopeProjectId);
     }
@@ -576,7 +578,8 @@ export function ProjectsPage() {
         if (lastMeshRevisionRef.current === null || res.revision !== lastMeshRevisionRef.current) {
           lastMeshRevisionRef.current = res.revision;
           const scopeId = viewMode === "board" ? boardScopeProjectId : null;
-          void loadMesh(scopeId, scopeId ?? selectedProjectId);
+          const focusId = viewMode === "board" ? boardScopeProjectId : selectedProjectId;
+          void loadMesh(scopeId, focusId);
           if (viewMode === "board") void loadBoard(boardScopeProjectId);
           window.dispatchEvent(new CustomEvent("helm-mesh-changed", { detail: { origin: "projects-poll" } }));
         }
@@ -602,9 +605,10 @@ export function ProjectsPage() {
     const onBlur = () => stopTimer();
     const onMeshChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ origin?: string }>).detail;
-      if (detail?.origin !== "page-surface") return;
+      if (detail?.origin === "projects-poll" || detail?.origin === "projects-refresh") return;
       const scopeId = viewMode === "board" ? boardScopeProjectId : null;
-      void loadMesh(scopeId, scopeId ?? selectedProjectId);
+      const focusId = viewMode === "board" ? boardScopeProjectId : selectedProjectId;
+      void loadMesh(scopeId, focusId);
       if (viewMode === "board") void loadBoard(boardScopeProjectId);
     };
     startTimer();
@@ -807,7 +811,7 @@ export function ProjectsPage() {
       void loadCollaboration(selectedProjectId);
       if (viewMode === "board") {
         void loadBoard(boardScopeProjectId);
-        void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId);
+        void loadMesh(boardScopeProjectId, boardScopeProjectId);
       }
     };
     window.addEventListener("projects-refresh-request", onRefreshRequest);
@@ -1144,7 +1148,7 @@ export function ProjectsPage() {
     void loadCollaboration(selectedProject.id);
     if (viewMode === "board") {
       void loadBoard(boardScopeProjectId);
-      void loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProject.id);
+      void loadMesh(boardScopeProjectId, boardScopeProjectId);
     }
     void projectNavigation.refreshList();
     if (contractInput) {
@@ -1689,8 +1693,15 @@ export function ProjectsPage() {
     ? (sel.projects.find(p => p.id === boardScopeProjectId)?.name ?? "当前项目")
     : `全部项目 (${sel.projects.length})`;
 
+  const hasActiveConnectProject = Boolean(
+    viewMode === "board" ? boardScopeProjectId : selectedProject?.id,
+  );
   const connectedAgentCount = (meshSnapshot?.agents ?? []).filter(
-    a => a.mcpConnected && a.health !== "stale_path" && a.health !== "shadow_config",
+    a =>
+      !(a.scope === "project" && !hasActiveConnectProject) &&
+      a.mcpConnected &&
+      a.health !== "stale_path" &&
+      a.health !== "shadow_config",
   ).length;
   const effectiveStyleProfile: StyleProfile | null = useMemo(() => {
     const cfg = meshSnapshot?.styleConfig;
@@ -1707,8 +1718,9 @@ export function ProjectsPage() {
 
   const refreshActiveMesh = useCallback(async () => {
     const scopeId = viewMode === "board" ? boardScopeProjectId : null;
+    const focusId = viewMode === "board" ? boardScopeProjectId : selectedProjectId;
     await Promise.allSettled([
-      loadMesh(scopeId, scopeId ?? selectedProjectId),
+      loadMesh(scopeId, focusId),
       viewMode === "board" ? loadBoard(boardScopeProjectId) : Promise.resolve(),
     ]);
     window.dispatchEvent(new CustomEvent("helm-mesh-changed", { detail: { origin: "projects-refresh" } }));
@@ -2133,7 +2145,7 @@ export function ProjectsPage() {
                   if (viewMode === "board") {
                     return Promise.allSettled([
                       loadBoard(boardScopeProjectId),
-                      loadMesh(boardScopeProjectId, boardScopeProjectId ?? selectedProjectId),
+                      loadMesh(boardScopeProjectId, boardScopeProjectId),
                     ]);
                   }
                   const tasks: Promise<unknown>[] = [projectNavigation.refreshList()];
@@ -2787,6 +2799,12 @@ export function ProjectsPage() {
           onClose={() => setTimelineTarget(null)}
         />
 
+        {(() => {
+          const connectProject =
+            viewMode === "board"
+              ? (boardScopeProjectId ? (sel.projects.find(p => p.id === boardScopeProjectId) ?? null) : null)
+              : selectedProject;
+          return (
         <McpConnectSheet
           open={connectOpen}
           onOpenChange={setConnectOpen}
@@ -2795,10 +2813,10 @@ export function ProjectsPage() {
           builtinSkills={meshSnapshot?.builtinSkills}
           skillTargets={meshSnapshot?.skillTargets}
           cliShim={meshSnapshot?.cliShim ?? null}
-          projectName={selectedProject?.name ?? null}
+          projectName={connectProject?.name ?? null}
           onToggleMcp={async (agent, connect) => {
             if (!bridge?.meshConnectMcp) return;
-            const res = await bridge.meshConnectMcp(agent, connect, selectedProject?.id ?? null);
+            const res = await bridge.meshConnectMcp(agent, connect, connectProject?.id ?? null);
             if (res.ok) {
               const label = meshSnapshot?.agents.find(a => a.agent === agent)?.label ?? agent;
               toast.show(`${connect ? "已接入" : "已断开"} ${label}`);
@@ -2814,8 +2832,12 @@ export function ProjectsPage() {
             }
           }}
           onToggleHooks={async (agent, connect) => {
-            if (!bridge?.meshConnectHooks || !selectedProject) return;
-            const res = await bridge.meshConnectHooks(agent, selectedProject.id, connect);
+            if (!bridge?.meshConnectHooks) return;
+            if (!connectProject) {
+              toast.show("请先在顶栏选中具体项目后再切换项目级护栏", { tone: "warn" });
+              return;
+            }
+            const res = await bridge.meshConnectHooks(agent, connectProject.id, connect);
             if (res.ok) {
               toast.show(`${connect ? "已开启" : "已关闭"}项目级越界护栏`);
               await refreshActiveMesh();
@@ -2826,7 +2848,7 @@ export function ProjectsPage() {
           onPickConfig={
             bridge?.meshPickMcpConfig
               ? async agent => {
-                  const res = await bridge.meshPickMcpConfig!(agent, selectedProject?.id ?? null);
+                  const res = await bridge.meshPickMcpConfig!(agent, connectProject?.id ?? null);
                   if (res.ok) {
                     toast.show("已更新该工具配置文件路径");
                     await refreshActiveMesh();
@@ -2843,7 +2865,7 @@ export function ProjectsPage() {
           onResetConfigOverride={
             bridge?.meshResetMcpConfigOverride
               ? async agent => {
-                  const res = await bridge.meshResetMcpConfigOverride!(agent, selectedProject?.id ?? null);
+                  const res = await bridge.meshResetMcpConfigOverride!(agent, connectProject?.id ?? null);
                   if (res.ok) {
                     toast.show("已恢复自动识别配置路径");
                     await refreshActiveMesh();
@@ -2866,7 +2888,7 @@ export function ProjectsPage() {
                     label,
                     configPath,
                     format,
-                    selectedProject?.id ?? null,
+                    connectProject?.id ?? null,
                   );
                   if (res.ok) {
                     toast.show(`已添加自定义工具 ${label}`);
@@ -2887,7 +2909,7 @@ export function ProjectsPage() {
           onRemoveCustomAgent={
             bridge?.meshRemoveCustomAgent
               ? async agent => {
-                  const res = await bridge.meshRemoveCustomAgent!(agent, selectedProject?.id ?? null);
+                  const res = await bridge.meshRemoveCustomAgent!(agent, connectProject?.id ?? null);
                   if (res.ok) {
                     toast.show("已移除自定义工具");
                     await refreshActiveMesh();
@@ -2899,7 +2921,7 @@ export function ProjectsPage() {
             bridge?.meshSyncSkills
               ? async (targetId, forceOverwrite) => {
                   const res = await bridge.meshSyncSkills!(targetId, {
-                    projectId: selectedProject?.id ?? null,
+                    projectId: connectProject?.id ?? null,
                     forceOverwrite: Boolean(forceOverwrite),
                   });
                   if (res.ok) {
@@ -2930,6 +2952,8 @@ export function ProjectsPage() {
               : undefined
           }
         />
+          );
+        })()}
 
         <PlaybookLibrarySheet
           open={libraryState.open}

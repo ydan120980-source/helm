@@ -617,6 +617,10 @@ export interface ArtifactEntry {
   inUse: boolean;
   inUseReason: string | null;
   truncated: boolean;
+  origin?: "builtin" | "custom_rule" | "agent_finding" | string;
+  sourceAgent?: string | null;
+  reason?: string | null;
+  findingId?: string | null;
 }
 
 export interface StorageWorktreeGroup {
@@ -715,6 +719,8 @@ export interface ProjectBridge {
   githubCreatePr(projectId: string, request: { title: string; body: string; head: string; base: string; draft?: boolean }): Promise<{ ok: true; url: string; number: number | null } | { ok: false; error: string }>;
   storageInspect?(options?: { projectId?: string | null; scope?: "project" | "all" }): Promise<{ ok: true; storage: StorageScanResult } | { ok: false; error: string }>;
   storageClean?(items: CleanArtifactItemRequest[]): Promise<{ ok: true; result: StorageCleanResult } | { ok: false; error: string }>;
+  storageFindingResolve?(projectId: string, findingId: string, resolved: boolean): Promise<{ ok: true; finding: unknown } | { ok: false; error: string }>;
+  storageRuleDelete?(projectId: string, ruleId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
   governanceState?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRun?(projectId: string, options?: { worktreeId?: string | null; tier?: GateTier }): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceCancel?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; canceled: boolean } | { ok: false; error: string }>;
@@ -733,6 +739,9 @@ export interface ProjectBridge {
   governanceResetBreaker?(projectId: string, worktreeId?: string | null): Promise<{ ok: true; budget: GovernanceBudgetPolicy; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceRunCheck?(projectId: string, checkId: string, worktreeId?: string | null): Promise<{ ok: true; run: EvidenceLedgerEntry; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceSetToolIgnored?(projectId: string, toolId: string, ignored: boolean, worktreeId?: string | null): Promise<{ ok: true; ignoredTools: string[]; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceCustomRuleTrust?(projectId: string, ruleId: string, trusted: boolean, options?: { enabled?: boolean; worktreeId?: string | null }): Promise<{ ok: true; rule: import("./governance-host").CustomCheckRule; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceCustomRuleDelete?(projectId: string, ruleId: string, worktreeId?: string | null): Promise<{ ok: true; removed: boolean; state: ProjectGovernanceState } | { ok: false; error: string }>;
+  governanceAgentReportResolve?(projectId: string, reportId: string, resolved: boolean, worktreeId?: string | null): Promise<{ ok: true; report: import("./governance-host").AgentCheckReport | null; state: ProjectGovernanceState } | { ok: false; error: string }>;
   governanceTraceFiles?(projectId: string, paths: string[], worktreeId?: string | null): Promise<GovernanceTraceFilesReply | { ok: false; error: string }>;
   meshSnapshot?(projectId?: string | null, focusProjectId?: string | null): Promise<MeshSnapshot | { ok: false; error: string }>;
   meshConnectMcp?(agent: string, connect: boolean, projectId?: string | null): Promise<{ ok: true; configPath: string; agents: AgentMcpStatus[] } | { ok: false; error: string }>;
@@ -785,6 +794,9 @@ export interface ProjectBridge {
   meshPerfProbeHttp?(input: { projectId: string; url: string; runs?: number | null; phase?: import("./mesh-host").PerfPhase | null; groupKey?: string | null; title?: string | null }): Promise<{ ok: true; run: import("./mesh-host").PerfAutopsyRun; evidenceCards: import("./mesh-host").PerfEvidenceCard[] } | { ok: false; error: string }>;
   meshPerfDelete?(runId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
   meshPerfDispatchFinding?(projectId: string, groupKey: string, options?: { recordLesson?: boolean }): Promise<{ ok: true; result: import("./mesh-host").PerfDispatchResult } | { ok: false; error: string }>;
+  meshSignalsList?(options?: { projectId?: string | null; includeResolved?: boolean }): Promise<{ ok: true; revision: number; unreadCount: number; signals: unknown[] } | { ok: false; error: string }>;
+  meshSignalsAck?(signalId: string, options?: { acked?: boolean; resolved?: boolean }): Promise<{ ok: true; signal: unknown } | { ok: false; error: string }>;
+  meshReportUiFault?(input: { dedupeKey: string; title: string; summary: string; severity?: "p0" | "p1" | "p2" }): Promise<{ ok: true; revision: number } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }
