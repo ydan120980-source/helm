@@ -23,10 +23,10 @@ function loadReporterModule() {
 test('sanitizeFaultText redacts user paths, URL queries, bearer tokens, and secret keys', () => {
   const { sanitizeFaultText } = loadReporterModule();
   const raw =
-    'Error at C:\\Users\\alice\\work\\helm\\app.tsx via https://api.example.com/v1?token=secret123#frag ' +
+    'Error at C:\\Users\\demo\\work\\helm\\app.tsx via https://api.example.com/v1?token=secret123#frag ' +
     'with Bearer eyJhbGciOi.secret.sig and sk-proj1234567890 and ghp_abc123456789 and api_key=mysecret\n\x00';
   const clean = sanitizeFaultText(raw, 500);
-  assert.ok(!clean.includes('alice'), 'Windows user path must be redacted');
+  assert.ok(!clean.includes('demo'), 'Windows user path must be redacted');
   assert.ok(!clean.includes('secret123'), 'URL query must be stripped');
   assert.ok(!clean.includes('#frag'), 'URL hash must be stripped');
   assert.ok(!clean.includes('eyJhbGciOi'), 'Bearer token must be redacted');
