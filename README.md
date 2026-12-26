@@ -79,10 +79,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.13_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.14_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.13** (with signed Tauri updater manifest `latest-tauri.json`).
+- Current release: **v0.1.14** (with signed Tauri updater manifest `latest-tauri.json`).
 
 ## Privacy & Security / 隐私与安全
 

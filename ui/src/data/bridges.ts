@@ -130,6 +130,9 @@ declare global {
 }
 
 function installTauriReader(api: TauriApi) {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.add("tauri-reader");
+  }
   const pendingListeners = new Map<string, Set<{ overlap: boolean }>>();
   const activeListeners = new Map<string, number>();
   const readBeforeSubscribe = new Set<string>();
@@ -840,9 +843,9 @@ function installTauriReader(api: TauriApi) {
         window.appShell?.toast("窗口操作未完成，请重试。");
       }
     });
-  document.addEventListener("DOMContentLoaded", () => {
+  const mountTitlebarControls = () => {
     const titlebar = document.querySelector("#appTitlebar");
-    if (!titlebar) return;
+    if (!titlebar || titlebar.querySelector(".tauri-caption")) return;
     const controls = document.createElement("div");
     controls.className = "tauri-caption";
     const minimize = document.createElement("button");
@@ -870,10 +873,15 @@ function installTauriReader(api: TauriApi) {
     titlebar.addEventListener("mousedown", event => {
       const mouse = event as MouseEvent;
       if (mouse.button !== 0 || !(mouse.target instanceof Element) ||
-          mouse.target.closest("button, a, input, select, [data-ui-portal]")) return;
+          mouse.target.closest("button, a, input, select, [role='button'], .titlebar-page, .titlebar-readout, .titlebar-update-wrap, [data-ui-portal]")) return;
       caption(mouse.detail === 2 ? "toggleMaximize" : "drag");
     });
-  }, { once: true });
+  };
+  if (document.readyState === "complete") {
+    mountTitlebarControls();
+  } else {
+    document.addEventListener("DOMContentLoaded", mountTitlebarControls, { once: true });
+  }
 }
 
 if (import.meta.env.VITE_QUOTADOCK_TAURI_READER === "1" && typeof window !== "undefined" &&

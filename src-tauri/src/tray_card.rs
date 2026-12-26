@@ -216,6 +216,7 @@ fn open_internal(
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)
+    .initialization_script("document.documentElement.classList.add('tauri-reader');")
     .data_directory(directory.to_path_buf())
     .additional_browser_args(arguments)
     .on_navigation(|url| {
@@ -228,6 +229,8 @@ fn open_internal(
     state.opening.store(false, Ordering::Release);
     let Ok(card) = result else { return };
 
+    #[cfg(windows)]
+    crate::app_bus::disable_webview_non_client_region(&card);
     apply_native_chrome(&card, dark);
     #[cfg(windows)]
     if let Ok(hwnd) = card.hwnd() {

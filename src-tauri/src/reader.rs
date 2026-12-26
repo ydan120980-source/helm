@@ -2156,6 +2156,7 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
     .inner_size(1480.0, 960.0)
     .min_inner_size(800.0, 480.0)
     .decorations(false)
+    .initialization_script("document.documentElement.classList.add('tauri-reader');")
     .additional_browser_args(&browser_arguments(reader.probe))
     .data_directory(reader.profile_dir.join("WebView2"))
     .on_navigation(|url| {
@@ -2177,7 +2178,10 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
         .maximized(app.state::<crate::desktop_shell::DesktopShell>().maximized());
     let _window = builder.build()?;
     #[cfg(windows)]
-    window_shell::show_main(&_window)?;
+    {
+        crate::app_bus::disable_webview_non_client_region(&_window);
+        window_shell::show_main(&_window)?;
+    }
     Ok(())
 }
 

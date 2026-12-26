@@ -876,6 +876,8 @@ body[data-motion='off'] .ff-scan-pulse { animation: none; }
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  contain: layout paint;
+  overflow: hidden;
 }
 .ff-agent-spinner-svg {
   display: block;

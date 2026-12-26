@@ -635,7 +635,24 @@ main > section {
   z-index: 20;
   background: var(--bg);
   user-select: none;
+}
+/* Electron uses native titleBarOverlay and requires CSS app-region; Tauri WebView2 handles
+   dragging via bridges.ts mousedown -> desktop_caption("drag") and must never receive
+   app-region declarations (which trigger 155 Hz Chrome_WidgetWin_0 HWND churn on spinners). */
+html:not(.tauri-reader) .app-titlebar,
+html:not(.tauri-reader) .shell-crumb {
   app-region: drag;
+}
+html:not(.tauri-reader) :is(
+  .app-titlebar button,
+  .titlebar-page,
+  .titlebar-update-wrap,
+  .app-titlebar .titlebar-update-pill,
+  .titlebar-update-popover,
+  .app-titlebar #dataBadge .text-button,
+  .titlebar-readout
+) {
+  app-region: no-drag;
 }
 .app-titlebar-inner {
   max-width: calc(100% - 140px);
@@ -646,7 +663,6 @@ main > section {
   padding: 0 12px;
 }
 .app-titlebar button {
-  app-region: no-drag;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -683,7 +699,6 @@ main > section {
   align-items: center;
   gap: 2px;
   margin-left: 8px;
-  app-region: no-drag;
 }
 .titlebar-page:empty { display: none; }
 .titlebar-tools {
@@ -737,7 +752,6 @@ main > section {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  app-region: no-drag;
 }
 .app-titlebar .titlebar-update-pill {
   display: inline-flex;
@@ -756,7 +770,6 @@ main > section {
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  app-region: no-drag;
   transition: background-color var(--motion-feedback) var(--ease-out), box-shadow var(--motion-feedback) var(--ease-out);
 }
 .app-titlebar .titlebar-update-pill:hover {
@@ -795,7 +808,6 @@ main > section {
   background: var(--ff-popover);
   box-shadow: var(--pop-shadow), inset 0 0 0 1px color-mix(in srgb, var(--line) 72%, transparent);
   text-align: left;
-  app-region: no-drag;
 }
 body.dark .titlebar-update-popover {
   box-shadow: var(--pop-shadow), inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
@@ -863,7 +875,6 @@ body[data-motion='reduced'] :is(.titlebar-update-pill, .titlebar-update-notes-li
   text-overflow: ellipsis;
 }
 .app-titlebar #dataBadge .text-button {
-  app-region: no-drag;
   padding: 0 6px;
   color: var(--accent-text);
   font-size: 12px;
@@ -987,7 +998,6 @@ body[data-motion='off'] .summary-panel {
 .titlebar-readout {
   display: inline-flex;
   align-items: center;
-  app-region: no-drag;
 }
 .app-titlebar .window-icon[aria-pressed='true'] {
   background: var(--soft);

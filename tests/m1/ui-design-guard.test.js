@@ -91,4 +91,61 @@ test('CSS borders never misuse box-shadow token --card-edge as a border color', 
   assert.deepEqual(offenders, [], 'use a color token (e.g. --pj-hairline) for border and keep --card-edge strictly for box-shadow');
 });
 
+test('CSS app-region rules stay excluded from Tauri WebView2 and spinners stay layout-contained', () => {
+  const themeDir = path.join(SRC, 'theme');
+  const unscoped = [];
+  for (const file of files(themeDir)) {
+    if (!file.endsWith('.css')) continue;
+    const rel = path.relative(SRC, file).replace(/\\/g, '/');
+    const text = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const block of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const selector = block[1].trim();
+      const body = block[2];
+      if (!/(?:^|[;\s])(?:-webkit-)?app-region\s*:/i.test(body)) continue;
+      // Split top-level selector list commas (ignoring commas inside :is(...)/:not(...)).
+      const parts = [];
+      let depth = 0, start = 0;
+      for (let i = 0; i < selector.length; i++) {
+        const ch = selector[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth = Math.max(0, depth - 1);
+        else if (ch === ',' && depth === 0) {
+          parts.push(selector.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      parts.push(selector.slice(start).trim());
+      const nonEmpty = parts.filter(Boolean);
+      const everyScoped = nonEmpty.length > 0 && nonEmpty.every(s => s.startsWith('html:not(.tauri-reader)'));
+      if (!everyScoped) {
+        unscoped.push(`${rel}: ${selector}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    unscoped,
+    [],
+    'Scope every app-region rule under html:not(.tauri-reader) so WebView2 never spawns Chrome_WidgetWin_0 drag-region child HWNDs (which freeze the UI thread at 155 Hz during titlebar spinner animations).'
+  );
+
+  const fluidHelpers = fs.readFileSync(path.join(themeDir, 'fluid-helpers.css'), 'utf8');
+  const spinnerBlock = fluidHelpers.match(/\.ff-agent-spinner\s*\{([^}]*)\}/);
+  assert.ok(spinnerBlock, 'missing .ff-agent-spinner rule in fluid-helpers.css');
+  assert.match(spinnerBlock[1], /contain\s*:\s*layout\s+paint/, '.ff-agent-spinner must set contain: layout paint');
+  assert.match(spinnerBlock[1], /overflow\s*:\s*hidden/, '.ff-agent-spinner must set overflow: hidden');
+
+  const rootDir = path.resolve(__dirname, '../..');
+  const appBusRs = fs.readFileSync(path.join(rootDir, 'src-tauri/src/app_bus.rs'), 'utf8');
+  assert.match(
+    appBusRs,
+    /SetIsNonClientRegionSupportEnabled\(\s*false\s*\)/,
+    'app_bus.rs must disable WebView2 native non-client drag-region support'
+  );
+  const readerRs = fs.readFileSync(path.join(rootDir, 'src-tauri/src/reader.rs'), 'utf8');
+  assert.match(readerRs, /disable_webview_non_client_region/, 'reader.rs must call disable_webview_non_client_region on main window');
+  assert.match(readerRs, /tauri-reader/, 'reader.rs must inject tauri-reader class via initialization_script');
+  const trayCardRs = fs.readFileSync(path.join(rootDir, 'src-tauri/src/tray_card.rs'), 'utf8');
+  assert.match(trayCardRs, /disable_webview_non_client_region/, 'tray_card.rs must call disable_webview_non_client_region on mini window');
+});
+
 module.exports = { violations };

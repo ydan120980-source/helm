@@ -254,7 +254,7 @@ body.dark .topbar {
 
 /* The title bar names where you are, as a breadcrumb after the history arrows.
    Hide duplicate Helm prefix while the expanded sidebar already displays the wordmark. */
-.shell-crumb { display: flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; -webkit-app-region: drag; }
+.shell-crumb { display: flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .shell-crumb #windowPage { color: var(--text); font-weight: 600; }
 .shell-crumb-sep { opacity: .5; }
 body.integrated-titlebar:not(.sidebar-collapsed) .shell-crumb-app,

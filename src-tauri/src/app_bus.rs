@@ -38,6 +38,26 @@ pub fn require_tray_window(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+/// Disables WebView2's native non-client drag-region window management (`ICoreWebView2Settings9`).
+/// `wry` enables it unconditionally on Windows, which spawns ~30 `Chrome_WidgetWin_0` child HWNDs
+/// and churns `NtUserSetWindowPos` / `NtUserShowWindow` at display refresh rate whenever any CSS
+/// spinner animates inside a titlebar that had `app-region: drag`, freezing the UI thread.
+/// Helm's Tauri titlebar already handles dragging and double-click maximize via `desktop_caption`.
+#[cfg(windows)]
+pub(crate) fn disable_webview_non_client_region(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
+        use windows::core::Interface;
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(settings) = core.Settings() {
+                if let Ok(settings9) = settings.cast::<ICoreWebView2Settings9>() {
+                    let _ = settings9.SetIsNonClientRegionSupportEnabled(false);
+                }
+            }
+        }
+    });
+}
+
 /// Broadcasts quota-state updates to the main window, tray card, and native Dock bar.
 #[cfg(windows)]
 pub fn emit_quota_events(app: &AppHandle) {
