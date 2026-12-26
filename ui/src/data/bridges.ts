@@ -131,7 +131,7 @@ declare global {
 
 function installTauriReader(api: TauriApi) {
   if (typeof document !== "undefined") {
-    document.documentElement.classList.add("tauri-reader");
+    document.documentElement?.classList?.add("tauri-reader");
   }
   const pendingListeners = new Map<string, Set<{ overlap: boolean }>>();
   const activeListeners = new Map<string, number>();
@@ -845,7 +845,7 @@ function installTauriReader(api: TauriApi) {
     });
   const mountTitlebarControls = () => {
     const titlebar = document.querySelector("#appTitlebar");
-    if (!titlebar || titlebar.querySelector(".tauri-caption")) return;
+    if (!titlebar || (typeof titlebar.querySelector === "function" && titlebar.querySelector(".tauri-caption"))) return;
     const controls = document.createElement("div");
     controls.className = "tauri-caption";
     const minimize = document.createElement("button");
