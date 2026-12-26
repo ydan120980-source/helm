@@ -101,6 +101,8 @@ pub fn open_agent_terminal(
             Some(id) => vec!["gemini", "--resume", id],
             None => vec!["gemini"],
         }),
+        "qoder" => Some(vec!["qodercli"]),
+        "qwen" => Some(vec!["qwen"]),
         _ => None,
     };
 

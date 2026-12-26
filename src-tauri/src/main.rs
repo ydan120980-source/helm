@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_bus;
+mod cli;
 #[cfg(windows)]
 mod codex_host;
 #[cfg(windows)]
@@ -15,6 +16,7 @@ mod github_host;
 mod mcp_installer;
 mod mcp_server;
 mod mini_cache;
+mod preview_bridge;
 #[cfg(windows)]
 mod quota_host;
 #[cfg(windows)]
@@ -27,6 +29,7 @@ mod single_instance;
 mod tray_card;
 #[cfg(windows)]
 mod update_host;
+mod view_resolver;
 #[cfg(windows)]
 mod website_login;
 mod webview_profile;
@@ -41,6 +44,9 @@ fn main() -> std::process::ExitCode {
         return result;
     }
     if let Some(result) = runtime_hook::maybe_run_from_args() {
+        return result;
+    }
+    if let Some(result) = cli::maybe_run_from_args() {
         return result;
     }
     #[cfg(windows)]

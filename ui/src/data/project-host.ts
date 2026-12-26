@@ -1,14 +1,26 @@
 import { useSyncExternalStore } from "react";
 import type {
   AgentMcpStatus,
+  CliShimStatus,
+  ContextHealthSummary,
+  CustomViewSpec,
+  HandoffBundle,
+  HandoffSections,
+  LessonCategory,
+  LessonEntry,
+  LessonScope,
   McpConfigFormat,
   McpDirective,
   MeshSnapshot,
   PlaybookEntry,
+  ResolvedCustomView,
   ReviewProfile,
   ReviewSession,
   ScorecardEvaluation,
   ScorecardInput,
+  SessionBloatReport,
+  SkillSyncReport,
+  SkillSyncTarget,
   StyleConfigState,
   StyleProfile,
   SurfacePageId,
@@ -17,6 +29,7 @@ import type {
   WorkspaceItemStatus,
 } from "./mesh-host";
 import type {
+  CheckRunResult,
   EvidenceLedgerEntry,
   FileApproval,
   FileRevertResult,
@@ -747,6 +760,31 @@ export interface ProjectBridge {
   meshStyleSet?(profile: StyleProfile, projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
   meshStyleReset?(projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
   meshStyleApplyProposal?(proposalId: string, apply: boolean, projectId?: string | null): Promise<{ ok: true; styleConfig: StyleConfigState } | { ok: false; error: string }>;
+  meshSyncSkills?(targetId: string, options?: { projectId?: string | null; forceOverwrite?: boolean }): Promise<{ ok: true; report: SkillSyncReport; skillTargets: SkillSyncTarget[] } | { ok: false; error: string }>;
+  meshInstallCliShim?(): Promise<{ ok: true; cliShim: CliShimStatus } | { ok: false; error: string }>;
+  meshViewResolve?(viewId: string, projectId?: string | null): Promise<{ ok: true; resolved: ResolvedCustomView } | { ok: false; error: string }>;
+  meshViewConfirm?(viewId: string, pin?: boolean | null): Promise<{ ok: true; view: CustomViewSpec } | { ok: false; error: string }>;
+  meshViewPin?(viewId: string, pinned: boolean): Promise<{ ok: true; view: CustomViewSpec } | { ok: false; error: string }>;
+  meshViewDelete?(viewId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshViewImportTemplate?(projectId: string, templateId: string): Promise<{ ok: true; resolved: ResolvedCustomView } | { ok: false; error: string }>;
+  meshContextHealth?(options?: { projectId?: string | null; agent?: string | null; hours?: number }): Promise<{ ok: true; summary: ContextHealthSummary } | { ok: false; error: string }>;
+  meshSessionBloat?(sessionKey: string): Promise<{ ok: true; report: SessionBloatReport } | { ok: false; error: string }>;
+  meshHandoffBuild?(projectId: string, options?: { worktreeId?: string | null; sessionKey?: string | null; targetAgent?: string | null; sections?: HandoffSections | null; writeFile?: boolean; markdownOverride?: string | null }): Promise<{ ok: true; bundle: HandoffBundle } | { ok: false; error: string }>;
+  meshLessonAdd?(input: { projectId?: string | null; scope?: LessonScope; category: LessonCategory; triggerPaths?: string[]; symptom: string; rule: string; sourceAgent?: string | null; sourceSession?: string | null }): Promise<{ ok: true; lesson: LessonEntry } | { ok: false; error: string }>;
+  meshLessonDelete?(lessonId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshVisualGateGet?(projectId: string, options?: { worktreeId?: string | null; scan?: boolean }): Promise<{ ok: true; policy: import("./mesh-host").VisualGatePolicy; rules: import("./mesh-host").VisualRedlineRuleMeta[]; scan?: CheckRunResult | null } | { ok: false; error: string }>;
+  meshVisualGateSet?(projectId: string, patch: { mode?: import("./mesh-host").VisualGateMode; stopHookEnabled?: boolean; autoRecordLesson?: boolean; disabledRules?: string[]; ignorePaths?: string[] }): Promise<{ ok: true; policy: import("./mesh-host").VisualGatePolicy } | { ok: false; error: string }>;
+  meshCompareList?(projectId?: string | null): Promise<{ ok: true; sessions: import("./mesh-host").CompareSessionSpec[] } | { ok: false; error: string }>;
+  meshCompareUpsert?(input: { id?: string | null; projectId: string; title?: string | null; beforeLabel?: string | null; afterLabel?: string | null; beforeUrl?: string | null; afterUrl?: string | null; viewportPreset?: import("./mesh-host").CompareViewportPreset; layoutMode?: import("./mesh-host").CompareLayoutMode; playbackRate?: number; syncScroll?: boolean; syncClick?: boolean }): Promise<{ ok: true; session: import("./mesh-host").CompareSessionSpec } | { ok: false; error: string }>;
+  meshCompareDelete?(sessionId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshCompareBridgePrepare?(beforeUrl?: string | null, afterUrl?: string | null): Promise<{ ok: true; bridge: import("./mesh-host").PreparedCompareBridge } | { ok: false; error: string }>;
+  meshVisualAnnotate?(input: { projectId: string; worktreeId?: string | null; sessionId?: string | null; side?: string | null; title?: string | null; note: string; expected?: string | null; category?: string | null; selector?: string | null; componentStack?: string[]; viewport?: string | null; beforeAfterRef?: string | null; animationTimestampMs?: number | null; playbackRate?: number | null; computedSummary?: string | null; recordLesson?: boolean; lessonRule?: string | null }): Promise<{ ok: true; result: import("./mesh-host").VisualAnnotationResult } | { ok: false; error: string }>;
+  meshFindingPromoteLesson?(projectId: string, itemId: string, options?: { category?: LessonCategory; rule?: string | null }): Promise<{ ok: true; finding: import("./mesh-host").WorkspaceItem; lesson: LessonEntry } | { ok: false; error: string }>;
+  meshPerfList?(projectId?: string | null): Promise<{ ok: true; runs: import("./mesh-host").PerfAutopsyRun[]; evidenceCards: import("./mesh-host").PerfEvidenceCard[] } | { ok: false; error: string }>;
+  meshPerfRecord?(input: import("./mesh-host").RecordPerfAutopsyInput): Promise<{ ok: true; run: import("./mesh-host").PerfAutopsyRun; evidenceCards: import("./mesh-host").PerfEvidenceCard[] } | { ok: false; error: string }>;
+  meshPerfProbeHttp?(input: { projectId: string; url: string; runs?: number | null; phase?: import("./mesh-host").PerfPhase | null; groupKey?: string | null; title?: string | null }): Promise<{ ok: true; run: import("./mesh-host").PerfAutopsyRun; evidenceCards: import("./mesh-host").PerfEvidenceCard[] } | { ok: false; error: string }>;
+  meshPerfDelete?(runId: string): Promise<{ ok: true; removed: boolean } | { ok: false; error: string }>;
+  meshPerfDispatchFinding?(projectId: string, groupKey: string, options?: { recordLesson?: boolean }): Promise<{ ok: true; result: import("./mesh-host").PerfDispatchResult } | { ok: false; error: string }>;
   openFolder(projectId: string, worktreeId?: string | null): Promise<{ ok: boolean }>;
   openUrl(url: string): Promise<{ ok: boolean }>;
 }

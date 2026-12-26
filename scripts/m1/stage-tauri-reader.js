@@ -48,7 +48,7 @@ try {
   const stagedHtml = html
     .replace("connect-src 'none'", 'connect-src ipc: http://ipc.localhost')
     .replace('</head>', '  <link rel="stylesheet" href="desktop-window.css">\n</head>');
-  if (!stagedHtml.includes('connect-src ipc: http://ipc.localhost') || !stagedHtml.includes("img-src 'self' data: blob: https:;")) {
+  if (!stagedHtml.includes('connect-src ipc: http://ipc.localhost') || !stagedHtml.includes("img-src 'self' data: blob: https:;") || !stagedHtml.includes("frame-src 'self' http://127.0.0.1:*")) {
     throw Error('TAURI_RENDERER_CSP_INVALID');
   }
   fs.writeFileSync(path.join(stage, renderer, 'index.html'), stagedHtml);

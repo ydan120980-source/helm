@@ -48,7 +48,12 @@ pub use policy::{
 };
 pub use runner::{find_executable, probe_system_resources, SystemResources};
 pub use scheduler::GovernanceScheduler;
-pub use ui_audit::{run_builtin_ui_visual_audit, scan_changed_frontend_redlines};
+pub use ui_audit::{
+    load_visual_gate_policy, run_builtin_ui_visual_audit, run_builtin_ui_visual_audit_with_policy,
+    save_visual_gate_policy, scan_changed_frontend_redlines,
+    scan_changed_frontend_redlines_with_policy, VisualGateMode, VisualGatePolicy,
+    VisualRedlineRuleMeta, VISUAL_REDLINE_RULES,
+};
 
 #[cfg(test)]
 mod tests {

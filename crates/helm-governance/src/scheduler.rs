@@ -423,12 +423,14 @@ impl GovernanceScheduler {
             }
         }
 
+        let visual_policy = crate::ui_audit::load_visual_gate_policy(data_root, project_id);
         let outcome = execute_tier_checks_with_progress(
             worktree,
             worktree_id,
             tier,
             &changes,
             &policy,
+            &visual_policy,
             contract.as_ref(),
             &approvals,
             &ignored_tools,
@@ -548,6 +550,7 @@ impl GovernanceScheduler {
         );
         sync_git_approval_mirror(worktree, worktree_id, &approvals);
 
+        let visual_policy = crate::ui_audit::load_visual_gate_policy(data_root, project_id);
         let (check_res, maybe_violations) = execute_single_check(
             worktree,
             worktree_id,
@@ -555,6 +558,7 @@ impl GovernanceScheduler {
             tier,
             &changes,
             &policy,
+            &visual_policy,
             contract.as_ref(),
             &approvals,
             &doctor,

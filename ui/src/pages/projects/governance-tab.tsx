@@ -87,6 +87,7 @@ import {
 import { AgentHandoffButton } from "./agent-handoff-ui";
 import { GovernanceAgentReviews, REVIEW_PROFILE_MENU } from "./agent-review-section";
 import { AgentSurfaceSlot, filterWorkspaceItems } from "./agent-surface-slot";
+import { VisualGateStrip } from "./visual-gate-strip";
 
 type GovSubView = "checks" | "rules" | "tools";
 
@@ -1283,6 +1284,17 @@ export function GovernanceTab({
             </div>
           </div>
         </section>
+
+        {/* Phase 2: Project Visual Redline Hard Gate strip (advisory vs blocking on turn-end hook) */}
+        <VisualGateStrip
+          surface="panel"
+          projectId={project.id}
+          worktreeId={worktreeId}
+          initialPolicy={meshSnapshot?.visualGatePolicy ?? null}
+          initialRules={meshSnapshot?.visualGateRules ?? []}
+          onPolicyChanged={onRefreshMesh}
+          onOpenCompare={onNavigatePage ? () => onNavigatePage("projects.compare") : undefined}
+        />
 
         {/* Contextual Alert Banners (only shown when triggered; static mount avoids flash) */}
         {breaker && breaker.level !== "normal" ? (

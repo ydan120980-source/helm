@@ -199,6 +199,54 @@ export function DeclarativeSurfaceRenderer({
               </div>
             );
 
+          case "progress_list":
+            return (
+              <div key={index} className="kit-sb-group">
+                {block.title ? (
+                  <span className="text-micro font-medium text-muted-foreground">{block.title}</span>
+                ) : null}
+                <div className="kit-sb-progress-list">
+                  {block.items.map((item, i) => {
+                    const pct = Number.isFinite(item.percent)
+                      ? Math.max(0, Math.min(100, item.percent))
+                      : 0;
+                    return (
+                      <div key={i} className="kit-sb-progress-row">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-caption font-medium text-foreground">
+                            {item.label}
+                          </span>
+                          <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                            {item.valueLabel ?? `${Math.round(pct)}%`}
+                          </span>
+                        </div>
+                        <div className="kit-sb-progress-track" aria-hidden="true">
+                          <div
+                            className="kit-sb-progress-fill"
+                            data-tone={item.tone ?? "neutral"}
+                            style={{ transform: `scaleX(${pct / 100})` }}
+                          />
+                        </div>
+                        {item.detail ? (
+                          <span className="text-micro text-muted-foreground">{item.detail}</span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+
+          case "callout":
+            return (
+              <div key={index} className="kit-sb-callout" data-tone={block.tone ?? "neutral"}>
+                {block.title ? (
+                  <div className="text-caption font-medium text-foreground">{block.title}</div>
+                ) : null}
+                <p className="text-micro leading-relaxed text-muted-foreground">{block.body}</p>
+              </div>
+            );
+
           case "actions":
             return (
               <div key={index} className="flex flex-wrap items-center gap-1.5 pt-1">

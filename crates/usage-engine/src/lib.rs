@@ -11,6 +11,7 @@ pub mod collection_diagnostic;
 pub mod config_health;
 pub mod config_health_project;
 pub mod config_health_syntax;
+pub mod context_health;
 pub mod cost_export;
 pub mod cost_insights;
 pub mod cost_table;

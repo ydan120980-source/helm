@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  IconActivity,
   IconAlertCircle,
   IconArrowRight,
   IconBook,
   IconChecks,
   IconCopy,
   IconExternalLink,
+  IconEyeCheck,
   IconFolder,
   IconGitBranch,
   IconGitCommit,
@@ -15,6 +17,7 @@ import {
   IconPlugConnected,
   IconPlus,
   IconRefresh,
+  IconSend,
   IconShieldCheck,
   IconSparkles,
   IconTerminal2,
@@ -25,6 +28,7 @@ import {
   AgentHeatProgress,
   AgentMark,
   Button,
+  DeclarativeSurfaceRenderer,
   EmptyState,
   HairlineRow,
   IconButton,
@@ -44,18 +48,35 @@ import {
   type MeshSnapshot,
   type ProjectEntry,
   type ProjectTab,
+  type ResolvedCustomView,
   type ReviewProfile,
   type ReviewSession,
   type WorkspaceItem,
 } from "@ui/data";
-import { formatRunWhen } from "./governance-panels";
+import { copyPlainText, formatRunWhen } from "./governance-panels";
 import { AgentSurfaceSlot, filterWorkspaceItems } from "./agent-surface-slot";
+import { ContextHealthStrip } from "./context-health-strip";
+import {
+  BUILD_CUSTOM_VIEW_PROMPT,
+  CustomViewIcon,
+  CustomViewPanel,
+} from "./custom-view-panel";
+import { HandoffBundleSheet, SessionBloatSheet } from "./handoff-drawer";
+import { LessonsPanel } from "./lessons-panel";
+import { ExperienceComparePanel } from "./experience-compare-panel";
+import { PerfAutopsyPanel } from "./perf-autopsy-panel";
 import type { TimelineSheetTarget } from "./timeline-sheet";
 import type { GitSubView } from "./git-tab";
 
 type FleetFilter = "all" | "attention" | "active" | "collab";
 type ItemFilter = "all" | "decision" | "plan_todo" | "finding" | "consensus";
-type HubSelection = { kind: "overview" } | { kind: "seat"; key: string };
+type HubSelection =
+  | { kind: "overview" }
+  | { kind: "seat"; key: string }
+  | { kind: "view"; id: string }
+  | { kind: "compare" }
+  | { kind: "perf" }
+  | { kind: "lessons" };
 
 const TERMINAL_AGENTS = [
   { id: "claude", label: "Claude Code" },
@@ -171,6 +192,7 @@ function seatStages(seat: DerivedWorktreeSeat) {
 export function AgentBoard({
   project,
   projects,
+  openCompareSeq = 0,
   meshSnapshot,
   meshLoading,
   boardSnapshot,
@@ -197,6 +219,7 @@ export function AgentBoard({
 }: {
   project: ProjectEntry | null;
   projects: ProjectEntry[];
+  openCompareSeq?: number;
   meshSnapshot: MeshSnapshot | null;
   meshLoading: boolean;
   boardSnapshot: ActionBoardSnapshot | null;
@@ -232,10 +255,26 @@ export function AgentBoard({
   const [itemFilter, setItemFilter] = useState<ItemFilter>("all");
   const [showClosed, setShowClosed] = useState(false);
   const [showIdle, setShowIdle] = useState(false);
-  const [selection, setSelection] = useState<HubSelection>({ kind: "overview" });
+  const [selection, setSelection] = useState<HubSelection>(() =>
+    openCompareSeq > 0 ? { kind: "compare" } : { kind: "overview" },
+  );
+  useEffect(() => {
+    if (openCompareSeq > 0) {
+      setSelection({ kind: "compare" });
+    }
+  }, [openCompareSeq]);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [launchingAgent, setLaunchingAgent] = useState<string | null>(null);
+  const [importingTplId, setImportingTplId] = useState<string | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [bloatSessionKey, setBloatSessionKey] = useState<string | null>(null);
+  const [handoffTarget, setHandoffTarget] = useState<{
+    projectId: string | null;
+    projectName?: string | null;
+    worktreeId?: string | null;
+    sessionKey?: string | null;
+    sessionTitle?: string | null;
+  } | null>(null);
 
   const activeProject = project ?? projects[0] ?? null;
   const agents = meshSnapshot?.agents ?? [];
@@ -367,6 +406,72 @@ export function AgentBoard({
     if (selection.kind !== "seat") return null;
     return allSeats.find(s => seatKey(s) === selection.key) ?? null;
   }, [selection, allSeats]);
+
+  const customViews: ResolvedCustomView[] = useMemo(() => {
+    const raw = meshSnapshot?.customViews ?? [];
+    if (!needle) return raw;
+    return raw.filter(
+      item =>
+        item.view.title.toLowerCase().includes(needle) ||
+        (item.view.description ?? "").toLowerCase().includes(needle) ||
+        item.view.sourceAgent.toLowerCase().includes(needle),
+    );
+  }, [meshSnapshot?.customViews, needle]);
+
+  const projectViewTemplates = useMemo(
+    () => meshSnapshot?.projectViewTemplates ?? [],
+    [meshSnapshot?.projectViewTemplates],
+  );
+
+  const selectedCustomView: ResolvedCustomView | null = useMemo(() => {
+    if (selection.kind !== "view") return null;
+    return customViews.find(v => v.view.id === selection.id) ?? null;
+  }, [selection, customViews]);
+
+  const lessons = useMemo(() => meshSnapshot?.lessons ?? [], [meshSnapshot?.lessons]);
+  const compareSessions = useMemo(
+    () => meshSnapshot?.compareSessions ?? [],
+    [meshSnapshot?.compareSessions],
+  );
+  const visualGatePolicy = meshSnapshot?.visualGatePolicy ?? null;
+  const visualGateRules = useMemo(
+    () => meshSnapshot?.visualGateRules ?? [],
+    [meshSnapshot?.visualGateRules],
+  );
+  const perfRuns = useMemo(() => meshSnapshot?.perfRuns ?? [], [meshSnapshot?.perfRuns]);
+  const perfEvidenceCards = useMemo(
+    () => meshSnapshot?.perfEvidenceCards ?? [],
+    [meshSnapshot?.perfEvidenceCards],
+  );
+  const scopedPerfCards = useMemo(
+    () =>
+      activeProject
+        ? perfEvidenceCards.filter(c => c.projectId === activeProject.id)
+        : perfEvidenceCards,
+    [perfEvidenceCards, activeProject],
+  );
+  const regressedPerfCount = useMemo(
+    () => scopedPerfCards.filter(c => c.verdict === "regressed").length,
+    [scopedPerfCards],
+  );
+  const contextHealth = meshSnapshot?.contextHealth ?? null;
+
+  const handleImportTemplate = async (templateId: string) => {
+    if (!bridge?.meshViewImportTemplate || !activeProject) return;
+    setImportingTplId(templateId);
+    try {
+      const res = await bridge.meshViewImportTemplate(activeProject.id, templateId);
+      if (res.ok) {
+        toast.show(`已导入工作面「${res.resolved.view.title}」`);
+        setSelection({ kind: "view", id: res.resolved.view.id });
+        await onRefreshMesh();
+      } else {
+        toast.show("导入模板失败，请检查 .helm/views.json", { tone: "warn" });
+      }
+    } finally {
+      setImportingTplId(null);
+    }
+  };
 
   const selectedSeatReviews = useMemo(() => {
     if (!selectedSeat) return [];
@@ -624,7 +729,8 @@ export function AgentBoard({
               <button
                 type="button"
                 className="pj-hub-overview-row"
-                data-active={!selectedSeat ? "true" : undefined}
+                data-active={selection.kind === "overview" ? "true" : undefined}
+                aria-current={selection.kind === "overview" ? "page" : undefined}
                 onClick={() => setSelection({ kind: "overview" })}
               >
                 <IconSparkles size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -635,6 +741,64 @@ export function AgentBoard({
                   {openBoardItems.length > 0
                     ? `${openBoardItems.length} 项`
                     : `${needsYouSeats.length + activeFleetSeats.length} 席`}
+                </span>
+              </button>
+
+              {/* Experience Compare Studio Entry */}
+              <button
+                type="button"
+                className="pj-hub-overview-row"
+                data-active={selection.kind === "compare" ? "true" : undefined}
+                aria-current={selection.kind === "compare" ? "page" : undefined}
+                data-hub-compare-entry
+                onClick={() => setSelection({ kind: "compare" })}
+              >
+                <IconEyeCheck size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left text-caption font-medium text-foreground">
+                  {"体验对比台"}
+                </span>
+                <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                  {visualGatePolicy?.mode === "blocking" ? "硬门禁" : `${compareSessions.length} 组`}
+                </span>
+              </button>
+
+              {/* Performance Autopsy Studio Entry */}
+              <button
+                type="button"
+                className="pj-hub-overview-row"
+                data-active={selection.kind === "perf" ? "true" : undefined}
+                aria-current={selection.kind === "perf" ? "page" : undefined}
+                data-hub-perf-entry
+                onClick={() => setSelection({ kind: "perf" })}
+              >
+                <IconActivity size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left text-caption font-medium text-foreground">
+                  {"性能验尸台"}
+                </span>
+                <span
+                  className={`shrink-0 text-micro tabular-nums ${
+                    regressedPerfCount > 0 ? "font-medium text-destructive" : "text-muted-foreground"
+                  }`}
+                >
+                  {regressedPerfCount > 0 ? `${regressedPerfCount} 处回退` : `${scopedPerfCards.length} 组`}
+                </span>
+              </button>
+
+              {/* Project Lessons / Pitfalls Entry */}
+              <button
+                type="button"
+                className="pj-hub-overview-row"
+                data-active={selection.kind === "lessons" ? "true" : undefined}
+                aria-current={selection.kind === "lessons" ? "page" : undefined}
+                data-hub-lessons-entry
+                onClick={() => setSelection({ kind: "lessons" })}
+              >
+                <IconBook size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left text-caption font-medium text-foreground">
+                  {"项目错题本"}
+                </span>
+                <span className="shrink-0 text-micro text-muted-foreground tabular-nums">
+                  {`${lessons.length} 条`}
                 </span>
               </button>
 
@@ -811,6 +975,79 @@ export function AgentBoard({
                 </div>
               ) : null}
 
+              {/* Group 4: Custom Views (only rendered when views or project templates exist) */}
+              {customViews.length > 0 || projectViewTemplates.length > 0 ? (
+                <section className="pj-hub-group" aria-label="自定义工作面" data-hub-group="views">
+                  <div className="pj-hub-group-head">
+                    <span className="pj-hub-group-title">{"自定义工作面"}</span>
+                    <span className="text-micro text-muted-foreground tabular-nums">
+                      {customViews.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    {customViews.map(cv => {
+                      const active = selectedCustomView?.view.id === cv.view.id;
+                      return (
+                        <button
+                          key={cv.view.id}
+                          type="button"
+                          className="pj-hub-seat-row"
+                          data-active={active ? "true" : undefined}
+                          data-hub-view-item={cv.view.id}
+                          onClick={() => setSelection({ kind: "view", id: cv.view.id })}
+                        >
+                          <div className="flex min-w-0 items-center justify-between gap-2">
+                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                              <CustomViewIcon icon={cv.view.icon} size={13} />
+                              <span className="truncate text-caption font-medium text-foreground">
+                                {cv.view.title}
+                              </span>
+                            </span>
+                            {cv.view.pendingConfirm ? (
+                              <span className="pj-pill pj-pill-warn shrink-0">{"待确认"}</span>
+                            ) : cv.view.pinned ? (
+                              <span className="shrink-0 text-micro text-muted-foreground">{"钉住"}</span>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-micro text-muted-foreground">
+                            <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                              <AgentMark agent={cv.view.sourceAgent} variant="icon" size={14} />
+                              <span className="truncate">{cv.view.sourceAgent}</span>
+                            </span>
+                            <span className="shrink-0 tabular-nums">
+                              {formatRunWhen(cv.resolvedAt)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {projectViewTemplates.map(tpl => (
+                      <div key={tpl.id} className="pj-hub-seat-row" data-hub-view-template={tpl.id}>
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
+                            <CustomViewIcon icon={tpl.icon} size={13} />
+                            <span className="truncate text-caption font-medium text-foreground">
+                              {tpl.title}
+                            </span>
+                          </span>
+                          <Button
+                            variant="secondary"
+                            size="compact"
+                            loading={importingTplId === tpl.id}
+                            onClick={() => void handleImportTemplate(tpl.id)}
+                          >
+                            {"导入"}
+                          </Button>
+                        </div>
+                        <div className="mt-0.5 text-micro text-muted-foreground">
+                          {"项目模板 .helm/views.json（未启用）"}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
               {/* Collapsible Idle Worktrees (Orca clean repos drawer) */}
               {idleSeats.length > 0 ? (
                 <div className="pj-hub-idle-section">
@@ -835,12 +1072,77 @@ export function AgentBoard({
         }
         second={
           <section className="pj-hub-main" aria-label="Agent 深度介入工作台" data-hub-inspector>
-            {selectedSeat ? (
+            {selection.kind === "compare" ? (
+              <ExperienceComparePanel
+                projectId={activeProject?.id ?? null}
+                projectName={activeProject?.name ?? null}
+                compareSessions={compareSessions}
+                workspaceItems={workspaceItems}
+                visualGatePolicy={visualGatePolicy}
+                visualGateRules={visualGateRules}
+                onChanged={onRefreshMesh}
+                onOpenPerfAutopsy={() => setSelection({ kind: "perf" })}
+              />
+            ) : selection.kind === "perf" ? (
+              <PerfAutopsyPanel
+                projectId={activeProject?.id ?? null}
+                projectName={activeProject?.name ?? null}
+                perfRuns={perfRuns}
+                perfEvidenceCards={perfEvidenceCards}
+                onChanged={onRefreshMesh}
+                onOpenCompare={() => setSelection({ kind: "compare" })}
+              />
+            ) : selection.kind === "lessons" ? (
+              <LessonsPanel
+                lessons={lessons}
+                projectId={activeProject?.id ?? null}
+                projectName={activeProject?.name ?? null}
+                onChanged={onRefreshMesh}
+              />
+            ) : selectedCustomView ? (
+              <CustomViewPanel
+                key={selectedCustomView.view.id}
+                item={selectedCustomView}
+                projectId={activeProject?.id ?? null}
+                onChanged={onRefreshMesh}
+                onDeleted={() => setSelection({ kind: "overview" })}
+                onOpenFile={
+                  onOpenFile
+                    ? (pid, relPath, line) => onOpenFile(pid, null, "system", relPath, line)
+                    : undefined
+                }
+                onNavigatePage={target => {
+                  if (onNavigatePage) onNavigatePage(target);
+                  else if (target === "projects.governance") onNavigateGovernance();
+                  else if (target === "projects.storage") onNavigateStorage();
+                }}
+                onRunGovernanceTier={onRunGovernanceTier}
+                onOpenStylePanel={onOpenStylePanel}
+                onBuildHandoff={sessKey =>
+                  setHandoffTarget({
+                    projectId: activeProject?.id ?? null,
+                    projectName: activeProject?.name ?? null,
+                    sessionKey: sessKey ?? null,
+                  })
+                }
+                onOpenAddLesson={() => setSelection({ kind: "lessons" })}
+                onOpenAgentTerminal={agentId => {
+                  const pid = selectedCustomView.view.projectId ?? activeProject?.id ?? null;
+                  if (!pid || !bridge?.meshLaunchAgentTerminal) {
+                    toast.show("请先选择一个项目再打开 Agent 终端", { tone: "warn" });
+                    return;
+                  }
+                  void bridge.meshLaunchAgentTerminal(pid, agentId, {}).then(res => {
+                    if (!res.ok) toast.show("启动 Agent 终端失败", { tone: "warn" });
+                  });
+                }}
+              />
+            ) : selectedSeat ? (
               /* === ORCA WORKTREE INTERVENTION CONSOLE === */
               <div className="pj-hub-inspector-inner" data-hub-seat-inspector={seatKey(selectedSeat)}>
                 {/* Command Header */}
                 <header className="pj-hub-seat-header">
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-col gap-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       {selectedSeat.status === "working" || selectedSeat.status === "in_review" ? (
                         <AgentConcentricSpinner size={14} tone="accent" />
@@ -963,6 +1265,18 @@ export function AgentBoard({
                     >
                       {"时间线"}
                     </Button>
+                    <IconButton
+                      icon={IconSend}
+                      size="compact"
+                      label="生成该工作树无损交接包"
+                      onClick={() =>
+                        setHandoffTarget({
+                          projectId: selectedSeat.projectId,
+                          projectName: selectedSeat.projectName,
+                          worktreeId: selectedSeat.worktreeId,
+                        })
+                      }
+                    />
                     <IconButton
                       icon={IconCopy}
                       size="compact"
@@ -1166,6 +1480,21 @@ export function AgentBoard({
                         }}
                         onRunGovernanceTier={onRunGovernanceTier}
                         onOpenStylePanel={onOpenStylePanel}
+                        onBuildHandoff={sessKey =>
+                          setHandoffTarget({
+                            projectId: selectedSeat.projectId,
+                            projectName: selectedSeat.projectName,
+                            worktreeId: selectedSeat.worktreeId,
+                            sessionKey: sessKey ?? null,
+                          })
+                        }
+                        onOpenAddLesson={() => setSelection({ kind: "lessons" })}
+                        onOpenAgentTerminal={(agentId, pid, wtId) => {
+                          if (!bridge?.meshLaunchAgentTerminal) return;
+                          void bridge.meshLaunchAgentTerminal(pid, agentId, { worktreeId: wtId }).then(res => {
+                            if (!res.ok) toast.show("启动 Agent 终端失败", { tone: "warn" });
+                          });
+                        }}
                       />
                     </section>
                   ) : null}
@@ -1259,16 +1588,34 @@ export function AgentBoard({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {onOpenCreateWorktree ? (
+                    {activeProject ? (
                       <Button
                         variant="secondary"
                         size="compact"
-                        leadingIcon={IconPlus}
-                        onClick={onOpenCreateWorktree}
+                        leadingIcon={IconSend}
+                        onClick={() =>
+                          setHandoffTarget({
+                            projectId: activeProject.id,
+                            projectName: activeProject.name,
+                          })
+                        }
                       >
-                        {"分配工作树"}
+                        {"生成交接包"}
                       </Button>
                     ) : null}
+                    <Button
+                      variant="ghost"
+                      size="compact"
+                      leadingIcon={IconSparkles}
+                      onClick={() =>
+                        void copyPlainText(
+                          BUILD_CUSTOM_VIEW_PROMPT,
+                          "已复制新建自定义工作面指令，粘贴给任意 Agent 即可生成",
+                        )
+                      }
+                    >
+                      {"新建工作面"}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="compact"
@@ -1314,6 +1661,120 @@ export function AgentBoard({
 
                 {/* Scrollable Overview Content */}
                 <div className="pj-hub-inspector-scroll">
+                  {/* Context Window Health Alert Strip (zero-noise: renders only when sessions need attention) */}
+                  <ContextHealthStrip
+                    summary={contextHealth}
+                    onInspectBloat={item => setBloatSessionKey(item.sessionKey)}
+                    onHandoff={item =>
+                      setHandoffTarget({
+                        projectId: activeProject?.id ?? null,
+                        projectName: item.projectName ?? activeProject?.name ?? null,
+                        sessionKey: item.sessionKey,
+                        sessionTitle: item.title,
+                      })
+                    }
+                  />
+
+                  {/* Pinned page_slot custom views targeting projects.board */}
+                  {customViews
+                    .filter(
+                      cv =>
+                        cv.view.mount.kind === "page_slot" &&
+                        cv.view.mount.page === "projects.board" &&
+                        cv.resolvedBlocks.length > 0,
+                    )
+                    .map(cv => (
+                      <section key={cv.view.id} className="pj-hub-section" data-hub-slot-view={cv.view.id}>
+                        <div className="pj-hub-section-head">
+                          <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-foreground">
+                            <CustomViewIcon icon={cv.view.icon} size={14} />
+                            <span>{cv.view.title}</span>
+                            {cv.view.pendingConfirm ? (
+                              <span className="pj-pill pj-pill-warn">{"待确认"}</span>
+                            ) : null}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="compact"
+                            onClick={() => setSelection({ kind: "view", id: cv.view.id })}
+                          >
+                            {"管理工作面"}
+                          </Button>
+                        </div>
+                        <DeclarativeSurfaceRenderer
+                          blocks={cv.resolvedBlocks}
+                          onOpenFile={
+                            onOpenFile && (cv.view.projectId ?? activeProject?.id)
+                              ? (relPath, line) =>
+                                  onOpenFile(
+                                    (cv.view.projectId ?? activeProject?.id)!,
+                                    null,
+                                    "system",
+                                    relPath,
+                                    line,
+                                  )
+                              : undefined
+                          }
+                          onAction={act => {
+                            const pid = cv.view.projectId ?? activeProject?.id ?? null;
+                            switch (act.intent) {
+                              case "refresh_view":
+                                void onRefreshMesh();
+                                break;
+                              case "copy_text":
+                                if (act.value) void copyPlainText(act.value, "已复制");
+                                break;
+                              case "open_file":
+                                if (act.value && pid && onOpenFile) onOpenFile(pid, null, "system", act.value, act.line);
+                                break;
+                              case "navigate_page":
+                                if (act.value) {
+                                  if (onNavigatePage) onNavigatePage(act.value);
+                                  else if (act.value === "projects.governance") onNavigateGovernance();
+                                  else if (act.value === "projects.storage") onNavigateStorage();
+                                }
+                                break;
+                              case "run_governance_tier": {
+                                const tier = act.value === "full" || act.value === "pre_commit" ? act.value : "quick";
+                                onRunGovernanceTier?.(tier);
+                                break;
+                              }
+                              case "open_storage_cleanup":
+                                if (onNavigatePage) onNavigatePage("projects.storage");
+                                else onNavigateStorage();
+                                break;
+                              case "open_style_panel":
+                                onOpenStylePanel?.();
+                                break;
+                              case "build_handoff":
+                                setHandoffTarget({
+                                  projectId: pid,
+                                  projectName: activeProject?.name ?? null,
+                                  sessionKey: act.value ?? null,
+                                });
+                                break;
+                              case "add_lesson":
+                                setSelection({ kind: "lessons" });
+                                break;
+                              case "open_agent_terminal": {
+                                const targetAgent = act.value?.trim() || "claude";
+                                if (pid && bridge?.meshLaunchAgentTerminal) {
+                                  void bridge.meshLaunchAgentTerminal(pid, targetAgent, {}).then(res => {
+                                    if (!res.ok) toast.show("启动 Agent 终端失败", { tone: "warn" });
+                                  });
+                                } else {
+                                  toast.show("请先选择一个项目再打开 Agent 终端", { tone: "warn" });
+                                }
+                                break;
+                              }
+                              default:
+                                break;
+                            }
+                          }}
+                        />
+                      </section>
+                    ))}
+
                   {/* Immediate Attention Worktrees Strip (never leaves overview hollow when worktrees need you!) */}
                   {itemFilter === "all" && needsYouSeats.length > 0 ? (
                     <section className="pj-hub-section" data-hub-overview-attention>
@@ -1450,6 +1911,20 @@ export function AgentBoard({
                         }}
                         onRunGovernanceTier={onRunGovernanceTier}
                         onOpenStylePanel={onOpenStylePanel}
+                        onBuildHandoff={sessKey =>
+                          setHandoffTarget({
+                            projectId: project?.id ?? activeProject?.id ?? null,
+                            projectName: project?.name ?? activeProject?.name ?? null,
+                            sessionKey: sessKey ?? null,
+                          })
+                        }
+                        onOpenAddLesson={() => setSelection({ kind: "lessons" })}
+                        onOpenAgentTerminal={(agentId, pid, wtId) => {
+                          if (!bridge?.meshLaunchAgentTerminal) return;
+                          void bridge.meshLaunchAgentTerminal(pid, agentId, { worktreeId: wtId }).then(res => {
+                            if (!res.ok) toast.show("启动 Agent 终端失败", { tone: "warn" });
+                          });
+                        }}
                       />
                     </section>
                   ) : boardItems.length > 0 ? (
@@ -1562,6 +2037,34 @@ export function AgentBoard({
             )}
           </section>
         }
+      />
+
+      <SessionBloatSheet
+        open={Boolean(bloatSessionKey)}
+        onOpenChange={open => {
+          if (!open) setBloatSessionKey(null);
+        }}
+        sessionKey={bloatSessionKey}
+        onStartHandoff={(sk, title) =>
+          setHandoffTarget({
+            projectId: activeProject?.id ?? null,
+            projectName: activeProject?.name ?? null,
+            sessionKey: sk,
+            sessionTitle: title,
+          })
+        }
+      />
+
+      <HandoffBundleSheet
+        open={Boolean(handoffTarget)}
+        onOpenChange={open => {
+          if (!open) setHandoffTarget(null);
+        }}
+        projectId={handoffTarget?.projectId ?? activeProject?.id ?? null}
+        projectName={handoffTarget?.projectName ?? activeProject?.name ?? null}
+        worktreeId={handoffTarget?.worktreeId ?? null}
+        sessionKey={handoffTarget?.sessionKey ?? null}
+        sessionTitle={handoffTarget?.sessionTitle ?? null}
       />
     </div>
   );

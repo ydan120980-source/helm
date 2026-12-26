@@ -9,7 +9,7 @@ use crate::models::{
     GateTier, GovernanceDiagnostic, GovernanceLayer, OverallStatus, ProtectedPathsPolicy,
     ProtectedViolation, TaskContract, ToolchainDoctorReport, ViolationReason,
 };
-use crate::ui_audit::run_builtin_ui_visual_audit;
+use crate::ui_audit::{run_builtin_ui_visual_audit_with_policy, VisualGatePolicy};
 use crate::policy::GitChangeSnapshot;
 use crate::runner::{find_executable, run_command, RunSpec};
 use regex::Regex;
@@ -2188,6 +2188,7 @@ pub fn execute_tier_checks_with_progress(
     tier: GateTier,
     changes: &GitChangeSnapshot,
     policy: &ProtectedPathsPolicy,
+    visual_policy: &VisualGatePolicy,
     contract: Option<&TaskContract>,
     approvals: &[FileApproval],
     ignored_tools: &[String],
@@ -2247,7 +2248,7 @@ pub fn execute_tier_checks_with_progress(
     }
     if !is_canceled() && !is_ignored("builtin-ui-visual-audit") && profile.has_ts_js {
         on_progress("check_start", "builtin-ui-visual-audit", "前端视觉与动效静态红线", None, completed, total);
-        push_done(run_builtin_ui_visual_audit(worktree, changes), &mut checks, &mut completed);
+        push_done(run_builtin_ui_visual_audit_with_policy(worktree, changes, visual_policy), &mut checks, &mut completed);
     }
 
     // 3. Tier 1 external static gates (fast, non-compiling).
@@ -2444,6 +2445,7 @@ pub fn execute_single_check(
     tier: GateTier,
     changes: &GitChangeSnapshot,
     policy: &ProtectedPathsPolicy,
+    visual_policy: &VisualGatePolicy,
     contract: Option<&TaskContract>,
     approvals: &[FileApproval],
     doctor: &ToolchainDoctorReport,
@@ -2464,7 +2466,7 @@ pub fn execute_single_check(
             Ok((check, Some(violations)))
         }
         "builtin-cycle-scan" => Ok((run_builtin_cycle_check(worktree), None)),
-        "builtin-ui-visual-audit" => Ok((run_builtin_ui_visual_audit(worktree, changes), None)),
+        "builtin-ui-visual-audit" => Ok((run_builtin_ui_visual_audit_with_policy(worktree, changes, visual_policy), None)),
         "gitleaks" => Ok((run_gitleaks(worktree, tier, changes, doctor, is_canceled), None)),
         "deslop-please" => Ok((run_deslop_please(worktree, is_canceled), None)),
         "biome" => Ok((run_biome(worktree, &profile, doctor, is_canceled), None)),

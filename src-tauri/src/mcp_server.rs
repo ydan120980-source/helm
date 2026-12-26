@@ -6,21 +6,32 @@
 //! artifact audit/cleanup, 7-dimension scorecard, independent review-loop state machine,
 //! built-in + hot-reloadable community playbooks, and non-invasive DOM audit probe.
 
+use crate::preview_bridge::probe_loopback_http_perf;
+use crate::view_resolver::build_project_handoff_bundle;
 use helm_agent_mesh::{
-    cancel_session, delete_workspace_item, effective_style_profile, evaluate_scorecard,
-    get_playbook, list_playbooks, load_all_sessions, load_all_workspace_items,
-    load_project_sessions, load_style_config, load_workspace_items, open_or_advance_round,
-    propose_style_profile, query_workspace_items, record_activity, signoff_session, submit_ledger,
-    submit_receipt, update_workspace_item_status, upsert_workspace_item, DomAuditMetrics,
-    FindingStatus, FixReceiptItem, OpenReviewInput, ReviewFinding, ReviewProfile, ReviewSeverity,
-    ScorecardInput, StyleProfile, SubmitLedgerInput, SurfaceBlock, SurfacePageId, SurfaceSlot,
-    UpsertWorkspaceInput, WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
+    add_lesson, build_perf_evidence_cards, builtin_skills, cancel_session, delete_custom_view,
+    delete_lesson, delete_workspace_item, effective_style_profile, evaluate_scorecard,
+    get_builtin_skill, get_playbook, list_playbooks, load_all_sessions, load_all_workspace_items,
+    load_compare_sessions, load_custom_views, load_lessons, load_perf_autopsies,
+    load_project_sessions, load_style_config, load_workspace_items, match_lessons_for_project,
+    open_or_advance_round, promote_finding_to_lesson, propose_style_profile,
+    query_workspace_items, record_activity, record_perf_autopsy, respond_workspace_decision,
+    signoff_session, submit_ledger, submit_receipt, toggle_workspace_step,
+    update_workspace_item_status, upsert_compare_session, upsert_custom_view,
+    upsert_workspace_item, AddLessonInput, CompareLayoutMode, CompareViewportPreset,
+    DomAuditMetrics, FindingStatus, FixReceiptItem, HandoffSections, LessonCategory, LessonScope,
+    OpenReviewInput, PerfDomain, PerfPhase, PerfProvenance, RecordPerfAutopsyInput, ReviewFinding,
+    ReviewProfile, ReviewSeverity, ScorecardInput, StyleProfile, SubmitLedgerInput, SurfaceBlock,
+    SurfacePageId, SurfaceSlot, UpsertCompareSessionInput, UpsertCustomViewInput,
+    UpsertWorkspaceInput, ViewScope, WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
     WorkspaceQueryFilter, APPLE_MOTION_RUBRIC_MD, CUSTOM_SURFACE_SCHEMA_MD, DOM_AUDIT_PROBE_JS,
     NATIVE_STYLE_TOKENS_MD,
 };
 use helm_governance::{
     collect_worktree_changes, evaluate_violations_with_approvals, inspect_toolchain_doctor,
-    load_approvals, load_contract, load_policy_effective, GateTier, GovernanceScheduler,
+    load_approvals, load_contract, load_policy_effective, load_visual_gate_policy,
+    run_builtin_ui_visual_audit_with_policy, save_visual_gate_policy, GateTier,
+    GovernanceScheduler, VisualGateMode, VISUAL_REDLINE_RULES,
 };
 use project_workspace::{
     clean_artifact_target, display_path, fast_git_summary, git_common_dir_fast,
@@ -36,16 +47,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Clone)]
-struct ResolvedProject {
-    id: String,
-    name: String,
-    root: PathBuf,
-    worktree_id: String,
-    worktree_path: PathBuf,
-    branch: Option<String>,
+pub(crate) struct ResolvedProject {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) root: PathBuf,
+    pub(crate) worktree_id: String,
+    pub(crate) worktree_path: PathBuf,
+    pub(crate) branch: Option<String>,
 }
 
-fn default_usage_dir() -> Option<PathBuf> {
+pub(crate) fn default_usage_dir() -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("HELM_MCP_DATA_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
@@ -61,10 +72,11 @@ fn default_usage_dir() -> Option<PathBuf> {
     Some(base.join("dev.quotadock.reader").join("usage"))
 }
 
-fn discover_registered_projects(usage_dir: &Path) -> Vec<ResolvedProject> {
+pub(crate) fn discover_registered_projects(usage_dir: &Path) -> Vec<ResolvedProject> {
     let manual = read_saved_roots(&usage_dir.join("workspace-projects.json"));
     let inventory = read_saved_roots(&usage_dir.join("agent-projects.json"));
-    let groups = group_project_candidates(manual, inventory, Vec::new());
+    let session_entries = usage_engine::ledger_db::LedgerDb::query_project_session_cwds_readonly(usage_dir);
+    let groups = group_project_candidates(manual, inventory, session_entries);
     let mut out = Vec::new();
     for g in groups {
         let mut root = g.dirs[0].dir.clone();
@@ -96,7 +108,7 @@ fn discover_registered_projects(usage_dir: &Path) -> Vec<ResolvedProject> {
     out
 }
 
-fn resolve_target(
+pub(crate) fn resolve_target(
     usage_dir: &Path,
     project_id: Option<&str>,
     cwd: Option<&str>,
@@ -177,7 +189,7 @@ fn resolve_target(
 ///   (e.g. a `proj-*` hash returned earlier from `cwd`), allow reading/updating that isolated ID
 ///   without touching unrelated projects.
 /// - Invalid/path-traversal/reserved `project_id` or missing `cwd` fails closed with an error.
-fn resolve_workspace_target(
+pub(crate) fn resolve_workspace_target(
     usage_dir: &Path,
     project_id: Option<&str>,
     cwd: Option<&str>,
@@ -220,7 +232,7 @@ fn resolve_workspace_target(
     }
 }
 
-fn resolve_optional_workspace_project_id(
+pub(crate) fn resolve_optional_workspace_project_id(
     usage_dir: &Path,
     project_id: Option<&str>,
     cwd: Option<&str>,
@@ -607,7 +619,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "helm_workspace_resolve",
-            "description": "Update an existing workspace item's status (active, pending_human, approved, deferred, rejected, resolved, completed, cancelled, archived).",
+            "description": "Update an existing workspace item's status, toggle a plan/todo step (`step_id` + `step_done`), or record a decision response (`chosen_option_id` / `user_note`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -615,9 +627,13 @@ fn tool_definitions() -> Value {
                     "cwd": { "type": "string" },
                     "id": { "type": "string" },
                     "status": { "type": "string", "enum": ["active", "pending_human", "approved", "deferred", "rejected", "resolved", "completed", "cancelled", "archived"] },
+                    "step_id": { "type": "string" },
+                    "step_done": { "type": "boolean" },
+                    "chosen_option_id": { "type": "string" },
+                    "user_note": { "type": "string" },
                     "agent": { "type": "string" }
                 },
-                "required": ["id", "status"]
+                "required": ["id"]
             }
         },
         {
@@ -674,8 +690,274 @@ fn tool_definitions() -> Value {
             }
         }
     ]);
-    if let (Some(a), Some(b)) = (tools.as_array_mut(), extra.as_array()) {
-        a.extend(b.iter().cloned());
+    let p1_tools = json!([
+        {
+            "name": "helm_view_list",
+            "description": "List persistent declarative Custom Views in Helm (optionally scoped to a project).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_view_upsert",
+            "description": "Create or update a persistent, refreshable declarative Custom View (`CustomViewSpec`) using whitelisted built-in read-only dataSources and native Helm Kit blocks. New agent views default to pending human confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "icon": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["global", "project"] },
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "pinned": { "type": "boolean" },
+                    "mount": { "type": "object" },
+                    "refresh": { "type": "object" },
+                    "dataSources": { "type": "array", "items": { "type": "object" } },
+                    "data_sources": { "type": "array", "items": { "type": "object" } },
+                    "blocks": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "helm_view_delete",
+            "description": "Delete a persistent Custom View by ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "helm_context_inspect",
+            "description": "Inspect read-only context window occupancy, unknown-limit status (strictly null), prompt cache drop alerts, and optional single-session 5-category bloat attribution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "session_key": { "type": "string" },
+                    "hours": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "helm_handoff_build",
+            "description": "Build a compact, high-signal, redacted cross-Agent handoff bundle (Markdown + JSON) aggregating contract, decisions, plans/findings, live worktree diff, matching project lessons, and optional <=1500-char source session takeaway.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "worktree_id": { "type": "string" },
+                    "session_key": { "type": "string" },
+                    "target_agent": { "type": "string" },
+                    "write": { "type": "boolean" },
+                    "sections": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "helm_lesson_list",
+            "description": "List project and global pitfalls/lessons (optionally filtered by project or category: ui | motion | backend | context | workflow).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "category": { "type": "string", "enum": ["ui", "motion", "backend", "context", "workflow"] }
+                }
+            }
+        },
+        {
+            "name": "helm_lesson_add",
+            "description": "Record a concise, actionable project pitfall/prevention lesson that Helm will auto-inject into future context & handoff bundles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["project", "global"] },
+                    "category": { "type": "string", "enum": ["ui", "motion", "backend", "context", "workflow"] },
+                    "trigger_paths": { "type": "array", "items": { "type": "string" } },
+                    "symptom": { "type": "string" },
+                    "rule": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "session_key": { "type": "string" }
+                },
+                "required": ["symptom", "rule"]
+            }
+        },
+        {
+            "name": "helm_lesson_delete",
+            "description": "Delete a project or global lesson by ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        }
+    ]);
+    let p2_tools = json!([
+        {
+            "name": "helm_visual_gate_get",
+            "description": "Inspect the project's Visual Redline Hard Gate policy (advisory vs blocking), available rules, and run an immediate millisecond static UI/motion/a11y redline scan on current changed frontend files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "worktree_id": { "type": "string" },
+                    "scan": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "helm_visual_gate_set",
+            "description": "Configure the project's Visual Redline Hard Gate mode (advisory | blocking), turn-end stop-hook enforcement, automatic lesson promotion, and per-rule overrides.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["advisory", "blocking"] },
+                    "stop_hook_enabled": { "type": "boolean" },
+                    "auto_record_lesson": { "type": "boolean" },
+                    "disabled_rules": { "type": "array", "items": { "type": "string" } },
+                    "ignore_paths": { "type": "array", "items": { "type": "string" } },
+                    "agent": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_compare_session_list",
+            "description": "List before/after Experience Compare Studio sessions registered for a project (or all projects).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_compare_session_upsert",
+            "description": "Create or update a before/after Experience Compare Studio session with localhost/127.0.0.1 preview URLs (never remote URLs) so the user can visually compare, slow-motion inspect, and click-annotate in Helm.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "title": { "type": "string" },
+                    "before_label": { "type": "string" },
+                    "after_label": { "type": "string" },
+                    "before_url": { "type": "string" },
+                    "after_url": { "type": "string" },
+                    "viewport_preset": { "type": "string", "enum": ["desktop_1440", "laptop_1280", "mobile_390", "fluid"] },
+                    "layout_mode": { "type": "string", "enum": ["split", "curtain", "single"] },
+                    "playback_rate": { "type": "number" },
+                    "sync_scroll": { "type": "boolean" },
+                    "sync_click": { "type": "boolean" },
+                    "agent": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_finding_promote_lesson",
+            "description": "Promote an existing visual/code Finding in the Workspace Bus directly into the Project Lessons Memory so future runs avoid repeating the same mistake.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "item_id": { "type": "string" },
+                    "category": { "type": "string", "enum": ["ui", "motion", "backend", "context", "workflow"] },
+                    "rule": { "type": "string" }
+                },
+                "required": ["item_id"]
+            }
+        }
+    ]);
+    let p3_tools = json!([
+        {
+            "name": "helm_perf_autopsy_list",
+            "description": "List recorded frontend/backend performance autopsy runs and synthesized Before/After Anti-Bluff Evidence Cards (FPS, long tasks, CLS, p50/p95/p99, N+1 suspects, OLS memory leak slope).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_perf_autopsy_record",
+            "description": "Record a frontend/backend/fullstack performance autopsy run (before or after a change) with honest metrics, steady-state memory samples, and hotspots. Helm computes OLS memory leak slope and an Anti-Bluff Evidence Card automatically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "group_key": { "type": "string" },
+                    "title": { "type": "string" },
+                    "domain": { "type": "string", "enum": ["frontend", "backend", "fullstack"] },
+                    "phase": { "type": "string", "enum": ["before", "after", "baseline", "spot"] },
+                    "provenance": { "type": "string", "enum": ["measured", "agent_reported", "synthetic"] },
+                    "url_or_command": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "frontend": { "type": "object" },
+                    "backend": { "type": "object" },
+                    "memory_samples": { "type": "array", "items": { "type": "object" } },
+                    "hotspots": { "type": "array", "items": { "type": "object" } },
+                    "agent": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "helm_perf_autopsy_probe",
+            "description": "Run Helm's native strictly loopback-only HTTP performance probe (1 warmup + 3..30 GET samples) against a local dev/API URL to measure honest p50/p95/p99 latency & error rate, persist the run, and return the Before/After Anti-Bluff Evidence Card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "url": { "type": "string", "description": "Loopback HTTP URL (http://127.0.0.1:<port>/... or http://localhost:<port>/...)" },
+                    "runs": { "type": "integer", "minimum": 3, "maximum": 30 },
+                    "phase": { "type": "string", "enum": ["before", "after", "baseline", "spot"] },
+                    "group_key": { "type": "string" },
+                    "title": { "type": "string" },
+                    "agent": { "type": "string" }
+                },
+                "required": ["url"]
+            }
+        }
+    ]);
+    if let Some(a) = tools.as_array_mut() {
+        if let Some(b) = extra.as_array() {
+            a.extend(b.iter().cloned());
+        }
+        if let Some(c) = p1_tools.as_array() {
+            a.extend(c.iter().cloned());
+        }
+        if let Some(d) = p2_tools.as_array() {
+            a.extend(d.iter().cloned());
+        }
+        if let Some(e) = p3_tools.as_array() {
+            a.extend(e.iter().cloned());
+        }
     }
     tools
 }
@@ -724,11 +1006,27 @@ fn resource_definitions(usage_dir: &Path) -> Value {
             "description": "Current cross-project workspace items (decisions, plans, todos, findings, consensus, custom blocks) and active global StyleProfile.",
             "mimeType": "application/json"
         }),
+        json!({
+            "uri": "helm://skills",
+            "name": "Helm Official Agent Skills Index",
+            "description": "Index of built-in `helm-*` Agent skills (`helm-workspace`, `helm-view-builder`, `helm-handoff`, `helm-alchemy`).",
+            "mimeType": "application/json"
+        }),
     ];
     let mut seen_uris: std::collections::HashSet<String> = resources
         .iter()
         .filter_map(|r| r.get("uri").and_then(Value::as_str).map(str::to_owned))
         .collect();
+    for sk in builtin_skills() {
+        if seen_uris.insert(sk.mcp_uri.clone()) {
+            resources.push(json!({
+                "uri": sk.mcp_uri,
+                "name": sk.title,
+                "description": sk.summary,
+                "mimeType": "text/markdown"
+            }));
+        }
+    }
     for pb in list_playbooks(usage_dir, None) {
         if !seen_uris.insert(pb.mcp_uri.clone()) {
             continue;
@@ -755,6 +1053,12 @@ fn resource_template_definitions() -> Value {
             "uriTemplate": "helm://playbooks/{playbook_id}",
             "name": "Helm Playbook Markdown",
             "description": "Built-in or user/community hot-loaded playbook document by ID.",
+            "mimeType": "text/markdown"
+        },
+        {
+            "uriTemplate": "helm://skills/{skill_id}",
+            "name": "Helm Official Skill Markdown",
+            "description": "Built-in `helm-*` skill guide (`helm-workspace`, `helm-view-builder`, `helm-handoff`, `helm-alchemy`).",
             "mimeType": "text/markdown"
         },
         {
@@ -844,7 +1148,7 @@ fn parse_finding_status(raw: Option<&str>) -> FindingStatus {
     }
 }
 
-fn execute_tool(
+pub(crate) fn execute_tool(
     usage_dir: &Path,
     scheduler: &GovernanceScheduler,
     name: &str,
@@ -906,6 +1210,21 @@ fn execute_tool(
                 .as_deref()
                 .and_then(|rel| fs::read_to_string(target.worktree_path.join(rel)).ok())
                 .map(|s| s.chars().take(2400).collect::<String>());
+            let dirty_paths: Vec<String> = collect_worktree_changes(&target.worktree_path, None)
+                .changed_files
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            let lessons = match_lessons_for_project(usage_dir, Some(&target.id), &dirty_paths, 8);
+            let ctx_health = usage_engine::context_health::inspect_context_health(
+                usage_dir,
+                &usage_engine::context_health::ContextHealthFilter {
+                    cwd_prefix: Some(display_path(&target.worktree_path)),
+                    hours: Some(24),
+                    limit: Some(5),
+                    ..Default::default()
+                },
+            );
             Ok(json!({
                 "project": {
                     "id": target.id,
@@ -919,10 +1238,13 @@ fn execute_tool(
                 },
                 "contract": state.contract,
                 "policy": state.policy,
+                "visualGatePolicy": load_visual_gate_policy(usage_dir, &target.id),
                 "liveViolations": state.live_violations,
                 "circuitBreaker": state.circuit_breaker,
                 "latestRun": state.latest_run,
                 "reviewMdExcerpt": review_md_excerpt,
+                "lessons": lessons,
+                "contextHealth": ctx_health,
                 "activeReviewSessions": sessions.into_iter().take(6).collect::<Vec<_>>(),
             }))
         }
@@ -1423,9 +1745,48 @@ fn execute_tool(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "ITEM_ID_REQUIRED".to_owned())?;
-            let status = WorkspaceItemStatus::parse_loose(args.get("status").and_then(Value::as_str))
-                .ok_or_else(|| "INVALID_STATUS".to_owned())?;
-            let item = update_workspace_item_status(usage_dir, &target.id, id, status, actor)?;
+            let step_id = args
+                .get("step_id")
+                .or_else(|| args.get("stepId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let chosen_option = args
+                .get("chosen_option_id")
+                .or_else(|| args.get("chosenOptionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let user_note = args
+                .get("user_note")
+                .or_else(|| args.get("userNote"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let parsed_status =
+                WorkspaceItemStatus::parse_loose(args.get("status").and_then(Value::as_str));
+
+            let item = if let Some(sid) = step_id {
+                let done = args
+                    .get("step_done")
+                    .or_else(|| args.get("stepDone"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                toggle_workspace_step(usage_dir, &target.id, id, sid, done)?
+            } else if chosen_option.is_some() || user_note.is_some() {
+                let st = parsed_status.unwrap_or(WorkspaceItemStatus::Approved);
+                respond_workspace_decision(
+                    usage_dir,
+                    &target.id,
+                    id,
+                    st,
+                    chosen_option.map(str::to_owned),
+                    user_note.map(str::to_owned),
+                )?
+            } else {
+                let status = parsed_status.ok_or_else(|| "INVALID_STATUS".to_owned())?;
+                update_workspace_item_status(usage_dir, &target.id, id, status, actor)?
+            };
             Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
         }
         "helm_workspace_delete" => {
@@ -1480,6 +1841,498 @@ fn execute_tool(
                 .map_err(|e| format!("INVALID_STYLE_PROFILE:{e}"))?;
             let proposal = propose_style_profile(usage_dir, pid.as_deref(), title, rationale, actor, profile)?;
             Ok(serde_json::to_value(proposal).unwrap_or_else(|_| json!({})))
+        }
+        "helm_view_list" => {
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let views = load_custom_views(usage_dir, pid.as_deref());
+            Ok(json!({
+                "count": views.len(),
+                "views": views
+            }))
+        }
+        "helm_view_upsert" => {
+            let mut normalized = args.clone();
+            if let Some(obj) = normalized.as_object_mut() {
+                if !obj.contains_key("sourceAgent") && !obj.contains_key("source_agent") {
+                    obj.insert("sourceAgent".to_owned(), json!(actor));
+                }
+                if obj.get("scope").and_then(Value::as_str) != Some("global") {
+                    if let Ok(Some(pid)) = resolve_optional_workspace_project_id(
+                        usage_dir,
+                        project_id,
+                        cwd,
+                        worktree_id,
+                    ) {
+                        obj.remove("project_id");
+                        obj.insert("projectId".to_owned(), json!(pid));
+                        if !obj.contains_key("scope") {
+                            obj.insert("scope".to_owned(), json!(ViewScope::Project));
+                        }
+                    }
+                } else {
+                    obj.remove("project_id");
+                    obj.remove("projectId");
+                }
+            }
+            let input: UpsertCustomViewInput = serde_json::from_value(normalized)
+                .map_err(|e| format!("INVALID_VIEW_SPEC:{e}"))?;
+            let saved = upsert_custom_view(usage_dir, input)?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "view_upsert",
+                &format!("创建/更新自定义工作面「{}」({})", saved.title, saved.id),
+                saved.project_id.as_deref(),
+                None,
+                Some("ok"),
+            );
+            Ok(serde_json::to_value(saved).unwrap_or_else(|_| json!({})))
+        }
+        "helm_view_delete" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "VIEW_ID_REQUIRED".to_owned())?;
+            let removed = delete_custom_view(usage_dir, id)?;
+            Ok(json!({ "id": id, "removed": removed }))
+        }
+        "helm_context_inspect" => {
+            let session_key = args
+                .get("session_key")
+                .or_else(|| args.get("sessionKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let filter = usage_engine::context_health::ContextHealthFilter {
+                cwd_prefix: cwd.map(str::to_owned),
+                agent: args.get("agent").and_then(Value::as_str).map(str::to_owned),
+                session_key: session_key.map(str::to_owned),
+                hours: args.get("hours").and_then(Value::as_u64),
+                limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+            };
+            let summary = usage_engine::context_health::inspect_context_health(usage_dir, &filter);
+            let bloat = session_key.and_then(|sk| {
+                usage_engine::context_health::inspect_session_bloat(usage_dir, sk, None).ok()
+            });
+            Ok(json!({
+                "summary": summary,
+                "bloat": bloat
+            }))
+        }
+        "helm_handoff_build" => {
+            let target = resolve_target(usage_dir, project_id, cwd, worktree_id)?;
+            let session_key = args
+                .get("session_key")
+                .or_else(|| args.get("sessionKey"))
+                .and_then(Value::as_str);
+            let target_agent = args
+                .get("target_agent")
+                .or_else(|| args.get("targetAgent"))
+                .and_then(Value::as_str);
+            let write_file = args.get("write").and_then(Value::as_bool).unwrap_or(false);
+            let sections: Option<HandoffSections> = args
+                .get("sections")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let bundle = build_project_handoff_bundle(
+                usage_dir,
+                &target.id,
+                &target.name,
+                &target.worktree_id,
+                &target.worktree_path,
+                session_key,
+                target_agent,
+                sections,
+                write_file,
+                None,
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "handoff_build",
+                &format!("生成无损交接包（{}，约 {} 字）", target.name, bundle.char_count),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(serde_json::to_value(bundle).unwrap_or_else(|_| json!({})))
+        }
+        "helm_lesson_list" => {
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let cat = args
+                .get("category")
+                .and_then(Value::as_str)
+                .map(LessonCategory::parse_loose);
+            let list = load_lessons(usage_dir, pid.as_deref(), cat);
+            Ok(json!({ "count": list.len(), "lessons": list }))
+        }
+        "helm_lesson_add" => {
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(LessonScope::parse_loose);
+            let pid = if scope == Some(LessonScope::Global) {
+                None
+            } else {
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?
+            };
+            let trigger_paths: Vec<String> = args
+                .get("trigger_paths")
+                .or_else(|| args.get("triggerPaths"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let entry = add_lesson(
+                usage_dir,
+                AddLessonInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    scope,
+                    project_id: pid,
+                    category: args
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .map(LessonCategory::parse_loose),
+                    trigger_paths,
+                    symptom: args
+                        .get("symptom")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    rule: args
+                        .get("rule")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    source_agent: Some(actor.to_owned()),
+                    source_session: args
+                        .get("session_key")
+                        .or_else(|| args.get("sourceSession"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "lesson_add",
+                &format!("记录项目错题 [{}] {}", entry.category.label(), entry.rule),
+                entry.project_id.as_deref(),
+                None,
+                Some("ok"),
+            );
+            Ok(serde_json::to_value(entry).unwrap_or_else(|_| json!({})))
+        }
+        "helm_lesson_delete" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "LESSON_ID_REQUIRED".to_owned())?;
+            let removed = delete_lesson(usage_dir, id)?;
+            Ok(json!({ "id": id, "removed": removed }))
+        }
+        "helm_visual_gate_get" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let policy = load_visual_gate_policy(usage_dir, &target.id);
+            let do_scan = args.get("scan").and_then(Value::as_bool).unwrap_or(true);
+            let scan_result = if do_scan && target.worktree_path.is_dir() {
+                let changes = collect_worktree_changes(&target.worktree_path, None);
+                Some(run_builtin_ui_visual_audit_with_policy(
+                    &target.worktree_path,
+                    &changes,
+                    &policy,
+                ))
+            } else {
+                None
+            };
+            Ok(json!({
+                "projectId": target.id,
+                "policy": policy,
+                "rules": VISUAL_REDLINE_RULES,
+                "scan": scan_result
+            }))
+        }
+        "helm_visual_gate_set" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let mut policy = load_visual_gate_policy(usage_dir, &target.id);
+            if let Some(m) = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .and_then(|s| VisualGateMode::parse_loose(Some(s)))
+            {
+                policy.mode = m;
+            }
+            if let Some(v) = args
+                .get("stop_hook_enabled")
+                .or_else(|| args.get("stopHookEnabled"))
+                .and_then(Value::as_bool)
+            {
+                policy.stop_hook_enabled = v;
+            }
+            if let Some(v) = args
+                .get("auto_record_lesson")
+                .or_else(|| args.get("autoRecordLesson"))
+                .and_then(Value::as_bool)
+            {
+                policy.auto_record_lesson = v;
+            }
+            if let Some(arr) = args
+                .get("disabled_rules")
+                .or_else(|| args.get("disabledRules"))
+                .and_then(Value::as_array)
+            {
+                policy.disabled_rules = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(arr) = args
+                .get("ignore_paths")
+                .or_else(|| args.get("ignorePaths"))
+                .and_then(Value::as_array)
+            {
+                policy.ignore_paths = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            let saved = save_visual_gate_policy(usage_dir, &target.id, policy)?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "visual_gate_set",
+                &format!("更新视觉红线门禁策略：{}", saved.mode.as_str()),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "projectId": target.id, "policy": saved }))
+        }
+        "helm_compare_session_list" => {
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let sessions = load_compare_sessions(usage_dir, pid.as_deref());
+            Ok(json!({ "count": sessions.len(), "sessions": sessions }))
+        }
+        "helm_compare_session_upsert" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let viewport_preset = args
+                .get("viewport_preset")
+                .or_else(|| args.get("viewportPreset"))
+                .and_then(Value::as_str)
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "desktop1440" | "desktop_1440" | "1440" => Some(CompareViewportPreset::Desktop1440),
+                    "laptop1280" | "laptop_1280" | "1280" => Some(CompareViewportPreset::Laptop1280),
+                    "mobile390" | "mobile_390" | "390" => Some(CompareViewportPreset::Mobile390),
+                    "fluid" => Some(CompareViewportPreset::Fluid),
+                    _ => None,
+                });
+            let layout_mode = args
+                .get("layout_mode")
+                .or_else(|| args.get("layoutMode"))
+                .and_then(Value::as_str)
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "split" => Some(CompareLayoutMode::Split),
+                    "curtain" => Some(CompareLayoutMode::Curtain),
+                    "single" => Some(CompareLayoutMode::Single),
+                    _ => None,
+                });
+            let sess = upsert_compare_session(
+                usage_dir,
+                UpsertCompareSessionInput {
+                    id: args.get("id").and_then(Value::as_str).map(str::to_owned),
+                    project_id: target.id.clone(),
+                    title: args.get("title").and_then(Value::as_str).map(str::to_owned),
+                    before_label: args
+                        .get("before_label")
+                        .or_else(|| args.get("beforeLabel"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    after_label: args
+                        .get("after_label")
+                        .or_else(|| args.get("afterLabel"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    before_url: args
+                        .get("before_url")
+                        .or_else(|| args.get("beforeUrl"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    after_url: args
+                        .get("after_url")
+                        .or_else(|| args.get("afterUrl"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    viewport_preset,
+                    layout_mode,
+                    playback_rate: args
+                        .get("playback_rate")
+                        .or_else(|| args.get("playbackRate"))
+                        .and_then(Value::as_f64),
+                    sync_scroll: args
+                        .get("sync_scroll")
+                        .or_else(|| args.get("syncScroll"))
+                        .and_then(Value::as_bool),
+                    sync_click: args
+                        .get("sync_click")
+                        .or_else(|| args.get("syncClick"))
+                        .and_then(Value::as_bool),
+                    source_agent: Some(actor.to_owned()),
+                },
+            )?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "compare_session_upsert",
+                &format!("推送体验对比会话「{}」", sess.title),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(serde_json::to_value(sess).unwrap_or_else(|_| json!({})))
+        }
+        "helm_finding_promote_lesson" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let item_id = args
+                .get("item_id")
+                .or_else(|| args.get("itemId"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ITEM_ID_REQUIRED".to_owned())?;
+            let cat = args
+                .get("category")
+                .and_then(Value::as_str)
+                .map(LessonCategory::parse_loose);
+            let rule = args.get("rule").and_then(Value::as_str);
+            let (finding, lesson) =
+                promote_finding_to_lesson(usage_dir, &target.id, item_id, cat, rule)?;
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "finding_promote_lesson",
+                &format!("将驳回发现沉淀入项目错题本：{}", lesson.rule),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "finding": finding, "lesson": lesson }))
+        }
+        "helm_perf_autopsy_list" => {
+            let pid =
+                resolve_optional_workspace_project_id(usage_dir, project_id, cwd, worktree_id)?;
+            let runs = load_perf_autopsies(usage_dir, pid.as_deref());
+            let cards = build_perf_evidence_cards(&runs);
+            Ok(json!({
+                "count": runs.len(),
+                "runs": runs,
+                "evidenceCards": cards
+            }))
+        }
+        "helm_perf_autopsy_record" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let mut normalized = args.clone();
+            if let Some(obj) = normalized.as_object_mut() {
+                obj.remove("project_id");
+                obj.insert("projectId".to_owned(), json!(target.id));
+                if !obj.contains_key("sourceAgent") && !obj.contains_key("source_agent") {
+                    obj.insert("sourceAgent".to_owned(), json!(actor));
+                }
+                if !obj.contains_key("provenance") {
+                    obj.insert("provenance".to_owned(), json!(PerfProvenance::AgentReported));
+                }
+            }
+            let input: RecordPerfAutopsyInput = serde_json::from_value(normalized)
+                .map_err(|e| format!("INVALID_PERF_AUTOPSY:{e}"))?;
+            let run = record_perf_autopsy(usage_dir, input)?;
+            let all_runs = load_perf_autopsies(usage_dir, Some(&target.id));
+            let card = build_perf_evidence_cards(&all_runs)
+                .into_iter()
+                .find(|c| c.group_key == run.group_key);
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "perf_autopsy_record",
+                &format!("记录性能验尸样本「{}」({:?})", run.title, run.phase),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "run": run, "evidenceCard": card }))
+        }
+        "helm_perf_autopsy_probe" => {
+            let target = resolve_workspace_target(usage_dir, project_id, cwd, worktree_id)?;
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "PERF_PROBE_URL_REQUIRED".to_owned())?;
+            let runs = args
+                .get("runs")
+                .and_then(Value::as_u64)
+                .unwrap_or(10) as u32;
+            let phase = args
+                .get("phase")
+                .and_then(Value::as_str)
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "before" => Some(PerfPhase::Before),
+                    "after" => Some(PerfPhase::After),
+                    "baseline" => Some(PerfPhase::Baseline),
+                    "spot" => Some(PerfPhase::Spot),
+                    _ => None,
+                })
+                .unwrap_or(PerfPhase::After);
+            let (backend_metrics, hotspots) = probe_loopback_http_perf(url, runs)?;
+            let run = record_perf_autopsy(
+                usage_dir,
+                RecordPerfAutopsyInput {
+                    project_id: target.id.clone(),
+                    group_key: args
+                        .get("group_key")
+                        .or_else(|| args.get("groupKey"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    title: args
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| Some(format!("本地接口压测 · {url}"))),
+                    domain: Some(PerfDomain::Backend),
+                    phase: Some(phase),
+                    provenance: Some(PerfProvenance::Measured),
+                    source_agent: Some(actor.to_owned()),
+                    url_or_command: Some(url.to_owned()),
+                    backend: Some(backend_metrics),
+                    hotspots,
+                    ..Default::default()
+                },
+            )?;
+            let all_runs = load_perf_autopsies(usage_dir, Some(&target.id));
+            let card = build_perf_evidence_cards(&all_runs)
+                .into_iter()
+                .find(|c| c.group_key == run.group_key);
+            record_activity(
+                usage_dir,
+                "mcp",
+                actor,
+                "perf_autopsy_probe",
+                &format!("完成本地环回接口性能实测：{}", run.title),
+                Some(&target.id),
+                None,
+                Some("ok"),
+            );
+            Ok(json!({ "run": run, "evidenceCard": card }))
         }
         _ => Err(format!("UNKNOWN_TOOL:{name}")),
     }
@@ -1616,6 +2469,29 @@ fn read_resource(
     if uri == "helm://playbooks" {
         let list = list_playbooks(usage_dir, None);
         return Ok(("application/json".to_owned(), serde_json::to_string_pretty(&list).unwrap_or_default()));
+    }
+    if uri == "helm://skills" {
+        let list: Vec<Value> = builtin_skills()
+            .into_iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "summary": s.summary,
+                    "mcpUri": s.mcp_uri,
+                    "sha256": s.sha256
+                })
+            })
+            .collect();
+        return Ok((
+            "application/json".to_owned(),
+            serde_json::to_string_pretty(&list).unwrap_or_default(),
+        ));
+    }
+    if let Some(skill_id) = uri.strip_prefix("helm://skills/") {
+        let skill = get_builtin_skill(skill_id)
+            .ok_or_else(|| format!("SKILL_NOT_FOUND:{skill_id}"))?;
+        return Ok(("text/markdown".to_owned(), skill.content));
     }
     if uri == "helm://visual/apple-motion-rubric" {
         return Ok(("text/markdown".to_owned(), APPLE_MOTION_RUBRIC_MD.to_owned()));
@@ -1863,7 +2739,7 @@ mod tests {
         let tools = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/list"
         })).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 20);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 36);
 
         let resources = handle_mcp_request(&data, &scheduler, &json!({
             "jsonrpc": "2.0", "id": 3, "method": "resources/list"
@@ -2035,5 +2911,140 @@ mod tests {
         let snake_json: Value = serde_json::from_str(snake_style["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(snake_json["profile"]["surfaceStyle"], "hairline");
         assert_eq!(snake_json["profile"]["customBlockStyle"], "minimal_inline");
+    }
+
+    #[test]
+    fn mcp_server_discovers_projects_from_statistics_db_sessions() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("usage");
+        let repo = dir.path().join("session-only-repo");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+
+        // Populate statistics.db with a session pointing at `repo` without workspace-projects.json.
+        let mut store = usage_engine::store::Store::new(data.to_str().unwrap(), &json!({})).unwrap();
+        let session_map = serde_json::json!({
+            "codex:sess-1": {
+                "agent": "codex",
+                "sessionId": "sess-1",
+                "cwd": repo.to_string_lossy(),
+                "title": "Demo session",
+                "at": "2026-12-25T10:00:00Z"
+            }
+        });
+        let patch = serde_json::json!({ "sessions": session_map });
+        store.replace_state_for_test(&patch).unwrap();
+        drop(store);
+
+        let scheduler = GovernanceScheduler::default();
+        let listed = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": { "name": "helm_list_projects", "arguments": {} }
+        })).unwrap();
+        assert_eq!(listed["result"]["isError"], false);
+        let listed_json: Value = serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(listed_json["total"], 1);
+        let pid = listed_json["projects"][0]["projectId"].as_str().unwrap().to_owned();
+        assert_eq!(listed_json["projects"][0]["name"], "session-only-repo");
+
+        // Resolving strictly by `project_id` (no `cwd`) must succeed for session-discovered projects.
+        let ctx = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": { "name": "helm_get_project_context", "arguments": { "project_id": pid } }
+        })).unwrap();
+        assert_eq!(ctx["result"]["isError"], false);
+        let ctx_json: Value = serde_json::from_str(ctx["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(ctx_json["project"]["name"], "session-only-repo");
+
+        // Official skills resources must be exposed via MCP resources/read.
+        let skills_idx = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 103, "method": "resources/read",
+            "params": { "uri": "helm://skills" }
+        })).unwrap();
+        let skills_list: Value = serde_json::from_str(skills_idx["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(skills_list.as_array().unwrap().len(), 4);
+
+        let skill_doc = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 104, "method": "resources/read",
+            "params": { "uri": "helm://skills/helm-workspace" }
+        })).unwrap();
+        assert!(skill_doc["result"]["contents"][0]["text"].as_str().unwrap().contains("name: helm-workspace"));
+
+        // P1 MCP tools: lesson_add -> get_project_context auto-injection -> handoff_build -> view_upsert/list/delete
+        let les_res = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 105, "method": "tools/call",
+            "params": {
+                "name": "helm_lesson_add",
+                "arguments": {
+                    "project_id": pid,
+                    "category": "ui",
+                    "symptom": "空串 Select.Item 导致运行时报错",
+                    "rule": "使用非空哨兵值代替空串选项"
+                }
+            }
+        })).unwrap();
+        assert_eq!(les_res["result"]["isError"], false);
+
+        let ctx2 = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 106, "method": "tools/call",
+            "params": { "name": "helm_get_project_context", "arguments": { "project_id": pid } }
+        })).unwrap();
+        let ctx2_json: Value = serde_json::from_str(ctx2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(ctx2_json["lessons"].as_array().unwrap().len(), 1);
+
+        let handoff_res = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 107, "method": "tools/call",
+            "params": { "name": "helm_handoff_build", "arguments": { "project_id": pid } }
+        })).unwrap();
+        assert_eq!(handoff_res["result"]["isError"], false);
+        let handoff_json: Value = serde_json::from_str(handoff_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(handoff_json["markdown"].as_str().unwrap().contains("使用非空哨兵值代替空串选项"));
+
+        let view_res = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 108, "method": "tools/call",
+            "params": {
+                "name": "helm_view_upsert",
+                "arguments": { "id": "mcp-v1", "project_id": pid, "title": "MCP View" }
+            }
+        })).unwrap();
+        assert_eq!(view_res["result"]["isError"], false);
+        let del_view = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 109, "method": "tools/call",
+            "params": { "name": "helm_view_delete", "arguments": { "id": "mcp-v1" } }
+        })).unwrap();
+        assert_eq!(del_view["result"]["isError"], false);
+
+        // P3 MCP tools: perf_autopsy_record -> perf_autopsy_list -> perf_autopsy_probe remote rejection
+        let perf_rec = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 110, "method": "tools/call",
+            "params": {
+                "name": "helm_perf_autopsy_record",
+                "arguments": {
+                    "project_id": pid,
+                    "group_key": "mcp-api",
+                    "title": "MCP 性能实测",
+                    "phase": "after",
+                    "backend": { "sampleCount": 10, "p50Ms": 22.0, "p95Ms": 48.0 }
+                }
+            }
+        })).unwrap();
+        assert_eq!(perf_rec["result"]["isError"], false);
+
+        let perf_list = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 111, "method": "tools/call",
+            "params": { "name": "helm_perf_autopsy_list", "arguments": { "project_id": pid } }
+        })).unwrap();
+        assert_eq!(perf_list["result"]["isError"], false);
+        let perf_list_json: Value = serde_json::from_str(perf_list["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(perf_list_json["evidenceCards"].as_array().unwrap().len(), 1);
+
+        let perf_probe_bad = handle_mcp_request(&data, &scheduler, &json!({
+            "jsonrpc": "2.0", "id": 112, "method": "tools/call",
+            "params": {
+                "name": "helm_perf_autopsy_probe",
+                "arguments": { "project_id": pid, "url": "https://example.com/api" }
+            }
+        })).unwrap();
+        assert_eq!(perf_probe_bad["result"]["isError"], true);
     }
 }

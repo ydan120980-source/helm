@@ -1,7 +1,8 @@
 import { startTransition, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
-import { data, spring } from "@ui/design/motion";
+import { data, hourlyActivity, spring } from "@ui/design/motion";
 import { cancelShellDeferred, deferUntilShellSettled } from "../shell-transition";
+import { compactTokens } from "../format";
 import { usePlot, plotKeys, GeometryPath, useSharedChartTooltip, sharedTooltipId } from "./common";
 import { barPath, dailyBarPath, clamp, niceStep } from "./geometry";
 import { chartTone, type ChartTone } from "./tones";
@@ -40,7 +41,7 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
     }); observer.observe(element);
     return () => { cancelAnimationFrame(frame); cancelShellDeferred(element); observer.disconnect(); };
   }, [height]);
-  const h = height === "fill" ? monthHeight : height === "strip" ? narrow ? 88 : 116 : height === "hours" ? 156 : height === "days" ? 64 : height === "pair" ? 36 : monthHeight;
+  const h = height === "fill" ? monthHeight : height === "strip" ? narrow ? 88 : 116 : height === "hours" ? 178 : height === "days" ? 64 : height === "pair" ? 36 : monthHeight;
   const keys = variant === "months" ? groups.map(item => item.key) : bars.filter(item => item.state !== "future").map(item => item.key), focusKey = keys.includes(active ?? "") ? active : variant === "months" ? selected ?? keys.at(-1) : keys[0];
   useLayoutEffect(() => {
     if (tooltip) tip.refresh(key => tooltip(key!), key => key !== null && keys.includes(key));
@@ -51,44 +52,125 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
   // geometry tree that would immediately be replaced before its first paint.
   let nextBand = { x: 0, y: 10, width: 0, height: 0 };
   if (variant === "columns") {
-    const peak = Math.max(height === "days" ? .01 : height === "pair" ? 1e-9 : 1, ...bars.flatMap(item => item.value !== null && Number.isFinite(item.value) ? [item.value] : [])), max = peak;
+    const isHourly = height === "hours";
+    const peak = Math.max(height === "days" ? .01 : height === "pair" ? 1e-9 : 1, ...bars.flatMap(item => item.value !== null && Number.isFinite(item.value) ? [item.value] : []));
+    const hourlyStep = isHourly ? niceStep(peak / 2) : 0;
+    const max = isHourly ? Math.max(hourlyStep * 2, peak) : peak;
     const isStrip = height === "strip", isDays = height === "days", isRefinedDaily = isStrip || isDays;
-    const inset = 0, slot = width / Math.max(1, bars.length), barWidth = height === "pair" ? 14 : isStrip ? Math.max(4, Math.min(28, slot * .74)) : isDays ? Math.max(4, Math.min(22, slot * .66)) : height === "fill" ? Math.max(4, Math.min(28, slot * .6)) : Math.max(1, slot - (height === "hours" ? 5 : 3));
+    const topPad = isHourly ? 14 : 0;
+    const bottomPad = isHourly ? 8 : 0;
+    const plotBottom = h - bottomPad;
+    const plotH = Math.max(1, plotBottom - topPad);
+    const rightAxis = isHourly ? 44 : 0;
+    const innerWidth = Math.max(120, width - rightAxis);
+    const inset = 0, slot = (isHourly ? innerWidth : width) / Math.max(1, bars.length);
+    const barWidth = height === "pair" ? 14 : isStrip ? Math.max(4, Math.min(28, slot * .74)) : isDays ? Math.max(4, Math.min(22, slot * .66)) : isHourly ? clamp(slot * .62, 6, 18) : height === "fill" ? Math.max(4, Math.min(28, slot * .6)) : Math.max(1, slot - 3);
+    const hourlyActiveIndex = isHourly ? bars.findIndex(item => item.key === active && item.state !== "future") : -1;
+    if (isHourly && hourlyActiveIndex >= 0) {
+      nextBand = { x: hourlyActiveIndex * slot + 1, y: topPad - 4, width: Math.max(2, slot - 2), height: plotH + 4 };
+    }
+    const anyHourlyHover = isHourly && hourlyActiveIndex >= 0;
+    const hourlyGrid = isHourly ? [
+      { value: max, y: topPad, label: compactTokens(max, { trimZeros: true }) },
+      { value: hourlyStep, y: topPad + plotH * (1 - hourlyStep / max), label: compactTokens(hourlyStep, { trimZeros: true }) },
+      { value: 0, y: plotBottom, label: "0" },
+    ] : [];
     content = <div style={{ width }}><svg width={width} height={h} viewBox={`0 0 ${width} ${h}`}>
+      {isHourly ? <>
+        {hourlyGrid.map(grid => (
+          <g key={grid.value} aria-hidden="true">
+            <line
+              x1={0}
+              x2={innerWidth}
+              y1={grid.y}
+              y2={grid.y}
+              strokeWidth={1}
+              strokeDasharray={grid.value === 0 ? undefined : "2 3"}
+              strokeOpacity={grid.value === 0 ? 0.85 : 0.55}
+              className="stroke-border"
+            />
+            <text
+              x={innerWidth + 8}
+              y={grid.y}
+              dy=".32em"
+              textAnchor="start"
+              className="fill-muted-foreground text-micro tabular-nums"
+            >
+              {grid.label}
+            </text>
+          </g>
+        ))}
+        {[6, 12, 18].map(markHour => (
+          <line
+            key={markHour}
+            aria-hidden="true"
+            x1={markHour * slot}
+            x2={markHour * slot}
+            y1={topPad}
+            y2={plotBottom}
+            strokeWidth={1}
+            strokeDasharray="2 3"
+            strokeOpacity={0.38}
+            className="stroke-border"
+          />
+        ))}
+        <motion.rect
+          data-hourly-band
+          aria-hidden="true"
+          x={bandX}
+          y={topPad - 4}
+          width={paintedBandWidth}
+          height={plotH + 4}
+          rx={7}
+          opacity={bandOpacity}
+          className="kit-hourly-band"
+        />
+      </> : null}
       {(plot.width > 0 || height === "pair" ? bars : []).map((item, index) => {
         const known = item.value !== null && Number.isFinite(item.value), ratio = known ? clamp(item.value! / max) : null;
-        const barHeight = item.state === "zero" || known && item.value === 0
-          ? isRefinedDaily ? 3 : height === "pair" ? 6 : 0
+        const isZeroHourly = isHourly && (item.state === "zero" || (known && item.value === 0));
+        const barHeight = item.state === "zero" || (known && item.value === 0)
+          ? isRefinedDaily || isHourly ? 3 : height === "pair" ? 6 : 0
           : item.state === "unobserved"
             ? isRefinedDaily ? 3 : 4
             : item.state === "unpriced"
               ? isDays ? 14 : 20
               : item.state === "future"
-                ? height === "hours" ? 0 : 6
+                ? isHourly ? 0 : 6
                 : ratio === null
                   ? 0
                   : height === "pair"
                     ? 6 + ratio * 26
-                    : Math.max(height === "hours" ? 8 : 5, ratio * h);
-        const x = height === "pair" ? index ? 26 : 4 : index * slot + (slot - barWidth) / 2, y = h - barHeight;
-        const collapsed = dailyBarPath(x, h, barWidth, 0), target = dailyBarPath(x, y, barWidth, barHeight);
-        const dot = !isRefinedDaily && height !== "pair" && item.state === "unobserved";
+                    : Math.max(isHourly ? 6 : 5, ratio * plotH);
+        const x = height === "pair" ? index ? 26 : 4 : index * slot + (slot - barWidth) / 2, y = plotBottom - barHeight;
+        const collapsed = dailyBarPath(x, plotBottom, barWidth, 0), target = dailyBarPath(x, y, barWidth, barHeight);
+        const dot = !isRefinedDaily && !isHourly && height !== "pair" && item.state === "unobserved";
         const outline = item.state === "future" || item.state === "unpriced" || height === "pair" && item.state === "unobserved";
         const isSelected = selected !== null && selected === item.key;
+        const hovered = active === item.key;
         const colour = item.state === "unpriced"
           ? "stroke-warn"
           : item.state === "future"
             ? isDays ? "stroke-cost-hairline" : "stroke-muted-foreground"
-            : dot
+            : isZeroHourly
               ? "fill-muted-foreground"
-              : outline
-                ? "stroke-muted-foreground"
-                : chartTone(item.mark === "today" || isSelected ? "accent" : item.tone).fill;
+              : dot
+                ? "fill-muted-foreground"
+                : outline
+                  ? "stroke-muted-foreground"
+                  : chartTone(item.mark === "today" || isSelected ? "accent" : item.tone).fill;
         let alpha = 1;
         if (dot) {
           alpha = .45;
+        } else if (isHourly && !outline) {
+          if (isZeroHourly) {
+            alpha = hovered ? .46 : anyHourlyHover ? .10 : .18;
+          } else if (anyHourlyHover) {
+            alpha = hovered ? 1 : .40;
+          } else {
+            alpha = item.mark === "peak" ? .96 : .80;
+          }
         } else if (isRefinedDaily && !outline) {
-          const hovered = active === item.key;
           if (item.state === "unobserved" || item.state === "zero") {
             alpha = hovered ? .36 : .15;
           } else if (item.mark === "today" || isSelected) {
@@ -102,23 +184,64 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
         }
         // Daily and strip bars transition their smooth rounded-top path cleanly (4px top / 2px bottom corners).
         const shape = { d: `path("${plot.full && !plot.entered ? collapsed : target}")` } as React.CSSProperties;
-        // Hourly bars retain the Swift Charts RuleMark selection stem; refined daily charts (30-day strip &
-        // 7-day summary) stay quiet and tactile: a whisper-subtle slot wash and single-bar tonal focus with
-        // inline header readouts instead of sibling dimming, filter glow, or header-covering popups.
-        const isHourly = height === "hours";
+        const hourlyRx = isZeroHourly ? 1.5 : Math.min(4.5, barWidth / 2);
         return <g key={item.key} data-bar-key={item.key} data-state={item.state} data-mark={item.mark} data-chart-value={known ? item.value : "unknown"}>
-          {isHourly ? <rect data-bar-column aria-hidden="true" x={index * slot + .5} y={0} width={Math.max(1, slot - 1)} height={h} rx={Math.min(8, slot / 2)} strokeWidth={1}
-            className="fill-transparent stroke-border" strokeOpacity={.8} opacity={item.state === "future" ? 1 : 0}/> : null}
+          {isHourly && item.state === "future" ? <rect data-bar-column aria-hidden="true" x={index * slot + 1} y={topPad} width={Math.max(1, slot - 2)} height={plotH} rx={6} strokeWidth={1}
+            className="fill-transparent stroke-border" strokeOpacity={.45} strokeDasharray="2 3"/> : null}
           {isRefinedDaily && item.state !== "future" ? <rect data-daily-slot aria-hidden="true" x={index * slot + 1} y={0} width={Math.max(1, slot - 2)} height={h} rx={Math.min(6, slot / 2)}
-            className="kit-daily-slot" data-active={active === item.key ? "true" : undefined}/> : null}
-          {isHourly && item.state !== "future" ? <line data-bar-rule aria-hidden="true" x1={x + barWidth / 2} x2={x + barWidth / 2} y1={0} y2={Math.max(0, (dot ? h - 4 : y) - 4)}
-            strokeWidth={1} className="stroke-muted-foreground kit-bar-rule" opacity={active === item.key ? .6 : 0}/> : null}
-          {isRefinedDaily ? <path data-bar-shape style={{ ...shape, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeWidth={item.state === "unpriced" ? 1.5 : 1} className={colour + " kit-daily-bar"}/> : <rect data-bar-shape style={dot ? { x: x + barWidth / 2 - 2, y: h - 4, width: 4, height: 4, rx: 2, fillOpacity: alpha } : { x, y: plot.full && !plot.entered ? h : y, width: barWidth, height: plot.full && !plot.entered ? 0 : barHeight, rx: height === "pair" ? 4 : barWidth / 2, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeDasharray={item.state === "unobserved" && !dot ? "2 2" : undefined} className={colour + " kit-column-bar" + (isHourly && active === item.key ? " kit-bar-active" : "")}/>}
-          {item.mark === "peak" && height !== "hours" && !isRefinedDaily ? <circle cx={x + barWidth / 2} cy={Math.max(2, y - 4)} r={2} className="fill-muted-foreground"/> : null}
+            className="kit-daily-slot" data-active={hovered ? "true" : undefined}/> : null}
+          {isHourly && item.state !== "future" ? <line data-bar-rule aria-hidden="true" x1={x + barWidth / 2} x2={x + barWidth / 2} y1={topPad - 2} y2={Math.max(topPad, y - 5)}
+            strokeWidth={1} strokeDasharray="2 2" className="stroke-muted-foreground kit-bar-rule" opacity={hovered ? .5 : 0}/> : null}
+          {isRefinedDaily ? (
+            <path data-bar-shape style={{ ...shape, fillOpacity: alpha }} fill={outline ? "none" : undefined} strokeWidth={item.state === "unpriced" ? 1.5 : 1} className={colour + " kit-daily-bar"}/>
+          ) : isHourly && plot.full ? (
+            <motion.rect
+              data-bar-shape
+              x={x}
+              width={barWidth}
+              rx={hourlyRx}
+              initial={{ y: plotBottom, height: 0, fillOpacity: 0 }}
+              animate={{
+                y: plot.entered ? y : plotBottom,
+                height: plot.entered ? barHeight : 0,
+                fillOpacity: plot.entered ? alpha : 0,
+              }}
+              transition={hourlyActivity.column(plot.initial, index)}
+              fill={outline ? "none" : undefined}
+              strokeDasharray={item.state === "unobserved" ? "2 2" : undefined}
+              className={colour + (hovered && !isZeroHourly ? " kit-bar-active" : "")}
+            />
+          ) : (
+            <rect
+              data-bar-shape
+              style={dot
+                ? { x: x + barWidth / 2 - 2, y: plotBottom - 4, width: 4, height: 4, rx: 2, fillOpacity: alpha }
+                : { x, y: plot.full && !plot.entered ? plotBottom : y, width: barWidth, height: plot.full && !plot.entered ? 0 : barHeight, rx: isHourly ? hourlyRx : height === "pair" ? 4 : barWidth / 2, fillOpacity: alpha }}
+              fill={outline ? "none" : undefined}
+              strokeDasharray={item.state === "unobserved" && !dot ? "2 2" : undefined}
+              className={colour + " kit-column-bar" + (isHourly && hovered && !isZeroHourly ? " kit-bar-active" : "")}
+            />
+          )}
+          {item.mark === "peak" && isHourly && barHeight > 0 ? (
+            plot.full ? (
+              <motion.circle
+                aria-hidden="true"
+                cx={x + barWidth / 2}
+                r={2.5}
+                initial={{ cy: plotBottom, opacity: 0 }}
+                animate={{ cy: plot.entered ? Math.max(5, y - 6) : plotBottom, opacity: plot.entered ? (anyHourlyHover && !hovered ? .35 : .9) : 0 }}
+                transition={hourlyActivity.peakDot(plot.initial, index)}
+                className="fill-foreground"
+              />
+            ) : (
+              <circle aria-hidden="true" cx={x + barWidth / 2} cy={Math.max(5, y - 6)} r={2.5} className="fill-foreground" opacity={anyHourlyHover && !hovered ? .35 : .9} />
+            )
+          ) : null}
+          {item.mark === "peak" && !isHourly && !isRefinedDaily ? <circle cx={x + barWidth / 2} cy={Math.max(2, y - 4)} r={2} className="fill-muted-foreground"/> : null}
           <rect {...interactive(item.key, item.label, item.state !== "future")} x={index * slot} y={0} width={slot} height={h} fill="transparent" className={"outline-none focus-visible:stroke-ring " + (item.state === "future" ? "" : "cursor-pointer")}/>
         </g>;
       })}
-    </svg>{ticks.length ? <div data-column-ticks aria-hidden="true" className="relative mt-2 h-4 text-micro tabular-nums text-muted-foreground">{ticks.map(tick => { const edge = height !== "hours" && (tick.value === 0 || tick.value === bars.length - 1); return <span key={tick.value} data-column-tick={tick.value} className="absolute top-0 whitespace-nowrap" style={{ left: edge ? tick.value === 0 ? 0 : width : inset + (tick.value + .5) * slot, transform: edge ? tick.value === 0 ? undefined : "translateX(-100%)" : "translateX(-50%)" }}>{tick.label}</span>; })}</div> : null}</div>;
+    </svg>{ticks.length ? <div data-column-ticks aria-hidden="true" className="relative mt-2 h-4 text-micro tabular-nums text-muted-foreground">{ticks.map(tick => { const edge = !isHourly && (tick.value === 0 || tick.value === bars.length - 1); return <span key={tick.value} data-column-tick={tick.value} className="absolute top-0 whitespace-nowrap" style={{ left: edge ? tick.value === 0 ? 0 : width : inset + (tick.value + .5) * slot, transform: edge ? tick.value === 0 ? undefined : "translateX(-100%)" : "translateX(-50%)" }}>{tick.label}</span>; })}</div> : null}</div>;
   } else {
     const values = groups.map(group => { const visible = group.series.filter(item => !hiddenKeys.has(item.key) && item.lower !== null); return layout === "stacked" ? Math.max(visible.reduce((sum, item) => sum + item.lower!, 0), hidden.length ? 0 : group.projection?.upper ?? 0, hidden.length ? 0 : visible.reduce((sum, item) => sum + (item.upper ?? item.lower!), 0)) : Math.max(0, ...visible.map(item => item.lower!)); });
     const step = niceStep(Math.max(1e-9, ...values) / 4), yMax = ticks.length ? Math.max(...ticks.map(tick => tick.value)) || step * 4 : step * 4, grid = ticks.length ? ticks : [0, 1, 2, 3, 4].map(index => ({ value: index * step, label: "" }));
@@ -143,7 +266,8 @@ export function BarChart({ variant, height, bars = [], groups = [], layout = "st
       })}
     </svg>;
   }
-  const visibleBand = variant === "months" && groups.some(group => group.key === active);
+  const visibleBand = (variant === "months" && groups.some(group => group.key === active))
+    || (variant === "columns" && height === "hours" && bars.some(bar => bar.key === active && bar.state !== "future"));
   useLayoutEffect(() => {
     if (!plot.full) { bandX.set(nextBand.x); bandWidth.set(nextBand.width); bandOpacity.set(visibleBand ? 1 : 0); return; }
     const x = animate(bandX, nextBand.x, data.follow), w = animate(bandWidth, nextBand.width, data.follow);

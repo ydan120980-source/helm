@@ -352,6 +352,19 @@ pub struct ComparisonRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProgressItemDatum {
+    pub label: String,
+    #[serde(default, alias = "value_label", skip_serializing_if = "Option::is_none")]
+    pub value_label: Option<String>,
+    pub percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SurfaceAction {
     pub label: String,
     /// Whitelisted safe intents only:
@@ -410,6 +423,18 @@ pub enum SurfaceBlock {
         title: Option<String>,
         content: String,
     },
+    ProgressList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<ProgressItemDatum>,
+    },
+    Callout {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+    },
     Actions {
         items: Vec<SurfaceAction>,
     },
@@ -437,6 +462,21 @@ pub struct FindingPayload {
     pub expected: Option<String>,
     #[serde(default, alias = "suggested_fix", skip_serializing_if = "Option::is_none")]
     pub suggested_fix: Option<String>,
+    // Phase 2 Experience Compare Studio visual-pinning fields (backward-compatible defaults)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, alias = "component_stack", skip_serializing_if = "Vec::is_empty")]
+    pub component_stack: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<String>,
+    #[serde(default, alias = "before_after_ref", skip_serializing_if = "Option::is_none")]
+    pub before_after_ref: Option<String>,
+    #[serde(default, alias = "animation_timestamp_ms", skip_serializing_if = "Option::is_none")]
+    pub animation_timestamp_ms: Option<u64>,
+    #[serde(default, alias = "playback_rate", skip_serializing_if = "Option::is_none")]
+    pub playback_rate: Option<f64>,
+    #[serde(default, alias = "promoted_lesson_id", skip_serializing_if = "Option::is_none")]
+    pub promoted_lesson_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -574,7 +614,7 @@ fn clamp_limit(s: String, limit: usize) -> String {
     if s.len() <= limit {
         return s;
     }
-    let mut end = limit;
+    let mut end = limit.saturating_sub(3);
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
@@ -602,12 +642,16 @@ fn sanitize_safe_action_intent(intent: &str) -> String {
         | "dismiss_item"
         | "run_governance_tier"
         | "open_storage_cleanup"
-        | "open_style_panel" => intent.trim().to_ascii_lowercase(),
+        | "open_style_panel"
+        | "refresh_view"
+        | "build_handoff"
+        | "add_lesson"
+        | "open_agent_terminal" => intent.trim().to_ascii_lowercase(),
         _ => "copy_text".to_owned(),
     }
 }
 
-fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
+pub(crate) fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
     blocks
         .into_iter()
         .take(MAX_BLOCKS_PER_ITEM)
@@ -707,6 +751,30 @@ fn sanitize_blocks(blocks: Vec<SurfaceBlock>) -> Vec<SurfaceBlock> {
                 title: title.map(clamp_short),
                 content: clamp_text(content),
             },
+            SurfaceBlock::ProgressList { title, items } => SurfaceBlock::ProgressList {
+                title: title.map(clamp_short),
+                items: items
+                    .into_iter()
+                    .take(MAX_ARRAY_ITEMS)
+                    .map(|mut p| {
+                        p.label = clamp_short(p.label);
+                        p.value_label = p.value_label.map(clamp_short);
+                        p.percent = if p.percent.is_finite() {
+                            p.percent.clamp(0.0, 100.0)
+                        } else {
+                            0.0
+                        };
+                        p.tone = p.tone.map(clamp_id);
+                        p.detail = p.detail.map(clamp_short);
+                        p
+                    })
+                    .collect(),
+            },
+            SurfaceBlock::Callout { title, body, tone } => SurfaceBlock::Callout {
+                title: title.map(clamp_short),
+                body: clamp_text(body),
+                tone: tone.map(clamp_id),
+            },
             SurfaceBlock::Actions { items } => SurfaceBlock::Actions {
                 items: items
                     .into_iter()
@@ -785,6 +853,19 @@ fn sanitize_finding(mut f: FindingPayload) -> FindingPayload {
     f.observed = f.observed.map(clamp_text);
     f.expected = f.expected.map(clamp_text);
     f.suggested_fix = f.suggested_fix.map(clamp_text);
+    f.selector = f.selector.map(|s| clamp_limit(s, 256));
+    f.component_stack.truncate(8);
+    for c in &mut f.component_stack {
+        *c = clamp_limit(std::mem::take(c).trim().to_owned(), 64);
+    }
+    f.component_stack.retain(|s| !s.is_empty());
+    f.viewport = f.viewport.map(|s| clamp_limit(s.trim().to_owned(), 64));
+    f.before_after_ref = f.before_after_ref.map(|s| clamp_limit(s, 128));
+    f.playback_rate = f
+        .playback_rate
+        .filter(|r| r.is_finite())
+        .map(|r| (r.clamp(0.1, 2.0) * 100.0).round() / 100.0);
+    f.promoted_lesson_id = f.promoted_lesson_id.map(clamp_id);
     f
 }
 
@@ -1276,60 +1357,78 @@ pub fn mesh_data_revision_stamp(data_root: &Path) -> u64 {
     h.finish()
 }
 
-pub const CUSTOM_SURFACE_SCHEMA_MD: &str = r#"# Helm Custom Surface & Agent Knowledge Bus Protocol
+pub const CUSTOM_SURFACE_SCHEMA_MD: &str = r#"# Helm Custom Surface, Custom Views & Agent Knowledge Bus Protocol
 
-External Agents connected to Helm native MCP can publish, update, and query structured workspace state and safe declarative UI modules rendered natively by Helm Kit.
+External Agents connected to Helm native MCP (`helm.exe --mcp-server`) or headless CLI (`helm.exe --cli ...`) can publish structured workspace state, build persistent refreshable Custom Views, inspect context health, assemble lossless handoff bundles, and maintain project lessons.
 
-## 0. MCP Tools Overview
-- `helm_workspace_upsert` — Publish or idempotently update one item (`project_id` or `cwd`, `target_page`, `kind`, `title`, plus typed payload / `blocks[]`).
-- `helm_workspace_batch_upsert` — Publish or update up to 40 items in one call (`items[]`).
-- `helm_workspace_query` — Query items and read back user decision approvals/notes or toggled plan/todo steps.
-- `helm_workspace_resolve` — Update an item's status (`active | pending_human | approved | deferred | rejected | resolved | completed | cancelled | archived`).
-- `helm_workspace_delete` — Delete an obsolete item by `id`.
-- `helm_style_get` / `helm_style_propose` — Inspect Helm native tokens / active StyleProfile or propose a token-based style update for user confirmation.
+## 0. MCP Tools Overview (36 Tools)
+- **Context, Governance & Storage (8)**: `helm_list_projects`, `helm_get_project_context`, `helm_check_path_guard`, `helm_run_checks`, `helm_scan_stale_artifacts`, `helm_clean_stale_artifacts`, `helm_scorecard_evaluate`, `helm_doctor_inspect`.
+- **Independent Review Loop (5)**: `helm_review_open_round`, `helm_review_submit_ledger`, `helm_review_submit_receipt`, `helm_review_signoff`, `helm_review_cancel`.
+- **Workspace Knowledge Bus (5)**: `helm_workspace_upsert`, `helm_workspace_batch_upsert`, `helm_workspace_query`, `helm_workspace_resolve`, `helm_workspace_delete`.
+- **Style Profile (2)**: `helm_style_get`, `helm_style_propose`.
+- **Custom Views (3)**: `helm_view_list`, `helm_view_upsert`, `helm_view_delete`.
+- **Context Health & Lossless Handoff (2)**: `helm_context_inspect`, `helm_handoff_build`.
+- **Project Lessons Memory (3)**: `helm_lesson_list`, `helm_lesson_add`, `helm_lesson_delete`.
+- **Visual Hard Gate & Compare Studio (5)**: `helm_visual_gate_get`, `helm_visual_gate_set`, `helm_compare_session_list`, `helm_compare_session_upsert`, `helm_finding_promote_lesson`.
+- **Performance Autopsy Studio (3)**: `helm_perf_autopsy_list`, `helm_perf_autopsy_record`, `helm_perf_autopsy_probe`.
 
-Minimal example (`helm_workspace_upsert`):
+## 1. Supported Pages (`target_page`, all 12 mounted)
+- `projects.board` — Global Agent Hub (decisions, plans, todos, findings, style consensus, custom views, context health, project lessons)
+- `projects.governance` — Code checks & independent review sessions
+- `projects.storage` — Artifacts, stale caches, and cleanup proposals
+- `overview`, `stats`, `sessions`, `projects.overview`, `projects.git`, `projects.github`, `projects.budget`, `sources`, `settings`
+
+## 2. First-Class Workspace Entity Kinds (`kind`)
+1. `decision` — `decision: { question, context, options: [{ id, label, summary, recommended }] }`
+2. `plan` — `plan: { goal, steps: [{ id, title, done, note, ownerAgent }] }`
+3. `todo` — `todo: { checklist: [{ id, text, done }], blockedBy, handoffNote }`
+4. `finding` — `finding: { category, file, line, observed, expected, suggestedFix, selector?, componentStack?, viewport?, beforeAfterRef?, animationTimestampMs?, playbackRate?, promotedLessonId? }`
+5. `consensus` — `consensus: { domain, rules: [...], tokens: [{ name, value, previewKind, note }], rationale }`
+6. `custom_block` — Render safe declarative Helm Kit sections via `blocks[]`.
+
+## 3. Persistent Refreshable Custom Views (`CustomViewSpec` via `helm_view_upsert` / `helm --cli view save --stdin`)
+- **Mount**: `{ "kind": "standalone_tab" }` or `{ "kind": "page_slot", "page": "projects.board", "slot": "main" }` (allowed `slot`: `"top" | "main" | "aside"`).
+- **Refresh**: `{ "mode": "manual" | "on_focus" | "interval", "intervalSec": 60 }` (`intervalSec >= 30`, auto-paused when window is hidden/unfocused).
+- **Safe Built-in Data Sources (`dataSources[].source`, 10 read-only sources, zero arbitrary commands)**:
+  `projects_summary` | `git_worktrees` | `governance_status` | `workspace_items` | `context_health` | `recent_sessions` | `quota_summary` | `usage_window` | `lessons` | `perf_evidence`
+- **Icons (allowlisted)**: `layout-dashboard`, `checklist`, `shield-check`, `cpu`, `git-branch`, `sparkles`, `alert-triangle`, `activity`, `book`, `terminal`, `gauge`, `layers`.
+
+Minimal `helm_view_upsert` example:
 ```json
 {
   "cwd": "E:/repo",
-  "target_page": "projects.board",
-  "kind": "decision",
-  "title": "Confirm storage strategy",
-  "decision": {
-    "question": "Which option should we adopt?",
-    "options": [{ "id": "a", "label": "Option A", "recommended": true }]
-  }
+  "id": "release-pulse",
+  "title": "发版体检看板",
+  "icon": "shield-check",
+  "mount": { "kind": "standalone_tab" },
+  "refresh": { "mode": "interval", "intervalSec": 60 },
+  "dataSources": [
+    { "id": "gov", "source": "governance_status", "title": "代码门禁" },
+    { "id": "ctx", "source": "context_health", "title": "上下文健康" }
+  ],
+  "blocks": [
+    { "type": "callout", "title": "提示", "body": "窗口失焦时自动暂停定时刷新。", "tone": "neutral" }
+  ]
 }
 ```
 
-## 1. Supported Pages (`target_page`)
-- Mounted now (Phase 1):
-  - `projects.board` — Global Agent collaboration hub (decisions, plans, todos, findings, style consensus, custom modules)
-  - `projects.governance` — Code checks & independent review sessions
-  - `projects.storage` — Artifacts, stale caches, and cleanup proposals
-- Reserved for progressive rollout (surfaced under Board fallback until mounted):
-  - `overview`, `stats`, `sessions`, `projects.overview`, `projects.git`, `projects.github`, `projects.budget`, `sources`, `settings`
+## 4. Declarative Kit Blocks (`blocks[]`, 10 block types)
+Every block inherits Helm's native UI style (or the active Style Profile) with zero raw CSS or scripts:
+- `metrics`: `{ "type": "metrics", "title"?, "items": [{ "label", "value", "delta"?, "tone"? }] }`
+- `kv`: `{ "type": "kv", "title"?, "rows": [{ "key", "value", "mono"?, "file"?, "line"? }] }`
+- `list`: `{ "type": "list", "title"?, "items": [{ "title", "subtitle"?, "meta"?, "badge"?, "tone"?, "file"?, "line"? }] }`
+- `steps`: `{ "type": "steps", "title"?, "steps": [{ "label", "status": "done|active|pending|fail", "detail"? }] }`
+- `swatches`: `{ "type": "swatches", "title"?, "tokens": [{ "name", "value", "previewKind": "color|font|radius|motion|spacing", "note"? }] }`
+- `comparison`: `{ "type": "comparison", "title"?, "leftLabel", "rightLabel", "rows": [{ "label", "left", "right", "tone"? }] }`
+- `markdown`: `{ "type": "markdown", "title"?, "content" }`
+- `progress_list`: `{ "type": "progress_list", "title"?, "items": [{ "label", "percent": 0..100, "valueLabel"?, "detail"?, "tone"? }] }`
+- `callout`: `{ "type": "callout", "title"?, "body", "tone"?: "neutral|ok|warn|error|accent" }`
+- `actions`: `{ "type": "actions", "items": [{ "label", "intent", "value"?, "line"?, "variant"? }] }`
 
-## 2. First-Class Entity Kinds (`kind`)
-1. `decision` — Ask the user to approve, defer, or reject a choice. Include `decision: { question, context, options: [{ id, label, summary, recommended }] }`. Read back the user's answer via `helm_workspace_query`.
-2. `plan` — Share an actionable plan. Include `plan: { goal, steps: [{ id, title, done, note, ownerAgent }] }`.
-3. `todo` — Record unfinished work, blockers, and handoff notes: `todo: { checklist: [{ id, text, done }], blockedBy, handoffNote }`.
-4. `finding` — Surface newly discovered issues or visual/perf risks: `finding: { category, file, line, observed, expected, suggestedFix }`.
-5. `consensus` — Persist agreed visual styles, design tokens, or engineering rules: `consensus: { domain, rules: [...], tokens: [{ name, value, previewKind, note }], rationale }`.
-6. `custom_block` — Render safe declarative Helm Kit sections via `blocks[]`.
+Allowed action `intent` values (12 total):
+`copy_text`, `open_file`, `navigate_page`, `resolve_item`, `dismiss_item`, `run_governance_tier`, `open_storage_cleanup`, `open_style_panel`, `refresh_view`, `build_handoff`, `add_lesson`, `open_agent_terminal`.
 
-## 3. Declarative Kit Blocks (`blocks[]`)
-Every block automatically inherits Helm's native UI style (or the user's active Style Profile):
-- `{ "type": "metrics", "title": "...", "items": [{ "label", "value", "delta?", "tone?" }] }`
-- `{ "type": "kv", "title": "...", "rows": [{ "key", "value", "mono?", "file?", "line?" }] }`
-- `{ "type": "list", "title": "...", "items": [{ "title", "subtitle?", "meta?", "badge?", "tone?", "file?", "line?" }] }`
-- `{ "type": "steps", "title": "...", "steps": [{ "label", "status": "done|active|pending|fail", "detail?" }] }`
-- `{ "type": "swatches", "title": "...", "tokens": [{ "name", "value", "previewKind": "color|font|radius|motion|spacing", "note?" }] }`
-- `{ "type": "comparison", "title": "...", "leftLabel": "...", "rightLabel": "...", "rows": [{ "label", "left", "right", "tone?" }] }`
-- `{ "type": "markdown", "title": "...", "content": "..." }`
-- `{ "type": "actions", "items": [{ "label", "intent": "copy_text|open_file|navigate_page|resolve_item|dismiss_item|run_governance_tier|open_storage_cleanup|open_style_panel", "value?", "line?", "variant?" }] }`
-
-## 4. Style Customization
+## 5. Style Customization
 - Call `helm_style_get` to inspect Helm's native tokens and active Style Profile.
 - Call `helm_style_propose` to propose a refined accent, density, radius, or surface style for human confirmation in Helm.
 "#;
@@ -1480,5 +1579,32 @@ mod tests {
         fs::write(rev_dir.join("review_sessions.json"), "[]").unwrap();
         let stamp_after = mesh_data_revision_stamp(dir.path());
         assert_ne!(stamp_before, stamp_after);
+
+        // Schema contract guard: no invalid slot alias, exact tool total, exact icon allowlist.
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("(36 Tools)"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("Context, Governance & Storage (8)"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("perf_evidence"));
+        assert!(!CUSTOM_SURFACE_SCHEMA_MD.contains("\"primary\""));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("\"top\" | \"main\" | \"aside\""));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("alert-triangle"));
+        assert!(!CUSTOM_SURFACE_SCHEMA_MD.contains("`radar`"));
+        assert!(CUSTOM_SURFACE_SCHEMA_MD.contains("promotedLessonId?"));
+
+        // Sanitize Phase 2 finding fields: bounds + NaN playback_rate guard
+        let huge_finding = sanitize_finding(FindingPayload {
+            selector: Some("a".repeat(2048)),
+            component_stack: (0..12).map(|i| format!("Comp{i}-{}", "x".repeat(200))).collect(),
+            viewport: Some("v".repeat(200)),
+            before_after_ref: Some("r".repeat(2048)),
+            playback_rate: Some(f64::NAN),
+            promoted_lesson_id: Some("l".repeat(200)),
+            ..Default::default()
+        });
+        assert!(huge_finding.selector.as_ref().unwrap().len() <= 256);
+        assert_eq!(huge_finding.component_stack.len(), 8);
+        assert!(huge_finding.component_stack[0].len() <= 64);
+        assert!(huge_finding.viewport.as_ref().unwrap().len() <= 64);
+        assert!(huge_finding.before_after_ref.as_ref().unwrap().len() <= 128);
+        assert!(huge_finding.playback_rate.is_none());
     }
 }

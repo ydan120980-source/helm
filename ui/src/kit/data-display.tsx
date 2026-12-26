@@ -70,7 +70,7 @@ export function Figure({ text, unit, size, unknown = "未知", animated = true }
 /** A value that opens something: it reads exactly like the text around it (size, weight, colour, no padding), underlines on hover. */
 export function ValueButton({ onClick, children, "aria-label": label }: { onClick: () => void; children: ReactNode; "aria-label"?: string }) {
   return <button type="button" aria-label={label} onClick={onClick} data-value-button
-    className="inline-flex max-w-full min-w-0 cursor-pointer items-baseline gap-1 rounded-lg text-inherit underline-offset-4 outline-none hover:underline hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring">
+    className="inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1 rounded-lg px-1 -mx-1 text-inherit underline-offset-4 outline-none hover:underline hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring">
     {children}
   </button>;
 }
@@ -102,7 +102,7 @@ function subscribe(listener: () => void) { listeners.add(listener); return () =>
 // previous one; each leaves after TOAST_MS.
 export function Toast() {
   const message = useSyncExternalStore(subscribe, () => currentToast), reduced = useReducedMotion(), mode = useMotionSetting();
-  return createPortal(<div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center" role="status" aria-live="polite">
+  return createPortal(<div className="ff-toast-portal pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center" role="status" aria-live="polite">
     <AnimatePresence mode="wait">{message ? <motion.div key={message.id} className={"rounded-xl bg-surface-3 p-4 text-body shadow-surface-3 " + (message.tone === "warn" ? "text-warn-text" : "text-foreground")}
       initial={{ opacity: 0, y: reduced || mode !== "full" ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: spring.moderate.exit }} transition={spring.moderate}>{message.message}</motion.div> : null}</AnimatePresence>
   </div>, portalRoot());

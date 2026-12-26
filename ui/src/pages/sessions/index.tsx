@@ -1,10 +1,26 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { IconColumns2, IconFolderPlus, IconPin, IconRefresh, IconScale, IconX } from "@tabler/icons-react";
 import { ActionBar, AgentFilter, Button, Card, EmptyState, FoldList, IconButton, Menu, PageHeader, SearchField, Segmented, Select, Sheet, SlideIn, TextField, Value, ViewContent } from "@ui/kit";
-import { createSessionsModel, getGlobals, useSessionsHost, useViewActive, type SessionGroup, type SessionGrouping, type SessionRange, type SessionRow, type SessionSort } from "@ui/data";
+import {
+  createSessionsModel,
+  getGlobals,
+  getProjectBridge,
+  matchProjectForCwd,
+  useProjectSelection,
+  useSessionsHost,
+  useViewActive,
+  type ContextHealthSummary,
+  type SessionGroup,
+  type SessionGrouping,
+  type SessionRange,
+  type SessionRow,
+  type SessionSort,
+} from "@ui/data";
 import { useInsightsHost } from "@ui/data/insights-host";
 import { columns, Estimate, projectGroup, type SubagentDisplayMode } from "./rows";
 import { SessionDetail } from "./detail";
+import { ContextHealthStrip } from "../projects/context-health-strip";
+import { HandoffBundleSheet, SessionBloatSheet } from "../projects/handoff-drawer";
 import { PageAgentSurface } from "../projects/page-agent-surface";
 import { SessionReader } from "./reader";
 import { ContentSearch } from "./search";
@@ -61,6 +77,15 @@ export function SessionsPage() {
   const [opened, setOpened] = useState(new Set<string>()), [drawers, setDrawers] = useState(new Set<string>()), [touched, setTouched] = useState(false);
   const [selected, setSelected] = useState<{ session: SessionRow; group: SessionGroup } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const projectSel = useProjectSelection();
+  const [contextHealth, setContextHealth] = useState<ContextHealthSummary | null>(null);
+  const [bloatSessionKey, setBloatSessionKey] = useState<string | null>(null);
+  const [handoffTarget, setHandoffTarget] = useState<{
+    projectId: string | null;
+    projectName?: string | null;
+    sessionKey?: string | null;
+    sessionTitle?: string | null;
+  } | null>(null);
   // The phrase being searched in conversation text. A scan reads files, so it starts on the person's Enter or
   // scope choice rather than on each key, and its results stay until the next one.
   const [content, setContent] = useState<string | null>(null);
@@ -94,6 +119,21 @@ export function SessionsPage() {
     observer.observe(root); return () => observer.disconnect();
   }, [readingKey, away, active]);
   useEffect(() => { if(active) void host.ensure(range); }, [host, range, active]);
+  useEffect(() => {
+    if (!active || away || host.snapshotOnly) return;
+    const bridge = getProjectBridge();
+    if (!bridge?.meshContextHealth) return;
+    let alive = true;
+    void bridge
+      .meshContextHealth({ agent: agent === "all" ? null : agent, hours: 24 })
+      .then(res => {
+        if (alive && res.ok) setContextHealth(res.summary);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [active, away, host.snapshotOnly, agent]);
   const listQuery = scope === "sessions" ? query : "";
   const listCoversRange = !data.listRange || data.listRange === range || data.listRange === "all";
   const effectiveList = listCoversRange ? data.list : (data.all ?? null);
@@ -207,6 +247,22 @@ export function SessionsPage() {
       </div>
     </div>
     {content && effectiveList ? <Card><ContentSearch phrase={content} range={range} agent={agent} rangeLabel={summary.label + " · " + summary.agent} sessions={effectiveList.sessions} onClose={() => { setContent(null); setScope("sessions"); setQuery(""); }} /></Card> : null}
+    {!content && !host.snapshotOnly ? (
+      <ContextHealthStrip
+        summary={contextHealth}
+        onInspectBloat={item => setBloatSessionKey(item.sessionKey)}
+        onHandoff={item => {
+          const matched = matchProjectForCwd(projectSel.projects, item.cwd);
+          const fallbackProj = projectSel.projects[0] ?? null;
+          setHandoffTarget({
+            projectId: matched?.id ?? fallbackProj?.id ?? null,
+            projectName: matched?.name ?? item.projectName ?? fallbackProj?.name ?? null,
+            sessionKey: item.sessionKey,
+            sessionTitle: item.title,
+          });
+        }}
+      />
+    ) : null}
     {content && effectiveList ? null : <Card>
       {effectiveList && !host.snapshotOnly ? <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-caption text-muted-foreground" role="status" data-session-summary>
@@ -267,6 +323,34 @@ export function SessionsPage() {
       <Button variant="primary" disabled={!groupName.trim()} onClick={() => { void saveName(); }}>{"保存"}</Button>
     </div>}><TextField label="分组名称" value={groupName} onChange={setGroupName} onCommit={() => { if (groupName.trim()) void saveName(); }} maxLength={40} /></Sheet>
     <SessionDetail selected={selected} model={model} onClose={() => setSelected(null)} />
+    <SessionBloatSheet
+      open={Boolean(bloatSessionKey)}
+      onOpenChange={open => {
+        if (!open) setBloatSessionKey(null);
+      }}
+      sessionKey={bloatSessionKey}
+      onStartHandoff={(sk, title) => {
+        const hit = contextHealth?.items.find(i => i.sessionKey === sk);
+        const matched = matchProjectForCwd(projectSel.projects, hit?.cwd);
+        const fallbackProj = projectSel.projects[0] ?? null;
+        setHandoffTarget({
+          projectId: matched?.id ?? fallbackProj?.id ?? null,
+          projectName: matched?.name ?? hit?.projectName ?? fallbackProj?.name ?? null,
+          sessionKey: sk,
+          sessionTitle: title,
+        });
+      }}
+    />
+    <HandoffBundleSheet
+      open={Boolean(handoffTarget)}
+      onOpenChange={open => {
+        if (!open) setHandoffTarget(null);
+      }}
+      projectId={handoffTarget?.projectId ?? null}
+      projectName={handoffTarget?.projectName ?? null}
+      sessionKey={handoffTarget?.sessionKey ?? null}
+      sessionTitle={handoffTarget?.sessionTitle ?? null}
+    />
     <PageAgentSurface page="sessions" />
   </div></SlideIn></ViewContent>;
 }

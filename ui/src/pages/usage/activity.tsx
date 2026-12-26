@@ -1,4 +1,4 @@
-import { AgentMark, BarChart, Button, Card, EmptyState, Heatmap, IconButton, ScrollArea,
+import { ActivityStageSwitch, AgentMark, BarChart, Button, Card, EmptyState, Heatmap, HourlyBreakdown, IconButton, ScrollArea,
   SectionHeader, Segmented, SwatchGroup, TipCard, Value, type ChartTone } from "@ui/kit";
 import { IconX } from "@tabler/icons-react";
 import type { UsageHost, UsageSnapshot } from "@ui/data/usage-host";
@@ -92,78 +92,113 @@ export function Activity({ host, snapshot }: { host: UsageHost; snapshot: UsageS
           <Button variant="ghost" onClick={host.closeDay}>{"回到星期 × 小时"}</Button> : activity.slot ?
             <Button variant="ghost" onClick={() => host.set({ slot: null })}>{"全部时段"}</Button> : null} />
         <span className="text-caption text-muted-foreground">{state.selectedDay ?? activity.rangeLabel}</span>
-        <div className="grid min-w-0 grid-cols-1 items-center gap-6 lg:grid-cols-3">
-          <div className="min-w-0 lg:col-span-2">
-            {activity.hours ?
-              <div className="flex min-w-0 flex-col gap-3" data-usage-hours>
-                {activity.hours.ready && activity.hours.draw ?
-                  <Hovered>{(hourActive, setHourActive) => <BarChart
-                    variant="columns"
-                    height="hours"
-                    bars={activity.hours?.hours ?? []}
-                    active={hourActive}
-                    onActiveChange={setHourActive}
-                    ticks={activity.hours?.ticks}
-                    tooltip={key => {
-                      const hour = activity.hours?.hours.find(hour => hour.key === key);
-                      return hour?.tip ? <TipCard {...hour.tip} /> : null;
-                    }}
-                    dataKey={state.selectedDay ?? "hours"}
-                    aria-label="每小时用量，左右方向键逐小时查看"
-                  />}</Hovered> : <EmptyState message={activity.hours.empty} />}
-              </div> : activity.empty ? <EmptyState message={activity.empty} /> :
-                <div className="min-w-0" data-usage-week-hour
-                  onKeyDownCapture={event => {
-                    if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229 && state.slot)
-                      host.set({ slot: null });
-                  }}>
-                  <Hovered>{(weekActive, setWeekActive) => <Heatmap
-                    variant="weekHour"
-                    rows={7}
-                    cols={24}
-                    cells={activity.cells}
-                    rowLabels={weekdays}
-                    colLabels={hours}
-                    colLabelsPosition="bottom"
-                    sizing="fit-square"
-                    selected={activity.slot?.key ?? null}
-                    active={weekActive ?? activity.peakSlot}
-                    onActiveChange={setWeekActive}
-                    tooltip={key => {
-                      const cell = activity.cells.find(cell => cell.key === key);
-                      return cell ? <TipCard {...cell.tip} /> : null;
-                    }}
-                    onSelect={key => {
-                      const [day, hour] = key.split(":").map(Number);
-                      host.set({ slot: activity.slot?.key === key ? null : { day, hour } });
-                    }}
-                    dataKey={calendar.start + ":week-hour"}
-                    aria-label="按星期和小时的用量分布，方向键移动，回车查看明细"
-                  />}</Hovered>
-                </div>}
-          </div>
-          <div className="min-w-0">
-            {activity.hours ? activity.hours.ready ? <AsideFacts items={activity.hours.facts} /> : null : activity.slot ?
-              <div className="flex min-w-0 flex-col gap-3" data-usage-slot>
-                <span className="text-subtitle font-semibold">{activity.slot.label}</span>
-                <div className="flex flex-wrap items-baseline gap-4">
-                  <Value value={activity.slot.tokens} />
-                  <Price value={activity.slot.price} />
-                </div>
-                {activity.slot.shares.map(item =>
-                  <div key={item.key} className="flex flex-wrap items-center gap-3">
-                    {item.key !== "other" ? <AgentMark agent={item.key} variant="icon" size={16} /> : null}
-                    <span className="text-body" title={item.name}>{item.name}</span>
-                    <Value value={item.tokens} />
-                    <Value value={item.share} />
+        <ActivityStageSwitch modeKey={activity.hours ? "hours" : "week-hour"}>
+          {activity.hours ? (
+            <Hovered>{(hourActive, setHourActive) => {
+              const hoveredBar = hourActive ? activity.hours?.hours.find(h => h.key === hourActive) : null;
+              const activeReadout = hoveredBar && hoveredBar.state !== "future" ? {
+                key: hoveredBar.key,
+                label: hoveredBar.tip?.title ?? `${hoveredBar.key.padStart(2, "0")}:00`,
+                valueText: hoveredBar.tokensShort ?? (hoveredBar.tip?.aside ?? "无用量"),
+                note: hoveredBar.leadAgent ?? hoveredBar.tip?.note ?? null,
+                hourIndex: hoveredBar.hourIndex ?? Number(hoveredBar.key),
+              } : null;
+              return (
+                <div className="grid min-w-0 grid-cols-1 items-start gap-6 lg:grid-cols-3">
+                  <div className="min-w-0 lg:col-span-2">
+                    <div className="flex min-w-0 flex-col gap-3" data-usage-hours>
+                      {activity.hours?.ready && activity.hours.draw ? (
+                        <BarChart
+                          variant="columns"
+                          height="hours"
+                          bars={activity.hours.hours}
+                          active={hourActive}
+                          onActiveChange={setHourActive}
+                          ticks={activity.hours.ticks}
+                          tooltip={key => {
+                            const hour = activity.hours?.hours.find(hour => hour.key === key);
+                            return hour?.tip ? <TipCard {...hour.tip} /> : null;
+                          }}
+                          dataKey={state.selectedDay ?? "hours"}
+                          aria-label="每小时用量，左右方向键逐小时查看"
+                        />
+                      ) : <EmptyState message={activity.hours?.empty ?? "这一天没有按小时的记录。"} />}
+                    </div>
                   </div>
-                )}
-              </div> : <AsideFacts items={activity.facts} actions={{ "最集中的时段": activity.peakSlot ? () => {
-                const [day, hour] = activity.peakSlot!.split(":").map(Number);
-                host.set({ slot: { day, hour } });
-              } : undefined }} />}
-          </div>
-        </div>
+                  <div className="min-w-0">
+                    {activity.hours?.ready ? (
+                      <HourlyBreakdown
+                        date={state.selectedDay ?? ""}
+                        total={activity.hours.total}
+                        price={activity.hours.price}
+                        records={activity.hours.records}
+                        facts={activity.hours.facts}
+                        segments={activity.hours.segments}
+                        activeHour={activeReadout}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              );
+            }}</Hovered>
+          ) : (
+            <div className="grid min-w-0 grid-cols-1 items-center gap-6 lg:grid-cols-3">
+              <div className="min-w-0 lg:col-span-2">
+                {activity.empty ? <EmptyState message={activity.empty} /> :
+                  <div className="min-w-0" data-usage-week-hour
+                    onKeyDownCapture={event => {
+                      if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229 && state.slot)
+                        host.set({ slot: null });
+                    }}>
+                    <Hovered>{(weekActive, setWeekActive) => <Heatmap
+                      variant="weekHour"
+                      rows={7}
+                      cols={24}
+                      cells={activity.cells}
+                      rowLabels={weekdays}
+                      colLabels={hours}
+                      colLabelsPosition="bottom"
+                      sizing="fit-square"
+                      selected={activity.slot?.key ?? null}
+                      active={weekActive ?? activity.peakSlot}
+                      onActiveChange={setWeekActive}
+                      tooltip={key => {
+                        const cell = activity.cells.find(cell => cell.key === key);
+                        return cell ? <TipCard {...cell.tip} /> : null;
+                      }}
+                      onSelect={key => {
+                        const [day, hour] = key.split(":").map(Number);
+                        host.set({ slot: activity.slot?.key === key ? null : { day, hour } });
+                      }}
+                      dataKey={calendar.start + ":week-hour"}
+                      aria-label="按星期和小时的用量分布，方向键移动，回车查看明细"
+                    />}</Hovered>
+                  </div>}
+              </div>
+              <div className="min-w-0">
+                {activity.slot ?
+                  <div className="flex min-w-0 flex-col gap-3" data-usage-slot>
+                    <span className="text-subtitle font-semibold">{activity.slot.label}</span>
+                    <div className="flex flex-wrap items-baseline gap-4">
+                      <Value value={activity.slot.tokens} />
+                      <Price value={activity.slot.price} />
+                    </div>
+                    {activity.slot.shares.map(item =>
+                      <div key={item.key} className="flex flex-wrap items-center gap-3">
+                        {item.key !== "other" ? <AgentMark agent={item.key} variant="icon" size={16} /> : null}
+                        <span className="text-body" title={item.name}>{item.name}</span>
+                        <Value value={item.tokens} />
+                        <Value value={item.share} />
+                      </div>
+                    )}
+                  </div> : <AsideFacts items={activity.facts} actions={{ "最集中的时段": activity.peakSlot ? () => {
+                    const [day, hour] = activity.peakSlot!.split(":").map(Number);
+                    host.set({ slot: { day, hour } });
+                  } : undefined }} />}
+              </div>
+            </div>
+          )}
+        </ActivityStageSwitch>
       </div>
     </Card>
     {day ?

@@ -420,7 +420,7 @@ body {
   --ff-border: var(--hairline);
   --ff-ring: var(--line);
   --ff-input: rgba(17, 19, 24, .16);
-  --ff-destructive: #ef4444;
+  --ff-destructive: #b91c1c;
   --ff-destructive-light: #fef2f2;
   --ff-info: #3b82f6;
   --ff-success: #22c55e;

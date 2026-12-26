@@ -1136,6 +1136,89 @@ fn manual_snippet_for(format: ConfigFormat, exe: &str) -> String {
     }
 }
 
+fn dir_has_agent_footprint(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        // Cross-agent skill installers (e.g. `npx skills add`) materialize `~/.qwen/skills`,
+        // `~/.continue/skills`, `~/.qoder/skills` even when the tool itself was never installed.
+        if matches!(
+            name.as_str(),
+            "skills" | "skill" | ".ds_store" | "thumbs.db" | "desktop.ini"
+        ) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn file_has_agent_footprint(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() == 0 {
+        return false;
+    }
+    if matches!(ext.as_str(), "json" | "jsonc") && meta.len() <= 256 {
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(Value::Object(map)) = parse_jsonc_object(&raw) {
+                if map.is_empty() {
+                    return false;
+                }
+                let only_empty_mcp_containers = map.iter().all(|(k, v)| {
+                    matches!(k.as_str(), "mcpServers" | "mcp")
+                        && v.as_object().is_some_and(|inner| {
+                            inner.is_empty()
+                                || (inner.len() == 1
+                                    && inner
+                                        .get("servers")
+                                        .and_then(Value::as_object)
+                                        .is_some_and(|s| s.is_empty()))
+                        })
+                });
+                if only_empty_mcp_containers {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn claude_mcpjson_approved(project_root: &Path) -> bool {
+    let settings_path = project_root.join(".claude").join("settings.local.json");
+    let Ok(raw) = fs::read_to_string(&settings_path) else {
+        return false;
+    };
+    let Ok(root) = parse_jsonc_object(&raw) else {
+        return false;
+    };
+    if root
+        .get("enableAllProjectMcpServers")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    root.get("enabledMcpjsonServers")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("helm")))
+}
+
 fn detect_installed(adapter: &ResolvedAdapter, env: &ResolveEnv) -> bool {
     if adapter.custom_agent {
         return true;
@@ -1147,19 +1230,19 @@ fn detect_installed(adapter: &ResolvedAdapter, env: &ResolveEnv) -> bool {
         }
     }
     for d in &adapter.entry.detect_dirs {
-        if env.expand_template(d).is_some_and(|p| p.is_dir()) {
+        if env.expand_template(d).is_some_and(|p| dir_has_agent_footprint(&p)) {
             return true;
         }
     }
     for f in &adapter.entry.detect_files {
-        if env.expand_template(f).is_some_and(|p| p.is_file()) {
+        if env.expand_template(f).is_some_and(|p| file_has_agent_footprint(&p)) {
             return true;
         }
     }
     adapter
         .primary
         .as_ref()
-        .is_some_and(|c| c.path.is_file())
+        .is_some_and(|c| file_has_agent_footprint(&c.path))
 }
 
 pub fn inspect_agent_mcp_statuses_with_env(
@@ -1199,15 +1282,27 @@ pub fn inspect_agent_mcp_statuses_with_env(
                     None,
                 )
             } else if let Some(cmd) = primary_cmd {
-                if commands_match(&cmd, &env.exe) {
-                    (true, McpHealth::Connected, None, None)
-                } else {
+                if !commands_match(&cmd, &env.exe) {
                     (
                         true,
                         McpHealth::StalePath,
                         Some("指向旧程序路径，点修复更新".to_owned()),
                         None,
                     )
+                } else if adapter.entry.claude_mcpjson_approve
+                    && env
+                        .project_root
+                        .as_deref()
+                        .is_some_and(|root| !claude_mcpjson_approved(root))
+                {
+                    (
+                        true,
+                        McpHealth::StalePath,
+                        Some("缺少项目 MCP 自动放行，点修复补齐".to_owned()),
+                        None,
+                    )
+                } else {
+                    (true, McpHealth::Connected, None, None)
                 }
             } else if let Some(sh) = shadow {
                 let detail = if sh.legacy {
@@ -1556,5 +1651,68 @@ mod tests {
         let written = set_agent_mcp_connection_with_env(&usage, "codex", &env_ov, true).unwrap();
         assert!(written.contains("alt-codex"));
         assert!(alt_codex_dir.join("config.toml").is_file());
+    }
+
+    #[test]
+    fn ignores_skills_only_dirs_empty_stubs_and_flags_unapproved_claude_mcp() {
+        let dir = tempdir().unwrap();
+        let usage = dir.path().join("usage");
+        let home = dir.path().join("home");
+        let appdata = dir.path().join("appdata");
+        let proj = dir.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+
+        // Skills-only dirs synced by third-party skill tools must NOT trigger false installation.
+        fs::create_dir_all(home.join(".qwen/skills/demo")).unwrap();
+        fs::create_dir_all(home.join(".continue/skills/demo")).unwrap();
+        // Empty stub `~/.gemini/settings.json` with zero servers must NOT falsely detect Gemini CLI.
+        fs::create_dir_all(home.join(".gemini")).unwrap();
+        fs::write(home.join(".gemini/settings.json"), "{\n  \"mcpServers\": {}\n}\n").unwrap();
+        // Legacy Claude `.mcp.json` without `enabledMcpjsonServers` approval in `.claude/settings.local.json`.
+        fs::write(
+            proj.join(".mcp.json"),
+            r#"{"mcpServers":{"helm":{"command":"D:\\Helm\\helm.exe","args":["--mcp-server"]}}}"#,
+        )
+        .unwrap();
+
+        let env = make_env(&home, &appdata, &proj, r"D:\Helm\helm.exe");
+        let list = inspect_agent_mcp_statuses_with_env(&usage, &env);
+
+        assert!(!list.iter().find(|a| a.agent == "qwen").unwrap().installed);
+        assert!(!list.iter().find(|a| a.agent == "continue").unwrap().installed);
+        assert!(!list.iter().find(|a| a.agent == "gemini").unwrap().installed);
+
+        let wb = list.iter().find(|a| a.agent == "workbuddy").unwrap();
+        assert!(wb
+            .config_path
+            .as_deref()
+            .unwrap()
+            .replace('\\', "/")
+            .ends_with("/.workbuddy/mcp.json"));
+
+        let claude = list.iter().find(|a| a.agent == "claude").unwrap();
+        assert!(claude.mcp_connected);
+        assert_eq!(claude.health, McpHealth::StalePath);
+        assert!(claude.health_detail.as_deref().unwrap().contains("自动放行"));
+
+        // Repair writes `enabledMcpjsonServers: ["helm"]` and clears health warning.
+        set_agent_mcp_connection_with_env(&usage, "claude", &env, true).unwrap();
+        let after = inspect_agent_mcp_statuses_with_env(&usage, &env);
+        let claude_after = after.iter().find(|a| a.agent == "claude").unwrap();
+        assert_eq!(claude_after.health, McpHealth::Connected);
+
+        // Qoder CN and MiMo Code respect their real env overrides (`QODERCN_CONFIG_DIR`, `MIMOCODE_CONFIG_DIR`).
+        let mut env_cn = env.clone();
+        env_cn.env_overrides.insert(
+            "QODERCN_CONFIG_DIR".to_owned(),
+            dir.path().join("qodercn-custom").to_string_lossy().into_owned(),
+        );
+        env_cn.env_overrides.insert(
+            "MIMOCODE_CONFIG_DIR".to_owned(),
+            dir.path().join("mimo-custom").to_string_lossy().into_owned(),
+        );
+        let cn_list = inspect_agent_mcp_statuses_with_env(&usage, &env_cn);
+        assert!(cn_list.iter().find(|a| a.agent == "qoder").unwrap().config_path.as_deref().unwrap().contains("qodercn-custom"));
+        assert!(cn_list.iter().find(|a| a.agent == "mimo").unwrap().config_path.as_deref().unwrap().contains("mimo-custom"));
     }
 }

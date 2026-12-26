@@ -179,3 +179,30 @@ export const taskStage = {
     delay: Math.min(index * 0.03, 0.12),
   }),
 } as const;
+
+// Hourly activity stage & columns (Apple Screen Time / Activity Monitor rhythm):
+// critically damped springs for interruptible day-switch morphing and quiet stagger on entry.
+export const hourlyActivity = {
+  stage: { type: "spring" as const, duration: 0.28, bounce: 0 },
+  stageExit: { duration: 0.14 },
+  stageReducedExit: { duration: 0.1 },
+  readoutExit: { duration: 0.09 },
+  readoutReducedExit: { duration: 0.08 },
+  column: (initial: boolean, index: number) => ({
+    y: { type: "spring" as const, duration: initial ? 0.38 : 0.3, bounce: 0, delay: initial ? Math.min(index * 0.01, 0.14) : 0 },
+    height: { type: "spring" as const, duration: initial ? 0.38 : 0.3, bounce: 0, delay: initial ? Math.min(index * 0.01, 0.14) : 0 },
+    fillOpacity: { duration: 0.14 },
+  }),
+  peakDot: (initial: boolean, index: number) => ({
+    type: "spring" as const,
+    duration: initial ? 0.38 : 0.3,
+    bounce: 0,
+    delay: initial ? Math.min(index * 0.01, 0.14) : 0,
+  }),
+  partBar: (index: number) => ({
+    type: "spring" as const,
+    duration: 0.34,
+    bounce: 0,
+    delay: Math.min(index * 0.028, 0.12),
+  }),
+} as const;

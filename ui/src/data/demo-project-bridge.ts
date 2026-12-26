@@ -25,9 +25,28 @@ import type {
 } from "./governance-host";
 import type {
   AgentMcpStatus,
+  AntiBluffFlag,
+  BuiltinSkillSummary,
+  CliShimStatus,
+  CompareSessionSpec,
+  ContextHealthSummary,
+  CustomViewSpec,
+  HandoffBundle,
+  HandoffSections,
+  LessonEntry,
+  MemoryAutopsySummary,
+  MemorySamplePoint,
+  PerfAutopsyRun,
+  PerfEvidenceCard,
+  PerfEvidenceVerdict,
+  PerfMetricDelta,
+  ResolvedCustomView,
   ReviewSession,
+  SkillSyncTarget,
   StyleConfigState,
   StyleProfile,
+  VisualGatePolicy,
+  VisualRedlineRuleMeta,
   WorkspaceItem,
 } from "./mesh-host";
 import { isInteractiveDemoMode } from "./demo-mode";
@@ -515,6 +534,711 @@ export function getDemoProjectBridge(): ProjectBridge | null {
     { agent: "kimi", label: "Kimi", scope: "user", installed: false, mcpConnected: false, health: "disconnected", format: "json_mcp_servers", customPath: false, customAgent: false, hookSupported: false, hookConnected: false, canAutoConnect: true, configPath: "~/.kimi-code/mcp.json", manualSnippet: '{"mcpServers":{"helm":{"command":"helm.exe","args":["--mcp-server"]}}}', note: "~/.kimi-code/mcp.json" },
   ];
 
+  const demoBuiltinSkills: BuiltinSkillSummary[] = [
+    { id: "helm-workspace", title: "Helm 工作台与治理协作", summary: "用 helm CLI 或 MCP 查契约、发计划/待拍板决策、跑检查并记错题本。", mcpUri: "helm://skills/helm-workspace", sha256: "demo-sha-1" },
+    { id: "helm-view-builder", title: "Helm 自定义工作面构建器", summary: "把需求转为合法声明式 CustomViewSpec 与可选风格提案并热刷新呈现。", mcpUri: "helm://skills/helm-view-builder", sha256: "demo-sha-2" },
+    { id: "helm-handoff", title: "Helm 上下文健康检查与无损交接", summary: "上下文偏高或换工具前查健康度并生成高信噪比交接包。", mcpUri: "helm://skills/helm-handoff", sha256: "demo-sha-3" },
+    { id: "helm-alchemy", title: "Helm 经验炼丹与复盘提炼", summary: "从历史会话与审查账本提炼项目错题本、剧本或自定义工作面。", mcpUri: "helm://skills/helm-alchemy", sha256: "demo-sha-4" },
+  ];
+
+  let demoSkillTargets: SkillSyncTarget[] = [
+    {
+      targetId: "shared-agents",
+      label: "Antigravity · Codex（共享目录）",
+      agentIds: ["antigravity", "codex"],
+      skillsDir: "~/.agents/skills",
+      detected: true,
+      sharedNamespace: true,
+      syncedCount: 2,
+      outdatedCount: 0,
+      missingCount: 2,
+      modifiedCount: 0,
+      skills: [
+        { id: "helm-workspace", title: "Helm 工作台与治理协作", status: "synced", path: "~/.agents/skills/helm-workspace/SKILL.md" },
+        { id: "helm-view-builder", title: "Helm 自定义工作面构建器", status: "synced", path: "~/.agents/skills/helm-view-builder/SKILL.md" },
+        { id: "helm-handoff", title: "Helm 上下文健康检查与无损交接", status: "missing", path: "~/.agents/skills/helm-handoff/SKILL.md" },
+        { id: "helm-alchemy", title: "Helm 经验炼丹与复盘提炼", status: "missing", path: "~/.agents/skills/helm-alchemy/SKILL.md" },
+      ],
+    },
+    {
+      targetId: "claude",
+      label: "Claude Code",
+      agentIds: ["claude"],
+      skillsDir: "~/.claude/skills",
+      detected: true,
+      sharedNamespace: false,
+      syncedCount: 0,
+      outdatedCount: 0,
+      missingCount: 4,
+      modifiedCount: 0,
+      skills: demoBuiltinSkills.map(s => ({ id: s.id, title: s.title, status: "missing" as const, path: `~/.claude/skills/${s.id}/SKILL.md` })),
+    },
+  ];
+
+  let demoCliShim: CliShimStatus = {
+    installed: false,
+    upToDate: false,
+    shimPath: "%LOCALAPPDATA%/Helm/bin/helm.cmd",
+    binDir: "%LOCALAPPDATA%/Helm/bin",
+    binaryPath: "helm.exe",
+    directCommand: '"helm.exe" --cli status',
+  };
+
+  let demoCustomViews: ResolvedCustomView[] = [
+    {
+      view: {
+        id: "demo-release-pulse",
+        title: "发版前体检面板",
+        description: "由 Claude Code 生成的声明式工作面，汇总工作树改动与检查进度",
+        icon: "shield-check",
+        scope: "project",
+        projectId: "demo-proj-helm",
+        sourceAgent: "claude",
+        pinned: true,
+        pendingConfirm: true,
+        imported: true,
+        untrusted: false,
+        mount: { kind: "standalone_tab" },
+        refresh: { mode: "interval", intervalSec: 60 },
+        dataSources: [{ id: "ds-1", source: "governance_status", title: "门禁概览" }],
+        blocks: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+      resolvedAt: now,
+      resolvedBlocks: [
+        {
+          type: "metrics",
+          title: "发版前门禁概览",
+          items: [
+            { label: "受保护路径规则", value: "8 条", tone: "neutral" },
+            { label: "活跃工作树", value: "2 个", tone: "accent" },
+            { label: "待拍板决定", value: "1 项", tone: "warn" },
+          ],
+        },
+        {
+          type: "progress_list",
+          title: "一期里程碑推进度",
+          items: [
+            { label: "P1-A 轻量 CLI 与技能包", valueLabel: "100%", percent: 100, tone: "ok" },
+            { label: "P1-B 自定义工作面", valueLabel: "100%", percent: 100, tone: "ok" },
+            { label: "P1-C 上下文健康与交接", valueLabel: "85%", percent: 85, tone: "accent" },
+          ],
+        },
+        {
+          type: "callout",
+          title: "自动刷新说明",
+          body: "窗口失焦或最小化时自动暂停定时刷新，零后台 CPU 占用。",
+          tone: "neutral",
+        },
+      ],
+      bindingData: {},
+    },
+  ];
+
+  let demoProjectViewTemplates: CustomViewSpec[] = [];
+
+  let demoLessons: LessonEntry[] = [
+    {
+      id: "demo-les-ui-1",
+      scope: "project",
+      projectId: "demo-proj-helm",
+      category: "ui",
+      triggerPaths: ["ui/src/kit/", "ui/src/theme/"],
+      symptom: "在 kit 组件中散写 transition 字面量会被设计守卫拦截",
+      rule: "所有弹簧参数必须集中在 ui/src/design/motion.ts 定义后再引用",
+      sourceAgent: "claude",
+      sourceSession: null,
+      hitCount: 3,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "demo-les-ctx-1",
+      scope: "global",
+      projectId: null,
+      category: "context",
+      triggerPaths: [],
+      symptom: "单会话连续读入多张全屏截图会击穿缓存并拉高首字耗时",
+      rule: "批量截图或视觉巡检一律委派只读子代理，仅回传精简文本结论",
+      sourceAgent: "antigravity",
+      sourceSession: null,
+      hitCount: 5,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  let demoVisualGatePolicy: VisualGatePolicy = {
+    mode: "blocking",
+    stopHookEnabled: true,
+    autoRecordLesson: true,
+    disabledRules: [],
+    ignorePaths: [],
+    updatedAt: now,
+  };
+
+  const demoVisualGateRules: VisualRedlineRuleMeta[] = [
+    { id: "motion-no-transition-all", title: "禁止全属性过渡", category: "motion", blockingByDefault: true, summary: "必须显式限定合成层属性，禁止过渡全部属性。" },
+    { id: "motion-layout-property", title: "禁止过渡布局几何属性", category: "motion", blockingByDefault: true, summary: "禁止对 width/height/top/left/margin/padding 做过渡，改用 transform/opacity。" },
+    { id: "css-named-container", title: "容器查询必须具名", category: "ui", blockingByDefault: true, summary: "声明 container-type 须紧邻声明 container-name。" },
+    { id: "a11y-outline-none-no-ring", title: "禁止去焦点环且无替代态", category: "ui", blockingByDefault: true, summary: "移除默认 outline 时必须提供可见 focus-visible 焦点替代样式。" },
+    { id: "typography-unified-stack", title: "禁止硬编码旧系统字体", category: "ui", blockingByDefault: false, summary: "复用设计系统统一字体变量，禁止写死 Arial/SimSun。" },
+    { id: "ui-inline-style-color", title: "组件内联硬编码色值", category: "ui", blockingByDefault: false, summary: "避免内联十六进制色值，浅深色自动复用主题变量。" },
+    { id: "css-important-abuse", title: "谨慎新增 !important", category: "ui", blockingByDefault: false, summary: "通过层级与选择器解决样式优先级，守住样式债预算。" },
+    { id: "motion-keyframes-no-reduced", title: "动效缺少减弱动效降级", category: "motion", blockingByDefault: false, summary: "包含关键帧动画的样式需配套 prefers-reduced-motion 降级。" },
+  ];
+
+  let demoCompareSessions: CompareSessionSpec[] = [
+    {
+      id: "demo-cmp-1",
+      projectId: "demo-proj-helm",
+      title: "Agent Hub 改前/改后体验对比（沙盒演示）",
+      beforeLabel: "改前旧版",
+      afterLabel: "改后精修版",
+      beforeUrl: null,
+      afterUrl: null,
+      viewportPreset: "desktop_1440",
+      layoutMode: "split",
+      playbackRate: 1,
+      syncScroll: true,
+      syncClick: true,
+      sourceAgent: "claude",
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const analyzeDemoMemory = (samples: MemorySamplePoint[]): MemoryAutopsySummary | null => {
+    if (!samples.length) return null;
+    const pts = [...samples].sort((a, b) => a.elapsedSec - b.elapsedSec);
+    const startMb = pts[0].rssMb;
+    const endMb = pts[pts.length - 1].rssMb;
+    const peakMb = pts.reduce((m, p) => Math.max(m, p.rssMb), startMb);
+    const durationSec = Math.max(0, pts[pts.length - 1].elapsedSec - pts[0].elapsedSec);
+    if (pts.length < 3 || durationSec < 5) {
+      return {
+        sampleCount: pts.length,
+        durationSec: Math.round(durationSec * 10) / 10,
+        startMb,
+        endMb,
+        peakMb,
+        slopeMbPerHour: null,
+        verdict: "unknown",
+        summary: `仅采集 ${pts.length} 个内存点（跨度 ${durationSec.toFixed(1)}s），样本不足以判定是否泄漏`,
+      };
+    }
+    const n = pts.length;
+    const mx = pts.reduce((s, p) => s + p.elapsedSec, 0) / n;
+    const my = pts.reduce((s, p) => s + p.rssMb, 0) / n;
+    let num = 0;
+    let den = 0;
+    for (const p of pts) {
+      num += (p.elapsedSec - mx) * (p.rssMb - my);
+      den += (p.elapsedSec - mx) * (p.elapsedSec - mx);
+    }
+    const slope = den > 1e-9 ? Math.round(((num / den) * 3600) * 10) / 10 : 0;
+    const net = endMb - startMb;
+    if (slope >= 15 && net >= 1.5) {
+      return {
+        sampleCount: n,
+        durationSec: Math.round(durationSec * 10) / 10,
+        startMb,
+        endMb,
+        peakMb,
+        slopeMbPerHour: slope,
+        verdict: "leaking",
+        summary: `稳态内存持续爬坡 +${slope.toFixed(1)} MB/h（${startMb.toFixed(1)} → ${endMb.toFixed(1)} MB，峰值 ${peakMb.toFixed(1)} MB），疑似未释放缓存/监听器泄漏`,
+      };
+    }
+    if (slope >= 5 && net >= 0.8) {
+      return {
+        sampleCount: n,
+        durationSec: Math.round(durationSec * 10) / 10,
+        startMb,
+        endMb,
+        peakMb,
+        slopeMbPerHour: slope,
+        verdict: "watch",
+        summary: `内存缓慢抬升 +${slope.toFixed(1)} MB/h（${startMb.toFixed(1)} → ${endMb.toFixed(1)} MB），建议延长采样确认`,
+      };
+    }
+    return {
+      sampleCount: n,
+      durationSec: Math.round(durationSec * 10) / 10,
+      startMb,
+      endMb,
+      peakMb,
+      slopeMbPerHour: slope,
+      verdict: "stable",
+      summary: `稳态内存平稳（${startMb.toFixed(1)} → ${endMb.toFixed(1)} MB，斜率 ${slope >= 0 ? "+" : ""}${slope.toFixed(1)} MB/h），未见持续爬坡泄漏`,
+    };
+  };
+
+  const demoLeakSamples: MemorySamplePoint[] = [
+    { elapsedSec: 0, rssMb: 182.4 },
+    { elapsedSec: 60, rssMb: 185.1 },
+    { elapsedSec: 120, rssMb: 188.6 },
+    { elapsedSec: 180, rssMb: 192.4 },
+    { elapsedSec: 240, rssMb: 196.2 },
+    { elapsedSec: 300, rssMb: 200.5 },
+  ];
+  const demoStableSamples: MemorySamplePoint[] = [
+    { elapsedSec: 0, rssMb: 146.2 },
+    { elapsedSec: 60, rssMb: 147.8 },
+    { elapsedSec: 120, rssMb: 146.9 },
+    { elapsedSec: 180, rssMb: 147.1 },
+    { elapsedSec: 240, rssMb: 146.7 },
+    { elapsedSec: 300, rssMb: 146.5 },
+  ];
+
+  let demoPerfRuns: PerfAutopsyRun[] = [
+    {
+      id: "demo-perf-board-before",
+      projectId: "demo-proj-helm",
+      groupKey: "board-and-sessions-flow",
+      title: "看板与会话详情全链路（改前基线）",
+      domain: "fullstack",
+      phase: "before",
+      provenance: "measured",
+      branch: "main",
+      commitSha: "6393b30f",
+      sourceAgent: "helm-probe",
+      urlOrCommand: "http://127.0.0.1:4173/api/board-snapshot",
+      notes: "改前包含未缓存的重复重渲染与全量列表同步扫描",
+      frontend: {
+        avgFps: 44.2,
+        p5Fps: 29.5,
+        droppedFrames: 14,
+        longTaskCount: 5,
+        maxLongTaskMs: 148.4,
+        totalBlockingTimeMs: 312.0,
+        clsScore: 0.142,
+        inpMs: 186.0,
+        domMutationsPerSec: 164.0,
+        jsHeapMb: 94.6,
+        jsHeapDeltaMb: null,
+      },
+      backend: {
+        targetLabel: "GET /api/board-snapshot",
+        sampleCount: 15,
+        p50Ms: 68.4,
+        p95Ms: 142.0,
+        p99Ms: 198.2,
+        maxMs: 214.0,
+        errorRatePct: 0,
+        throughputRps: 14.2,
+        payloadBytes: 84200,
+        dbQueryCount: 12,
+        nPlusOneCount: 1,
+        ioWaitMs: 41.2,
+      },
+      memorySamples: demoStableSamples,
+      memorySummary: analyzeDemoMemory(demoStableSamples),
+      hotspots: [
+        {
+          name: "AgentBoard -> renderSeatList",
+          kind: "rerender",
+          location: "ui/src/pages/projects/agent-board.tsx:418",
+          count: 18,
+          avgMs: 34.2,
+          maxMs: 148.4,
+          impactSummary: "每次状态刷新触发全量席位列表重排",
+        },
+      ],
+      createdAt: "2026-12-26T07:10:00Z",
+      updatedAt: "2026-12-26T07:10:00Z",
+    },
+    {
+      id: "demo-perf-board-after",
+      projectId: "demo-proj-helm",
+      groupKey: "board-and-sessions-flow",
+      title: "看板与会话详情全链路（改后新版本）",
+      domain: "fullstack",
+      phase: "after",
+      provenance: "measured",
+      branch: "feat/perf-autopsy",
+      commitSha: "working-tree",
+      sourceAgent: "helm-probe",
+      urlOrCommand: "http://127.0.0.1:4173/api/board-snapshot",
+      notes: "前端帧率恢复满帧，但后端会话列表聚合触发 N+1 且稳态 RSS 持续爬坡",
+      frontend: {
+        avgFps: 59.4,
+        p5Fps: 55.2,
+        droppedFrames: 1,
+        longTaskCount: 0,
+        maxLongTaskMs: 18.2,
+        totalBlockingTimeMs: 0,
+        clsScore: 0.008,
+        inpMs: 36.0,
+        domMutationsPerSec: 22.0,
+        jsHeapMb: 71.2,
+        jsHeapDeltaMb: null,
+      },
+      backend: {
+        targetLabel: "GET /api/board-snapshot",
+        sampleCount: 15,
+        p50Ms: 92.5,
+        p95Ms: 248.6,
+        p99Ms: 318.0,
+        maxMs: 344.2,
+        errorRatePct: 0,
+        throughputRps: 9.8,
+        payloadBytes: 91600,
+        dbQueryCount: 44,
+        nPlusOneCount: 4,
+        ioWaitMs: 112.4,
+      },
+      memorySamples: demoLeakSamples,
+      memorySummary: analyzeDemoMemory(demoLeakSamples),
+      hotspots: [
+        {
+          name: "collect_session_summaries (N+1 逐条扫描)",
+          kind: "n_plus_one",
+          location: "src-tauri/src/project_host.rs:312",
+          count: 44,
+          avgMs: 5.4,
+          maxMs: 68.2,
+          impactSummary: "每次看板轮询对每个工作树重复打开 JSONL，引发 p95 飙升与缓存未释放",
+        },
+        {
+          name: "parsed_git_cache 未按上限淘汰",
+          kind: "memory_leak",
+          location: "src-tauri/src/reader.rs:198",
+          count: 6,
+          avgMs: null,
+          maxMs: null,
+          impactSummary: "5 分钟稳态压测 RSS 净增 +18.1 MB，未见回落",
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "demo-perf-git-before",
+      projectId: "demo-proj-helm",
+      groupKey: "git-worktree-status",
+      title: "工作树 Git 状态接口（改前基线）",
+      domain: "backend",
+      phase: "before",
+      provenance: "measured",
+      branch: "main",
+      commitSha: "5e670d27",
+      sourceAgent: "helm-probe",
+      urlOrCommand: "http://127.0.0.1:4173/api/git-state",
+      frontend: null,
+      backend: {
+        targetLabel: "GET /api/git-state",
+        sampleCount: 20,
+        p50Ms: 118.0,
+        p95Ms: 186.4,
+        p99Ms: 230.0,
+        maxMs: 254.0,
+        errorRatePct: 0,
+        throughputRps: 8.4,
+        payloadBytes: 42100,
+        dbQueryCount: 8,
+        nPlusOneCount: 0,
+        ioWaitMs: 84.0,
+      },
+      memorySamples: demoStableSamples,
+      memorySummary: analyzeDemoMemory(demoStableSamples),
+      hotspots: [],
+      createdAt: "2026-12-26T06:00:00Z",
+      updatedAt: "2026-12-26T06:00:00Z",
+    },
+    {
+      id: "demo-perf-git-after",
+      projectId: "demo-proj-helm",
+      groupKey: "git-worktree-status",
+      title: "工作树 Git 状态接口（改后缓存优化）",
+      domain: "backend",
+      phase: "after",
+      provenance: "measured",
+      branch: "main",
+      commitSha: "6393b30f",
+      sourceAgent: "helm-probe",
+      urlOrCommand: "http://127.0.0.1:4173/api/git-state",
+      frontend: null,
+      backend: {
+        targetLabel: "GET /api/git-state",
+        sampleCount: 20,
+        p50Ms: 28.6,
+        p95Ms: 46.2,
+        p99Ms: 58.4,
+        maxMs: 64.1,
+        errorRatePct: 0,
+        throughputRps: 33.8,
+        payloadBytes: 38900,
+        dbQueryCount: 2,
+        nPlusOneCount: 0,
+        ioWaitMs: 14.2,
+      },
+      memorySamples: demoStableSamples,
+      memorySummary: analyzeDemoMemory(demoStableSamples),
+      hotspots: [],
+      createdAt: "2026-12-26T07:45:00Z",
+      updatedAt: "2026-12-26T07:45:00Z",
+    },
+  ];
+
+  const buildDemoPerfCards = (runs: PerfAutopsyRun[]): PerfEvidenceCard[] => {
+    const groups = new Map<string, PerfAutopsyRun[]>();
+    for (const r of runs) {
+      const k = `${r.projectId}::${r.groupKey}`;
+      const arr = groups.get(k) ?? [];
+      arr.push(r);
+      groups.set(k, arr);
+    }
+    const cards: PerfEvidenceCard[] = [];
+    for (const list of groups.values()) {
+      const sorted = [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const beforeRuns = sorted.filter(r => r.phase === "before" || r.phase === "baseline");
+      const afterRuns = sorted.filter(r => r.phase === "after" || r.phase === "spot");
+      const before = beforeRuns[0] ?? null;
+      const after = afterRuns[0] ?? sorted[0] ?? null;
+      const primary = after ?? before;
+      if (!primary) continue;
+
+      const bf = beforeRuns.find(r => r.frontend)?.frontend ?? null;
+      const af = afterRuns.find(r => r.frontend)?.frontend ?? null;
+      const bb = beforeRuns.find(r => r.backend)?.backend ?? null;
+      const ab = afterRuns.find(r => r.backend)?.backend ?? null;
+
+      const deltas: PerfMetricDelta[] = [];
+      const pushDelta = (
+        id: string,
+        label: string,
+        unit: string,
+        bv: number | null | undefined,
+        av: number | null | undefined,
+        lowerIsBetter: boolean,
+      ) => {
+        if (bv == null && av == null) return;
+        let deltaPct: number | null = null;
+        let status: PerfMetricDelta["status"] = "unknown";
+        if (bv != null && av != null) {
+          if (Math.abs(bv) > 1e-6) {
+            deltaPct = Math.round(((av - bv) / Math.abs(bv)) * 1000) / 10;
+            const improved = lowerIsBetter ? deltaPct <= -8 : deltaPct >= 8;
+            const regressed = lowerIsBetter ? deltaPct >= 10 : deltaPct <= -10;
+            status = improved ? "improved" : regressed ? "regressed" : "neutral";
+          } else if (Math.abs(av - bv) <= 1e-6) {
+            deltaPct = 0;
+            status = "neutral";
+          } else {
+            status = lowerIsBetter ? (av > bv ? "regressed" : "improved") : (av > bv ? "improved" : "regressed");
+          }
+        }
+        deltas.push({ id, label, unit, before: bv ?? null, after: av ?? null, deltaPct, lowerIsBetter, status });
+      };
+
+      pushDelta("avg_fps", "平均帧率", "fps", bf?.avgFps, af?.avgFps, false);
+      pushDelta("max_long_task_ms", "最长卡顿任务", "ms", bf?.maxLongTaskMs, af?.maxLongTaskMs, true);
+      pushDelta("cls_score", "布局抖动 CLS", "", bf?.clsScore, af?.clsScore, true);
+      pushDelta("p50_ms", "接口 p50 耗时", "ms", bb?.p50Ms, ab?.p50Ms, true);
+      pushDelta("p95_ms", "接口 p95 尾延迟", "ms", bb?.p95Ms, ab?.p95Ms, true);
+      pushDelta("db_query_count", "单次查库/IO 次数", "次", bb?.dbQueryCount, ab?.dbQueryCount, true);
+      pushDelta("error_rate_pct", "接口错误率", "%", bb?.errorRatePct, ab?.errorRatePct, true);
+
+      const flags: AntiBluffFlag[] = [];
+      if (!before) {
+        flags.push({
+          id: "missing_before_baseline",
+          severity: "warn",
+          title: "缺少改前基线实测",
+          detail: "目前仅有单侧实测，尚不能证明「比改前更快」，请补测改前基线后再验收。",
+        });
+      }
+      const hasSynthetic = sorted.some(r => r.provenance === "synthetic");
+      if (hasSynthetic) {
+        flags.push({
+          id: "synthetic_data",
+          severity: "warn",
+          title: "包含合成演示样本",
+          detail: "该组包含合成样本，不能作为线上提速结论，请用本地接口压测或真浏览器采样替代。",
+        });
+      }
+      if (ab?.sampleCount != null && ab.sampleCount < 5) {
+        flags.push({
+          id: "low_sample_count",
+          severity: "warn",
+          title: `压测样本偏少（仅 ${ab.sampleCount} 次）`,
+          detail: "建议单次至少 10 次压测，避免冷启动偶发抖动掩盖真实尾延迟。",
+        });
+      }
+      if (ab?.errorRatePct != null && ab.errorRatePct > 0 && (ab.errorRatePct >= 1 || ab.errorRatePct > (bb?.errorRatePct ?? 0))) {
+        flags.push({
+          id: "backend-error-rate",
+          severity: "critical",
+          title: `后端接口存在 ${ab.errorRatePct.toFixed(1)}% 报错失败`,
+          detail: "快失败或 5xx 报错绝不等于性能优化；请先消除接口错误后再复测延迟。",
+        });
+      }
+      if (ab?.nPlusOneCount && ab.nPlusOneCount > 0) {
+        flags.push({
+          id: "backend_n_plus_one",
+          severity: "critical",
+          title: `检测到 ${ab.nPlusOneCount} 处 N+1 重复查询`,
+          detail: "数据量增大时接口耗时将线性恶化，应合并为批量查询或缓存索引。",
+        });
+      }
+      const mem = afterRuns.find(r => r.memorySummary)?.memorySummary ?? beforeRuns.find(r => r.memorySummary)?.memorySummary ?? null;
+      if (mem?.verdict === "leaking") {
+        flags.push({
+          id: "memory_leak_slope",
+          severity: "critical",
+          title: `稳态内存持续爬坡 +${(mem.slopeMbPerHour ?? 0).toFixed(1)} MB/h`,
+          detail: mem.summary,
+        });
+      } else if (mem?.verdict === "watch") {
+        flags.push({
+          id: "memory_watch",
+          severity: "warn",
+          title: `内存缓慢抬升 +${(mem.slopeMbPerHour ?? 0).toFixed(1)} MB/h`,
+          detail: mem.summary,
+        });
+      }
+      const improvedCount = deltas.filter(d => d.status === "improved").length;
+      const regressedCount = deltas.filter(d => d.status === "regressed").length;
+      if (regressedCount > 0) {
+        flags.push({
+          id: "metric_regression",
+          severity: "critical",
+          title: `${regressedCount} 项核心指标不升反降`,
+          detail: deltas
+            .filter(d => d.status === "regressed")
+            .map(d => `${d.label} ${d.before ?? "未知"}→${d.after ?? "未知"}${d.unit}`)
+            .join("；"),
+        });
+      }
+
+      let verdict: PerfEvidenceVerdict = "insufficient_evidence";
+      let headline = "证据尚不足以判定提速";
+      if (flags.some(f => f.severity === "critical") || regressedCount > 0) {
+        verdict = "regressed";
+        headline = mem?.verdict === "leaking"
+          ? "存在性能回退与内存爬坡风险（禁止宣称已优化）"
+          : "实测存在核心指标回退或 N+1 隐患";
+      } else if (!before || deltas.length === 0 || hasSynthetic) {
+        verdict = "insufficient_evidence";
+        headline = hasSynthetic
+          ? "包含合成演示样本，需以本机实测替代后方可签发提速结论"
+          : "已记录单侧实测，补齐改前基线即可签发提速证据";
+      } else if (improvedCount > 0 && flags.length === 0) {
+        verdict = "verified_faster";
+        headline = `实测提速成立（${improvedCount} 项核心指标显著改善，内存平稳）`;
+      } else {
+        verdict = "mixed";
+        headline = "部分指标改善，但仍有待确认风险项";
+      }
+
+      const plainSummary =
+        verdict === "verified_faster"
+          ? "改后在真实样本下响应更快、尾延迟收敛且未见内存泄漏，可直接放行交付。"
+          : verdict === "regressed"
+            ? "虽然局部画面更顺滑，但实测暴露出接口尾延迟反升、重复 IO 或稳态内存爬坡，必须先由 Agent 定向修复并复测。"
+            : verdict === "mixed"
+              ? "局部指标有所改善，但仍存在警告项，建议补测或清理隐患后再验收。"
+              : "尚缺改前与改后成对实测，请先在同一条路径上跑完改前基线与改后实测。";
+
+      const hotspots = [...(after?.hotspots ?? []), ...(before?.hotspots ?? [])].slice(0, 6);
+      const promptLines = [
+        `请根据 Helm 性能验尸台实测证据卡（groupKey: \`${primary.groupKey}\`，判定：${verdict}）进行针对性优化并复测：`,
+        `- 结论：${headline}`,
+        ...deltas.map(d => `- ${d.label}：改前 ${d.before ?? "未知"}${d.unit} → 改后 ${d.after ?? "未知"}${d.unit}（${d.status}）`),
+        ...flags.map(f => `- [${f.severity.toUpperCase()}] ${f.title}：${f.detail}`),
+        ...hotspots.slice(0, 3).map(h => `- 热点 ${h.name}${h.location ? ` (${h.location})` : ""}：${h.impactSummary}`),
+      ];
+
+      cards.push({
+        groupKey: primary.groupKey,
+        projectId: primary.projectId,
+        title: primary.title.replace(/（改[前后][^）]*）/, ""),
+        domain: primary.domain,
+        verdict,
+        headline,
+        plainSummary,
+        beforeRunId: before?.id ?? null,
+        afterRunId: after?.id ?? null,
+        beforeProvenance: before?.provenance ?? null,
+        afterProvenance: after?.provenance ?? null,
+        deltas,
+        antiBluffFlags: flags,
+        memorySummary: mem,
+        topHotspots: hotspots,
+        agentFixPrompt: promptLines.join("\n"),
+        updatedAt: primary.updatedAt,
+      });
+    }
+    return cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  };
+
+  const demoContextHealth: ContextHealthSummary = {
+    hours: 24,
+    totalSessions: 3,
+    criticalCount: 1,
+    compactSoonCount: 1,
+    watchCount: 0,
+    cacheDropCount: 1,
+    items: [
+      {
+        sessionKey: "codex:demo-cache-drop",
+        agent: "codex",
+        sessionId: "demo-cache-drop",
+        title: "重构并发工作树与缓存策略",
+        cwd: "E:/demo/helm",
+        projectName: "helm",
+        model: "gpt-5.2",
+        updatedAt: now,
+        turnCount: 18,
+        latestContextTokens: 292_000,
+        contextWindowLimit: 400_000,
+        occupancyPct: 73.0,
+        cacheHitRatio: 0.14,
+        cacheDropAlert: true,
+        cacheDropDetail: "缓存命中率由 86% 骤降至 14%，疑似发生上下文击穿或中途改换系统提示/模型",
+        level: "critical",
+      },
+      {
+        sessionKey: "claude:demo-high-occ",
+        agent: "claude",
+        sessionId: "demo-high-occ",
+        title: "打磨 Agent Hub 动效与对比度",
+        cwd: "E:/demo/helm",
+        projectName: "helm",
+        model: "claude-sonnet-4-5",
+        updatedAt: now,
+        turnCount: 24,
+        latestContextTokens: 162_000,
+        contextWindowLimit: 200_000,
+        occupancyPct: 81.0,
+        cacheHitRatio: 0.89,
+        cacheDropAlert: false,
+        cacheDropDetail: null,
+        level: "compact_soon",
+      },
+      {
+        sessionKey: "opencode:demo-unknown-limit",
+        agent: "opencode",
+        sessionId: "demo-unknown-limit",
+        title: "本地微调模型实验",
+        cwd: "E:/demo/helm",
+        projectName: "helm",
+        model: "local-custom-coder-32b",
+        updatedAt: now,
+        turnCount: 7,
+        latestContextTokens: 48_500,
+        contextWindowLimit: null,
+        occupancyPct: null,
+        cacheHitRatio: null,
+        cacheDropAlert: false,
+        cacheDropDetail: null,
+        level: "unknown",
+      },
+    ],
+  };
+
   cachedDemoProjectBridge = {
     async list() { return { ok: true, projects: [...projects] }; },
     async add() {
@@ -862,7 +1586,19 @@ export function getDemoProjectBridge(): ProjectBridge | null {
           { id: "ui-motion-reference", title: "界面动效与字体设计参考", category: "visual", description: "临界阻尼弹簧参数、字号字距与零跳动交互参考", builtin: true, mcpUri: "helm://visual/apple-motion-rubric", tags: ["apple-design", "spring"], content: "# 界面动效与字体设计参考\n\n- 常规状态切换使用临界阻尼（bounce = 0），干脆利落。\n- 仅当手势携带速度时才允许轻微回弹。\n- 只驱动合成层属性（transform / opacity），不在布局属性上过渡。" },
         ],
         playbooksDir: "%APPDATA%/dev.quotadock.reader/usage/playbooks",
+        builtinSkills: demoBuiltinSkills,
+        skillTargets: demoSkillTargets.map(t => ({ ...t, skills: t.skills.map(s => ({ ...s })) })),
+        cliShim: { ...demoCliShim },
         workspaceItems: [...demoWorkspaceItems],
+        customViews: demoCustomViews.map(v => ({ ...v, view: { ...v.view } })),
+        projectViewTemplates: demoProjectViewTemplates.map(t => ({ ...t })),
+        lessons: demoLessons.map(l => ({ ...l })),
+        compareSessions: demoCompareSessions.map(s => ({ ...s })),
+        visualGatePolicy: { ...demoVisualGatePolicy },
+        visualGateRules: demoVisualGateRules,
+        perfRuns: demoPerfRuns.map(r => ({ ...r })),
+        perfEvidenceCards: buildDemoPerfCards(demoPerfRuns),
+        contextHealth: { ...demoContextHealth, items: demoContextHealth.items.map(i => ({ ...i })) },
         styleConfig: { ...demoStyleConfig, projects: { ...demoStyleConfig.projects }, proposals: [...demoStyleConfig.proposals] },
         revision: String(demoMeshRev),
         orphanCargo: { count: 0, bytes: 0 },
@@ -1107,6 +1843,659 @@ export function getDemoProjectBridge(): ProjectBridge | null {
       }
       demoMeshRev += 1;
       return { ok: true, styleConfig: demoStyleConfig };
+    },
+    async meshSyncSkills(targetId: string, options?: { projectId?: string | null; forceOverwrite?: boolean }) {
+      const force = Boolean(options?.forceOverwrite);
+      const written: string[] = [];
+      const unchanged: string[] = [];
+      const skippedModified: string[] = [];
+      demoSkillTargets = demoSkillTargets.map(t => {
+        if (t.targetId !== targetId) return t;
+        const nextSkills = t.skills.map(s => {
+          if (s.status === "synced") {
+            unchanged.push(s.id);
+            return s;
+          }
+          if (s.status === "modified_locally" && !force) {
+            skippedModified.push(s.id);
+            return s;
+          }
+          written.push(s.id);
+          return { ...s, status: "synced" as const };
+        });
+        return {
+          ...t,
+          skills: nextSkills,
+          syncedCount: nextSkills.filter(s => s.status === "synced").length,
+          outdatedCount: nextSkills.filter(s => s.status === "outdated").length,
+          missingCount: nextSkills.filter(s => s.status === "missing").length,
+          modifiedCount: nextSkills.filter(s => s.status === "modified_locally").length,
+        };
+      });
+      demoMeshRev += 1;
+      const hit = demoSkillTargets.find(t => t.targetId === targetId);
+      return {
+        ok: true,
+        report: {
+          targetId,
+          skillsDir: hit?.skillsDir ?? "~/.agents/skills",
+          written,
+          unchanged,
+          skippedModified,
+          backups: force && written.length > 0 ? ["~/.helm/backups/skill.bak"] : [],
+          errors: [],
+        },
+        skillTargets: demoSkillTargets.map(t => ({ ...t, skills: t.skills.map(s => ({ ...s })) })),
+      };
+    },
+    async meshInstallCliShim() {
+      demoCliShim = { ...demoCliShim, installed: true, upToDate: true };
+      demoMeshRev += 1;
+      return { ok: true, cliShim: { ...demoCliShim } };
+    },
+    async meshViewResolve(viewId: string) {
+      const hit = demoCustomViews.find(v => v.view.id === viewId);
+      if (!hit) return { ok: false, error: "VIEW_NOT_FOUND" };
+      const updated = { ...hit, resolvedAt: new Date().toISOString() };
+      demoCustomViews = demoCustomViews.map(v => (v.view.id === viewId ? updated : v));
+      return { ok: true, resolved: updated };
+    },
+    async meshViewConfirm(viewId: string, pin?: boolean | null) {
+      let found: CustomViewSpec | null = null;
+      demoCustomViews = demoCustomViews.map(item => {
+        if (item.view.id !== viewId) return item;
+        const nextView = {
+          ...item.view,
+          pendingConfirm: false,
+          pinned: typeof pin === "boolean" ? pin : item.view.pinned,
+          updatedAt: new Date().toISOString(),
+        };
+        found = nextView;
+        return { ...item, view: nextView };
+      });
+      demoMeshRev += 1;
+      return found ? { ok: true, view: found } : { ok: false, error: "VIEW_NOT_FOUND" };
+    },
+    async meshViewPin(viewId: string, pinned: boolean) {
+      let found: CustomViewSpec | null = null;
+      demoCustomViews = demoCustomViews.map(item => {
+        if (item.view.id !== viewId) return item;
+        const nextView = { ...item.view, pinned, updatedAt: new Date().toISOString() };
+        found = nextView;
+        return { ...item, view: nextView };
+      });
+      demoMeshRev += 1;
+      return found ? { ok: true, view: found } : { ok: false, error: "VIEW_NOT_FOUND" };
+    },
+    async meshViewDelete(viewId: string) {
+      demoCustomViews = demoCustomViews.filter(v => v.view.id !== viewId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
+    async meshViewImportTemplate(_projectId: string, templateId: string) {
+      const tpl = demoProjectViewTemplates.find(t => t.id === templateId);
+      if (!tpl) return { ok: false, error: "VIEW_TEMPLATE_NOT_FOUND" };
+      const next: ResolvedCustomView = {
+        view: { ...tpl, imported: true, untrusted: false, pendingConfirm: false },
+        resolvedAt: new Date().toISOString(),
+        resolvedBlocks: tpl.blocks,
+        bindingData: {},
+      };
+      demoProjectViewTemplates = demoProjectViewTemplates.filter(t => t.id !== templateId);
+      demoCustomViews = [next, ...demoCustomViews];
+      demoMeshRev += 1;
+      return { ok: true, resolved: next };
+    },
+    async meshContextHealth(options) {
+      const items = demoContextHealth.items.filter(
+        it => !options?.agent || it.agent === options.agent,
+      );
+      return {
+        ok: true,
+        summary: {
+          ...demoContextHealth,
+          totalSessions: items.length,
+          criticalCount: items.filter(i => i.level === "critical").length,
+          compactSoonCount: items.filter(i => i.level === "compact_soon").length,
+          watchCount: items.filter(i => i.level === "watch").length,
+          cacheDropCount: items.filter(i => i.cacheDropAlert).length,
+          items,
+        },
+      };
+    },
+    async meshSessionBloat(sessionKey: string) {
+      const hit = demoContextHealth.items.find(i => i.sessionKey === sessionKey);
+      return {
+        ok: true,
+        report: {
+          sessionKey,
+          agent: hit?.agent ?? "claude",
+          title: hit?.title ?? sessionKey,
+          model: hit?.model ?? null,
+          transcriptAvailable: true,
+          totalChars: 142_000,
+          categories: [
+            { category: "tool_output", label: "工具/命令输出", chars: 64_000, pct: 45.1, itemCount: 12 },
+            { category: "file_read", label: "文件读取", chars: 42_000, pct: 29.6, itemCount: 19 },
+            { category: "conversation", label: "对话文本", chars: 22_000, pct: 15.5, itemCount: 16 },
+            { category: "reasoning", label: "推理/思考", chars: 11_000, pct: 7.7, itemCount: 9 },
+            { category: "media", label: "图片/附件", chars: 3_000, pct: 2.1, itemCount: 1 },
+          ],
+          topHeavy: [
+            { index: 14, category: "tool_output", label: "工具/命令输出", summary: "run_command: cargo test 输出日志", chars: 28_400, pct: 20.0 },
+            { index: 9, category: "file_read", label: "文件读取", summary: "read_file: src-tauri/src/mcp_server.rs", chars: 18_200, pct: 12.8 },
+            { index: 11, category: "tool_output", label: "工具/命令输出", summary: "run_command: npm run verify 详细日志", chars: 14_600, pct: 10.3 },
+          ],
+          fallbackNote: null,
+        },
+      };
+    },
+    async meshHandoffBuild(projectId: string, options) {
+      const proj = projects.find(p => p.id === projectId) ?? projects[0];
+      const sec: HandoffSections = {
+        includeContract: options?.sections?.includeContract ?? true,
+        includeDecisions: options?.sections?.includeDecisions ?? true,
+        includePlansAndFindings: options?.sections?.includePlansAndFindings ?? true,
+        includeWorktreeDiff: options?.sections?.includeWorktreeDiff ?? true,
+        includeLessons: options?.sections?.includeLessons ?? true,
+        includeSessionSummary: options?.sections?.includeSessionSummary ?? true,
+      };
+      const lines: string[] = [
+        `# Helm 无损交接包 · ${proj?.name ?? "helm"}`,
+        "",
+        `- **项目路径**：\`${proj?.root ?? "E:/demo/helm"}\``,
+        `- **工作树 / 分支**：\`${options?.worktreeId ?? "main"}\` / \`${proj?.branch ?? "main"}\``,
+      ];
+      if (options?.targetAgent) {
+        lines.push(`- **目标接手 Agent**：\`${options.targetAgent}\``);
+      }
+      lines.push("");
+      if (sec.includeContract) {
+        lines.push("## 1. 任务契约与边界");
+        lines.push("- **目标**：完成 Helm 一期体验底座与无损跨 Agent 交接闭环");
+        lines.push("- **验收**：核心测试全绿、多视口浅深色视觉复核通过");
+        lines.push("");
+      }
+      if (sec.includeDecisions) {
+        lines.push("## 2. 决策与视觉风格共识");
+        lines.push("- **已拍板**：自定义工作面仅使用白名单内置数据源与 Helm Kit 声明式块");
+        lines.push("- **待拍板**：确认本项目是否默认开启回合结束视觉红线硬拦截");
+        lines.push("");
+      }
+      if (sec.includePlansAndFindings) {
+        lines.push("## 3. 进行中计划、待办与发现");
+        lines.push("- **计划**：体验对比台与视觉红线硬门禁已完成全栈验收，准备推进下一阶段");
+        lines.push("");
+      }
+      if (sec.includeWorktreeDiff) {
+        lines.push("## 4. 当前工作树实时差异");
+        lines.push("- `M` `src-tauri/src/cli.rs`");
+        lines.push("- `M` `crates/usage-engine/src/context_health.rs`");
+        lines.push("");
+      }
+      if (sec.includeLessons && demoLessons.length > 0) {
+        lines.push("## 5. 项目防踩坑红线（错题本）");
+        for (const l of demoLessons) {
+          lines.push(`- **[${l.category}]** ${l.symptom} → **必须遵守**：${l.rule}`);
+        }
+        lines.push("");
+      }
+      if (sec.includeSessionSummary) {
+        lines.push("## 6. 源会话精简摘要（<= 1500 字）");
+        lines.push(
+          options?.sessionKey
+            ? `- 关联会话 \`${options.sessionKey}\`：已完成体验对比台与视觉红线硬门禁闭环核验，等待下阶段推进。`
+            : "- 最近意图：完成核心能力交付并确保交接包不含密钥与冗余原文。",
+        );
+        lines.push("");
+      }
+      lines.push("---");
+      lines.push("> 接手后可直接运行 `helm --cli status` 或调用 Helm MCP 工具读取最新状态。");
+
+      const customMd = options?.markdownOverride?.trim();
+      const md = customMd ? customMd : lines.join("\n");
+      const bundle: HandoffBundle = {
+        projectId,
+        projectName: proj?.name ?? "helm",
+        projectRoot: proj?.root ?? "E:/demo/helm",
+        worktreeId: options?.worktreeId ?? "main",
+        branch: proj?.branch ?? "main",
+        headSha: "9f76b8af",
+        targetAgent: options?.targetAgent ?? null,
+        generatedAt: new Date().toISOString(),
+        sections: sec,
+        counts: {
+          hasContract: sec.includeContract,
+          decisions: sec.includeDecisions ? 1 : 0,
+          pendingDecisions: sec.includeDecisions ? 1 : 0,
+          plansAndTodos: sec.includePlansAndFindings ? 1 : 0,
+          openFindings: 0,
+          consensusRules: sec.includeDecisions ? 1 : 0,
+          dirtyFiles: sec.includeWorktreeDiff ? 2 : 0,
+          lessons: sec.includeLessons ? demoLessons.length : 0,
+          hasSessionSummary: sec.includeSessionSummary,
+        },
+        charCount: md.length,
+        estimatedTokens: Math.ceil(md.length / 2.2),
+        markdown: md,
+        writtenPath: options?.writeFile ? `${proj?.root ?? "E:/demo/helm"}/.helm/latest-handoff.md` : null,
+      };
+      return { ok: true, bundle };
+    },
+    async meshLessonAdd(input) {
+      const ts = new Date().toISOString();
+      const entry: LessonEntry = {
+        id: `demo-les-${Date.now()}`,
+        scope: input.scope ?? (input.projectId ? "project" : "global"),
+        projectId: input.scope === "global" ? null : (input.projectId ?? null),
+        category: input.category,
+        triggerPaths: input.triggerPaths ?? [],
+        symptom: input.symptom,
+        rule: input.rule,
+        sourceAgent: input.sourceAgent ?? "user",
+        sourceSession: input.sourceSession ?? null,
+        hitCount: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoLessons = [entry, ...demoLessons];
+      demoMeshRev += 1;
+      return { ok: true, lesson: entry };
+    },
+    async meshLessonDelete(lessonId: string) {
+      demoLessons = demoLessons.filter(l => l.id !== lessonId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
+    async meshVisualGateGet(_projectId: string) {
+      return {
+        ok: true,
+        policy: demoVisualGatePolicy,
+        rules: demoVisualGateRules,
+        scan: {
+          id: "builtin-ui-visual-audit",
+          name: "前端视觉与动效静态红线",
+          layer: "L3",
+          tier: "quick",
+          status: "pass",
+          failureKind: null,
+          exitCode: 0,
+          durationMs: 12,
+          summary:
+            demoVisualGatePolicy.mode === "blocking"
+              ? "已扫描 4 个前端改动文件，未发现阻断级视觉/动效红线问题（硬门禁已开启）"
+              : "已扫描 4 个前端改动文件，未发现视觉/动效静态红线问题（提示模式）",
+          diagnostics: [],
+          commandPreview: "helm-governance builtin-ui-visual-audit",
+          rawOutput: null,
+          truncated: false,
+        },
+      };
+    },
+    async meshVisualGateSet(_projectId: string, patch) {
+      demoVisualGatePolicy = {
+        ...demoVisualGatePolicy,
+        mode: patch.mode ?? demoVisualGatePolicy.mode,
+        stopHookEnabled: patch.stopHookEnabled ?? demoVisualGatePolicy.stopHookEnabled,
+        autoRecordLesson: patch.autoRecordLesson ?? demoVisualGatePolicy.autoRecordLesson,
+        disabledRules: patch.disabledRules ?? demoVisualGatePolicy.disabledRules,
+        ignorePaths: patch.ignorePaths ?? demoVisualGatePolicy.ignorePaths,
+        updatedAt: new Date().toISOString(),
+      };
+      demoMeshRev += 1;
+      return { ok: true, policy: demoVisualGatePolicy };
+    },
+    async meshCompareList(projectId?: string | null) {
+      const list = projectId
+        ? demoCompareSessions.filter(s => s.projectId === projectId)
+        : demoCompareSessions;
+      return { ok: true, sessions: list };
+    },
+    async meshCompareUpsert(input) {
+      const validateLoopback = (raw?: string | null): boolean => {
+        const t = (raw ?? "").trim();
+        if (!t) return true;
+        if (t.length > 512 || /[\s\x00-\x1f\x7f]/.test(t)) return false;
+        try {
+          const u = new URL(t);
+          if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+          if (u.username || u.password) return false;
+          const h = u.hostname.toLowerCase();
+          if (h !== "127.0.0.1" && h !== "localhost" && h !== "[::1]" && h !== "::1") return false;
+          if (u.port) {
+            const p = Number(u.port);
+            if (!Number.isInteger(p) || p < 1 || p > 65535) return false;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!validateLoopback(input.beforeUrl) || !validateLoopback(input.afterUrl)) {
+        return { ok: false, error: "PREVIEW_URL_NON_LOOPBACK_REJECTED" };
+      }
+      const ts = new Date().toISOString();
+      const id = input.id?.trim() || `demo-cmp-${Date.now()}`;
+      const existing = demoCompareSessions.find(s => s.id === id);
+      const next: CompareSessionSpec = {
+        id,
+        projectId: input.projectId,
+        title: input.title?.trim() || existing?.title || "改前 / 改后体验对比",
+        beforeLabel: input.beforeLabel?.trim() || existing?.beforeLabel || "改前基线",
+        afterLabel: input.afterLabel?.trim() || existing?.afterLabel || "改后新版本",
+        beforeUrl: input.beforeUrl !== undefined ? (input.beforeUrl?.trim() || null) : (existing?.beforeUrl ?? null),
+        afterUrl: input.afterUrl !== undefined ? (input.afterUrl?.trim() || null) : (existing?.afterUrl ?? null),
+        viewportPreset: input.viewportPreset ?? existing?.viewportPreset ?? "desktop_1440",
+        layoutMode: input.layoutMode ?? existing?.layoutMode ?? "split",
+        playbackRate: input.playbackRate ?? existing?.playbackRate ?? 1,
+        syncScroll: input.syncScroll ?? existing?.syncScroll ?? true,
+        syncClick: input.syncClick ?? existing?.syncClick ?? true,
+        sourceAgent: existing?.sourceAgent ?? "user",
+        createdAt: existing?.createdAt ?? ts,
+        updatedAt: ts,
+      };
+      demoCompareSessions = [next, ...demoCompareSessions.filter(s => s.id !== id)];
+      demoMeshRev += 1;
+      return { ok: true, session: next };
+    },
+    async meshCompareDelete(sessionId: string) {
+      demoCompareSessions = demoCompareSessions.filter(s => s.id !== sessionId);
+      demoMeshRev += 1;
+      return { ok: true, removed: true };
+    },
+    async meshCompareBridgePrepare(beforeUrl?: string | null, afterUrl?: string | null) {
+      const validateLoopback = (raw?: string | null): string | null => {
+        const t = (raw ?? "").trim();
+        if (!t) return "";
+        if (t.length > 512 || /[\s\x00-\x1f\x7f]/.test(t)) return null;
+        try {
+          const u = new URL(t);
+          if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+          if (u.username || u.password) return null;
+          const h = u.hostname.toLowerCase();
+          if (h !== "127.0.0.1" && h !== "localhost" && h !== "[::1]" && h !== "::1") return null;
+          if (u.port) {
+            const p = Number(u.port);
+            if (!Number.isInteger(p) || p < 1 || p > 65535) return null;
+          }
+          return t;
+        } catch {
+          return null;
+        }
+      };
+      const cleanBefore = validateLoopback(beforeUrl);
+      const cleanAfter = validateLoopback(afterUrl);
+      if (cleanBefore === null || cleanAfter === null) {
+        return { ok: false, error: "PREVIEW_URL_NON_LOOPBACK_REJECTED" };
+      }
+      const dark = typeof document !== "undefined" && document.body.classList.contains("dark") ? "dark" : "light";
+      const base = typeof window !== "undefined" ? window.location.origin : "";
+      return {
+        ok: true,
+        bridge: {
+          origin: base,
+          beforeOrigin: cleanBefore ? new URL(cleanBefore).origin : base,
+          afterOrigin: cleanAfter ? new URL(cleanAfter).origin : base,
+          beforeIframeUrl: cleanBefore || `${base}/compare-sandbox.html?side=before&theme=${dark}`,
+          afterIframeUrl: cleanAfter || `${base}/compare-sandbox.html?side=after&theme=${dark}`,
+          beforeMode: cleanBefore ? "direct" : "sandbox",
+          afterMode: cleanAfter ? "direct" : "sandbox",
+        },
+      };
+    },
+    async meshVisualAnnotate(input) {
+      const ts = new Date().toISOString();
+      let lesson: LessonEntry | null = null;
+      if (input.recordLesson) {
+        lesson = {
+          id: `demo-les-vis-${Date.now()}`,
+          scope: "project",
+          projectId: input.projectId,
+          category: input.animationTimestampMs != null ? "motion" : "ui",
+          triggerPaths: input.componentStack?.slice(0, 1) ?? [],
+          symptom: input.note,
+          rule: input.lessonRule?.trim() || input.expected?.trim() || `避免出现：${input.note}`,
+          sourceAgent: "compare-studio",
+          sourceSession: input.sessionId ?? null,
+          hitCount: 0,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        demoLessons = [lesson, ...demoLessons];
+      }
+      const finding: WorkspaceItem = {
+        id: `demo-find-vis-${Date.now()}`,
+        projectId: input.projectId,
+        projectName: projects.find(p => p.id === input.projectId)?.name ?? "helm",
+        worktreeId: input.worktreeId ?? null,
+        targetPage: "projects.board",
+        slot: "main",
+        kind: "finding",
+        title: input.title?.trim() || `${input.componentStack?.[0] ? `<${input.componentStack[0]}> ` : ""}${input.note}`,
+        summary: input.note,
+        status: "active",
+        priority: "p1",
+        sourceAgent: "compare-studio",
+        sessionRef: input.sessionId ?? null,
+        tags: ["visual-annotation", input.animationTimestampMs != null ? "motion" : "ui"],
+        pinned: false,
+        order: 0,
+        finding: {
+          category: input.animationTimestampMs != null ? "motion" : "ui",
+          observed: input.computedSummary ? `${input.note}\n[实测样式] ${input.computedSummary}` : input.note,
+          expected: input.expected ?? null,
+          selector: input.selector ?? null,
+          componentStack: input.componentStack ?? [],
+          viewport: input.viewport ?? null,
+          beforeAfterRef: input.beforeAfterRef ?? input.sessionId ?? null,
+          animationTimestampMs: input.animationTimestampMs ?? null,
+          playbackRate: input.playbackRate ?? null,
+          promotedLessonId: lesson?.id ?? null,
+        },
+        blocks: [],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoWorkspaceItems = [finding, ...demoWorkspaceItems];
+      demoMeshRev += 1;
+      const promptParts = [
+        `请根据我在 Helm 体验对比台点选标记的视觉问题进行精准修复（Finding ID: \`${finding.id}\`）：`,
+        `- 问题描述：${input.note}`,
+        input.expected ? `- 期望表现：${input.expected}` : "",
+        input.selector ? `- DOM 选择器：\`${input.selector}\`` : "",
+        input.componentStack?.length ? `- 组件层级：\`${input.componentStack.join(" > ")}\`` : "",
+        input.viewport ? `- 视口与主题：${input.viewport}` : "",
+        input.animationTimestampMs != null ? `- 动效定格时刻：${input.animationTimestampMs}ms（倍速 ${input.playbackRate ?? 1}x）` : "",
+      ].filter(Boolean);
+      return { ok: true, result: { finding, lesson, agentPrompt: promptParts.join("\n") } };
+    },
+    async meshFindingPromoteLesson(projectId: string, itemId: string, options) {
+      const ts = new Date().toISOString();
+      const target = demoWorkspaceItems.find(i => i.id === itemId);
+      if (!target) return { ok: false, error: `WORKSPACE_ITEM_NOT_FOUND:${itemId}` };
+      const lesson: LessonEntry = {
+        id: `demo-les-prom-${Date.now()}`,
+        scope: "project",
+        projectId,
+        category: options?.category ?? (target.finding?.animationTimestampMs != null ? "motion" : "ui"),
+        triggerPaths: target.finding?.file ? [target.finding.file] : (target.finding?.componentStack?.slice(0, 1) ?? []),
+        symptom: target.finding?.observed || target.title,
+        rule: options?.rule?.trim() || target.finding?.expected || `避免再次出现：${target.title}`,
+        sourceAgent: target.sourceAgent,
+        sourceSession: target.sessionRef ?? null,
+        hitCount: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoLessons = [lesson, ...demoLessons];
+      const updated: WorkspaceItem = {
+        ...target,
+        finding: { ...(target.finding ?? {}), promotedLessonId: lesson.id },
+        updatedAt: ts,
+      };
+      demoWorkspaceItems = demoWorkspaceItems.map(i => (i.id === itemId ? updated : i));
+      demoMeshRev += 1;
+      return { ok: true, finding: updated, lesson };
+    },
+    async meshPerfList(projectId?: string | null) {
+      const runs = projectId
+        ? demoPerfRuns.filter(r => r.projectId === projectId)
+        : demoPerfRuns;
+      return { ok: true, runs: runs.map(r => ({ ...r })), evidenceCards: buildDemoPerfCards(runs) };
+    },
+    async meshPerfRecord(input) {
+      const ts = new Date().toISOString();
+      const id = input.id?.trim() || `demo-perf-${Date.now()}`;
+      const title = input.title?.trim() || "性能验尸实测样本";
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const groupKey = input.groupKey?.trim() || (slug ? `perf-${slug}` : `perf-${Date.now()}`);
+      const samples = input.memorySamples ?? [];
+      const run: PerfAutopsyRun = {
+        id,
+        projectId: input.projectId,
+        groupKey,
+        title,
+        domain: input.domain ?? (input.frontend && input.backend ? "fullstack" : input.frontend ? "frontend" : "backend"),
+        phase: input.phase ?? "after",
+        provenance: input.provenance ?? "measured",
+        branch: input.branch ?? "main",
+        commitSha: input.commitSha ?? null,
+        sourceAgent: input.sourceAgent?.trim() || "helm-probe",
+        urlOrCommand: input.urlOrCommand ?? null,
+        notes: input.notes ?? null,
+        frontend: input.frontend ?? null,
+        backend: input.backend ?? null,
+        memorySamples: samples,
+        memorySummary: analyzeDemoMemory(samples),
+        hotspots: input.hotspots ?? [],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoPerfRuns = [run, ...demoPerfRuns.filter(r => r.id !== id)].slice(0, 48);
+      demoMeshRev += 1;
+      const scoped = demoPerfRuns.filter(r => r.projectId === input.projectId);
+      return { ok: true, run, evidenceCards: buildDemoPerfCards(scoped) };
+    },
+    async meshPerfProbeHttp(input) {
+      const raw = (input.url ?? "").trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        return { ok: false, error: "PERF_PROBE_URL_INVALID" };
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== "http:" ||
+        Boolean(parsed.username || parsed.password) ||
+        (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]" && host !== "::1")
+      ) {
+        return { ok: false, error: "PERF_PROBE_NON_LOOPBACK_REJECTED" };
+      }
+      const sampleCount = Math.max(3, Math.min(30, Math.round(input.runs ?? 10)));
+      const phase = input.phase ?? "after";
+      const isBefore = phase === "before" || phase === "baseline";
+      const groupKey = input.groupKey?.trim() || `http-${parsed.pathname.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "root"}`;
+      const ts = new Date().toISOString();
+      const run: PerfAutopsyRun = {
+        id: `demo-perf-http-${Date.now()}`,
+        projectId: input.projectId,
+        groupKey,
+        title: input.title?.trim() || `本地接口实测 · ${parsed.pathname || "/"}`,
+        domain: "backend",
+        phase,
+        provenance: "measured",
+        branch: "main",
+        commitSha: null,
+        sourceAgent: "helm-probe",
+        urlOrCommand: raw,
+        notes: `Demo 环回压测 ${sampleCount} 次（1 次预热 + ${sampleCount} 次采样）`,
+        frontend: null,
+        backend: {
+          targetLabel: `GET ${parsed.pathname || "/"}`,
+          sampleCount,
+          p50Ms: isBefore ? 94.2 : 31.4,
+          p95Ms: isBefore ? 168.5 : 49.8,
+          p99Ms: isBefore ? 210.0 : 62.1,
+          maxMs: isBefore ? 228.4 : 68.5,
+          errorRatePct: 0,
+          throughputRps: isBefore ? 10.6 : 31.2,
+          payloadBytes: 28400,
+          dbQueryCount: null,
+          nPlusOneCount: null,
+          ioWaitMs: null,
+        },
+        memorySamples: [],
+        memorySummary: null,
+        hotspots: [],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoPerfRuns = [run, ...demoPerfRuns].slice(0, 48);
+      demoMeshRev += 1;
+      const scoped = demoPerfRuns.filter(r => r.projectId === input.projectId);
+      return { ok: true, run, evidenceCards: buildDemoPerfCards(scoped) };
+    },
+    async meshPerfDelete(runId: string) {
+      const beforeLen = demoPerfRuns.length;
+      demoPerfRuns = demoPerfRuns.filter(r => r.id !== runId);
+      demoMeshRev += 1;
+      return { ok: true, removed: demoPerfRuns.length < beforeLen };
+    },
+    async meshPerfDispatchFinding(projectId: string, groupKey: string, options) {
+      const cards = buildDemoPerfCards(demoPerfRuns.filter(r => r.projectId === projectId));
+      const card = cards.find(c => c.groupKey === groupKey);
+      if (!card) return { ok: false, error: `PERF_EVIDENCE_NOT_FOUND:${groupKey}` };
+      const ts = new Date().toISOString();
+      let lesson: LessonEntry | null = null;
+      if (options?.recordLesson) {
+        lesson = {
+          id: `demo-les-perf-${Date.now()}`,
+          scope: "project",
+          projectId,
+          category: card.domain === "frontend" ? "ui" : "backend",
+          triggerPaths: card.topHotspots.map(h => h.location).filter((x): x is string => Boolean(x)).slice(0, 2),
+          symptom: `${card.title}：${card.headline}`,
+          rule: card.antiBluffFlags[0]?.detail || card.plainSummary,
+          sourceAgent: "perf-autopsy",
+          sourceSession: groupKey,
+          hitCount: 0,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        demoLessons = [lesson, ...demoLessons];
+      }
+      const finding: WorkspaceItem = {
+        id: `demo-find-perf-${Date.now()}`,
+        projectId,
+        projectName: projects.find(p => p.id === projectId)?.name ?? "helm",
+        worktreeId: null,
+        targetPage: "projects.board",
+        slot: "main",
+        kind: "finding",
+        title: `性能验尸整改：${card.title}`,
+        summary: card.headline,
+        status: "active",
+        priority: card.verdict === "regressed" ? "p0" : "p1",
+        sourceAgent: "perf-autopsy",
+        sessionRef: groupKey,
+        tags: ["perf-autopsy", card.domain, card.verdict],
+        pinned: card.verdict === "regressed",
+        order: 0,
+        finding: {
+          category: card.domain === "frontend" ? "ui" : "backend",
+          observed: card.plainSummary,
+          expected: "改后实测所有关键指标优于基线且稳态内存斜率 < 5 MB/h",
+          file: card.topHotspots[0]?.location ?? null,
+          promotedLessonId: lesson?.id ?? null,
+        },
+        blocks: [],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      demoWorkspaceItems = [finding, ...demoWorkspaceItems];
+      demoMeshRev += 1;
+      return { ok: true, result: { finding, lesson, agentPrompt: card.agentFixPrompt } };
     },
     async openFolder() {
       window.usageData?.toast("示例模式不唤起系统资源管理器。");

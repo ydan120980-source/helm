@@ -222,7 +222,9 @@ body.dark #toast {
   border: 1px solid var(--ff-border);
 }
 body:has([data-sheet-placement="right"]) #toast,
-body:has([data-sheet-placement="left"]) #toast {
+body:has([data-sheet-placement="left"]) #toast,
+body:has([data-sheet-placement="center"]) #toast,
+body:has([role="dialog"]) #toast {
   top: 8px;
   bottom: auto;
   padding: 6px 14px;
@@ -230,6 +232,11 @@ body:has([data-sheet-placement="left"]) #toast {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+body:has([data-sheet-placement]) .ff-toast-portal,
+body:has([role="dialog"]) .ff-toast-portal {
+  top: 12px;
+  bottom: auto;
 }
 @media(max-width:1000px) {
   .preview-badge {

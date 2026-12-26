@@ -9,7 +9,7 @@ import {
   useId,
   type HTMLAttributes,
 } from "react";
-import { motion, useMotionValue, animate, type Transition } from "motion/react";
+import { motion, useMotionValue, useReducedMotion, animate, type Transition } from "motion/react";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/springs";
@@ -73,6 +73,7 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
     const hasMounted = useRef(false);
     const [hovered, setHovered] = useState(false);
     const [pressed, setPressed] = useState(false);
+    const reducedMotion = useReducedMotion();
     const sizeClasses = useSize(size);
     const m = METRICS[sizeClasses.variant];
     const thumbTravel = m.trackWidth - m.thumbSize - THUMB_OFFSET * 2;
@@ -124,12 +125,12 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
     // thumbTransition, or spring.moderate by default.
     useEffect(() => {
       if (dragging.current) return;
-      if (!hasMounted.current) {
+      if (!hasMounted.current || reducedMotion) {
         motionX.set(thumbX);
       } else {
         animate(motionX, thumbX, thumbTransition ?? spring.moderate);
       }
-    }, [thumbX, motionX, thumbTransition]);
+    }, [thumbX, motionX, thumbTransition, reducedMotion]);
 
     // --- Pointer handlers ---
 
@@ -208,7 +209,8 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
             const snapTarget = checked
               ? THUMB_OFFSET + thumbTravel
               : THUMB_OFFSET;
-            animate(motionX, snapTarget, thumbTransition ?? spring.moderate);
+            if (reducedMotion) motionX.set(snapTarget);
+            else animate(motionX, snapTarget, thumbTransition ?? spring.moderate);
           }
 
           requestAnimationFrame(() => {
@@ -218,7 +220,7 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
 
         pointerStart.current = null;
       },
-      [checked, onToggle, motionX, thumbTransition, m, thumbTravel]
+      [checked, onToggle, motionX, thumbTransition, m, thumbTravel, reducedMotion]
     );
 
     const handlePointerCancel = useCallback(
@@ -232,12 +234,13 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
           const snapTarget = checked
             ? THUMB_OFFSET + thumbTravel
             : THUMB_OFFSET;
-          animate(motionX, snapTarget, thumbTransition ?? spring.moderate);
+          if (reducedMotion) motionX.set(snapTarget);
+          else animate(motionX, snapTarget, thumbTransition ?? spring.moderate);
         }
 
         pointerStart.current = null;
       },
-      [checked, motionX, thumbTransition, thumbTravel]
+      [checked, motionX, thumbTransition, thumbTravel, reducedMotion]
     );
 
     return (
@@ -265,9 +268,14 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         // A click anywhere on the row, label included, toggles, unless it is
-        // the click that ends a drag.
-        onClick={() => {
+        // the click that ends a drag. Prevent default so an outer <label>
+        // never forwards a second synthetic click to the inner button[role="switch"].
+        onClick={(e) => {
           if (disabled || didDrag.current) return;
+          if (e.target instanceof Element && e.target.closest("button[role='switch']")) {
+            return;
+          }
+          e.preventDefault();
           onToggle();
         }}
         {...props}

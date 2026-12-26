@@ -211,6 +211,7 @@ export function ProjectsPage() {
     }
     return savedProjectsUi.viewMode;
   });
+  const [openCompareSeq, setOpenCompareSeq] = useState(0);
   const workbenchRef = useRef<HTMLDivElement>(null);
   const prevProjectsPaneRef = useRef<{ mode: "workbench" | "board"; tab: string }>({ mode: viewMode, tab: sel.tab });
   useLayoutEffect(() => {
@@ -1790,6 +1791,10 @@ export function ProjectsPage() {
 
   const handleNavigateSurfacePage = useCallback((target: string) => {
     switch (target) {
+      case "projects.compare":
+        setViewMode("board");
+        setOpenCompareSeq(n => n + 1);
+        return;
       case "projects.board":
         setViewMode("board");
         return;
@@ -2186,6 +2191,7 @@ export function ProjectsPage() {
             <div className="pj-stage-layer" hidden={viewMode !== "board"} data-board-stage>
               <FrozenTabPane active={active && viewMode === "board"}>
                 <MemoAgentBoard
+                  openCompareSeq={openCompareSeq}
                   project={
                     boardScopeProjectId
                       ? (sel.projects.find(p => p.id === boardScopeProjectId) ?? null)
@@ -2286,7 +2292,7 @@ export function ProjectsPage() {
 
                     <Disclosure
                       defaultOpen
-                      summary={<span className="text-micro font-semibold text-muted-foreground">{"并行工作树 (" + visibleWorktrees.length + ")"}</span>}
+                      summary={<span className="pj-rail-section-label">{"并行工作树 (" + visibleWorktrees.length + ")"}</span>}
                     >
                       <div className="flex flex-col gap-0.5">
                         {visibleWorktrees.map(wt => {
@@ -2360,7 +2366,7 @@ export function ProjectsPage() {
 
                     <Disclosure
                       defaultOpen
-                      summary={<span className="text-micro font-semibold text-muted-foreground">{"本地分支 (" + localBranches.length + ")"}</span>}
+                      summary={<span className="pj-rail-section-label">{"本地分支 (" + localBranches.length + ")"}</span>}
                     >
                       <div className="flex flex-col gap-0.5">
                         <SideRow
@@ -2786,6 +2792,9 @@ export function ProjectsPage() {
           onOpenChange={setConnectOpen}
           mcpBinary={meshSnapshot?.mcpBinary ?? "helm.exe"}
           agents={meshSnapshot?.agents ?? []}
+          builtinSkills={meshSnapshot?.builtinSkills}
+          skillTargets={meshSnapshot?.skillTargets}
+          cliShim={meshSnapshot?.cliShim ?? null}
           projectName={selectedProject?.name ?? null}
           onToggleMcp={async (agent, connect) => {
             if (!bridge?.meshConnectMcp) return;
@@ -2882,6 +2891,40 @@ export function ProjectsPage() {
                   if (res.ok) {
                     toast.show("已移除自定义工具");
                     await refreshActiveMesh();
+                  }
+                }
+              : undefined
+          }
+          onSyncSkills={
+            bridge?.meshSyncSkills
+              ? async (targetId, forceOverwrite) => {
+                  const res = await bridge.meshSyncSkills!(targetId, {
+                    projectId: selectedProject?.id ?? null,
+                    forceOverwrite: Boolean(forceOverwrite),
+                  });
+                  if (res.ok) {
+                    const { written, skippedModified } = res.report;
+                    if (skippedModified.length > 0 && written.length === 0) {
+                      toast.show(`已跳过 ${skippedModified.length} 处本地修改的技能`, { tone: "warn" });
+                    } else {
+                      toast.show(`已同步 ${written.length} 项官方技能`);
+                    }
+                    await refreshActiveMesh();
+                  } else {
+                    toast.show("同步官方技能失败，请检查目标目录权限", { tone: "warn" });
+                  }
+                }
+              : undefined
+          }
+          onInstallCliShim={
+            bridge?.meshInstallCliShim
+              ? async () => {
+                  const res = await bridge.meshInstallCliShim!();
+                  if (res.ok) {
+                    toast.show("已生成本地 helm.cmd 命令行包装器");
+                    await refreshActiveMesh();
+                  } else {
+                    toast.show("生成 helm.cmd 失败", { tone: "warn" });
                   }
                 }
               : undefined

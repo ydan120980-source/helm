@@ -32,6 +32,11 @@ export interface UsageClient {
 export interface UsageBar {
   key: string; value: number | null; state: "value" | "zero" | "unobserved" | "unpriced" | "future";
   mark?: "peak" | "today"; tone: ChartTone; label: string; tip?: UsageTip;
+  hourIndex?: number; tokensShort?: string | null; leadAgent?: string | null;
+}
+export interface UsageDayPart {
+  key: string; label: string; range: string; startHour: number; endHour: number;
+  tokens: string; share: string; fraction: number; isPeak: boolean;
 }
 export interface UsageHeatCell {
   key: string; row: number; col: number; level: 0 | 1 | 2 | 3 | 4 | null;
@@ -64,7 +69,8 @@ export interface UsageView {
     slot: { key: string; label: string; tokens: string | null; price: UsagePrice;
       shares: { key: string; name: string; tokens: string; share: string; value: number; tone: ChartTone }[] } | null;
     hours: { hours: UsageBar[]; used: number; peak: { key: string; hour: number; value: number } | null;
-      last: number; ready: boolean; draw: boolean; empty: string; facts: UsageFact[]; ticks: { value: number; label: string }[] } | null;
+      last: number; ready: boolean; draw: boolean; empty: string; facts: UsageFact[]; ticks: { value: number; label: string }[];
+      total?: string | null; price?: string | null; records?: string | null; segments?: UsageDayPart[] } | null;
   };
   day: { date: string; observed: boolean; tokens: string | null; records: string | null;
     price: UsagePrice; perf?: PerfView | null; categories: UsageCategories; clients: UsageClient[] } | null;

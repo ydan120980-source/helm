@@ -7,6 +7,8 @@ import {
   IconPlugConnected,
   IconPlus,
   IconShieldLock,
+  IconSparkles,
+  IconTerminal2,
   IconTrash,
   IconX,
 } from "@tabler/icons-react";
@@ -19,7 +21,13 @@ import {
   Switch,
   TextField,
 } from "@ui/kit";
-import type { AgentMcpStatus, McpConfigFormat } from "@ui/data";
+import type {
+  AgentMcpStatus,
+  BuiltinSkillSummary,
+  CliShimStatus,
+  McpConfigFormat,
+  SkillSyncTarget,
+} from "@ui/data";
 import { copyPlainText } from "./governance-panels";
 
 const CUSTOM_FORMAT_OPTIONS: { value: McpConfigFormat; label: string }[] = [
@@ -30,13 +38,19 @@ const CUSTOM_FORMAT_OPTIONS: { value: McpConfigFormat; label: string }[] = [
   { value: "yaml_continue_dropin", label: "YAML 文件（Continue）" },
 ];
 
-function compactConfigPath(raw?: string | null): string {
+function compactConfigPath(raw?: string | null, scope?: string): string {
   if (!raw) return "";
   const norm = raw.replace(/\\/g, "/");
   const userHome = norm.match(/^[A-Za-z]:\/Users\/[^/]+(\/.*)$/);
   if (userHome) return `~${userHome[1]}`;
   const unixHome = norm.match(/^\/(?:Users|home)\/[^/]+(\/.*)$/);
   if (unixHome) return `~${unixHome[1]}`;
+  if (scope === "project") {
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.length >= 3) {
+      return `…/${parts.slice(-2).join("/")}`;
+    }
+  }
   return norm;
 }
 
@@ -57,6 +71,9 @@ export function McpConnectSheet({
   onOpenChange,
   mcpBinary,
   agents,
+  builtinSkills,
+  skillTargets,
+  cliShim,
   projectName,
   onToggleMcp,
   onToggleHooks,
@@ -65,11 +82,16 @@ export function McpConnectSheet({
   onPickCustomFile,
   onUpsertCustomAgent,
   onRemoveCustomAgent,
+  onSyncSkills,
+  onInstallCliShim,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mcpBinary: string;
   agents: AgentMcpStatus[];
+  builtinSkills?: BuiltinSkillSummary[];
+  skillTargets?: SkillSyncTarget[];
+  cliShim?: CliShimStatus | null;
   projectName?: string | null;
   onToggleMcp: (agent: string, connect: boolean) => Promise<void>;
   onToggleHooks: (agent: string, connect: boolean) => Promise<void>;
@@ -82,10 +104,13 @@ export function McpConnectSheet({
     format: McpConfigFormat,
   ) => Promise<boolean>;
   onRemoveCustomAgent?: (agent: string) => Promise<void>;
+  onSyncSkills?: (targetId: string, forceOverwrite?: boolean) => Promise<void>;
+  onInstallCliShim?: () => Promise<void>;
 }) {
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [addingCustom, setAddingCustom] = useState(false);
   const [othersOpen, setOthersOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [customLabel, setCustomLabel] = useState("");
   const [customPath, setCustomPath] = useState("");
@@ -182,7 +207,7 @@ export function McpConnectSheet({
     const hookBusy = busyKeys.has(`hook:${item.agent}`);
     const needsRepair = isRepairNeeded(item);
     const showHookBar = item.hookSupported && (item.mcpConnected || item.hookConnected);
-    const pathDisplay = compactConfigPath(item.configPath);
+    const pathDisplay = compactConfigPath(item.configPath, item.scope);
 
     return (
       <div key={item.agent} className="pj-gov-issue-row-wrap" data-mcp-agent-row={item.agent}>
@@ -333,6 +358,40 @@ export function McpConnectSheet({
     );
   };
 
+  const summaryBar = (
+    <div
+      className="flex items-center justify-between gap-2 border-b border-border/80 pb-2.5"
+      data-mcp-sticky-bar
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <IconPlugConnected size={15} className="pj-tone-ok shrink-0" aria-hidden="true" />
+        <span className="shrink-0 text-caption font-semibold text-foreground tabular-nums">
+          {`已连接 ${connectedCount} 个`}
+        </span>
+        {repairCount > 0 ? (
+          <span className="pj-pill pj-pill-warn shrink-0 tabular-nums">
+            {`${repairCount} 待修复`}
+          </span>
+        ) : null}
+        {projectName ? (
+          <span className="truncate text-micro text-muted-foreground">
+            {`· 项目 ${projectName}`}
+          </span>
+        ) : null}
+      </div>
+      {onUpsertCustomAgent ? (
+        <Button
+          variant="ghost"
+          size="compact"
+          leadingIcon={addingCustom ? IconX : IconPlus}
+          onClick={() => setAddingCustom(v => !v)}
+        >
+          {addingCustom ? "收起" : "自定义工具"}
+        </Button>
+      ) : null}
+    </div>
+  );
+
   return (
     <Sheet
       open={open}
@@ -341,39 +400,9 @@ export function McpConnectSheet({
       scrollable
       title="连接本机 Agent"
       description="自动定位生效配置文件，写入前自动备份原文件。"
+      subHeader={summaryBar}
     >
-      <div ref={sheetRootRef} className="flex flex-col gap-3 pb-2" data-mcp-connect-sheet>
-        <div
-          className="sticky top-0 z-30 isolate -mx-2 flex items-center justify-between gap-2 border-b border-border/50 bg-popover px-2 pb-2.5 pt-0.5"
-          data-mcp-sticky-bar
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <IconPlugConnected size={15} className="pj-tone-ok shrink-0" aria-hidden="true" />
-            <span className="shrink-0 text-caption font-semibold text-foreground tabular-nums">
-              {`已连接 ${connectedCount} 个`}
-            </span>
-            {repairCount > 0 ? (
-              <span className="pj-pill pj-pill-warn shrink-0 tabular-nums">
-                {`${repairCount} 待修复`}
-              </span>
-            ) : null}
-            {projectName ? (
-              <span className="truncate text-micro text-muted-foreground">
-                {`· 项目 ${projectName}`}
-              </span>
-            ) : null}
-          </div>
-          {onUpsertCustomAgent ? (
-            <Button
-              variant="ghost"
-              size="compact"
-              leadingIcon={addingCustom ? IconX : IconPlus}
-              onClick={() => setAddingCustom(v => !v)}
-            >
-              {addingCustom ? "收起" : "自定义工具"}
-            </Button>
-          ) : null}
-        </div>
+      <div ref={sheetRootRef} className="flex flex-col gap-3 pt-1 pb-2" data-mcp-connect-sheet>
 
         {addingCustom && onUpsertCustomAgent ? (
           <div
@@ -473,6 +502,196 @@ export function McpConnectSheet({
         <p className="px-2 pt-0.5 text-micro text-muted-foreground">
           {"修改用户级配置后，重启对应工具即可生效。"}
         </p>
+
+        {(skillTargets && skillTargets.length > 0) || cliShim ? (
+          <div className="border-t border-border/40 pt-1" data-mcp-skills-section>
+            <button
+              type="button"
+              aria-expanded={skillsOpen}
+              onClick={() => setSkillsOpen(v => !v)}
+              className="pj-mcp-disclosure-btn"
+            >
+              <span className="flex items-center gap-1.5">
+                <IconSparkles size={14} className="text-muted-foreground" aria-hidden="true" />
+                <span>{"官方技能包（helm-*）与命令行"}</span>
+                {skillTargets &&
+                skillTargets.some(t => t.detected && (t.missingCount > 0 || t.outdatedCount > 0)) ? (
+                  <span className="pj-pill tabular-nums">{"可同步"}</span>
+                ) : null}
+              </span>
+              <IconChevronDown
+                size={15}
+                aria-hidden="true"
+                className="pj-mcp-disclosure-chevron"
+                data-open={skillsOpen ? "true" : undefined}
+              />
+            </button>
+            {skillsOpen ? (
+              <div className="flex flex-col gap-3 px-2 pb-2 pt-2">
+                {builtinSkills && builtinSkills.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {builtinSkills.map(sk => (
+                      <div
+                        key={sk.id}
+                        className="flex flex-col gap-1 rounded-lg border border-border/50 bg-surface-2/60 px-3 py-2.5 dark:bg-surface-5/50"
+                      >
+                        <code className="whitespace-nowrap font-mono text-micro font-semibold text-foreground">
+                          {sk.id}
+                        </code>
+                        <span className="text-micro font-medium text-foreground">
+                          {sk.title}
+                        </span>
+                        <p className="text-micro leading-relaxed text-muted-foreground">
+                          {sk.summary}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                {skillTargets && skillTargets.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <p className="text-micro text-muted-foreground">
+                      {"仅写入各工具的 helm-* 技能子目录，不触碰其他技能；检测到本地改动时默认跳过。"}
+                    </p>
+                    <div className="flex flex-col divide-y divide-border/40 rounded-xl border border-border/50">
+                      {skillTargets
+                        .filter(t => t.detected || t.syncedCount > 0 || t.modifiedCount > 0)
+                        .map(target => {
+                          const total = target.skills.length;
+                          const syncing = busyKeys.has(`skill:${target.targetId}`);
+                          const allSynced =
+                            target.syncedCount === total && target.modifiedCount === 0;
+                          return (
+                            <div
+                              key={target.targetId}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-caption font-medium text-foreground">
+                                    {target.label}
+                                  </span>
+                                  <span className="pj-pill tabular-nums">
+                                    {`${target.syncedCount}/${total} 已同步`}
+                                  </span>
+                                  {target.modifiedCount > 0 ? (
+                                    <span className="pj-pill pj-pill-warn tabular-nums">
+                                      {`${target.modifiedCount} 处本地修改`}
+                                    </span>
+                                  ) : null}
+                                  {target.outdatedCount > 0 ? (
+                                    <span className="pj-pill tabular-nums">
+                                      {`${target.outdatedCount} 可更新`}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div
+                                  className="truncate font-mono text-micro text-muted-foreground"
+                                  title={target.skillsDir}
+                                >
+                                  {compactConfigPath(target.skillsDir, "user")}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {target.modifiedCount > 0 && onSyncSkills ? (
+                                  <>
+                                    <Button
+                                      variant="secondary"
+                                      size="compact"
+                                      loading={syncing}
+                                      onClick={() =>
+                                        void runAction(`skill:${target.targetId}`, () =>
+                                          onSyncSkills(target.targetId, false),
+                                        )
+                                      }
+                                    >
+                                      {"保留修改同步"}
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="compact"
+                                      loading={syncing}
+                                      onClick={() =>
+                                        void runAction(`skill:${target.targetId}`, () =>
+                                          onSyncSkills(target.targetId, true),
+                                        )
+                                      }
+                                    >
+                                      {"备份后覆盖"}
+                                    </Button>
+                                  </>
+                                ) : onSyncSkills ? (
+                                  <Button
+                                    variant={allSynced ? "ghost" : "secondary"}
+                                    size="compact"
+                                    disabled={allSynced}
+                                    loading={syncing}
+                                    onClick={() =>
+                                      void runAction(`skill:${target.targetId}`, () =>
+                                        onSyncSkills(target.targetId, false),
+                                      )
+                                    }
+                                  >
+                                    {allSynced ? "已最新" : "一键同步"}
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {cliShim ? (
+                  <div className="flex flex-col gap-1.5 rounded-xl border border-border/50 bg-surface-2/60 p-2.5 dark:bg-surface-5/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-caption font-medium text-foreground">
+                        <IconTerminal2 size={14} className="text-muted-foreground" aria-hidden="true" />
+                        <span>{"本地命令行入口（helm.cmd）"}</span>
+                        {cliShim.installed && cliShim.upToDate ? (
+                          <span className="pj-pill pj-pill-ok">{"已安装"}</span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {onInstallCliShim ? (
+                          <Button
+                            variant={cliShim.installed && cliShim.upToDate ? "ghost" : "secondary"}
+                            size="compact"
+                            loading={busyKeys.has("cli:shim")}
+                            onClick={() =>
+                              void runAction("cli:shim", () => onInstallCliShim())
+                            }
+                          >
+                            {cliShim.installed
+                              ? cliShim.upToDate
+                                ? "重新生成"
+                                : "更新 helm.cmd"
+                              : "生成 helm.cmd"}
+                          </Button>
+                        ) : null}
+                        <span title="复制状态测试命令">
+                          <IconButton
+                            icon={IconCopy}
+                            size="compact"
+                            label="复制 Helm CLI 状态命令"
+                            onClick={() =>
+                              void copyPlainText(cliShim.directCommand, "已复制 Helm CLI 命令")
+                            }
+                          />
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-micro text-muted-foreground">
+                      {`仅写入 ${compactConfigPath(cliShim.shimPath, "user")}（不修改系统环境变量 PATH），零桌面窗口冷启动。`}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="border-t border-border/40 pt-1">
           <button

@@ -579,25 +579,50 @@ test('Electron preload IPC channels match src/quota handlers and Tauri-only brid
       'projectBridge.meshCancelReview',
       'projectBridge.meshCleanOrphanCargo',
       'projectBridge.meshCleanupDirective',
+      'projectBridge.meshCompareBridgePrepare',
+      'projectBridge.meshCompareDelete',
+      'projectBridge.meshCompareList',
+      'projectBridge.meshCompareUpsert',
       'projectBridge.meshConnectHooks',
       'projectBridge.meshConnectMcp',
+      'projectBridge.meshContextHealth',
       'projectBridge.meshDeleteReview',
+      'projectBridge.meshFindingPromoteLesson',
+      'projectBridge.meshHandoffBuild',
       'projectBridge.meshImportPlaybook',
+      'projectBridge.meshInstallCliShim',
       'projectBridge.meshLaunchAgentTerminal',
+      'projectBridge.meshLessonAdd',
+      'projectBridge.meshLessonDelete',
       'projectBridge.meshOpenPlaybooksDir',
       'projectBridge.meshOpenReview',
+      'projectBridge.meshPerfDelete',
+      'projectBridge.meshPerfDispatchFinding',
+      'projectBridge.meshPerfList',
+      'projectBridge.meshPerfProbeHttp',
+      'projectBridge.meshPerfRecord',
       'projectBridge.meshPickCustomAgentFile',
       'projectBridge.meshPickMcpConfig',
       'projectBridge.meshRemoveCustomAgent',
       'projectBridge.meshResetMcpConfigOverride',
       'projectBridge.meshRevision',
       'projectBridge.meshScorecardEvaluate',
+      'projectBridge.meshSessionBloat',
       'projectBridge.meshSnapshot',
       'projectBridge.meshStyleApplyProposal',
       'projectBridge.meshStyleGet',
       'projectBridge.meshStyleReset',
       'projectBridge.meshStyleSet',
+      'projectBridge.meshSyncSkills',
       'projectBridge.meshUpsertCustomAgent',
+      'projectBridge.meshViewConfirm',
+      'projectBridge.meshViewDelete',
+      'projectBridge.meshViewImportTemplate',
+      'projectBridge.meshViewPin',
+      'projectBridge.meshViewResolve',
+      'projectBridge.meshVisualAnnotate',
+      'projectBridge.meshVisualGateGet',
+      'projectBridge.meshVisualGateSet',
       'projectBridge.meshWorkspaceDelete',
       'projectBridge.meshWorkspaceList',
       'projectBridge.meshWorkspaceRespond',
@@ -1087,4 +1112,33 @@ test('Rust workspace never calls zstd::bulk::decompress or unbounded zstd::decod
     [],
     'Replace disallowed zstd::bulk::decompress / unbounded decode_all with usage_engine::zstd_frame::decompress_bounded(_with_dctx)'
   );
+});
+
+test('desktop CSP frame-src allows only self and loopback preview origins (never remote)', () => {
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8'));
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'design/desktop-reference/index.html'), 'utf8');
+  const metaMatch = indexHtml.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+  assert.ok(metaMatch, 'design/desktop-reference/index.html must declare a Content-Security-Policy meta tag');
+  const allowedSources = new Set([
+    "'self'",
+    'http://127.0.0.1:*',
+    'https://127.0.0.1:*',
+    'http://localhost:*',
+    'https://localhost:*',
+  ]);
+  for (const [label, csp] of [
+    ['src-tauri/tauri.conf.json', String(tauriConf?.app?.security?.csp || '')],
+    ['design/desktop-reference/index.html', metaMatch[1]],
+  ]) {
+    const dir = csp
+      .split(';')
+      .map(s => s.trim())
+      .find(s => s.startsWith('frame-src '));
+    assert.ok(dir, `${label} CSP must declare an explicit loopback-only frame-src directive`);
+    const tokens = dir.slice('frame-src '.length).trim().split(/\s+/);
+    assert.ok(tokens.includes("'self'") && tokens.includes('http://127.0.0.1:*'), `${label} frame-src must allow self and 127.0.0.1:*`);
+    for (const tok of tokens) {
+      assert.ok(allowedSources.has(tok), `${label} frame-src must never allow non-loopback origin: ${tok}`);
+    }
+  }
 });

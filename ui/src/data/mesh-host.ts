@@ -121,6 +121,14 @@ export interface ComparisonRow {
   tone?: string | null;
 }
 
+export interface ProgressItemDatum {
+  label: string;
+  valueLabel?: string | null;
+  percent: number;
+  tone?: "neutral" | "ok" | "warn" | "error" | "accent" | string | null;
+  detail?: string | null;
+}
+
 export interface SurfaceAction {
   label: string;
   intent:
@@ -132,6 +140,10 @@ export interface SurfaceAction {
     | "run_governance_tier"
     | "open_storage_cleanup"
     | "open_style_panel"
+    | "refresh_view"
+    | "build_handoff"
+    | "add_lesson"
+    | "open_agent_terminal"
     | string;
   value?: string | null;
   line?: number | null;
@@ -146,6 +158,8 @@ export type SurfaceBlock =
   | { type: "swatches"; title?: string | null; tokens: ConsensusToken[] }
   | { type: "comparison"; title?: string | null; leftLabel: string; rightLabel: string; rows: ComparisonRow[] }
   | { type: "markdown"; title?: string | null; content: string }
+  | { type: "progress_list"; title?: string | null; items: ProgressItemDatum[] }
+  | { type: "callout"; title?: string | null; body: string; tone?: string | null }
   | { type: "actions"; items: SurfaceAction[] };
 
 export interface FindingPayload {
@@ -155,6 +169,13 @@ export interface FindingPayload {
   observed?: string | null;
   expected?: string | null;
   suggestedFix?: string | null;
+  selector?: string | null;
+  componentStack?: string[];
+  viewport?: string | null;
+  beforeAfterRef?: string | null;
+  animationTimestampMs?: number | null;
+  playbackRate?: number | null;
+  promotedLessonId?: string | null;
 }
 
 export interface PlanPayload {
@@ -443,15 +464,469 @@ export interface ScorecardEvaluation {
   recommendations: string[];
 }
 
+export interface BuiltinSkillSummary {
+  id: string;
+  title: string;
+  summary: string;
+  mcpUri: string;
+  sha256: string;
+}
+
+export type SkillFileStatus = "missing" | "synced" | "outdated" | "modified_locally";
+
+export interface SkillTargetFileState {
+  id: string;
+  title: string;
+  status: SkillFileStatus;
+  path: string;
+}
+
+export interface SkillSyncTarget {
+  targetId: string;
+  label: string;
+  agentIds: string[];
+  skillsDir: string;
+  detected: boolean;
+  sharedNamespace: boolean;
+  syncedCount: number;
+  outdatedCount: number;
+  missingCount: number;
+  modifiedCount: number;
+  skills: SkillTargetFileState[];
+}
+
+export interface SkillSyncReport {
+  targetId: string;
+  skillsDir: string;
+  written: string[];
+  unchanged: string[];
+  skippedModified: string[];
+  backups: string[];
+  errors: string[];
+}
+
+export interface CliShimStatus {
+  installed: boolean;
+  upToDate: boolean;
+  shimPath: string;
+  binDir: string;
+  binaryPath: string;
+  directCommand: string;
+}
+
+export type ViewScope = "global" | "project";
+
+export type ViewMount =
+  | { kind: "page_slot"; page: SurfacePageId; slot: SurfaceSlot }
+  | { kind: "standalone_tab" };
+
+export type ViewRefreshMode = "manual" | "on_focus" | "interval";
+
+export interface ViewRefreshPolicy {
+  mode: ViewRefreshMode;
+  intervalSec?: number | null;
+}
+
+export type ViewDataSourceKind =
+  | "projects_summary"
+  | "git_worktrees"
+  | "governance_status"
+  | "workspace_items"
+  | "context_health"
+  | "recent_sessions"
+  | "quota_summary"
+  | "usage_window"
+  | "lessons"
+  | "perf_evidence";
+
+export interface ViewDataBinding {
+  id: string;
+  source: ViewDataSourceKind;
+  title?: string | null;
+  limit?: number | null;
+  scopeProjectId?: string | null;
+}
+
+export interface CustomViewSpec {
+  id: string;
+  title: string;
+  description?: string | null;
+  icon: string;
+  scope: ViewScope;
+  projectId?: string | null;
+  sourceAgent: string;
+  pinned: boolean;
+  pendingConfirm: boolean;
+  imported: boolean;
+  untrusted: boolean;
+  mount: ViewMount;
+  refresh: ViewRefreshPolicy;
+  dataSources: ViewDataBinding[];
+  blocks: SurfaceBlock[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResolvedCustomView {
+  view: CustomViewSpec;
+  resolvedAt: string;
+  resolvedBlocks: SurfaceBlock[];
+  bindingData: Record<string, unknown>;
+}
+
+export type ContextHealthLevel = "healthy" | "watch" | "compact_soon" | "critical" | "unknown";
+
+export interface ContextHealthItem {
+  sessionKey: string;
+  agent: string;
+  sessionId?: string | null;
+  title: string;
+  cwd?: string | null;
+  projectName?: string | null;
+  model?: string | null;
+  updatedAt: string;
+  turnCount: number;
+  latestContextTokens?: number | null;
+  contextWindowLimit?: number | null;
+  occupancyPct?: number | null;
+  cacheHitRatio?: number | null;
+  cacheDropAlert: boolean;
+  cacheDropDetail?: string | null;
+  level: ContextHealthLevel;
+}
+
+export interface ContextHealthSummary {
+  hours: number;
+  totalSessions: number;
+  criticalCount: number;
+  compactSoonCount: number;
+  watchCount: number;
+  cacheDropCount: number;
+  items: ContextHealthItem[];
+}
+
+export interface BloatCategoryStat {
+  category: string;
+  label: string;
+  chars: number;
+  pct: number;
+  itemCount: number;
+}
+
+export interface HeavyTurnEntry {
+  index: number;
+  category: string;
+  label: string;
+  summary: string;
+  chars: number;
+  pct: number;
+}
+
+export interface SessionBloatReport {
+  sessionKey: string;
+  agent: string;
+  title: string;
+  model?: string | null;
+  transcriptAvailable: boolean;
+  totalChars: number;
+  categories: BloatCategoryStat[];
+  topHeavy: HeavyTurnEntry[];
+  fallbackNote?: string | null;
+}
+
+export interface HandoffSections {
+  includeContract: boolean;
+  includeDecisions: boolean;
+  includePlansAndFindings: boolean;
+  includeWorktreeDiff: boolean;
+  includeLessons: boolean;
+  includeSessionSummary: boolean;
+}
+
+export interface HandoffCounts {
+  hasContract: boolean;
+  decisions: number;
+  pendingDecisions: number;
+  plansAndTodos: number;
+  openFindings: number;
+  consensusRules: number;
+  dirtyFiles: number;
+  lessons: number;
+  hasSessionSummary: boolean;
+}
+
+export interface HandoffBundle {
+  projectId: string;
+  projectName: string;
+  projectRoot: string;
+  worktreeId: string;
+  branch?: string | null;
+  headSha?: string | null;
+  targetAgent?: string | null;
+  generatedAt: string;
+  sections: HandoffSections;
+  counts: HandoffCounts;
+  charCount: number;
+  estimatedTokens: number;
+  markdown: string;
+  writtenPath?: string | null;
+}
+
+export type LessonScope = "project" | "global";
+export type LessonCategory = "ui" | "motion" | "backend" | "context" | "workflow";
+
+export interface LessonEntry {
+  id: string;
+  scope: LessonScope;
+  projectId?: string | null;
+  category: LessonCategory;
+  triggerPaths: string[];
+  symptom: string;
+  rule: string;
+  sourceAgent?: string | null;
+  sourceSession?: string | null;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type VisualGateMode = "advisory" | "blocking";
+
+export interface VisualGatePolicy {
+  mode: VisualGateMode;
+  stopHookEnabled: boolean;
+  autoRecordLesson: boolean;
+  disabledRules: string[];
+  ignorePaths: string[];
+  updatedAt?: string | null;
+}
+
+export interface VisualRedlineRuleMeta {
+  id: string;
+  title: string;
+  category: string;
+  blockingByDefault: boolean;
+  summary: string;
+}
+
+export type CompareViewportPreset = "desktop_1440" | "laptop_1280" | "mobile_390" | "fluid";
+export type CompareLayoutMode = "split" | "curtain" | "single";
+
+export interface CompareSessionSpec {
+  id: string;
+  projectId: string;
+  title: string;
+  beforeLabel: string;
+  afterLabel: string;
+  beforeUrl?: string | null;
+  afterUrl?: string | null;
+  viewportPreset: CompareViewportPreset;
+  layoutMode: CompareLayoutMode;
+  playbackRate: number;
+  syncScroll: boolean;
+  syncClick: boolean;
+  sourceAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PreparedCompareBridge {
+  origin: string;
+  beforeOrigin?: string;
+  afterOrigin?: string;
+  beforeIframeUrl: string;
+  afterIframeUrl: string;
+  beforeMode: string;
+  afterMode: string;
+}
+
+export interface VisualAnnotationResult {
+  finding: WorkspaceItem;
+  lesson?: LessonEntry | null;
+  agentPrompt: string;
+}
+
+export interface LiveDomAuditReport {
+  viewport: string;
+  docOverflowX: number;
+  clipped: number;
+  layoutTransitions: number;
+  smallTargets: number;
+  brokenImages: number;
+  samples: string[];
+}
+
+export type PerfDomain = "frontend" | "backend" | "fullstack";
+export type PerfPhase = "before" | "after" | "baseline" | "spot";
+export type PerfProvenance = "measured" | "agent_reported" | "synthetic";
+export type MemoryLeakVerdict = "stable" | "watch" | "leaking" | "unknown";
+export type PerfEvidenceVerdict =
+  | "verified_faster"
+  | "mixed"
+  | "regressed"
+  | "insufficient_evidence";
+
+export interface PerfHotspot {
+  name: string;
+  kind: string;
+  location?: string | null;
+  count?: number | null;
+  avgMs?: number | null;
+  maxMs?: number | null;
+  impactSummary: string;
+}
+
+export interface MemorySamplePoint {
+  elapsedSec: number;
+  rssMb: number;
+}
+
+export interface FrontendPerfMetrics {
+  avgFps?: number | null;
+  p5Fps?: number | null;
+  droppedFrames?: number | null;
+  longTaskCount?: number | null;
+  maxLongTaskMs?: number | null;
+  totalBlockingTimeMs?: number | null;
+  clsScore?: number | null;
+  inpMs?: number | null;
+  domMutationsPerSec?: number | null;
+  jsHeapMb?: number | null;
+  jsHeapDeltaMb?: number | null;
+}
+
+export interface BackendPerfMetrics {
+  targetLabel?: string | null;
+  sampleCount?: number | null;
+  p50Ms?: number | null;
+  p95Ms?: number | null;
+  p99Ms?: number | null;
+  maxMs?: number | null;
+  errorRatePct?: number | null;
+  throughputRps?: number | null;
+  payloadBytes?: number | null;
+  dbQueryCount?: number | null;
+  nPlusOneCount?: number | null;
+  ioWaitMs?: number | null;
+}
+
+export interface MemoryAutopsySummary {
+  sampleCount: number;
+  durationSec: number;
+  startMb: number;
+  endMb: number;
+  peakMb: number;
+  slopeMbPerHour?: number | null;
+  verdict: MemoryLeakVerdict;
+  summary: string;
+}
+
+export interface PerfAutopsyRun {
+  id: string;
+  projectId: string;
+  groupKey: string;
+  title: string;
+  domain: PerfDomain;
+  phase: PerfPhase;
+  provenance: PerfProvenance;
+  branch?: string | null;
+  commitSha?: string | null;
+  sourceAgent: string;
+  urlOrCommand?: string | null;
+  notes?: string | null;
+  frontend?: FrontendPerfMetrics | null;
+  backend?: BackendPerfMetrics | null;
+  memorySamples: MemorySamplePoint[];
+  memorySummary?: MemoryAutopsySummary | null;
+  hotspots: PerfHotspot[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecordPerfAutopsyInput {
+  id?: string | null;
+  projectId: string;
+  groupKey?: string | null;
+  title?: string | null;
+  domain?: PerfDomain;
+  phase?: PerfPhase;
+  provenance?: PerfProvenance;
+  branch?: string | null;
+  commitSha?: string | null;
+  sourceAgent?: string | null;
+  urlOrCommand?: string | null;
+  notes?: string | null;
+  frontend?: FrontendPerfMetrics | null;
+  backend?: BackendPerfMetrics | null;
+  memorySamples?: MemorySamplePoint[];
+  hotspots?: PerfHotspot[];
+}
+
+export interface PerfMetricDelta {
+  id: string;
+  label: string;
+  unit: string;
+  before?: number | null;
+  after?: number | null;
+  deltaPct?: number | null;
+  lowerIsBetter: boolean;
+  status: "improved" | "regressed" | "neutral" | "unknown" | string;
+}
+
+export interface AntiBluffFlag {
+  id: string;
+  severity: "critical" | "warn" | "info" | string;
+  title: string;
+  detail: string;
+}
+
+export interface PerfEvidenceCard {
+  groupKey: string;
+  projectId: string;
+  title: string;
+  domain: PerfDomain;
+  verdict: PerfEvidenceVerdict;
+  headline: string;
+  plainSummary: string;
+  beforeRunId?: string | null;
+  afterRunId?: string | null;
+  beforeProvenance?: PerfProvenance | null;
+  afterProvenance?: PerfProvenance | null;
+  deltas: PerfMetricDelta[];
+  antiBluffFlags: AntiBluffFlag[];
+  memorySummary?: MemoryAutopsySummary | null;
+  topHotspots: PerfHotspot[];
+  agentFixPrompt: string;
+  updatedAt: string;
+}
+
+export interface PerfDispatchResult {
+  finding: WorkspaceItem;
+  lesson?: LessonEntry | null;
+  agentPrompt: string;
+}
+
 export interface MeshSnapshot {
   ok: true;
   mcpBinary: string;
   agents: AgentMcpStatus[];
+  builtinSkills?: BuiltinSkillSummary[];
+  skillTargets?: SkillSyncTarget[];
+  cliShim?: CliShimStatus;
   sessions: ReviewSession[];
   activities: MeshActivityEvent[];
   playbooks: PlaybookEntry[];
   playbooksDir: string;
   workspaceItems?: WorkspaceItem[];
+  customViews?: ResolvedCustomView[];
+  projectViewTemplates?: CustomViewSpec[];
+  lessons?: LessonEntry[];
+  compareSessions?: CompareSessionSpec[];
+  visualGatePolicy?: VisualGatePolicy;
+  visualGateRules?: VisualRedlineRuleMeta[];
+  perfRuns?: PerfAutopsyRun[];
+  perfEvidenceCards?: PerfEvidenceCard[];
+  contextHealth?: ContextHealthSummary;
   styleConfig?: StyleConfigState;
   revision?: string;
   customSurfaceSchema?: string;

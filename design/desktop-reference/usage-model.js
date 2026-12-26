@@ -372,21 +372,70 @@
             shares: insights.shares(slot, 'agent', 4).map(item => ({ key: item.key ?? 'other', name: item.key ? agents[item.key]?.name ?? item.key :
               '其他 ' + item.count + ' 个 Agent', tokens: short(item.tokens), share: percentage(item.tokenShare),
               value: item.tokens, tone: item.key ? 'agent:' + item.key : 'muted' })) } : null,
-          hours: hours ? { ...hours, draw: Boolean(hours.peak) || hours.hours.some(hour => !hour.future && hour.value === null),
-            facts: [{ label: '有用量的小时', value: hours.used + ' / ' + (hours.last + 1) },
-            { label: '峰值', value: hours.peak ? pad(hours.peak.hour) + ':00 · ' + short(hours.peak.value) + ' Token' : null }],
-            ticks: [0, 6, 12, 18, 23].map(value => ({ value, label: pad(value) })),
-            hours: hours.hours.map(hour => {
-              const lead = hour.value ? insights.shares(hour.items, 'agent', 1)[0] : null;
-              const name = lead?.key ? agents[lead.key]?.name : null;
-              return { key: hour.key, value: hour.future ? null : hour.value,
-            state: hour.future ? 'future' : hour.value === null ? 'unpriced' : hour.value === 0 ? 'zero' : 'value',
-            tone: hours.peak?.hour === hour.hour ? 'heat:4' : 'heat:3', mark: hours.peak?.hour === hour.hour ? 'peak' : undefined,
-            label: pad(hour.hour) + ':00–' + pad(hour.hour + 1) + ':00，' + (hour.future ? '尚未到达' : hour.value === null ? '未知' : exact(hour.value) + ' Token'),
-            tip: { title: pad(hour.hour) + ':00–' + pad(hour.hour + 1) + ':00',
-              aside: hour.future ? '尚未到达' : hour.value === null ? '未知' : hour.value ? short(hour.value) + ' Token' : '无用量',
-              note: name ? name + ' ' + percentage(lead.tokenShare) : null } };
-            }) } : null },
+          hours: hours ? (() => {
+            const partDefs = [
+              { key: 'dawn', label: '凌晨', range: '00–06', startHour: 0, endHour: 6 },
+              { key: 'morning', label: '上午', range: '06–12', startHour: 6, endHour: 12 },
+              { key: 'afternoon', label: '下午', range: '12–18', startHour: 12, endHour: 18 },
+              { key: 'evening', label: '夜间', range: '18–24', startHour: 18, endHour: 24 },
+            ];
+            const partTotals = partDefs.map(def => ({
+              ...def,
+              sum: hours.hours
+                .filter(h => !h.future && h.hour >= def.startHour && h.hour < def.endHour && known(h.value))
+                .reduce((acc, h) => acc + (h.value || 0), 0),
+            }));
+            const daySum = partTotals.reduce((acc, p) => acc + p.sum, 0);
+            const peakPart = partTotals.reduce((best, p) => !best || p.sum > best.sum ? p : best, null);
+            const segments = partTotals.map(p => ({
+              key: p.key,
+              label: p.label,
+              range: p.range,
+              startHour: p.startHour,
+              endHour: p.endHour,
+              tokens: short(p.sum),
+              share: daySum > 0 ? percentage(p.sum / daySum) : '0%',
+              fraction: daySum > 0 ? p.sum / daySum : 0,
+              isPeak: Boolean(daySum > 0 && peakPart && peakPart.key === p.key && p.sum > 0),
+            }));
+            const dayPriceObj = daySeen ? price(dayAmount, selected + ' 估算') : null;
+            return {
+              ...hours,
+              draw: Boolean(hours.peak) || hours.hours.some(hour => !hour.future && hour.value === null),
+              total: daySeen ? tokens(dayAmount) : null,
+              price: dayPriceObj?.lower ?? null,
+              records: daySeen ? exact(dayAmount.records) : null,
+              segments,
+              facts: [
+                { label: '有用量的小时', value: hours.used + ' / ' + (hours.last + 1) },
+                { label: '峰值时段', value: hours.peak ? pad(hours.peak.hour) + ':00 · ' + short(hours.peak.value) + ' Token' : null },
+                ...(daySum > 0 && peakPart && peakPart.sum > 0
+                  ? [{ label: '主力时段', value: peakPart.label + ' ' + peakPart.range + ' · ' + percentage(peakPart.sum / daySum) }]
+                  : []),
+              ],
+              ticks: [0, 6, 12, 18, 23].map(value => ({ value, label: pad(value) })),
+              hours: hours.hours.map(hour => {
+                const lead = hour.value ? insights.shares(hour.items, 'agent', 1)[0] : null;
+                const name = lead?.key ? agents[lead.key]?.name : null;
+                return {
+                  key: hour.key,
+                  hourIndex: hour.hour,
+                  value: hour.future ? null : hour.value,
+                  tokensShort: hour.future ? null : hour.value === null ? '未知' : hour.value ? short(hour.value) + ' Token' : '无用量',
+                  leadAgent: name ? name + ' ' + percentage(lead.tokenShare) : null,
+                  state: hour.future ? 'future' : hour.value === null ? 'unpriced' : hour.value === 0 ? 'zero' : 'value',
+                  tone: hours.peak?.hour === hour.hour ? 'heat:4' : 'heat:3',
+                  mark: hours.peak?.hour === hour.hour ? 'peak' : undefined,
+                  label: pad(hour.hour) + ':00–' + pad(hour.hour + 1) + ':00，' + (hour.future ? '尚未到达' : hour.value === null ? '未知' : exact(hour.value) + ' Token'),
+                  tip: {
+                    title: pad(hour.hour) + ':00–' + pad(hour.hour + 1) + ':00',
+                    aside: hour.future ? '尚未到达' : hour.value === null ? '未知' : hour.value ? short(hour.value) + ' Token' : '无用量',
+                    note: name ? name + ' ' + percentage(lead.tokenShare) : null,
+                  },
+                };
+              }),
+            };
+          })() : null },
         day: selected ? { date: selected, observed: Boolean(daySeen), tokens: daySeen ? tokens(dayAmount) : null,
           records: daySeen ? exact(dayAmount.records) : null, price: price(dayAmount, selected + ' 估算'),
           perf: daySeen ? formatPerf(mergePerf(dayRows)) : null,

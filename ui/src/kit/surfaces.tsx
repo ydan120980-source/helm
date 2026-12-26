@@ -15,7 +15,7 @@ import { Disclosure, EmptyState } from "./core-surfaces";
 export { Disclosure, EmptyState };
 
 interface SheetProps {
-  open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; size?: "sm" | "lg" | "xl" | "reader"; autoHeight?: boolean; footer?: ReactNode; scrollable?: boolean; placement?: "center" | "left" | "right"; dismissDrag?: boolean; children: ReactNode;
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; size?: "sm" | "lg" | "xl" | "reader"; autoHeight?: boolean; subHeader?: ReactNode; footer?: ReactNode; scrollable?: boolean; placement?: "center" | "left" | "right"; dismissDrag?: boolean; children: ReactNode;
   /** A side sheet that floats as a whole card, inset from the window edges (owner 2026-10-28). */
   floating?: boolean;
   /** Shown before the title in a tile, and a line under it (a floating detail card). */
@@ -29,20 +29,20 @@ interface SheetProps {
 const widgetsOpen = () => !document.body.classList.contains("session-reading") && (document.body.classList.contains("summary-docked") || document.body.classList.contains("summary-floating"));
 // Every sheet stays inside the window and scrolls its body (owner 2026-11-01: the price editor's 43 candidates
 // pushed its tabs and save button off-screen); scrollable={false} is the opt-out for a sheet known to be short.
-export function Sheet({ open, onOpenChange, title, description, size = "sm", autoHeight = false, footer, scrollable = true,
+export function Sheet({ open, onOpenChange, title, description, size = "sm", autoHeight = false, subHeader, footer, scrollable = true,
   placement = "center", dismissDrag = false, floating = false, icon, subtitle, returnFocusTo, onEscapeKeyDown, children }: SheetProps) {
   const lastOpen = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const presentation = useRef({ placement, size });
-  const retained = useRef({ title, description, icon, subtitle, footer, children });
+  const retained = useRef({ title, description, icon, subtitle, subHeader, footer, children });
   // A floating detail card on the right moves to the left while the widget column is open, so it never
   // covers the widgets; opening the column with the card shown moves it over (owner 2026-10-29).
   const widgets = useSyncExternalStore(subscribeBodyClass, widgetsOpen);
   if (open) {
     presentation.current = { placement: placement === "right" && floating && widgets ? "left" : placement, size };
-    retained.current = { title, description, icon, subtitle, footer, children };
+    retained.current = { title, description, icon, subtitle, subHeader, footer, children };
   }
   const shownPlacement = presentation.current.placement, shownSize = presentation.current.size;
-  const shown = open ? { title, description, icon, subtitle, footer, children } : retained.current;
+  const shown = open ? { title, description, icon, subtitle, subHeader, footer, children } : retained.current;
   const panel = useRef<HTMLDivElement>(null), shift = useMotionValue(0), { full } = useKitMotion(), [viewport, setViewport] = useState(innerWidth), dragging = useRef<{ id: number; start: number; previous: number; time: number; velocity: number } | null>(null), snap = useRef<ReturnType<typeof animate> | null>(null);
   const side = shownPlacement !== "center", isReader = shownSize === "reader", bounded = scrollable || side || isReader, integratedBar = typeof document !== "undefined" && document.body.classList.contains("integrated-titlebar"), width = Math.min(viewport - (floating && side ? 32 : 0), floating && side ? (shownSize === "sm" ? 360 : shownSize === "xl" || isReader ? Math.min(680, Math.max(460, viewport - 48)) : 460) : shownSize === "sm" ? 400 : shownSize === "lg" ? 540 : isReader ? Math.min(980, viewport - 32) : 880), direction = shownPlacement === "left" ? -1 : 1;
   useEffect(() => { const resize = () => setViewport(innerWidth); window.addEventListener("resize", resize); return () => window.removeEventListener("resize", resize); }, []);
@@ -115,6 +115,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "sm", aut
         {shown.icon ? <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">{shown.icon}</span> : null}
         <div className="flex min-w-0 flex-col gap-0.5"><DialogTitle title={shown.title} className="truncate">{shown.title}</DialogTitle>{shown.subtitle ? <span className="truncate text-caption text-muted-foreground">{shown.subtitle}</span> : null}</div>
       </div> : <DialogTitle title={shown.title} className="truncate pr-8">{shown.title}</DialogTitle>}{shown.description ? <DialogDescription>{shown.description}</DialogDescription> : null}</DialogHeader>
+      {shown.subHeader ? <div data-sheet-subheader className="shrink-0">{shown.subHeader}</div> : null}
       <div data-sheet-body className={isReader ? "flex min-h-0 flex-1 flex-col overflow-hidden text-body text-foreground" : "flex flex-col gap-3 text-body text-foreground" + (bounded ? " -mx-2 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-6 ff-scrollbar-hidden" : "") + (side ? " flex-1" : "")}>{shown.children}</div>
       {shown.footer ? <DialogFooter data-sheet-footer className={bounded ? "shrink-0" : undefined}>{shown.footer}</DialogFooter> : null}
     </DialogContent>

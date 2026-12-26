@@ -75,4 +75,20 @@ test('every guard exception names its file, rule, exact match and reason', () =>
   }
 });
 
+test('CSS borders never misuse box-shadow token --card-edge as a border color', () => {
+  const themeDir = path.join(SRC, 'theme');
+  const offenders = [];
+  for (const file of files(themeDir)) {
+    if (!file.endsWith('.css')) continue;
+    const rel = path.relative(SRC, file).replace(/\\/g, '/');
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (/\bborder(?:-[a-z]+)?\s*:[^;]*--card-edge\b/.test(line)) {
+        offenders.push(`${rel}:${idx + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, [], 'use a color token (e.g. --pj-hairline) for border and keep --card-edge strictly for box-shadow');
+});
+
 module.exports = { violations };

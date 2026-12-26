@@ -5,9 +5,15 @@
 //! - Gemini CLI: `before-tool` (stdout JSON `{"decision":"deny"|"allow"}` + exit 2 on block) & `after-agent`
 //! - Cursor: `after-file-edit` (post-edit protected-path audit & activity alert) & `stop`
 
-use helm_agent_mesh::record_activity;
+use helm_agent_mesh::{
+    add_lesson, record_activity, upsert_workspace_item, AddLessonInput, FindingPayload,
+    LessonCategory, LessonScope, SurfacePageId, SurfaceSlot, UpsertWorkspaceInput,
+    WorkspaceItemKind, WorkspaceItemStatus, WorkspacePriority,
+};
 use helm_governance::{
-    evaluate_violations_with_approvals, load_approvals, load_contract, load_policy_effective,
+    collect_worktree_changes, evaluate_violations_with_approvals, load_approvals, load_contract,
+    load_policy_effective, load_visual_gate_policy, scan_changed_frontend_redlines_with_policy,
+    DiagnosticSeverity, VisualGateMode,
 };
 use project_workspace::{git_common_dir_fast, normalize_path, project_id_for_key, worktree_id_for_path};
 use serde_json::{json, Value};
@@ -98,6 +104,59 @@ fn relative_to_worktree(worktree: &Path, candidate: &str) -> String {
     candidate.replace('\\', "/").trim_start_matches("./").to_owned()
 }
 
+fn resolve_hook_cwd(payload: &Value) -> PathBuf {
+    if let Some(s) = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(s);
+    }
+    if let Some(s) = payload
+        .get("workspace_roots")
+        .or_else(|| payload.get("workspaceRoots"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(s);
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn resolve_worktree_root(cwd: &Path) -> PathBuf {
+    let mut cur = Some(cwd);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        cur = dir.parent();
+    }
+    cwd.to_path_buf()
+}
+
+fn fnv1a_hex8(input: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", (h ^ (h >> 32)) as u32)
+}
+
+fn is_cursor_payload(payload: &Value) -> bool {
+    payload.get("cursor_version").is_some()
+        || payload.get("workspace_roots").is_some()
+        || payload
+            .get("agent")
+            .and_then(Value::as_str)
+            .map(|a| a.eq_ignore_ascii_case("cursor"))
+            .unwrap_or(false)
+}
+
 pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), String> {
     let tool_name = payload
         .get("tool_name")
@@ -124,32 +183,28 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
     if targets.is_empty() {
         return Ok(());
     }
-    let cwd = payload
-        .get("cwd")
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = resolve_hook_cwd(payload);
     if !cwd.is_dir() {
         return Ok(());
     }
-    let (_, common) = git_common_dir_fast(&cwd);
+    let wt_root = resolve_worktree_root(&cwd);
+    let (_, common) = git_common_dir_fast(&wt_root);
     let key = common
         .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
-        .unwrap_or_else(|| format!("dir:{}", normalize_path(&cwd)));
+        .unwrap_or_else(|| format!("dir:{}", normalize_path(&wt_root)));
     let project_id = project_id_for_key(&key);
-    let worktree_id = worktree_id_for_path(&project_id, &cwd);
+    let worktree_id = worktree_id_for_path(&project_id, &wt_root);
 
-    let policy = load_policy_effective(usage_dir, &project_id, &cwd);
+    let policy = load_policy_effective(usage_dir, &project_id, &wt_root);
     let contract = load_contract(usage_dir, &project_id, &worktree_id);
     let approvals = load_approvals(usage_dir, &project_id);
 
     let planned: Vec<(String, String)> = targets
         .iter()
-        .map(|raw| (relative_to_worktree(&cwd, raw), "planned".to_owned()))
+        .map(|raw| (relative_to_worktree(&wt_root, raw), "planned".to_owned()))
         .collect();
     let eval = evaluate_violations_with_approvals(
-        &cwd,
+        &wt_root,
         &worktree_id,
         &planned,
         &policy,
@@ -176,6 +231,266 @@ pub fn evaluate_pre_tool_use(usage_dir: &Path, payload: &Value) -> Result<(), St
     Ok(())
 }
 
+/// Evaluates the Phase 2 Visual Redline Hard Gate when an external Agent finishes a turn (`stop` / `after-agent`).
+/// - In `advisory` mode (default): records a non-blocking activity note and returns `Ok(())`.
+/// - In `blocking` mode with `stop_hook_enabled`: runs millisecond static redline scan on changed
+///   frontend files; if blocking redlines hit, publishes structured Findings to the Workspace Bus,
+///   optionally promotes them into Project Lessons Memory, and returns `Err(feedback)` to block turn exit.
+pub fn evaluate_stop_visual_gate(usage_dir: &Path, payload: &Value) -> Result<(), String> {
+    let agent = payload
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("agent");
+    let cwd = resolve_hook_cwd(payload);
+
+    if !cwd.is_dir() {
+        record_activity(
+            usage_dir,
+            "hook",
+            agent,
+            "agent_stop",
+            "外部 Agent 结束一轮执行，已提醒 Helm 刷新状态",
+            None,
+            None,
+            Some("neutral"),
+        );
+        return Ok(());
+    }
+
+    let wt_root = resolve_worktree_root(&cwd);
+    let (_, common) = git_common_dir_fast(&wt_root);
+    let key = common
+        .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
+        .unwrap_or_else(|| format!("dir:{}", normalize_path(&wt_root)));
+    let project_id = project_id_for_key(&key);
+    let worktree_id = worktree_id_for_path(&project_id, &wt_root);
+
+    // Prevent infinite Stop-hook retry loops (e.g. Claude Code sets stop_hook_active=true on re-entry)
+    if payload
+        .get("stop_hook_active")
+        .or_else(|| payload.get("stopHookActive"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        record_activity(
+            usage_dir,
+            "hook",
+            agent,
+            "visual_gate_loop_guard",
+            "视觉红线硬门禁二次触发防循环放行，保留协同发现供人工核查",
+            Some(&project_id),
+            None,
+            Some("warn"),
+        );
+        return Ok(());
+    }
+
+    let visual_policy = load_visual_gate_policy(usage_dir, &project_id);
+    if visual_policy.mode != VisualGateMode::Blocking || !visual_policy.stop_hook_enabled {
+        record_activity(
+            usage_dir,
+            "hook",
+            agent,
+            "agent_stop",
+            "外部 Agent 结束一轮执行，已提醒 Helm 刷新状态",
+            Some(&project_id),
+            None,
+            Some("neutral"),
+        );
+        return Ok(());
+    }
+
+    let changes = collect_worktree_changes(&wt_root, None);
+    let (_scanned, diags) =
+        scan_changed_frontend_redlines_with_policy(&wt_root, &changes, &visual_policy);
+    let blocking: Vec<_> = diags
+        .into_iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .collect();
+
+    if blocking.is_empty() {
+        record_activity(
+            usage_dir,
+            "hook",
+            agent,
+            "agent_stop",
+            "回合结束视觉红线硬门禁通过（0 项阻断）",
+            Some(&project_id),
+            None,
+            Some("ok"),
+        );
+        return Ok(());
+    }
+
+    let mut summary_lines = Vec::new();
+    for (idx, d) in blocking.iter().take(6).enumerate() {
+        let rule = d.rule_id.as_deref().unwrap_or("ui-redline");
+        let file = d.file.as_deref().unwrap_or("<ui>");
+        let line = d.line.unwrap_or(0);
+        summary_lines.push(format!("{}. {file}:{line} [{rule}] {}", idx + 1, d.message));
+
+        let lesson_cat = if rule.starts_with("motion-") {
+            LessonCategory::Motion
+        } else {
+            LessonCategory::Ui
+        };
+        let promoted_id = if visual_policy.auto_record_lesson {
+            add_lesson(
+                usage_dir,
+                AddLessonInput {
+                    id: Some(format!("les-vgate-{rule}")),
+                    scope: Some(LessonScope::Project),
+                    project_id: Some(project_id.clone()),
+                    category: Some(lesson_cat),
+                    trigger_paths: vec![file.to_owned()],
+                    symptom: format!("回合结束视觉门禁命中 `{rule}`（{file}:{line}）"),
+                    rule: d.message.clone(),
+                    source_agent: Some(agent.to_owned()),
+                    source_session: None,
+                },
+            )
+            .ok()
+            .map(|l| l.id)
+        } else {
+            None
+        };
+
+        let finding_id = format!(
+            "vgate-{}-{}-{}",
+            rule.replace('_', "-"),
+            fnv1a_hex8(file),
+            line
+        );
+        let _ = upsert_workspace_item(
+            usage_dir,
+            UpsertWorkspaceInput {
+                id: Some(finding_id),
+                project_id: project_id.clone(),
+                project_name: None,
+                worktree_id: Some(worktree_id.clone()),
+                target_page: Some(SurfacePageId::ProjectsBoard),
+                slot: Some(SurfaceSlot::Main),
+                kind: Some(WorkspaceItemKind::Finding),
+                title: format!("视觉红线拦截：{file}:{line} [{rule}]"),
+                summary: Some(d.message.clone()),
+                status: Some(WorkspaceItemStatus::Active),
+                priority: Some(WorkspacePriority::P1),
+                source_agent: "visual-hard-gate".to_owned(),
+                session_ref: None,
+                tags: vec!["visual-hard-gate".to_owned(), rule.to_owned()],
+                pinned: Some(false),
+                order: None,
+                finding: Some(FindingPayload {
+                    category: Some(if rule.starts_with("motion-") { "motion" } else { "ui" }.to_owned()),
+                    file: Some(file.to_owned()),
+                    line: Some(line),
+                    observed: Some(d.message.clone()),
+                    expected: Some("请按 Helm 视觉与动效红线修复后重新结束本轮。".to_owned()),
+                    suggested_fix: Some(d.message.clone()),
+                    promoted_lesson_id: promoted_id,
+                    ..Default::default()
+                }),
+                plan: None,
+                decision: None,
+                consensus: None,
+                todo: None,
+                blocks: Vec::new(),
+            },
+        );
+    }
+
+    let msg = format!(
+        "Helm 视觉红线硬门禁已拦截本轮收尾（命中 {} 项阻断缺陷，已自动记入协同发现{}）：\n{}",
+        blocking.len(),
+        if visual_policy.auto_record_lesson { "与项目错题本" } else { "" },
+        summary_lines.join("\n")
+    );
+    record_activity(
+        usage_dir,
+        "hook",
+        agent,
+        "visual_gate_blocked",
+        &format!("视觉红线硬门禁拦截 {} 项低级 UI/动效缺陷", blocking.len()),
+        Some(&project_id),
+        None,
+        Some("error"),
+    );
+    Err(msg)
+}
+
+/// Pure hook dispatcher returning `(exit_code, optional_stdout, optional_stderr)`
+/// so protocol semantics across Claude Code / Codex / Qoder / Gemini CLI / Cursor are unit-tested.
+pub fn dispatch_hook_event(
+    usage_dir: &Path,
+    event: &str,
+    payload: &Value,
+) -> (u8, Option<String>, Option<String>) {
+    match event {
+        "pre-tool-use" | "pre_tool_use" => match evaluate_pre_tool_use(usage_dir, payload) {
+            Ok(()) => (0, None, None),
+            Err(msg) => (2, None, Some(msg)),
+        },
+        "before-tool" | "before_tool" => match evaluate_pre_tool_use(usage_dir, payload) {
+            Ok(()) => (0, Some(json!({ "decision": "allow" }).to_string()), None),
+            Err(msg) => (
+                2,
+                Some(
+                    json!({
+                        "decision": "deny",
+                        "reason": msg,
+                        "systemMessage": msg
+                    })
+                    .to_string(),
+                ),
+                Some(msg),
+            ),
+        },
+        "after-file-edit" | "after_file_edit" => {
+            let err_out = evaluate_pre_tool_use(usage_dir, payload).err();
+            (0, Some("{}".to_owned()), err_out)
+        }
+        "stop" => match evaluate_stop_visual_gate(usage_dir, payload) {
+            Ok(()) => {
+                let stdout = if is_cursor_payload(payload) {
+                    Some("{}".to_owned())
+                } else {
+                    None
+                };
+                (0, stdout, None)
+            }
+            Err(msg) => {
+                if is_cursor_payload(payload) {
+                    // Cursor `stop` hook requires exit code 0 for stdout `followup_message` auto-continuation
+                    (
+                        0,
+                        Some(json!({ "followup_message": msg }).to_string()),
+                        Some(msg),
+                    )
+                } else {
+                    // Claude Code / Codex / Qoder use exit code 2 + stderr for blocking feedback
+                    (2, None, Some(msg))
+                }
+            }
+        },
+        "after-agent" | "after_agent" => match evaluate_stop_visual_gate(usage_dir, payload) {
+            Ok(()) => (0, Some(json!({ "decision": "allow" }).to_string()), None),
+            Err(msg) => (
+                2,
+                Some(
+                    json!({
+                        "decision": "deny",
+                        "reason": msg,
+                        "systemMessage": msg
+                    })
+                    .to_string(),
+                ),
+                Some(msg),
+            ),
+        },
+        _ => (0, None, None),
+    }
+}
+
 pub fn maybe_run_from_args() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     if args.next()?.as_os_str() != "--hook" {
@@ -189,56 +504,14 @@ pub fn maybe_run_from_args() -> Option<ExitCode> {
     let _ = io::stdin().take(256 * 1024).read_to_string(&mut raw);
     let payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| Value::Null);
 
-    match event.as_str() {
-        "pre-tool-use" | "pre_tool_use" => match evaluate_pre_tool_use(&usage_dir, &payload) {
-            Ok(()) => Some(ExitCode::SUCCESS),
-            Err(msg) => {
-                eprintln!("{msg}");
-                // Exit code 2 signals hard block with stderr feedback to Claude Code / Codex / Qoder.
-                Some(ExitCode::from(2))
-            }
-        },
-        "before-tool" | "before_tool" => match evaluate_pre_tool_use(&usage_dir, &payload) {
-            Ok(()) => {
-                println!("{}", json!({ "decision": "allow" }));
-                Some(ExitCode::SUCCESS)
-            }
-            Err(msg) => {
-                println!(
-                    "{}",
-                    json!({
-                        "decision": "deny",
-                        "reason": msg,
-                        "systemMessage": msg
-                    })
-                );
-                eprintln!("{msg}");
-                Some(ExitCode::from(2))
-            }
-        },
-        "after-file-edit" | "after_file_edit" => {
-            if let Err(msg) = evaluate_pre_tool_use(&usage_dir, &payload) {
-                eprintln!("{msg}");
-            }
-            println!("{{}}");
-            Some(ExitCode::SUCCESS)
-        }
-        "stop" | "after-agent" | "after_agent" => {
-            let agent = payload.get("agent").and_then(Value::as_str).unwrap_or("agent");
-            record_activity(
-                &usage_dir,
-                "hook",
-                agent,
-                "agent_stop",
-                "外部 Agent 结束一轮执行，已提醒 Helm 刷新状态",
-                None,
-                None,
-                Some("neutral"),
-            );
-            Some(ExitCode::SUCCESS)
-        }
-        _ => Some(ExitCode::SUCCESS),
+    let (code, stdout, stderr) = dispatch_hook_event(&usage_dir, &event, &payload);
+    if let Some(out) = stdout {
+        println!("{out}");
     }
+    if let Some(err) = stderr {
+        eprintln!("{err}");
+    }
+    Some(ExitCode::from(code))
 }
 
 #[cfg(test)]
@@ -305,5 +578,104 @@ mod tests {
             }),
         );
         assert!(gemini_blocked.is_err());
+    }
+
+    #[test]
+    fn stop_visual_hard_gate_blocks_low_level_ui_defect_and_records_finding_and_lesson() {
+        use helm_agent_mesh::{load_lessons, load_workspace_items};
+        use helm_governance::{save_visual_gate_policy, VisualGatePolicy};
+        use std::process::Command;
+
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("usage");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(repo.join("ui/src")).unwrap();
+
+        let _ = Command::new("git").args(["init", "-b", "main"]).arg(&repo).output();
+        std::fs::write(
+            repo.join("ui/src/bad.css"),
+            ".btn {\n  transition: all 0.2s;\n}\n",
+        )
+        .unwrap();
+
+        let (_, common) = git_common_dir_fast(&repo);
+        let key = common
+            .map(|c| format!("git:{}", normalize_path(Path::new(&c))))
+            .unwrap_or_else(|| format!("dir:{}", normalize_path(&repo)));
+        let pid = project_id_for_key(&key);
+
+        // Advisory mode allows exit
+        assert!(evaluate_stop_visual_gate(
+            &data,
+            &json!({ "agent": "claude", "cwd": repo.to_string_lossy() })
+        )
+        .is_ok());
+
+        // Blocking mode rejects with actionable diagnostics + Finding + Lesson
+        save_visual_gate_policy(
+            &data,
+            &pid,
+            VisualGatePolicy {
+                mode: VisualGateMode::Blocking,
+                stop_hook_enabled: true,
+                auto_record_lesson: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res = evaluate_stop_visual_gate(
+            &data,
+            &json!({ "agent": "claude", "cwd": repo.to_string_lossy() }),
+        );
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(err.contains("motion-no-transition-all"));
+        assert!(!load_workspace_items(&data, &pid).is_empty());
+        assert!(!load_lessons(&data, Some(&pid), None).is_empty());
+
+        // Subdirectory cwd + second file on same line must also hit and produce distinct finding IDs
+        std::fs::write(
+            repo.join("ui/src/bad2.css"),
+            ".btn2 {\n  transition: all 0.2s;\n}\n",
+        )
+        .unwrap();
+        let sub_res = evaluate_stop_visual_gate(
+            &data,
+            &json!({ "agent": "cursor", "workspace_roots": [repo.join("ui").to_string_lossy()] }),
+        );
+        assert!(sub_res.is_err());
+        let findings: Vec<_> = load_workspace_items(&data, &pid)
+            .into_iter()
+            .filter(|i| i.id.starts_with("vgate-motion-no-transition-all-"))
+            .collect();
+        assert!(findings.len() >= 2, "expected distinct finding IDs across files: {:?}", findings);
+
+        // Protocol exit-code contract: Cursor stop returns exit 0 + stdout followup_message;
+        // Claude Code stop returns exit 2 + stderr feedback.
+        let (cursor_code, cursor_out, _) = dispatch_hook_event(
+            &data,
+            "stop",
+            &json!({ "agent": "cursor", "workspace_roots": [repo.join("ui").to_string_lossy()] }),
+        );
+        assert_eq!(cursor_code, 0);
+        assert!(cursor_out.as_deref().unwrap_or("").contains("followup_message"));
+
+        let (claude_code, claude_out, claude_err) = dispatch_hook_event(
+            &data,
+            "stop",
+            &json!({ "agent": "claude", "cwd": repo.to_string_lossy() }),
+        );
+        assert_eq!(claude_code, 2);
+        assert!(claude_out.is_none());
+        assert!(claude_err.as_deref().unwrap_or("").contains("motion-no-transition-all"));
+
+        // stop_hook_active=true prevents infinite Stop retry loops
+        assert!(evaluate_stop_visual_gate(
+            &data,
+            &json!({ "agent": "claude", "cwd": repo.to_string_lossy(), "stop_hook_active": true })
+        )
+        .is_ok());
     }
 }

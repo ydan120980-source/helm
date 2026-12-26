@@ -63,7 +63,9 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 ### Project Workbench, Native MCP Server & Agent Board / 项目工作台、原生 MCP 与 Agent 协同看板
 
 - **Git / worktree project workbench**: commit graph across branches, side-by-side diffs, project docs and tech-stack overview, code governance checks (with environment-blocked separation and circuit-breaker controls), and stale build-artifact cleanup.
-- **Built-in Stdio MCP Server (`helm.exe --mcp-server`) & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no HTTP/TCP ports; exposes **20 Tools, 12+ deduplicated Resources + 3 Resource Templates, and 6 Prompts** for multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), an extensible program-level Agent Workspace Bus (`finding`, `plan`, `decision`, `consensus`, `todo`, and 8 safe declarative Kit blocks with bidirectional human approvals), controlled UI Style Profiles, Apple UI/Motion/Typography redlines + `dom-audit.js`, 7-dimension sprint scorecards, and safe two-step stale artifact cleanup.
+- **Built-in Stdio MCP Server (`helm.exe --mcp-server`), Headless CLI (`helm.exe --cli`), & Runtime Hooks (`helm.exe --hook`)**: zero external server dependencies, no public HTTP/TCP ports; exposes **36 Tools, 17+ deduplicated Resources + 4 Resource Templates, and 6 Prompts**, plus 4 built-in `helm-*` skill packs with conflict-safe sync. Covers multi-round independent reviews (`frontend` / `release` / `backend` / `fast`), an extensible Agent Workspace Bus (`finding`, `plan`, `decision`, `consensus`, `todo`, and 8 safe declarative Kit blocks), persistent refreshable Custom Views (10 read-only data sources + `.helm/views.json` templates), context-window health / bloat attribution / redacted handoff bundles / project lessons memory, controlled UI Style Profiles, and safe two-step stale artifact cleanup.
+- **Experience Compare Studio & Visual Redline Hard Gate**: side-by-side / curtain / single-pane live preview comparison via an on-demand loopback-only (`127.0.0.1:0`) proxy bridge (strictly rejecting remote hosts), with 1440 / 1280 / 390 real scaled viewports, synchronized scroll & click, 0.1×–1× motion slow-mo & ±50ms frame stepping, live DOM & frontend perf probing, click-to-annotate Agent handoff, and advisory/blocking visual & motion redline hard gates (with Stop Hook enforcement).
+- **Human-Readable Performance Autopsy Studio & Anti-Bluff Evidence Cards**: pairs before/after frontend frame/long-task/CLS metrics with backend p50/p95/p99 latency, N+1 counts, and OLS steady-state memory slope leak detection (`MB/h`); includes a strictly loopback-only HTTP latency prober, refuses to zero-fill unmeasured metrics or approve fast-failing/synthetic regressions, and dispatches actionable findings directly to Agents & project lessons.
 - **Full-Bleed Agent Intervention Hub & 12-Page Custom Agent Surfaces**: redesigned the Collaboration Board into a full-bleed two-pane Agent Intervention Hub (attention queue + active worktree fleet on the left, direct terminal launch / stage tracker / diffs / checks / timeline / collaboration stream on the right), streamlined Git Worktrees & Conflicts into hairline rows with an inline conflict bar, and rolled out zero-footprint declarative Agent extension slots across all 12 pages with a restrained titlebar update prompt.
 - **Dynamic 18-Agent MCP Adapters, JSONC Editing & 5 Hook Protocols**: declarative auto-discovery across all 18 built-in agents with comment-preserving JSONC patching, shadow legacy config repair, per-agent custom path overrides, and arbitrary third-party tool registration — plus project-level runtime hooks for Claude Code (strictly `.mcp.json` / `.claude/settings.local.json`, never touching `~/.claude.json`), Codex, Cursor, Gemini CLI, and Qoder.
 - Manage installed **Skills, MCP servers, Hooks, plugins, and instruction files** locally — changes are previewed before applying.
@@ -77,10 +79,10 @@ Helm reads those local records, **read-only**, and turns them into one dashboard
 - **Verify SHA-256**: every release ships `nsis-receipt.json` alongside the installer. Verify integrity before installing:
 
 ```powershell
-Get-FileHash .\Helm_0.1.12_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Helm_0.1.13_x64-setup.exe -Algorithm SHA256
 ```
 
-- Current release: **v0.1.12** (with signed Tauri updater manifest `latest-tauri.json`).
+- Current release: **v0.1.13** (with signed Tauri updater manifest `latest-tauri.json`).
 
 ## Privacy & Security / 隐私与安全
 

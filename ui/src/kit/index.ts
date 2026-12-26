@@ -8,6 +8,7 @@ export { StackBar } from "./charts/stack-bar";
 export type { ChartTone } from "./charts/tones";
 export { RingChart } from "./charts/ring-chart";
 export { BarChart } from "./charts/bar-chart";
+export { ActivityStageSwitch, HourlyBreakdown, type HourlyActiveReadout, type HourlyDayPart, type HourlyFactItem } from "./charts/hourly-breakdown";
 export { LineChart } from "./charts/line-chart";
 export { ChartLegend } from "./charts/legend";
 export { Heatmap } from "./charts/heatmap";

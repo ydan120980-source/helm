@@ -1928,6 +1928,117 @@ impl LedgerDb {
             .map_err(|_| "LOCAL_STORAGE_INVALID".to_owned())
     }
 
+    /// Read-only query of distinct session working directories from `statistics.db`.
+    /// Safe for external/headless readers (such as `helm --mcp-server`) running concurrently
+    /// with an active desktop WAL writer without taking write locks or quarantining files.
+    pub fn query_project_session_cwds_readonly(dir: &Path) -> Vec<(String, String)> {
+        let db_path = dir.join(DB_FILE);
+        let Ok(meta) = fs::symlink_metadata(&db_path) else {
+            return Vec::new();
+        };
+        if !meta.is_file() || is_reparse_or_symlink(&meta) || meta.len() < 100 {
+            return Vec::new();
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+            return Vec::new();
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT s.cwd, MAX(COALESCE(r.timestamp, s.at, '')) AS latest_ts
+             FROM sessions s
+             LEFT JOIN records r ON r.session_key = s.session_key AND r.is_duplicate = 0
+             WHERE s.cwd IS NOT NULL AND s.cwd != ''
+             GROUP BY s.cwd
+             ORDER BY latest_ts DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    /// Read-only lightweight summary of recent sessions and 24h/7d token activity from `statistics.db`.
+    /// Safe for concurrent headless CLI / MCP / Custom View readers without taking write locks.
+    pub fn query_recent_usage_summary_readonly(
+        dir: &Path,
+        limit: usize,
+    ) -> (Vec<(String, String, String, String, String, f64, i64)>, f64, i64, f64, i64) {
+        let db_path = dir.join(DB_FILE);
+        let Ok(meta) = fs::symlink_metadata(&db_path) else {
+            return (Vec::new(), 0.0, 0, 0.0, 0);
+        };
+        if !meta.is_file() || is_reparse_or_symlink(&meta) || meta.len() < 100 {
+            return (Vec::new(), 0.0, 0, 0.0, 0);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+            return (Vec::new(), 0.0, 0, 0.0, 0);
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+
+        let now = now_ms();
+        let day_ms = now.saturating_sub(24 * 60 * 60 * 1000);
+        let week_ms = now.saturating_sub(7 * 24 * 60 * 60 * 1000);
+
+        let (tok_24h, rec_24h): (f64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(total_tokens), 0.0), COUNT(*) FROM records WHERE is_duplicate = 0 AND ts_ms >= ?1",
+                [day_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0.0, 0));
+        let (tok_7d, rec_7d): (f64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(total_tokens), 0.0), COUNT(*) FROM records WHERE is_duplicate = 0 AND ts_ms >= ?1",
+                [week_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0.0, 0));
+
+        let capped = limit.clamp(1, 30) as i64;
+        let sessions = conn
+            .prepare(
+                "SELECT s.session_key, s.agent, COALESCE(s.title, ''), COALESCE(s.cwd, ''),
+                        MAX(COALESCE(r.timestamp, s.at, '')) AS latest_ts,
+                        COALESCE(SUM(r.total_tokens), 0.0) AS tokens,
+                        COUNT(r.id) AS turns
+                 FROM sessions s
+                 LEFT JOIN records r ON r.session_key = s.session_key AND r.is_duplicate = 0
+                 GROUP BY s.session_key
+                 ORDER BY latest_ts DESC
+                 LIMIT ?1",
+            )
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_map([capped], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, f64>(5)?,
+                        r.get::<_, i64>(6)?,
+                    ))
+                })
+                .ok()
+                .map(|rows| rows.flatten().collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+
+        (sessions, tok_24h, rec_24h, tok_7d, rec_7d)
+    }
+
     pub fn get_record_payload(&self, id: &str) -> Option<Value> {
         let raw: String = self
             .conn

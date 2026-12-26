@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   IconAlertCircle,
+  IconBook,
   IconCheck,
   IconChecklist,
   IconLayersSubtract,
@@ -141,6 +142,9 @@ export interface AgentSurfaceSlotProps {
   onNavigatePage?: (page: string) => void;
   onRunGovernanceTier?: (tier: "quick" | "pre_commit" | "full") => void;
   onOpenStylePanel?: () => void;
+  onBuildHandoff?: (sessionKey?: string | null) => void;
+  onOpenAddLesson?: () => void;
+  onOpenAgentTerminal?: (agentId: string, projectId: string, worktreeId: string | null) => void;
 }
 
 /**
@@ -161,9 +165,28 @@ export function AgentSurfaceSlot({
   onNavigatePage,
   onRunGovernanceTier,
   onOpenStylePanel,
+  onBuildHandoff,
+  onOpenAddLesson,
+  onOpenAgentTerminal,
 }: AgentSurfaceSlotProps) {
   const bridge = getProjectBridge();
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const handlePromoteFinding = async (item: WorkspaceItem) => {
+    if (!bridge?.meshFindingPromoteLesson) return;
+    setBusyId(item.id);
+    try {
+      const res = await bridge.meshFindingPromoteLesson(item.projectId, item.id);
+      if (res.ok) {
+        toast.show("已将该条发现沉淀入项目错题本");
+        await onChanged();
+      } else {
+        toast.show("记入错题本失败", { tone: "warn" });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const visibleItems = useMemo(
     () =>
@@ -290,6 +313,27 @@ export function AgentSurfaceSlot({
       case "open_style_panel":
         onOpenStylePanel?.();
         return;
+      case "refresh_view":
+        await onChanged();
+        return;
+      case "build_handoff":
+        onBuildHandoff?.(act.value ?? null);
+        return;
+      case "add_lesson":
+        onOpenAddLesson?.();
+        return;
+      case "open_agent_terminal": {
+        const targetAgent = act.value?.trim() || "claude";
+        if (onOpenAgentTerminal) {
+          onOpenAgentTerminal(targetAgent, item.projectId, item.worktreeId ?? null);
+        } else if (bridge?.meshLaunchAgentTerminal) {
+          const res = await bridge.meshLaunchAgentTerminal(item.projectId, targetAgent, {
+            worktreeId: item.worktreeId ?? null,
+          });
+          if (!res.ok) toast.show("启动 Agent 终端失败", { tone: "warn" });
+        }
+        return;
+      }
       default:
         return;
     }
@@ -342,6 +386,19 @@ export function AgentSurfaceSlot({
         }
         trailing={
           <>
+            {item.kind === "finding" && !item.finding?.promotedLessonId && bridge?.meshFindingPromoteLesson ? (
+              <Button
+                variant="ghost"
+                size="compact"
+                leadingIcon={IconBook}
+                loading={isBusy}
+                onClick={() => void handlePromoteFinding(item)}
+              >
+                {"入错题本"}
+              </Button>
+            ) : item.kind === "finding" && item.finding?.promotedLessonId ? (
+              <span className="pj-pill pj-pill-ok shrink-0">{"已入错题本"}</span>
+            ) : null}
             {!closed ? (
               <Button
                 variant="ghost"
@@ -362,6 +419,39 @@ export function AgentSurfaceSlot({
           </>
         }
       >
+        {item.finding &&
+        (item.finding.selector ||
+          (item.finding.componentStack && item.finding.componentStack.length > 0) ||
+          item.finding.viewport ||
+          item.finding.animationTimestampMs != null) ? (
+          <div className="mb-1 flex flex-wrap items-center gap-1.5 text-micro">
+            {item.finding.componentStack && item.finding.componentStack.length > 0 ? (
+              <span
+                className="kit-status-tag max-w-full truncate font-mono"
+                title={item.finding.componentStack.join(" > ")}
+              >
+                {item.finding.componentStack.join(" > ")}
+              </span>
+            ) : null}
+            {item.finding.selector ? (
+              <span
+                className="kit-status-tag max-w-full truncate font-mono"
+                title={item.finding.selector}
+              >
+                {item.finding.selector}
+              </span>
+            ) : null}
+            {item.finding.viewport ? (
+              <span className="kit-status-tag tabular-nums">{item.finding.viewport}</span>
+            ) : null}
+            {item.finding.animationTimestampMs != null ? (
+              <span className="kit-status-tag font-mono tabular-nums">
+                {`${item.finding.animationTimestampMs}ms${item.finding.playbackRate ? ` · ${item.finding.playbackRate}×` : ""}`}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {item.finding && (item.finding.observed || item.finding.expected || item.finding.suggestedFix) ? (
           <div className="flex flex-col gap-1 text-micro text-muted-foreground">
             {item.finding.observed ? <span>{`现象：${item.finding.observed}`}</span> : null}
